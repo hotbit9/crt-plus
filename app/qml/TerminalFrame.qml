@@ -24,25 +24,13 @@ import "utils.js" as Utils
 ShaderEffect {
     property QtObject profileSettings
 
-    property color _staticFrameColor: Utils.sum(profileSettings.frameColor, Qt.rgba(0.1, 0.1, 0.1, 1.0))
-    property color _backgroundColor: profileSettings.backgroundColor
-    property color _fontColor: profileSettings.fontColor
-    property color _lightColor: Utils.mix(_fontColor, _backgroundColor, 0.2)
-
-    // Solid mode uses the frame color directly; classic mode mixes with font/background
-    property color frameColor: profileSettings.solidFrameColor
-        ? profileSettings.frameColor
-        : Utils.mix(
-            Utils.scaleColor(_lightColor, 0.2),
-            _staticFrameColor,
-            0.125 + 0.750 * ambientLight
-        )
+    property color frameColor: profileSettings.frameTint
 
     property real screenCurvature: profileSettings.screenCurvature * appSettings.screenCurvatureSize * terminalWindow.normalizedWindowScale
 
     property real frameShininess: profileSettings.frameShininess
 
-    property real frameSize: profileSettings.frameSize * terminalWindow.normalizedWindowScale
+    property size frameSize: Utils.frameSizePerAxis(profileSettings.frameSize, terminalWindow.normalizedWindowScale, width, height, profileSettings._frameTopBottom)
 
     property real screenRadius: profileSettings.screenRadius
 

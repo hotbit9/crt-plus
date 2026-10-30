@@ -1,0 +1,168 @@
+/*******************************************************************************
+* Copyright (c) 2026 "Alex Fabri"
+* https://crtplus.fromhelloworld.com
+* https://github.com/hotbit9/crt-plus
+*
+* This file is part of CRT Plus.
+*
+* CRT Plus is free software: you can redistribute it and/or modify
+* it under the terms of the GNU General Public License as published by
+* the Free Software Foundation, either version 3 of the License, or
+* (at your option) any later version.
+*
+* This program is distributed in the hope that it will be useful,
+* but WITHOUT ANY WARRANTY; without even the implied warranty of
+* MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+* GNU General Public License for more details.
+*
+* You should have received a copy of the GNU General Public License
+* along with this program.  If not, see <http://www.gnu.org/licenses/>.
+*******************************************************************************/
+#ifndef AISESSIONLOOKUP_H
+#define AISESSIONLOOKUP_H
+
+#include <QHash>
+#include <QObject>
+#include <QString>
+#include <QVariantMap>
+
+/// Tells which session an AI command-line program running in a terminal is
+/// in, so the note window can show its ID and folder and offer to resume it.
+/// It reads the files each program keeps in the person's home folder and the
+/// ones its processes hold open; it starts nothing and changes none of them.
+/// The one thing it does to a program is quitAi(), when the person says so.
+///
+/// It also keeps the last session seen in each pane across app restarts, in
+/// pane-ai-sessions.json in the app's data folder (savedSession() and the
+/// four after it), under the pane's daemon session, as the daemon keeps the
+/// pane's note. A pane given a new session takes it along, as it takes its
+/// note (PreprocessedTerminal._takeSavedAiSession).
+class AiSessionLookup : public QObject {
+    Q_OBJECT
+public:
+    explicit AiSessionLookup(QObject *parent = nullptr) : QObject(parent) {}
+
+    /// The program the process group `processGroup` runs, as a person would
+    /// name it and as crt-sessiond names it (program_of): "claude", "zsh" for
+    /// a login shell's "-zsh", and for a script run by node, bun or deno the
+    /// script: "codex", not "node". Read from the group leader's arguments,
+    /// since the process name of Claude Code's own installer copy is its
+    /// version ("2.1.300"). Empty when they cannot be read.
+    Q_INVOKABLE QString programOf(int processGroup) const;
+
+    /// The shell at its prompt in the foreground of a terminal that last
+    /// reported `processGroup` as its foreground process group: the name of
+    /// its executable ("zsh"; for /bin/sh, that of the shell it runs, which
+    /// /private/var/select/sh names), or an empty string when a line typed
+    /// now could reach something else. Read from the kernel now, not from
+    /// the report, which is up to two seconds old. The shell must lead the
+    /// terminal's session, as the one crt-sessiond starts in a pane does; its
+    /// group must be the terminal's foreground group, with nothing else in
+    /// it; and its executable -- not its first argument, which any program
+    /// can set -- must be a login shell: one /etc/shells lists, or the
+    /// person's own. A shell started from the pane's shell is something else
+    /// here. A shell running one of its own commands, or reading its startup
+    /// files, cannot be told from one at its prompt.
+    Q_INVOKABLE QString shellAtPrompt(int processGroup) const;
+
+    /// `text` as one word of a command line for `shell` -- a shell's name, as
+    /// shellAtPrompt() gives it, or its path -- that the shell takes as it
+    /// is, typed at its prompt or run by a new terminal, which expands the
+    /// $VARIABLEs of the command it starts first (ShellCommand::expand). In
+    /// single quotes, which keep everything but what each shell reads inside
+    /// them; what they cannot keep goes escaped outside them: for every
+    /// shell a $, and a ' but in fish, inside whose quotes \' and \\ stand
+    /// for ' and \; for csh and tcsh also a ! and a \. For a shell not known
+    /// here, `text` itself when it holds only ASCII letters and digits and
+    /// _ . / -. An empty string when it cannot be done: for other text in
+    /// such a shell, and for text a terminal cannot type as it is -- one
+    /// holding a control character, or one that shows as something else
+    /// (see saveSession()).
+    Q_INVOKABLE QString quotedForShell(const QString &text, const QString &shell) const;
+
+    /// The session of `program` running as the foreground process group
+    /// `processGroup` of a terminal. `program` is the name programOf() gives
+    /// it: "claude", "codex", "copilot" or "agy". Keys, all strings:
+    ///   "program"       `program`
+    ///   "sessionId"     the session's ID
+    ///   "folder"        the folder the session works in; empty when it is not
+    ///                   known, or what was read is not a folder saveSession()
+    ///                   would keep
+    ///   "resumeCommand" the command that resumes it, run in that folder;
+    ///                   empty while it cannot be resumed yet (a Codex session
+    ///                   before its first message is saved)
+    /// An empty map while the session cannot be told yet (Antigravity CLI
+    /// names it only once the first message is sent), and for any other
+    /// program, Gemini CLI among them.
+    Q_INVOKABLE QVariantMap sessionOf(int processGroup, const QString &program) const;
+
+    /// `session`, a map sessionOf() returned, brought up to date with what is
+    /// on disk now: a Codex session becomes resumable once its first message
+    /// is saved, which can come after the poll last saw it running. The
+    /// folder that file names replaces the one `session` has only when
+    /// saveSession() would keep it.
+    Q_INVOKABLE QVariantMap recheck(const QVariantMap &session) const;
+
+    /// Ask the AI program running as process group `processGroup` to quit,
+    /// with SIGTERM to the whole group, once the person has said to. Only
+    /// while that group still runs `program` in session `sessionId`, as
+    /// programOf() and sessionOf() tell them now: the group a pane last
+    /// reported can have ended since, and its number gone to another. Never
+    /// group 0 or 1, nor this app's own. True when the signal was sent.
+    Q_INVOKABLE bool quitAi(int processGroup, const QString &program,
+                            const QString &sessionId) const;
+
+    /// The session kept for the pane running daemon session `paneSessionId`,
+    /// with the keys sessionOf() gives, or an empty map. Only the program, the
+    /// session's ID and its folder are read from the file, each checked as
+    /// saveSession() checks it; the resume command is made here from the
+    /// first two, as sessionOf() makes it.
+    Q_INVOKABLE QVariantMap savedSession(const QString &paneSessionId);
+
+    /// Since when the session savedSession() gives for `paneSessionId` has
+    /// been kept for that pane, in Unix ms: when saveSession() last kept
+    /// another session or folder for it. 0 when nothing is kept for it. Read
+    /// from what is held, without the look at the disk savedSession() makes
+    /// for a Codex session.
+    Q_INVOKABLE double savedAtMs(const QString &paneSessionId);
+
+    /// Keep `session`, a map sessionOf() or savedSession() returned, for the
+    /// pane running daemon session `paneSessionId`. The file is written at
+    /// once, and only when that changes what it holds. A session that cannot
+    /// be kept -- a program sessionOf() does not look for, an ID that is not a
+    /// UUID, a folder that is not an absolute path, is not valid text, or
+    /// holds a control or format character or a line or paragraph separator
+    /// -- leaves nothing kept for the pane, as the one kept before is no
+    /// longer its last. False when nothing is kept or the write failed.
+    Q_INVOKABLE bool saveSession(const QString &paneSessionId, const QVariantMap &session);
+
+    /// Nothing is kept for daemon session `paneSessionId` any more: its pane
+    /// has closed for good or has nothing to keep, or has taken what was kept
+    /// to another session.
+    Q_INVOKABLE void forgetSession(const QString &paneSessionId);
+
+    /// Of what the file held when the app started, drop what no pane has kept
+    /// since (saveSession()): what was kept for panes that did not come back.
+    /// Only once every pane has its daemon session and owes no note
+    /// migration, when the daemon's orphan notes are collected (main.qml
+    /// _collectOrphanNotes): until then, a pane still coming back can take one.
+    Q_INVOKABLE void forgetUnclaimedSessions();
+
+private:
+    struct SavedSession {
+        QString program;
+        QString sessionId;
+        QString folder;
+        qint64 savedAtMs = 0;   // when it was kept; the oldest goes first when full
+        bool fromFile = false;  // read from the file, not kept since the app started
+    };
+
+    void loadSaved();
+    bool writeSaved();
+
+    bool m_savedLoaded = false;
+    bool m_savedUnwritten = false;  // the last write failed
+    QHash<QString, SavedSession> m_saved;  // by the pane's daemon session id
+};
+
+#endif // AISESSIONLOOKUP_H

@@ -62,6 +62,43 @@ function smoothstep(min, max, value) {
     return x * x * (3 - 2 * x);
 }
 
+// The screen frame for a width x height terminal, as the frame shaders and
+// correctDistortion() take it: they inset the screen by
+// f.width * width / (1 + 2 * f.width) on the left and right, and by
+// f.height * height / (1 + 2 * f.height) at the top and bottom. One value on both
+// axes made the side borders width/height times the top and bottom ones on a wide
+// terminal. This gives the left and right borders the thickness a square window's
+// had (frameSize * windowScale on a window whose mean side is 1024 / windowScale),
+// whatever the shape and size of the pane, and the top and bottom ones topBottom
+// times that (1: all four alike). A border never takes more than a quarter of the
+// pane's shorter side.
+function frameSizePerAxis(frameSize, windowScale, width, height, topBottom) {
+    var f = frameSize * windowScale;
+    if (!(width > 0) || !(height > 0))
+        return Qt.size(f, f);
+    var side = frameSideBorder(frameSize, windowScale, width, height);
+    function along(length, border) {
+        return border / (length - 2 * border);
+    }
+    return Qt.size(along(width, side), along(height, side * topBottom));
+}
+
+// The thickness of that frame's left and right borders, in the terminal's units;
+// the top and bottom ones are topBottom times it.
+function frameSideBorder(frameSize, windowScale, width, height) {
+    var f = frameSize * windowScale;
+    return Math.min(1024 * frameSize / (1 + 2 * f), 0.25 * Math.min(width, height));
+}
+
+// That frame shrinks the image less along the longer axis than along the shorter
+// one. This is how much more terminal grid the longer axis needs (1 on the shorter
+// axis) to draw glyphs at the shorter axis's scale on both axes.
+function frameGridScale(frameSize, windowScale, width, height, topBottom) {
+    var f = frameSizePerAxis(frameSize, windowScale, width, height, topBottom);
+    var most = 1 + 2 * Math.max(f.width, f.height);
+    return Qt.size(most / (1 + 2 * f.width), most / (1 + 2 * f.height));
+}
+
 function strToColor(s){
     var r = parseInt(s.substring(1,3), 16) / 256;
     var g = parseInt(s.substring(3,5), 16) / 256;
@@ -138,4 +175,13 @@ function tokenizeCommandLine(s){
     }
 
     return args;
+}
+
+/* The flags that start `shell` as an interactive login shell. csh and tcsh
+ * take -l only as their one and only flag, and refuse -i -l; on a terminal
+ * they are interactive without -i.
+ */
+function loginShellFlags(shell) {
+    var name = String(shell || "").replace(/^.*\//, "");
+    return (name === "csh" || name === "tcsh") ? ["-l"] : ["-i", "-l"];
 }

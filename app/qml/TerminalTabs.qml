@@ -21,24 +21,42 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQml.Models
+import "ProfileTools.js" as ProfileTools
+import "utils.js" as Utils
 
 Item {
     id: tabsRoot
 
+    property int windowId: 0
+    onWindowIdChanged: if (_initialized) broadcastAllTabMetadata()
     property string customWindowTitle: ""
+    onCustomWindowTitleChanged: if (_initialized) broadcastAllTabMetadata()
     // When multiple tabs are open, each tab label shows its own title,
     // so the window title stays static to avoid duplication.
     readonly property string currentTitle: {
-        if (tabsModel.count > 1) return customWindowTitle || "CRT Plus"
+        if (tabsModel.count > 1) return customWindowTitle !== "" ? customWindowTitle : "CRT Plus"
         var entry = tabsModel.get(currentIndex)
-        if (!entry) return "CRT Plus"
-        return displayTitle(entry.customTitle, entry.title, entry.currentDir, entry.foregroundProcess, entry.foregroundProcessLabel)
+        if (!entry) return customWindowTitle !== "" ? customWindowTitle : "CRT Plus"
+        var effectiveCustom = customWindowTitle !== "" ? customWindowTitle : entry.customTitle
+        return displayTitle(effectiveCustom, entry.title, entry.currentDir, entry.foregroundProcess, entry.foregroundProcessLabel)
     }
     property alias currentIndex: tabBar.currentIndex
     readonly property alias tabsModel: tabsModel
     readonly property int count: tabsModel.count
+    // How far down the terminal starts: the tab row shows only with two tabs or
+    // more. For what the window lays over the top of its terminal.
+    readonly property real tabRowHeight: tabRow.visible ? tabRow.height : 0
     property size terminalSize: Qt.size(0, 0)
     property int totalBadgeCount: 0
+
+    // True while the code is repairing tab selection after a structural change
+    // (closing a tab, detaching a pane). A selection the user did not make must
+    // not clear a badge -- clearing means "you have seen this".
+    property bool _structuralSelection: false
+    readonly property bool currentRemoteControlled: {
+        var entry = tabsModel.get(currentIndex)
+        return entry ? entry.remoteControlled : false
+    }
 
     function _updateTotalBadge() {
         var total = 0
@@ -57,6 +75,26 @@ Item {
     property bool _isLoadingTabProfile: false
     property string defaultProfileString: ""
     property string _initialWorkDir: ""
+    // Set by addTabForAgent for the next addTab(), which then neither selects
+    // the new tab nor lets its terminal take the keyboard (the row's
+    // openedInBackground). A tab somebody opened by hand is the one they want to
+    // be in; a tab an AI opened must not pull them out of the one they are
+    // typing in.
+    property bool _appendInBackground: false
+    // Also for the next addTab(): a name for the row, so a tab opened on request
+    // can be followed while tabs are closed and reordered around it.
+    property string _pendingOpenToken: ""
+    property int _openTokenSerial: 0
+    // And the tab's name: a tab an AI opened is titled after what runs in it,
+    // so the person can tell a row of them apart.
+    property string _pendingOpenTitle: ""
+    // Tokens whose tab has been added. A waiter needs it to tell a tab still
+    // queued behind another append from one that was added and is gone again --
+    // which a command that exits at once can manage between two of its checks.
+    property var _addedOpenTokens: ({})
+    // Set by addTabForAgent for the next addTab(), and cleared by it, exactly as
+    // _initialWorkDir is: the model row is what the new tab actually reads.
+    property string _initialCommand: ""
 
     // Drag-to-reorder state.
     // _dragActive stays true through tabsModel.move() so onCurrentIndexChanged
@@ -151,6 +189,13 @@ Item {
         return String(rawTitle).trim()
     }
 
+    /// A pane's automatic title: the tab strip's rule applied to that pane
+    /// alone, without its tab's custom title. Its header shows it while the
+    /// pane has no name, and the daemon is sent it for the pane's listing.
+    function paneAutoTitle(title, currentDir, fgProcess, fgLabel) {
+        return displayTitle("", normalizeTitle(title), currentDir, fgProcess, fgLabel)
+    }
+
     readonly property var _shells: ["zsh", "bash", "fish", "sh", "tcsh", "csh", "ksh", "dash", "login"]
     function isShellProcess(name) {
         return _shells.indexOf(name) !== -1
@@ -215,6 +260,294 @@ Item {
         tabBar.currentIndex = to
         _previousIndex = to
         _dragActive = false
+        broadcastAllTabMetadata()
+    }
+
+    // Apply a tab reorder requested by a remote client (drag-reorder on the
+    // phone). `from` is the tab's current index, `to` the requested one.
+    //
+    // Reuses the same primitives as the local drag: tabsModel.move() then
+    // broadcastAllTabMetadata(), which re-stamps tabIndex on every leaf of every
+    // tab and pushes the corrected layout back out. All panes of a tab share one
+    // tabIndex, so a split tab travels as a unit.
+    //
+    // _dragActive is raised around the move for the same reason the local path
+    // does it: tabsModel.move() fires intermediate currentIndex changes, and the
+    // handler at onCurrentIndexChanged would otherwise save/load profiles for
+    // tabs the user never selected.
+    function applyRemoteTabMove(from, to) {
+        if (from < 0 || from >= tabsModel.count) return
+        var dest = Math.max(0, Math.min(tabsModel.count - 1, to))
+        if (dest === from) return
+
+        var wasCurrent = (tabBar.currentIndex === from)
+        _dragActive = true
+        tabsModel.move(from, dest, 1)
+        if (wasCurrent) {
+            tabBar.currentIndex = dest
+            _previousIndex = dest
+        } else {
+            // Keep the SAME tab selected even though its index shifted.
+            tabBar.currentIndex = _indexAfterMove(tabBar.currentIndex, from, dest)
+            _previousIndex = tabBar.currentIndex
+        }
+        _dragActive = false
+        broadcastAllTabMetadata()
+    }
+
+    // Where an untouched index lands after moving `from` -> `to`.
+    function _indexAfterMove(idx, from, to) {
+        if (idx === from) return to
+        if (from < to && idx > from && idx <= to) return idx - 1
+        if (from > to && idx >= to && idx < from) return idx + 1
+        return idx
+    }
+
+    // Close the single pane owning `sessionId`. Walks the same tab -> leaves
+    // structure broadcastAllTabMetadata() uses, so it sees exactly the panes the
+    // remote was shown.
+    //
+    // If the pane is the tab's ONLY leaf there is nothing to collapse into, so
+    // this closes the tab -- matching SplitPane.closeFocusedPane() in the same
+    // situation rather than leaving an empty tab behind.
+    // Close the whole tab one of whose panes holds `sessionId`. Found by the
+    // session, not by position: positions shift as tabs close, and a close that
+    // arrives before the new ones would take the wrong tab.
+    function closeTabBySessionId(sessionId) {
+        if (!sessionId || sessionId.length === 0) return
+        for (var i = 0; i < tabsModel.count; i++) {
+            var rootPane = tabRepeater.itemAt(i)
+            if (!rootPane) continue
+            var leaves = rootPane.allLeaves()
+            for (var j = 0; j < leaves.length; j++) {
+                if (leaves[j].terminal && leaves[j].terminal.sessionId === sessionId) {
+                    closeTab(i, true)       // asked for by a client allowed to: no prompt
+                    return
+                }
+            }
+        }
+    }
+
+    // `fromDevice`: a person asked on a paired device and confirmed there;
+    // otherwise an AI tool did, or a daemon that does not say who asks.
+    function closePaneBySessionId(sessionId, fromDevice) {
+        if (!sessionId || sessionId.length === 0) return
+        for (var i = 0; i < tabsModel.count; i++) {
+            var rootPane = tabRepeater.itemAt(i)
+            if (!rootPane) continue
+            var leaves = rootPane.allLeaves()
+            for (var j = 0; j < leaves.length; j++) {
+                var term = leaves[j].terminal
+                if (!term) continue
+                if (term.sessionId !== sessionId) continue
+                // Only reached from CLOSE_PANE: a paired device's, confirmed
+                // there, or an AI tool's, judged by the daemon.
+                if (leaves.length === 1) {
+                    // The pane is its tab and closes as its tab, but an AI tool
+                    // never closes the last tab of the last window: the daemon
+                    // refuses that tab to one only when it sees the pane alone, and
+                    // it can still see a split whose other pane the app has closed.
+                    // A daemon that says who asks is told, so the tool hears
+                    // LAST_WINDOW rather than UNKNOWN.
+                    if (!fromDevice && tabsModel.count <= 1 && appRoot.windows.length <= 1) {
+                        sessionManager.refusePaneClose(sessionId)
+                        return
+                    }
+                    closeTab(i, true)
+                } else if (leaves[j].parentSplitPane) {
+                    // Kept for Reopen Closed Tab, as a tab closed from here is.
+                    rememberClosedPane(leaves[j])
+                    // The session is destroyed, so its note goes with it --
+                    // BEFORE removeChild, while the daemon can still resolve it.
+                    leaves[j].deleteLeafNotes()
+                    leaves[j].parentSplitPane.removeChild(leaves[j])
+                    broadcastAllTabMetadata()
+                }
+                return
+            }
+        }
+    }
+
+    // Detach the pane owning `sessionId` into a tab of its own.
+    //
+    // The pane is only a VIEW; the PTY lives in the daemon. So this does not move
+    // any QML item -- it drops the local view (keeping the session alive) and
+    // builds a fresh one in a new tab bound to the same uuid, reusing the exact
+    // path session restore uses. Reparenting the live terminal was rejected:
+    // SplitPane goes out of its way to avoid it because moving a
+    // QQuickPaintedItem + ShaderEffect chain corrupts rendering (see the
+    // _terminalWrapper comment there).
+    //
+    // Order matters. The old view is removed BEFORE the new one attaches so the
+    // session is never bound to two local views at once, which would leave the
+    // daemon's local-client size ownership contested.
+    function detachPaneToNewTab(sessionId) {
+        if (!sessionId || sessionId.length === 0) return false
+        // One change to the tabs at a time (see _appending), and a detach is one
+        // until its pane has landed: _pendingDetach holds the only copy of the
+        // pane it took, which another detach would replace.
+        if (_appending) {
+            _afterAppend = _afterAppend.concat([function() { detachPaneToNewTab(sessionId) }])
+            return true
+        }
+
+        for (var i = 0; i < tabsModel.count; i++) {
+            var rootPane = tabRepeater.itemAt(i)
+            if (!rootPane) continue
+            var leaves = rootPane.allLeaves()
+            if (leaves.length < 2) continue      // a lone pane IS its tab already
+            for (var j = 0; j < leaves.length; j++) {
+                var leaf = leaves[j]
+                var term = leaf.terminal
+                if (!term || term.sessionId !== sessionId) continue
+                if (!leaf.parentSplitPane) return false
+
+                // Serialize with the SAME function persistence uses, so the new
+                // pane gets the session id, profile, geometry and created-at that
+                // a restored one would.
+                var node = leaf.captureSplitTree()
+                if (!node || !node.sessionId || node.sessionId.length === 0) return false
+                var profile = node.profileString || tabsModel.get(i).profileString || defaultProfileString
+                var profIndex = (node.profileIndex !== undefined) ? node.profileIndex : 0
+                // The pane's name becomes the new tab's name, and leaves the
+                // pane: a lone pane keeping it too would bring it back as a
+                // pane name the next time that tab is split.
+                var title = node.paneName || ""
+                delete node.paneName
+
+                // A new tab, so a new tab id: the source tab keeps its own. The
+                // pane's note becomes the new tab's note (TAB_ADOPT, below).
+                var tabId = _mintWindowUuid()
+                var sources = _savedNoteSources(node)
+
+                // Drop the local view, keep the daemon session running.
+                leaf.parentSplitPane.removeChild(leaf, /*keepSessions=*/true)
+
+                // Suppress the new tab's AUTOMATIC shell creation for the same
+                // reason restoreTabs() does. Without it the delegate's
+                //   isLeaf && !terminal && !_skipAutoCreate && !_restoreMode
+                // arm (SplitPane) spawns a fresh session the moment the Repeater
+                // materialises the tab, and the deferred restoreFromTree below
+                // then binds the DETACHED session over the top -- leaving the
+                // auto-created one orphaned. Cleared in the timer, on every path.
+                terminalWindow._restoreMode = true
+                // Appending moves currentIndex to the new tab. That is the code
+                // placing the detached pane, not the user reading it -- without
+                // this the destination tab's restored badge is cleared on arrival.
+                _structuralSelection = true
+                // Held until the pane has landed, its attach's nested event loop
+                // included: _detachTimer lets it go.
+                _appending = true
+                tabsModel.append({
+                    title: "", customTitle: title,
+                    currentDir: "", foregroundProcess: "", foregroundProcessLabel: "",
+                    badgeCount: 0, remoteControlled: false, hasNote: false, noteUnsaved: false, initialWorkDir: "",
+                    initialCommand: "", openedInBackground: false, openToken: "",
+                    profileString: profile, profileIndex: profIndex,
+                    autoAnswer: tabsModel.get(i).autoAnswer || "inherit",
+                    tabUuid: tabId
+                })
+                _pendingDetach = { tabId: tabId, node: node, title: title, sources: sources }
+                // Saved BEFORE the note moves, with the pane in its new tab and
+                // the note's sources (see captureState). Once TAB_ADOPT is done,
+                // only a session whose META carries the new tab id keeps the
+                // note from being collected as an orphan: a crash with the old
+                // layout saved would bring the pane back in its old tab, and the
+                // note would be deleted. From this layout the next launch builds
+                // the new tab and sends the adoption again, which does nothing
+                // once it is done.
+                appRoot.saveSessionState()
+                // Before the pane's restore (the timer) can send a note
+                // migration of its own.
+                sessionManager.adoptTabNote(tabId, sources)
+                _detachTimer.start()
+                return true
+            }
+        }
+        return false
+    }
+
+    property var _pendingDetach: null
+
+    // The Repeater materializes the new tab's delegate on the next event-loop
+    // turn, so the attach has to wait for it -- the same two-stage shape
+    // restoreTabs() uses.
+    Timer {
+        id: _detachTimer
+        interval: 0; repeat: false
+        onTriggered: {
+            if (!_pendingDetach) return
+            var d = _pendingDetach
+            // By its tab id: a tab before it can have closed since the detach.
+            var index = _rowForTabUuid(d.tabId)
+            var pane = index >= 0 ? tabRepeater.itemAt(index) : null
+            if (!pane) {
+                _pendingDetach = null
+                terminalWindow._restoreMode = false   // never leave it latched
+                _appending = false
+                _runAfterAppend()
+                return
+            }
+            // Select the tab BEFORE building its pane. The delegate's
+            //   shouldHaveFocus: terminalWindow.active && StackLayout.isCurrentItem
+            // is what _restoreLeaf reads for autoFocusOnStart, so restoring into a
+            // tab that is not yet current produced a pane that never took keyboard
+            // focus -- the tab looked selected while typing went elsewhere.
+            // restoreTabs() orders it this way for the same reason.
+            tabBar.currentIndex = index
+            _previousIndex = index
+
+            try {
+                pane.restoreFromTree(d.node, {
+                    tabIndex: index,
+                    windowId: windowId,
+                    customTitle: d.title || "",
+                    customWindowTitle: customWindowTitle
+                })
+            } finally {
+                // A save until here takes the pane from the detach (captureState):
+                // while it attaches it has no session id yet. Nothing changed the
+                // tabs meanwhile: that waited in _afterAppend, and runs below.
+                _pendingDetach = null
+                _appending = false
+            }
+            terminalWindow._restoreMode = false
+            // The detached pane has landed and restored its badge. Selection is
+            // the user's own again from here.
+            _structuralSelection = false
+            // Membership changed in BOTH tabs: recompute so neither the source
+            // tab keeps a badge for a session it no longer holds, nor the new tab
+            // misses the one it just received.
+            _updateTotalBadge()
+            broadcastAllTabMetadata()
+            refreshAllAutoAnswer()
+            // Saved again, now with the pane as built and its scrollback; the
+            // layout is the one detachPaneToNewTab saved. The size the pane
+            // saves and its scrollback come from this same moment, before the
+            // pane takes its new tab's width (below); a restore that needs that
+            // scrollback rewraps it to the width the pane then has.
+            appRoot.saveSessionState()
+            // Reassert focus once the new pane has settled, exactly as restore
+            // does -- the terminal is created during restoreFromTree and is not
+            // ready to accept focus synchronously.
+            _focusActiveTabTimer.start()
+
+            // Re-run the layout repair once the new tab has actually been laid
+            // out. The pane attaches while the tab is still sized as it was inside
+            // the split, so the one-shot repair syncs the PTY to the OLD width and
+            // then disarms itself -- leaving the detached view locked narrow
+            // instead of filling the window.
+            Qt.callLater(function() {
+                var row = _rowForTabUuid(d.tabId)
+                var p2 = row >= 0 ? tabRepeater.itemAt(row) : null
+                if (!p2) return
+                var ls = p2.allLeaves()
+                for (var k = 0; k < ls.length; k++)
+                    if (ls[k].terminal)
+                        ls[k].terminal.forceLayoutResync()
+            })
+            _runAfterAppend()
+        }
     }
 
     function addTabWithWorkDir(workDir) {
@@ -222,36 +555,372 @@ Item {
         addTab()
     }
 
+    /// Is one of these tabs running that daemon session?
+    function hasSession(sessionId) {
+        return sessionId ? _tabIndexForSession(sessionId) >= 0 : false
+    }
+
+    /// The panes of the tab at `index` handed over to an AI tool, as
+    /// [{ session, ownerTitle }] in pane order. `handovers` is the daemon's
+    /// list (sessionManager.handovers). `paneCount` is the tab repeater's count,
+    /// passed so that a binding calling this is read again once the tab's panes
+    /// exist; the panes, their terminals and session ids are read here, so the
+    /// binding follows those as well.
+    function _handedOverPanes(index, handovers, paneCount) {
+        var out = []
+        if (!handovers || index < 0 || index >= paneCount) return out
+        var rootPane = tabRepeater.itemAt(index)
+        if (!rootPane) return out
+        var leaves = rootPane.allLeaves()
+        for (var j = 0; j < leaves.length; j++) {
+            var t = leaves[j].terminal
+            var id = t ? t.sessionId : ""
+            if (id && handovers[id] !== undefined)
+                out.push({ session: id, ownerTitle: handovers[id] })
+        }
+        return out
+    }
+
+    /// What the handed-over marker of a tab with these panes says.
+    function handoverTooltip(panes) {
+        if (!panes || panes.length === 0) return ""
+        var owner = panes[0].ownerTitle
+        return (owner !== "" ? "Handed over to \"" + owner + "\"."
+                             : "Handed over to an AI tool in another tab.")
+               + " Right-click the tab to take it back."
+    }
+
+    /// Take these panes back from the AI tools they are handed to. The daemon's
+    /// next list says when it is done.
+    function takeBackFromAI(sessionIds) {
+        for (var i = 0; i < sessionIds.length; i++)
+            sessionManager.takeBackTab(sessionIds[i])
+    }
+
+    /// Open a tab named `title` (empty lets it name itself) running `command`
+    /// (empty for a plain shell), and call `done(sessionId, gone, tabId)` once
+    /// the daemon has given the new tab a session id.
+    ///
+    /// The id cannot be returned: it arrives with CREATE_OK, after the tab has
+    /// been built and its PTY created. `done` gets ("", false, "") when none
+    /// turns up within _sessionWaitMs -- the tab is open but cannot be named --
+    /// and ("", true, "") when the tab is gone before it had one, such as a
+    /// command that exits at once.
+    ///
+    /// Returns false without opening anything while the window is rearranging
+    /// panes: a row appended then would get no terminal at all (see the
+    /// _restoreMode guard in SplitPane's leaf auto-create), which is a blank tab
+    /// nobody asked for.
+    ///
+    /// `inFront`: the tab is selected and its terminal takes the keyboard, as
+    /// for a tab the person opened. Without it the tab opens behind, as an AI
+    /// tool's must.
+    function addTabForAgent(workDir, command, title, done, inFront) {
+        if (terminalWindow._restoreMode)
+            return false
+        var token = "open-" + (++_openTokenSerial)
+        _initialWorkDir = workDir || ""
+        _initialCommand = command || ""
+        _appendInBackground = !inFront
+        _pendingOpenToken = token
+        _pendingOpenTitle = title || ""
+        addTab()
+        var waiter = _sessionWaiter.createObject(tabsRoot, { token: token, done: done })
+        waiter.start()
+        return true
+    }
+
+    /// Split the pane running `paneSessionId` for an AI tool, the new pane
+    /// below it or to its right, named `name` (empty: automatic), in `folder`
+    /// and running `command` (empty: a split's defaults). The focus stays where
+    /// it is. `expectedTabId`: the tab the daemon judged the split in
+    /// (CAP2_APP_TAB_CHECK), or empty when there is nothing to check. Calls
+    /// `answer(outcome, sessionId, tabId)` once: "ok" with the new pane's
+    /// session id and its tab's id, "tab changed" when the pane is no longer in
+    /// that tab, "refused" when no pane of this window runs that session or it
+    /// cannot be split now, "failed" when the split gave no pane or the pane
+    /// went before it had a session id, and "unknown" when no id came within
+    /// _sessionWaitMs. `focusNew`: the new pane takes the focus instead, as
+    /// for a split the person made.
+    function splitPaneForAgent(paneSessionId, below, folder, command, name, answer, expectedTabId, focusNew) {
+        // One change to the tabs at a time, as for appends (see _appending): a
+        // split also builds a terminal that waits for its session in a nested
+        // event loop.
+        if (_appending) {
+            _afterAppend = _afterAppend.concat([function() {
+                splitPaneForAgent(paneSessionId, below, folder, command, name, answer, expectedTabId, focusNew)
+            }])
+            return
+        }
+        var leaf = _leafOfTerminal(_terminalForSession(paneSessionId))
+        // The tab is checked here, as the split is carried out -- a request that
+        // waited for an append may find its pane detached to a tab of its own by
+        // then -- and before anything of this window's own refuses the split.
+        // A pane is in this window's tabs only, so its tab is here if anywhere.
+        if (leaf && expectedTabId && tabIdOfSession(paneSessionId) !== expectedTabId) {
+            answer("tab changed", "", "")
+            return
+        }
+        if (terminalWindow._restoreMode || !leaf || !leaf.isLeaf || !leaf.terminal || leaf._splitting) {
+            answer("refused", "", "")
+            return
+        }
+        var props = { paneName: name || "", autoFocusOnStart: !!focusNew }
+        if (folder) props.initialWorkDir = folder
+        if (command) {
+            var shell = shellPropsForCommand(command)
+            props.shellCommand = shell.shellCommand
+            props.shellArgs = shell.shellArgs
+        }
+        var made = null
+        _appending = true
+        try {
+            made = leaf.split(below ? Qt.Vertical : Qt.Horizontal, props, !focusNew)
+        } finally {
+            _appending = false
+        }
+        if (!made || !made.terminal) {
+            answer("failed", "", "")
+        } else {
+            broadcastAllTabMetadata()
+            var waiter = _sessionWaiter.createObject(tabsRoot, {
+                forPane: true, paneTerminal: made.terminal,
+                done: function(id, gone, tabId) {
+                    // Both ids or neither: the pane is named by the pair.
+                    answer(id && tabId ? "ok" : (gone ? "failed" : "unknown"),
+                           id && tabId ? id : "", id && tabId ? tabId : "")
+                }
+            })
+            waiter.start()
+        }
+        _runAfterAppend()
+    }
+
+    /// Split the pane running `paneSessionId` for a remote client
+    /// (MSG_PANE_SPLIT), the new pane below it or to its right: a split for an
+    /// AI tool with no command and no name, so the focus stays where it is,
+    /// nothing in a tab or window that is not in front is activated, and the
+    /// tab in front stays in front. The new pane's shell starts in the folder
+    /// of the pane split. Nothing is answered; a split that cannot be made now
+    /// is not made.
+    function splitPaneForRemote(paneSessionId, below) {
+        var t = _terminalForSession(paneSessionId)
+        splitPaneForAgent(paneSessionId, below, t ? t.liveCurrentDir() : "", "", "",
+                          function(outcome, sessionId, tabId) {}, "")
+    }
+
+    /// The props that run `command` in a new terminal through the person's
+    /// login shell, exactly as if it had been typed into a new tab. Run
+    /// directly, it would get the environment of an app started from the
+    /// Finder, whose PATH has no Homebrew in it -- and Codex, Gemini CLI and
+    /// Copilot CLI are `#!/usr/bin/env node` scripts, so they died before
+    /// drawing a thing. The login flags (Utils.loginShellFlags) match what
+    /// every other tab runs, so the command sees the same PATH and set-up
+    /// the person's own tabs do.
+    ///
+    /// When the command exits, the shell carries on at a prompt: an AI CLI that
+    /// quits leaves an ordinary tab or pane behind, as it would for a person,
+    /// rather than closing it. exec keeps the same process, so the daemon's
+    /// session -- and the id an agent holds for it -- is unchanged. A newline
+    /// rather than ';', so a command that ends in a comment cannot swallow the
+    /// exec.
+    function shellPropsForCommand(command) {
+        var shell = sessionManager.loginShell()
+        var quotedShell = shell.indexOf("'") < 0 ? "'" + shell + "'" : shell
+        var flags = Utils.loginShellFlags(shell)
+        // csh and tcsh refuse -l beside -c: they run the command without it,
+        // reading .cshrc, and the exec'd shell is the login one.
+        var commandFlags = flags.length > 1 ? flags.concat(["-c"]) : ["-c"]
+        return { shellCommand: shell,
+                 shellArgs: commandFlags.concat([command + "\nexec " + quotedShell + " " + flags.join(" ")]) }
+    }
+
+    /// The row carrying `token`, wherever it has moved to, or -1 once it is gone.
+    function _rowForOpenToken(token) {
+        for (var i = 0; i < tabsModel.count; i++)
+            if (tabsModel.get(i).openToken === token)
+                return i
+        return -1
+    }
+
+    /// What a tab or pane opened for an AI tool has come to: null while there
+    /// is still something to wait for, else { id, gone, tabId } -- its session
+    /// id (empty when none came), whether it went before it had one, and its
+    /// tab's id. A tab is followed by its open token, a pane by its terminal,
+    /// which the waiter holds in an object property that reads null once the
+    /// pane is gone.
+    function _openedSession(token, forPane, paneTerminal, timedOut) {
+        if (forPane) {
+            if (!paneTerminal) return { id: "", gone: true, tabId: "" }
+            var paneId = paneTerminal.getDaemonSessionId()
+            if (paneId || timedOut)
+                return { id: paneId || "", gone: false, tabId: paneId ? paneTerminal.tabUuid : "" }
+            return null
+        }
+        var row = _rowForOpenToken(token)
+        if (row < 0) {
+            // No row: either still queued behind another append, or added and
+            // already gone.
+            if (_addedOpenTokens[token]) return { id: "", gone: true, tabId: "" }
+            // Never added in time: nobody can name it.
+            return timedOut ? { id: "", gone: false, tabId: "" } : null
+        }
+        var pane = tabRepeater.itemAt(row)
+        var leaves = pane ? pane.allLeaves() : []
+        var id = (leaves.length > 0 && leaves[0].terminal)
+                 ? leaves[0].terminal.getDaemonSessionId() : ""
+        if (id || timedOut)
+            return { id: id || "", gone: false, tabId: id ? tabsModel.get(row).tabUuid : "" }
+        return null
+    }
+
+    // How long to wait for the new tab's session id: inside the daemon's own
+    // deadline for the request, so the app has said its piece before the daemon
+    // gives up on it.
+    readonly property int _sessionWaitMs: Math.max(1000, sessionManager.tabOpenDeadlineMs() - 1000)
+
+    Component {
+        id: _sessionWaiter
+        Timer {
+            // The tab is followed by the token on its row, never by position.
+            // Seconds pass before a session id exists; in that time tabs can be
+            // closed or dragged about, and a tab opened next can land where this
+            // one was. Following a position would then name that tab's session
+            // -- and a tab whose command died at once would never be found at
+            // all, so the caller heard "unknown" instead of "failed".
+            property string token: ""
+            // A pane opened for an AI tool is followed by its terminal instead.
+            property bool forPane: false
+            property Item paneTerminal: null
+            property var done: null
+            property int waited: 0
+            interval: 100
+            repeat: true
+            function settle(id, gone, tabId) {
+                stop()
+                if (token !== "") delete tabsRoot._addedOpenTokens[token]
+                if (done) done(id, gone, tabId)
+                destroy()
+            }
+            onTriggered: {
+                waited += interval
+                var r = tabsRoot._openedSession(token, forPane, paneTerminal, waited >= tabsRoot._sessionWaitMs)
+                if (r) settle(r.id, r.gone, r.tabId)
+            }
+        }
+    }
+
+    // Appending a tab is not over when append() returns control to QML: the
+    // repeaters build the pane inside it, and the pane's terminal waits for its
+    // daemon session in a nested event loop (PersistentPty::start). Anything
+    // handled during that wait that appends again lands in the repeaters
+    // mid-insert, and they lose track of their panes -- measured with three tab
+    // requests at once: three live sessions, one visible tab that could not be
+    // closed, and rows saved with no pane. So appends run one at a time: work
+    // that arrives during an append -- another tab, or replaceFirstTab, whose
+    // remove(0) needs its new tab to exist -- waits in _afterAppend and runs,
+    // in order, as soon as the append is over. A pane split for an AI tool
+    // builds its terminal the same way, so it takes its turn as well, and so
+    // does a detach, whose turn lasts until its pane has landed.
+    property bool _appending: false
+    property var _afterAppend: []
+
     function addTab() {
+        // Take this tab's one-shot settings now: a queued tab must keep its own,
+        // whatever the next caller sets.
+        var request = { workDir: _initialWorkDir, command: _initialCommand,
+                        background: _appendInBackground, openToken: _pendingOpenToken,
+                        title: _pendingOpenTitle }
+        _initialWorkDir = ""
+        _initialCommand = ""
+        _appendInBackground = false
+        _pendingOpenToken = ""
+        _pendingOpenTitle = ""
+        if (_appending) {
+            _afterAppend = _afterAppend.concat([function() { _appendTab(request) }])
+            return
+        }
+        _appendTab(request)
+        _runAfterAppend()
+    }
+
+    function _runAfterAppend() {
+        while (_afterAppend.length > 0 && !_appending) {
+            var next = _afterAppend[0]
+            _afterAppend = _afterAppend.slice(1)
+            next()
+        }
+    }
+
+    function _appendTab(request) {
+        // Resolve the profile string AND its matching index together. The
+        // string drives the new tab's appearance; the index is reported via
+        // MSG_PROFILE_INDEX so remote clients display the correct
+        // profile name. They must agree — using the previously active tab's
+        // index here causes the new tab to show the wrong profile remotely.
         var profile
+        var profIndex = -1
         if (defaultProfileString !== "") {
             profile = defaultProfileString
+            profIndex = appSettings.getProfileIndexByString(defaultProfileString)
         } else if (appSettings.defaultProfileName !== "") {
-            var defaultIndex = appSettings.getProfileIndexByName(appSettings.defaultProfileName)
-            if (defaultIndex !== -1) {
-                profile = appSettings.profilesList.get(defaultIndex).obj_string
-            } else {
-                profile = terminalWindow.profileSettings.composeProfileString()
-            }
-        } else {
-            profile = terminalWindow.profileSettings.composeProfileString()
+            profIndex = appSettings.getProfileIndexByName(appSettings.defaultProfileName)
+            if (profIndex !== -1)
+                profile = appSettings.profilesList.get(profIndex).obj_string
         }
-        var wd = _initialWorkDir
-        _initialWorkDir = ""
-        tabsModel.append({ title: "", customTitle: "", currentDir: "",
-                           foregroundProcess: "", foregroundProcessLabel: "",
-                           badgeCount: 0, initialWorkDir: wd,
-                           profileString: profile,
-                           profileIndex: terminalWindow.profileSettings.currentProfileIndex })
-        tabBar.currentIndex = tabsModel.count - 1
+        // Fallback when no default is configured, or the configured default
+        // is no longer in the profile list: clone the active tab's profile.
+        if (profIndex === -1) {
+            profile = terminalWindow.profileSettings.composeProfileString()
+            profIndex = terminalWindow.profileSettings.currentProfileIndex
+        }
+
+        var wd = request.workDir
+        var cmd = request.command
+        var background = request.background
+        var openToken = request.openToken
+        _appending = true
+        try {
+            tabsModel.append({ title: "", customTitle: request.title || "", currentDir: "",
+                               foregroundProcess: "", foregroundProcessLabel: "",
+                               badgeCount: 0, remoteControlled: false, hasNote: false, noteUnsaved: false,
+                               initialWorkDir: wd,
+                               initialCommand: cmd,
+                               openedInBackground: background,
+                               openToken: openToken,
+                               profileString: profile,
+                               profileIndex: profIndex,
+                               autoAnswer: "inherit",
+                               tabUuid: _mintWindowUuid() })
+        } finally {
+            _appending = false
+        }
+        if (openToken !== "")
+            _addedOpenTokens[openToken] = true
+        if (!background)
+            tabBar.currentIndex = tabsModel.count - 1
+        broadcastAllTabMetadata()
+        // Resolve + store the effective auto-answer policy on the new leaf now,
+        // so the pane's deferred onSessionIdChanged send carries the right value
+        // (the session id doesn't exist yet — pushAutoAnswerPolicy just seeds it).
+        pushAutoAnswerPolicy(tabsModel.count - 1)
     }
 
     function replaceFirstTab(workDir) {
+        // remove(0) below needs the new tab to exist, and an append under way
+        // would only queue it (see addTab) -- so wait for that append instead.
+        // On a cold launch this is live: the folder can arrive while the
+        // window's first tab is still being created.
+        if (_appending) {
+            _afterAppend = _afterAppend.concat([function() { replaceFirstTab(workDir) }])
+            return
+        }
         addTabWithWorkDir(workDir)
         tabsModel.remove(0)
         tabBar.currentIndex = 0
         _previousIndex = 0
         loadTabProfile(0)
+        broadcastAllTabMetadata()
     }
 
     // Explicitly DESTROY all daemon sessions across all tabs
@@ -259,6 +928,36 @@ Item {
         for (var i = 0; i < tabsModel.count; i++) {
             var rootPane = tabRepeater.itemAt(i)
             if (rootPane) rootPane.destroyAllSessions()
+        }
+    }
+
+    function saveAllScrollback(dir) {
+        for (var i = 0; i < tabsModel.count; i++) {
+            var rootPane = tabRepeater.itemAt(i)
+            if (rootPane) _saveScrollbackForPane(rootPane, dir)
+        }
+    }
+
+    function _saveScrollbackForPane(pane, dir) {
+        if (!pane) return
+        if (pane.isLeaf) {
+            if (pane.terminal) {
+                var sid = pane.terminal.getDaemonSessionId()
+                if (sid !== "" && pane.terminal.scrollbackDirty()) {
+                    // Cell-format save: serialize rendered scrollback rows
+                    // (with magic prefix) instead of raw VT bytes. Avoids the
+                    // re-feed-through-fresh-emulator duplication that grew
+                    // HistoryScroll on every restart cycle.
+                    var data = pane.terminal.captureRenderedScrollbackForPersist()
+                    if (data && data.byteLength > 0) {
+                        scrollbackHelper.saveEncrypted(dir + "/" + sid + ".enc", data)
+                        pane.terminal.clearScrollbackDirty()
+                    }
+                }
+            }
+        } else {
+            _saveScrollbackForPane(pane.child1, dir)
+            _saveScrollbackForPane(pane.child2, dir)
         }
     }
 
@@ -271,69 +970,1049 @@ Item {
         return false
     }
 
+    // Stable identity for THIS window, minted once and persisted with the
+    // session state. window_id cannot serve: it is a counter that restarts at 1
+    // on every launch, so last run's window 2 and this run's window 2 are
+    // indistinguishable. The daemon keys the window NOTE by this.
+    property string windowUuid: ""
+    // Chosen once, never reassigned by tab reordering or closing the founder.
+    property string windowFounderSession: ""
+    property bool _windowFounderChosen: false
+
+    // Mints tab ids too: every tabsModel row holds one (`tabUuid`), minted once
+    // when the row is added and saved with the session state, for the same
+    // reason a window needs one -- tab positions change and restart, and the
+    // daemon keys the TAB note by it.
+    function _mintWindowUuid() {
+        return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, function(c) {
+            var r = Math.random() * 16 | 0
+            return (c === "x" ? r : (r & 0x3 | 0x8)).toString(16)
+        })
+    }
+
+    /// One tab as the session state saves it: its row, `entry`, and its
+    /// panes, `splitTree`. A closed tab's record starts as one (_closedTabRecord).
+    function _tabState(entry, splitTree) {
+        return {
+            "customTitle": entry.customTitle || "",
+            "profileString": entry.profileString || "",
+            "profileIndex": entry.profileIndex || 0,
+            "autoAnswer": entry.autoAnswer || "inherit",
+            "tabUuid": entry.tabUuid || "",
+            "splitTree": splitTree
+        }
+    }
+
     // Capture full tab state for session persistence
     function captureState() {
         var tabs = []
+        var active = 0
         for (var i = 0; i < tabsModel.count; i++) {
             var entry = tabsModel.get(i)
             var rootPane = tabRepeater.itemAt(i)
-            tabs.push({
-                "customTitle": entry.customTitle || "",
-                "profileString": entry.profileString || "",
-                "profileIndex": entry.profileIndex || 0,
-                "splitTree": rootPane ? rootPane.captureSplitTree() : null
-            })
+            // A detached pane's new tab, until its pane is built: saved with
+            // the pane the detach took (see detachPaneToNewTab).
+            var landing = _pendingDetach && entry.tabUuid === _pendingDetach.tabId ? _pendingDetach : null
+            // A row the repeaters have no pane for has nothing to restore; saved
+            // as it is, it would come back as a tab with no terminal that cannot
+            // be closed. Leave it out, and keep the active tab pointing at the
+            // same tab among those that are saved.
+            if (!rootPane && !landing) continue
+            if (i === currentIndex) active = tabs.length
+            var tab = _tabState(entry, landing ? landing.node : rootPane.captureSplitTree())
+            // An adoption the daemon has not done yet, sent again by the next
+            // launch should this run end first (restoreTabs).
+            var adopt = landing ? landing.sources : sessionManager.tabNoteAdoptionSources(tab.tabUuid)
+            if (adopt && adopt.length > 0) {
+                tab.adoptSources = []
+                for (var k = 0; k < adopt.length; k++)
+                    tab.adoptSources.push(String(adopt[k]))
+            }
+            tabs.push(tab)
         }
         return {
-            "activeTabIndex": currentIndex,
+            "activeTabIndex": active,
             "customWindowTitle": customWindowTitle,
+            "windowUuid": windowUuid,
+            "windowFounderSession": windowFounderSession,
             "tabs": tabs
         }
     }
 
-    function closeTab(index) {
-        if (tabsModel.count <= 1) {
-            terminalWindow.close()
+    /// Where a pane sits NOW, or -1 if it is gone.
+    ///
+    /// Every destructive step re-derives its target this way, because the
+    /// confirmation runs a nested event loop: a remote reorder or close can move
+    /// or remove tabs while the prompt is open, and a numeric index captured
+    /// before it can by then name somebody else's tab.
+    function _indexOfRootPane(pane) {
+        if (!pane) return -1
+        for (var i = 0; i < tabsModel.count; i++)
+            if (tabRepeater.itemAt(i) === pane) return i
+        return -1
+    }
+
+    /// Ask before destroying notes, unless the user turned the prompt off.
+    /// Returns false only when they said no. `reopenable`: a tab's, a pane's
+    /// or a window's close, kept for Reopen Closed Tab until the app quits
+    /// (_closedTabRecord, _closedPaneRecord, _closedWindowRecord).
+    function _confirmNoteLoss(count, subject, reopenable) {
+        if (count <= 0) return true
+        if (!appSettings.confirmNoteDeletion) return true
+        var body = count === 1
+                 ? (reopenable ? qsTr("Closing this %1 deletes its note. Reopen Closed Tab brings it back until CRT Plus quits.")
+                               : qsTr("Closing this %1 deletes its note. This cannot be undone.")).arg(subject)
+                 : (reopenable ? qsTr("Closing this %1 deletes %2 notes. Reopen Closed Tab brings them back until CRT Plus quits.")
+                               : qsTr("Closing this %1 deletes %2 notes. This cannot be undone.")).arg(subject).arg(count)
+        return nativeAlert.confirm(qsTr("Delete the note?"), body, qsTr("Close and Delete"))
+    }
+
+    /// 1 when the tab at `index` holds a note of its own, else 0. Only a
+    /// daemon that keeps tab notes has them; with any other, a tab's note is
+    /// its pane's.
+    function _tabNoteCountAt(index) {
+        if (!sessionManager.panesSupported || index < 0 || index >= tabsModel.count) return 0
+        return sessionManager.tabNoteText(tabsModel.get(index).tabUuid) !== "" ? 1 : 0
+    }
+
+    /// True when the daemon has not yet said, on this connection, whether the
+    /// tab at `index` has a note: _tabNoteCountAt's 0 is then a guess.
+    function _tabNoteUnknownAt(index) {
+        if (!sessionManager.panesSupported || index < 0 || index >= tabsModel.count) return false
+        return !sessionManager.tabNoteKnown(tabsModel.get(index).tabUuid)
+    }
+
+    /// Ask about one tab: its own note and its panes'. Deletes NOTHING -- the
+    /// caller re-validates its target after this returns and only then commits.
+    function confirmTabNoteLoss(rootPane) {
+        if (!rootPane) return false
+        return _confirmNoteLoss(rootPane.leavesWithNotes().length + _tabNoteCountAt(_indexOfRootPane(rootPane)),
+                                qsTr("tab"), true)
+    }
+
+    /// Delete the notes of one tab, closed for good: its own, by tab id, then
+    /// its panes'. Must be called BEFORE its sessions are destroyed: the daemon
+    /// resolves a pane's note through its session, so a delete sent afterwards
+    /// answers NOT_FOUND and orphans the record instead.
+    function deleteTabNotes(rootPane) {
+        if (!rootPane) return
+        var index = _indexOfRootPane(rootPane)
+        // Sent whatever the cache says: a note written elsewhere may not have
+        // reached it. The backend sends nothing without tab notes.
+        if (index >= 0) sessionManager.deleteTabNote(tabsModel.get(index).tabUuid)
+        rootPane.deleteLeafNotes()
+    }
+
+    /// What Reopen Closed Tab needs to put back the tab at `index`, closing
+    /// for good. Taken BEFORE deleteTabNotes and destroyAllSessions, while its
+    /// notes and panes are still here. The tab as the session state saves it
+    /// (_tabState), plus its title, its note, the window it was in and where;
+    /// each leaf of splitTree also gets its pane's folder, note and AI
+    /// session. A note's text is what the app holds for it, with whether the
+    /// daemon has told it yet (tabNoteKnown, paneNoteKnown): "" not known is
+    /// no proof there was none. The leaves' sessionIds name sessions that are
+    /// about to be destroyed. Its `kind` is "tab"; one pane's is "pane"
+    /// (_closedPaneRecord), a window's "window" (_closedWindowRecord), on the
+    /// same stack.
+    function _closedTabRecord(index) {
+        var entry = tabsModel.get(index)
+        var rootPane = tabRepeater.itemAt(index)
+        var record = _tabState(entry, rootPane.captureSplitTree())
+        _forEachLeafOf(rootPane, record.splitTree, _addClosedLeafData)
+        record.kind = "tab"
+        // As the tab strip shows it: the row's `title` is the last one a
+        // program set, which stays after that program has exited. "" for the
+        // strip's placeholder, which names no tab: it is what the strip shows
+        // of a tab it knows no title or folder of.
+        var title = displayTitle(entry.customTitle, entry.title, entry.currentDir,
+                                 entry.foregroundProcess, entry.foregroundProcessLabel)
+        record.title = title !== displayTitle("", "", "", "", "") ? title : ""
+        record.tabNote = _noteText(entry.tabUuid, "t")
+        record.tabNoteKnown = !_tabNoteUnknownAt(index)
+        record.windowId = windowId
+        record.index = index
+        return record
+    }
+
+    /// What a closed pane's leaf node (captureSplitTree) keeps of the pane
+    /// for Reopen Closed Tab: its folder, its note and its AI session.
+    function _addClosedLeafData(pane, node) {
+        var t = pane.terminal
+        node.folder = t ? t.liveCurrentDir() : ""
+        node.paneNote = t ? t.noteText() : ""
+        node.paneNoteKnown = !!t && t.noteKnown()
+        node.aiSession = t ? t.aiSession : ({})
+    }
+
+    /// What Reopen Closed Tab needs to put back `leaf`, one pane of a split
+    /// tab, closing for good: taken before its note is deleted and its
+    /// session destroyed, as _closedTabRecord is for a tab. Its `kind` is
+    /// "pane". `leaf`: its leaf node, as _closedTabRecord keeps one. The tab
+    /// it was in, by tab id, with that tab's window, place, profile and
+    /// auto-answer setting, for a tab of its own should that tab be gone. And
+    /// where in the tab it was: `sibling`, the session of the pane beside it
+    /// -- when the other side of its split is split itself, of the pane of
+    /// that side nearest to it -- and, of the split the two shared,
+    /// `orientation`, `first` (the closed pane was its first side) and
+    /// `ratio`, its first side's share. Null for a pane of no split here.
+    function _closedPaneRecord(leaf) {
+        var branch = leaf ? leaf.parentSplitPane : null
+        var row = branch ? _indexOfRootPane(leaf._rootPane()) : -1
+        if (row < 0) return null
+        var entry = tabsModel.get(row)
+        var first = branch.child1 === leaf
+        var otherSide = first ? branch.child2 : branch.child1
+        var others = otherSide ? otherSide.allLeaves() : []
+        // The other side's first pane touches its left and top edges, its
+        // last its right and bottom ones.
+        var beside = others.length > 0 ? others[first ? 0 : others.length - 1] : null
+        var node = leaf.captureSplitTree()
+        _addClosedLeafData(leaf, node)
+        return {
+            "kind": "pane",
+            "leaf": node,
+            "tabUuid": entry.tabUuid || "",
+            "windowId": windowId,
+            "index": row,
+            "profileString": entry.profileString || "",
+            "profileIndex": entry.profileIndex || 0,
+            "autoAnswer": entry.autoAnswer || "inherit",
+            "sibling": beside && beside.terminal ? beside.terminal.getDaemonSessionId() : "",
+            "orientation": branch.splitOrientation,
+            "first": first,
+            "ratio": branch._splitRatio()
+        }
+    }
+
+    /// Keep `leaf`, one pane of a split tab closing for good, for Reopen
+    /// Closed Tab (_closedPaneRecord). Before its note is deleted.
+    function rememberClosedPane(leaf) {
+        var record = _closedPaneRecord(leaf)
+        if (record) appRoot.rememberClosedTab(record)
+    }
+
+    /// Keep `leaf`, one pane of a split tab whose shell has exited, for
+    /// Reopen Closed Tab, as rememberClosedPane keeps one the person closes,
+    /// then delete its note, as closePane does: the record holds it now, and
+    /// Reopen writes it back. Its note and AI session are still held then,
+    /// and its folder is the last one read (liveCurrentDir). Not once this window has gone from
+    /// the app's windows, or the app is quitting: a window's close destroys
+    /// its sessions after it has kept itself (rememberClosedWindow), and a
+    /// shell that finishes then would put its pane after the window on the
+    /// stack. Nor while the window is being rebuilt (_restoreMode): a pane
+    /// whose session was found gone then is dropped, as before. A pane or
+    /// tab the app closes has its pane's connection cut in the same call,
+    /// before its session can finish (removeChild, closeTab), and a lost
+    /// daemon connection starts a new shell in the same pane without
+    /// finishing it (Session::done): none of them comes here.
+    function rememberExitedPane(leaf) {
+        if (appRoot._isQuitting || terminalWindow._restoreMode
+                || appRoot.windows.indexOf(terminalWindow) === -1) return
+        rememberClosedPane(leaf)
+        leaf.deleteLeafNotes()
+    }
+
+    /// What Reopen Closed Tab needs to put back this window, closing for
+    /// good: taken before its notes are deleted and its sessions destroyed,
+    /// as _closedTabRecord is for a tab. Its `kind` is "window". `tabs`: each
+    /// tab's record, as _closedTabRecord takes it, in order, its `index` its
+    /// place among them; a row with no pane has nothing to put back and is
+    /// left out, as captureState leaves it out. `currentIndex`: which of them
+    /// was in front. The window's own note, read as confirmWindowNoteLoss
+    /// reads it, with whether the daemon had told the app of it
+    /// (windowNoteKnown). Its name, `customWindowTitle`, "" for none, as
+    /// Rename Window sets it. And the window's id, `windowId`.
+    function _closedWindowRecord() {
+        var tabs = []
+        var current = 0
+        for (var i = 0; i < tabsModel.count; i++) {
+            if (!tabRepeater.itemAt(i)) continue
+            if (i === currentIndex) current = tabs.length
+            var tab = _closedTabRecord(i)
+            tab.index = tabs.length
+            tabs.push(tab)
+        }
+        var anchor = _noteTerminal(currentIndex)
+        return {
+            "kind": "window",
+            "tabs": tabs,
+            "currentIndex": current,
+            "windowNote": anchor ? anchor.windowNoteText() : "",
+            "windowNoteKnown": !!anchor && anchor.windowNoteKnown(),
+            "customWindowTitle": customWindowTitle,
+            "windowId": windowId
+        }
+    }
+
+    /// Keep this window, closing for good, for Reopen Closed Tab
+    /// (_closedWindowRecord). Before its notes are deleted.
+    function rememberClosedWindow() {
+        var record = _closedWindowRecord()
+        if (record.tabs.length > 0) appRoot.rememberClosedTab(record)
+    }
+
+    /// Put back a pane closed for good, from its record (_closedPaneRecord),
+    /// with a new shell in the folder it was in, its name, profile, AI session
+    /// and note. In its tab, while this window has it: split again from the
+    /// pane that was beside it, on the side, the way and at the share it had,
+    /// or, that pane gone, from the tab's focused pane. Its tab gone, in a tab
+    /// of its own, as reopenClosedTab puts back a tab. `inFront`: as
+    /// reopenClosedTab's. Returns the id of the tab it is put back in, ""
+    /// when none. The caller asks canReopenTab() first: nothing is being
+    /// added or split here, so the split is one change to the tabs at a time
+    /// (_appending), as splitPaneForAgent's is.
+    function _reopenClosedPane(record, inFront) {
+        var node = record.leaf
+        if (!node) return ""
+        var row = _rowForTabUuid(record.tabUuid)
+        var rootPane = row >= 0 ? tabRepeater.itemAt(row) : null
+        if (!rootPane) return reopenClosedTab(_paneTabRecord(record), inFront)
+        var target = _leafOfTerminal(_terminalForSession(record.sibling))
+        if (!target || target._rootPane() !== rootPane) target = paneMenuLeaf(row)
+        if (!target || !target.terminal || target._splitting) {
+            // Not now: kept for the next try.
+            appRoot.rememberClosedTab(record)
+            return ""
+        }
+        // In front, shown first, as a tab the person selects: the new pane
+        // takes the focus, and the tab has its size for the split. Behind,
+        // the tab in front stays; a tab with no size yet holds the pane's
+        // share until it has one (SplitPane.split).
+        if (inFront && row !== tabBar.currentIndex) tabBar.currentIndex = row
+        // Each a pane's own, not a terminal property (SplitPane.split).
+        var props = { paneName: node.paneName || "",
+                      paneProfileString: node.profileString || "",
+                      paneProfileIndex: node.profileIndex }
+        // Behind, its terminal does not take the keyboard as it starts.
+        if (!inFront) props.autoFocusOnStart = false
+        // As _restoreLeaf: not a folder with a $, which the terminal would
+        // expand into another one.
+        if (node.folder && node.folder.indexOf("$") === -1)
+            props.initialWorkDir = node.folder
+        var made = null
+        _appending = true
+        try {
+            made = target.split(record.orientation === Qt.Vertical ? Qt.Vertical : Qt.Horizontal, props, !inFront)
+        } finally {
+            _appending = false
+        }
+        // Its shell started in a nested event loop, during which the new pane,
+        // or its tab, can have closed.
+        var t = (made && made._alive && _indexOfRootPane(rootPane) >= 0) ? made.terminal : null
+        if (t) {
+            // A split puts the new pane second: Swap Panes moves it, with
+            // the focus, to the first side when that was its place.
+            if (record.first) rootPane.swapWithSibling(made)
+            var placed = _leafOfTerminal(t)
+            var branch = placed ? placed.parentSplitPane : null
+            if (branch) {
+                var ratio = (record.ratio > 0 && record.ratio < 1) ? record.ratio : 0.5
+                // A ratio held for a tab with no size yet holds this one.
+                if (branch._restoredRatio > 0) branch._restoredRatio = ratio
+                branch._applySplitRatio(ratio)
+            }
+            if (node.isMainPane) {
+                var leaves = rootPane.allLeaves()
+                for (var i = 0; i < leaves.length; i++)
+                    leaves[i].isMainPane = (leaves[i].terminal === t)
+            }
+            // As _restoreLeaf: kept under the session this pane gets. And
+            // resumed in its new shell once that is at its prompt.
+            if (node.aiSession && node.aiSession.sessionId) {
+                t.aiSession = node.aiSession
+                _resumeAiSessionOnceAtPrompt(t, node.aiSession)
+            }
+            // Sends every pane's META and, on the root, keeps one main pane.
+            rootPane.paneLayoutChanged(true)
+            if (node.paneNoteKnown && node.paneNote)
+                _savePaneNoteOnceStarted(t, node.paneNote)
+            if (inFront) _focusActiveTabTimer.start()
+        }
+        // No `t`: the new pane went -- with its tab, perhaps, whose record
+        // then holds it.
+        _runAfterAppend()
+        return t ? (record.tabUuid || "") : ""
+    }
+
+    /// A pane's record (_closedPaneRecord) as the record of a tab of its own,
+    /// for reopenClosedTab, in the place its tab had. The pane's name becomes
+    /// the tab's, as when a pane is detached to a tab (detachPaneToNewTab).
+    function _paneTabRecord(record) {
+        var node = record.leaf
+        var name = node.paneName || ""
+        delete node.paneName
+        node.isFocused = true
+        return {
+            "kind": "tab",
+            "customTitle": name,
+            "profileString": node.profileString || record.profileString || "",
+            "profileIndex": node.profileIndex !== undefined ? node.profileIndex : record.profileIndex,
+            "autoAnswer": record.autoAnswer || "inherit",
+            "tabUuid": record.tabUuid,
+            "splitTree": node,
+            "title": "",
+            "tabNote": "",
+            "tabNoteKnown": false,
+            "windowId": record.windowId,
+            "index": record.index
+        }
+    }
+
+    /// Calls fn(pane, node) for each leaf node of `node`, a split tree taken
+    /// from `pane` (captureSplitTree) or built into it (restoreFromTree), with
+    /// the pane at the same place: both are walked alike, and a node is null
+    /// where its pane's child is.
+    function _forEachLeafOf(pane, node, fn) {
+        if (!pane || !node) return
+        if (node.type !== "leaf") {
+            _forEachLeafOf(pane.child1, node.child1, fn)
+            _forEachLeafOf(pane.child2, node.child2, fn)
             return
         }
+        fn(pane, node)
+    }
 
+    /// Whether a closed tab or pane can be put back in this window now: not
+    /// while it is being rebuilt, nor while a tab or pane is being added to
+    /// it, nor while a pane of it is being split, whose new terminal waits
+    /// for its session in a nested event loop as well.
+    function canReopenTab() {
+        if (!_canRearrange()) return false
+        for (var i = 0; i < tabsModel.count; i++) {
+            var rootPane = tabRepeater.itemAt(i)
+            if (rootPane && rootPane._rearrangeBlocked()) return false
+        }
+        return true
+    }
+
+    /// Whether this window has the tab with this tab id.
+    function hasTab(tabId) {
+        return _rowForTabUuid(tabId) >= 0
+    }
+
+    /// The id of the tab at `index`, "" when there is none.
+    function tabIdAt(index) {
+        return index >= 0 && index < tabsModel.count ? (tabsModel.get(index).tabUuid || "") : ""
+    }
+
+    /// Close the tab with id `tabId`, the tab a new window opens with, in
+    /// place of which a closed window is put back (main.qml
+    /// _reopenClosedWindow): without asking, and not kept for Reopen Closed
+    /// Tab. Never this window's only tab, whose close would close the window:
+    /// false then, true once it is gone. The caller asks canReopenTab() first.
+    function dropFreshTab(tabId) {
+        var index = _rowForTabUuid(tabId)
+        if (index < 0) return true
+        if (tabsModel.count <= 1) return false
+        closeTab(index, true, true)
+        return _rowForTabUuid(tabId) < 0
+    }
+
+    // A closed tab being put back, until its panes are built (_reopenTimer):
+    // { tabId, record, inFront }.
+    property var _pendingReopen: null
+
+    /// Put back a tab closed for good, from its record (_closedTabRecord):
+    /// at the place it had, or last when there are fewer tabs now, with its
+    /// name, profile, auto-answer setting, panes, their names and sizes, and
+    /// its notes. Its sessions were destroyed with it, so each pane starts a
+    /// new shell in the folder it was in, and the tab gets a new id, its old
+    /// one's note having been deleted. Built in two stages, as
+    /// detachPaneToNewTab builds its tab, and one change to the tabs at a time
+    /// (_appending) until its panes are built. The caller asks canReopenTab()
+    /// first. A pane's record goes to _reopenClosedPane. `inFront`: the tab is
+    /// selected and the focus moved to it, as for the Mac's own Reopen Closed
+    /// Tab; without it, for a remote client, it is built behind, and the tab
+    /// in front and the focus stay where they are. Returns the id of the
+    /// tab put back, or the pane's tab, "" when there is none.
+    function reopenClosedTab(record, inFront) {
+        if (record && record.kind === "pane") return _reopenClosedPane(record, inFront)
+        if (!record || !record.splitTree) return ""
+        // What names the destroyed sessions: an id would be reattached, and a
+        // lineage would have the note of a session that is gone moved in. The
+        // rest of what a leaf keeps of its session (age, badge, size) is read
+        // only for a pane that reattaches.
+        var strip = function(node) {
+            if (!node) return
+            if (node.type === "leaf") {
+                delete node.sessionId
+                delete node.noteLineageFrom
+                return
+            }
+            strip(node.child1)
+            strip(node.child2)
+        }
+        strip(record.splitTree)
+        var tabId = _mintWindowUuid()
+        var shown = currentIndex >= 0 && currentIndex < tabsModel.count ? tabsModel.get(currentIndex).tabUuid : ""
+        // No automatic shell in the new tab: restoreFromTree builds its panes
+        // (see detachPaneToNewTab). Cleared by the timer, on every path.
+        terminalWindow._restoreMode = true
+        _appending = true
+        try {
+            tabsModel.append({
+                title: "", customTitle: record.customTitle || "",
+                currentDir: "", foregroundProcess: "", foregroundProcessLabel: "",
+                badgeCount: 0, remoteControlled: false, hasNote: false, noteUnsaved: false, initialWorkDir: "",
+                initialCommand: "", openedInBackground: false, openToken: "",
+                profileString: record.profileString || defaultProfileString,
+                profileIndex: record.profileIndex || 0,
+                autoAnswer: record.autoAnswer || "inherit",
+                tabUuid: tabId
+            })
+            var last = tabsModel.count - 1
+            var at = Math.max(0, Math.min(record.index, last))
+            if (at < last) {
+                // Moved as a drag moves a tab, without the profile switches
+                // of the selection changes it makes (_dragActive). The tab
+                // in front stays in front, and its profile is saved to its
+                // own row when the new tab is selected.
+                _dragActive = true
+                tabsModel.move(last, at, 1)
+                var row = _rowForTabUuid(shown)
+                if (row >= 0) {
+                    tabBar.currentIndex = row
+                    _previousIndex = row
+                }
+                _dragActive = false
+            }
+            // The tabs after it have moved along: their panes' tab index too.
+            broadcastAllTabMetadata()
+        } finally {
+            _pendingReopen = { tabId: tabId, record: record, inFront: !!inFront }
+            _reopenTimer.start()
+        }
+        return tabId
+    }
+
+    // The reopened tab's panes are built on the next event-loop turn, as
+    // _detachTimer builds a detached pane in its new tab.
+    Timer {
+        id: _reopenTimer
+        interval: 0; repeat: false
+        onTriggered: {
+            var r = tabsRoot._pendingReopen
+            if (!r) return
+            var row = _rowForTabUuid(r.tabId)
+            var pane = row >= 0 ? tabRepeater.itemAt(row) : null
+            try {
+                if (pane) {
+                    // In front, selected before its panes are built, for the
+                    // focus (see _detachTimer). Its profile loads with the
+                    // selection. Behind, its panes are built in a tab that is
+                    // not showing, and take no keyboard (SplitPane._restoreLeaf).
+                    if (r.inFront) {
+                        tabBar.currentIndex = row
+                        _previousIndex = row
+                    }
+                    // Each pane waits for its new session in a nested event
+                    // loop: changes to the tabs wait in _afterAppend until then.
+                    pane.restoreFromTree(r.record.splitTree, {
+                        tabIndex: row,
+                        windowId: windowId,
+                        customTitle: r.record.customTitle || "",
+                        customWindowTitle: customWindowTitle
+                    })
+                }
+            } finally {
+                _pendingReopen = null
+                _appending = false
+                terminalWindow._restoreMode = false
+            }
+            // Found again: the tabs could change while the panes were built.
+            row = _rowForTabUuid(r.tabId)
+            pane = row >= 0 ? tabRepeater.itemAt(row) : null
+            if (pane) {
+                broadcastAllTabMetadata()
+                sendTabPaneMetas(row)
+                pushAutoAnswerPolicy(row)
+                if (row === tabBar.currentIndex) loadTabProfile(row)
+                if (r.inFront) _focusActiveTabTimer.start()
+                _writeBackNotes(pane, r.record, r.tabId)
+                _resumeBackAiSessions(pane, r.record)
+            }
+            _runAfterAppend()
+        }
+    }
+
+    /// The notes of a closed tab put back (reopenClosedTab), saved as the
+    /// note editor saves (_saveEditedNote): the tab's under its new id, each
+    /// pane's under its new session once it has one. Only a note the daemon
+    /// had told the app of, and not empty.
+    function _writeBackNotes(rootPane, record, tabId) {
+        if (record.tabNoteKnown && record.tabNote)
+            _saveRestoredNote(tabId, "t", record.tabNote)
+        _forEachLeafOf(rootPane, record.splitTree, function(pane, node) {
+            if (node.paneNoteKnown && node.paneNote && pane.isLeaf && pane.terminal)
+                _savePaneNoteOnceStarted(pane.terminal, node.paneNote)
+        })
+    }
+
+    /// The AI sessions of the panes of a closed tab put back (reopenClosedTab),
+    /// each resumed in its pane once that pane's new shell is at its prompt
+    /// (_resumeAiSessionOnceAtPrompt). Each pane holds its session already:
+    /// SplitPane._restoreLeaf set it from the same leaf.
+    function _resumeBackAiSessions(rootPane, record) {
+        _forEachLeafOf(rootPane, record.splitTree, function(pane, node) {
+            if (node.aiSession && node.aiSession.sessionId && pane.isLeaf && pane.terminal)
+                _resumeAiSessionOnceAtPrompt(pane.terminal, node.aiSession)
+        })
+    }
+
+    /// Save `text` as the note of the new pane `t` once it has its session,
+    /// which a pane note is kept under. Waits for as long as the pane is there.
+    function _savePaneNoteOnceStarted(t, text) {
+        var waiter = _sessionWaiter.createObject(tabsRoot, {
+            forPane: true, paneTerminal: t,
+            done: function(id, gone) {
+                if (id) _saveRestoredNote(id, "s", text)
+                else if (!gone) _savePaneNoteOnceStarted(t, text)   // no session yet
+            }
+        })
+        waiter.start()
+    }
+
+    function _saveRestoredNote(id, scope, text) {
+        var gone = _noteGoneTexts(scope)
+        _saveEditedNote(id, scope, _noteRevision(id, scope), text, gone.title, gone.text, gone.kept)
+    }
+
+    /// The last step of putting back a closed window (main.qml
+    /// _reopenClosedWindow), once its tabs are built: the tab with id `tabId`
+    /// in front, as a tab the person selects, and `note`, "" for none, saved
+    /// as the window's note.
+    function finishReopenedWindow(tabId, note) {
+        var row = _rowForTabUuid(tabId)
+        if (row >= 0 && row !== tabBar.currentIndex) tabBar.currentIndex = row
+        _focusActiveTabTimer.start()
+        if (note) _saveWindowNoteOnceStarted(_noteTerminal(currentIndex), note)
+    }
+
+    /// Save `text` as this window's note through the pane `t` once it has its
+    /// session: the daemon finds a window note through a session of the
+    /// window. A window's note is no pane's own, so with `t` gone it goes
+    /// through the pane in front.
+    function _saveWindowNoteOnceStarted(t, text) {
+        if (!t) return
+        var waiter = _sessionWaiter.createObject(tabsRoot, {
+            forPane: true, paneTerminal: t,
+            done: function(id, gone) {
+                if (id) _saveRestoredNote(id, "w", text)
+                else _saveWindowNoteOnceStarted(gone ? _noteTerminal(currentIndex) : t, text)
+            }
+        })
+        waiter.start()
+    }
+
+    /// Ask about a single pane of a split.
+    function confirmPaneNoteLoss() {
+        return _confirmNoteLoss(1, qsTr("pane"), true)
+    }
+
+    /// Ask about a whole window, including its own note. Once, not once per tab.
+    function confirmWindowNoteLoss() {
+        var total = 0
+        for (var i = 0; i < tabsModel.count; i++) {
+            var rootPane = tabRepeater.itemAt(i)
+            if (rootPane) total += rootPane.leavesWithNotes().length
+            total += _tabNoteCountAt(i)
+        }
+        var anchor = _noteTerminal(currentIndex)
+        if (anchor && anchor.hasWindowNote()) total++
+        return _confirmNoteLoss(total, qsTr("window"), true)
+    }
+
+    function deleteWindowNotes() {
+        var anchor = _noteTerminal(currentIndex)
+        if (anchor && anchor.hasWindowNote()) anchor.deleteNote(true)
+        for (var j = 0; j < tabsModel.count; j++)
+            deleteTabNotes(tabRepeater.itemAt(j))
+    }
+
+    // Closes that would ask about notes and wait first for a note the daemon
+    // has not answered for, which must not count as none: each { target, pane,
+    // onePane, asked }. The target is a tab's root pane, or terminalWindow;
+    // `pane` the terminal of the one pane a pane close is for (onePane), which
+    // reads as null once destroyed; `asked` the notes the close asked for: each
+    // { scope: "t", id } a tab's, by tab id, or { scope: "s" or "w", terminal }
+    // a pane's or, through that pane, its window's. Run again, target found
+    // again, once none of those is unknown.
+    property var _noteWaits: []
+
+    /// Before a close asks about notes: asks the daemon for those it counts
+    /// and does not know yet, and returns true when the close must wait for
+    /// them. `target` is a tab's root pane, or terminalWindow; `pane` the
+    /// terminal of the one pane of that tab being closed, if that is all.
+    /// Never with the prompt off, which asks nothing.
+    function _waitForNotes(target, pane) {
+        if (!target || !appSettings.confirmNoteDeletion) return false
+        pane = pane || null
+        var asked = _askForUnknownNotes(target, pane)
+        if (asked.length === 0) return false
+        var waits = []
+        for (var j = 0; j < _noteWaits.length; j++) {
+            var w = _noteWaits[j]
+            if (w.target !== target || w.onePane !== !!pane || w.pane !== pane) waits.push(w)
+        }
+        _noteWaits = waits.concat([{ target: target, pane: pane, onePane: !!pane, asked: asked }])
+        return true
+    }
+
+    /// For TerminalWindow's onClosing: as _waitForNotes, for every tab, their
+    /// panes and the window's own note.
+    function waitForWindowNotes() {
+        return _waitForNotes(terminalWindow, null)
+    }
+
+    /// For SplitPane.closePane: as _waitForNotes, for the one pane whose
+    /// terminal is `pane`.
+    function waitForPaneNote(rootPane, pane) {
+        return !!pane && _waitForNotes(rootPane, pane)
+    }
+
+    /// Asks the daemon for each note a close of `target`, or of its one pane
+    /// `pane`, counts and does not know yet, and returns them (_noteWaits).
+    function _askForUnknownNotes(target, pane) {
+        var asked = []
+        var askPane = function(t) {
+            if (!t || t.noteKnown()) return
+            asked.push({ scope: "s", terminal: t })
+            t.fetchNote(false)
+        }
+        var askTab = function(index) {
+            if (_tabNoteUnknownAt(index)) {
+                var id = tabsModel.get(index).tabUuid
+                asked.push({ scope: "t", id: id })
+                sessionManager.fetchTabNote(id)
+            }
+            var rootPane = tabRepeater.itemAt(index)
+            var leaves = rootPane ? rootPane.allLeaves() : []
+            for (var i = 0; i < leaves.length; i++) askPane(leaves[i].terminal)
+        }
+        if (pane) {
+            askPane(pane)
+        } else if (target === terminalWindow) {
+            for (var i = 0; i < tabsModel.count; i++) askTab(i)
+            // The window's note, as confirmWindowNoteLoss reads it.
+            var anchor = _noteTerminal(currentIndex)
+            if (anchor && !anchor.windowNoteKnown()) {
+                asked.push({ scope: "w", terminal: anchor })
+                anchor.fetchNote(true)
+            }
+        } else {
+            askTab(_indexOfRootPane(target))
+        }
+        return asked
+    }
+
+    /// Whether a note _askForUnknownNotes asked for is still not known. A pane
+    /// that has gone has nothing more to say.
+    function _noteStillUnknown(note) {
+        if (note.scope === "t") {
+            var row = _rowForTabUuid(note.id)
+            return row >= 0 && _tabNoteUnknownAt(row)
+        }
+        var t = note.terminal
+        return !!t && !(note.scope === "w" ? t.windowNoteKnown() : t.noteKnown())
+    }
+
+    /// A note became known, or the connection came or went. On a later turn:
+    /// a close's prompt must not open inside a daemon message's handler.
+    function _noteWaitsMayGo() {
+        if (_noteWaits.length > 0) Qt.callLater(_retryNoteWaits)
+    }
+
+    // One prompt at a time: a close's prompt runs a nested event loop, and a
+    // wait that becomes ready meanwhile is looked at once it has closed.
+    property bool _retryingNoteWaits: false
+
+    function _retryNoteWaits() {
+        if (_retryingNoteWaits) return
+        _retryingNoteWaits = true
+        try {
+            for (;;) {
+                var waiting = [], ready = []
+                for (var i = 0; i < _noteWaits.length; i++) {
+                    var w = _noteWaits[i], unknown = false
+                    for (var k = 0; k < w.asked.length && !unknown; k++)
+                        unknown = _noteStillUnknown(w.asked[k])
+                    if (unknown) waiting.push(w)
+                    else ready.push(w)
+                }
+                _noteWaits = waiting
+                if (ready.length === 0) break
+                // Each close starts again, and asks again for any note unknown by now.
+                for (var j = 0; j < ready.length; j++) {
+                    var r = ready[j]
+                    if (r.target === terminalWindow) {
+                        terminalWindow.close()
+                    } else if (r.onePane) {
+                        var leaf = _leafOfTerminal(r.pane)
+                        if (leaf) leaf._rootPane().closePane(leaf)      // else it went meanwhile
+                    } else {
+                        var index = _indexOfRootPane(r.target)
+                        if (index >= 0) closeTab(index)     // else its tab went meanwhile
+                    }
+                }
+            }
+        } finally {
+            _retryingNoteWaits = false
+        }
+    }
+
+    /// True only when EVERY pane of this window is fully accounted for, so an
+    /// orphan sweep cannot delete a record that is still coming back.
+    ///
+    /// Every unknown answers FALSE, deliberately: a pane that is still being
+    /// constructed is exactly the one whose migration source is about to be
+    /// read, and _restoreLeaf() assigns `terminal` only AFTER createObject()
+    /// returns, which can sit in a nested event loop for 20 seconds per attach.
+    /// Being invisible must never read as being finished.
+    ///
+    /// With tab notes, a tab's note is collected unless a live session carries
+    /// its tab id, which each pane tells the daemon in its META: so every pane
+    /// must have sent its tab id, and every tab note being adopted have moved.
+    function notesSettled() {
+        if (tabsModel.count === 0) return false        // nothing built yet
+        var panes = sessionManager.panesSupported
+        for (var i = 0; i < tabsModel.count; i++) {
+            if (panes && sessionManager.tabNoteAdoptionPending(tabsModel.get(i).tabUuid)) return false
+            var rootPane = tabRepeater.itemAt(i)
+            if (!rootPane) return false                // delegate not up yet
+            var leaves = rootPane.allLeaves()
+            if (leaves.length === 0) return false
+            for (var j = 0; j < leaves.length; j++) {
+                var t = leaves[j].terminal
+                if (!t) return false                   // still constructing
+                if (t.getDaemonSessionId() === "") return false   // CREATE/ATTACH not back
+                if (t.pendingNoteLineage() !== "") return false   // owes a migration
+                if (panes && !t.paneBlockSent()) return false     // tab id not told yet
+            }
+        }
+        return true
+    }
+
+    /// `fromRemote`: the close was requested by a remote client,
+    /// which has already asked the user. Prompting again here would put a modal
+    /// on a screen nobody is looking at and leave the close hanging until someone
+    /// walks over to the Mac. The notes are still deleted either way.
+    /// `unkept`: not kept for Reopen Closed Tab (dropFreshTab).
+    function closeTab(index, fromRemote, unkept) {
+        if (index < 0 || index >= tabsModel.count)
+            return
+        if (tabsModel.count <= 1) {
+            // The window path owns the prompt from here: closing the last tab
+            // closes the window, and asking in both places asks twice.
+            if (fromRemote) terminalWindow.closeFromRemote()
+            else terminalWindow.close()
+            return
+        }
+        // Hold the PANE, not the number. The prompt below runs a nested event
+        // loop and the tab can be moved or closed underneath it.
+        var doomedPane = tabRepeater.itemAt(index)
+        if (!fromRemote && _waitForNotes(doomedPane, null)) return
+        if (!fromRemote && !confirmTabNoteLoss(doomedPane)) return
+        index = _indexOfRootPane(doomedPane)
+        if (index < 0) return          // it went away while we were asking
+        if (!unkept) appRoot.rememberClosedTab(_closedTabRecord(index))    // before its notes go
+        deleteTabNotes(doomedPane)
+
+        // Everything from here until the index settles is structural: the
+        // selection moves because a tab vanished, not because the user chose one.
+        _structuralSelection = true
         var wasCurrent = (index === tabBar.currentIndex)
 
         // DESTROY daemon sessions for the closing tab
-        var rootPane = tabRepeater.itemAt(index)
-        if (rootPane) rootPane.destroyAllSessions()
+        var rootPane = doomedPane
+        if (rootPane) {
+            rootPane.destroyAllSessions()
+
+            // Invalidate all connection tokens and mark panes dead BEFORE
+            // the model removal triggers the Repeater's destruction cascade.
+            // Without this, property teardowns during destruction fire signal
+            // handlers that walk parentSplitPane into partially-destroyed
+            // objects (crash when a remote client closes the focused tab).
+            var leaves = rootPane.allLeaves()
+            for (var i = 0; i < leaves.length; i++) {
+                leaves[i]._alive = false
+                if (leaves[i].terminal && leaves[i].terminal._connectionToken)
+                    leaves[i].terminal._connectionToken.valid = false
+            }
+            rootPane._alive = false
+        }
 
         tabsModel.remove(index)
+        // Membership changed: the cached per-tab counts that fed totalBadgeCount
+        // no longer describe the model, and no surviving pane emits anything.
+        _updateTotalBadge()
 
-        var newIndex = Math.min(tabBar.currentIndex, tabsModel.count - 1)
+        // currentIndex is read AFTER the removal, and when the tab being closed
+        // was the current one the TabBar has already dropped its selection to -1.
+        // Math.min(-1, n) is -1, so the old code wrote that straight back and the
+        // window was left with NO tab selected -- reproducible by typing `exit` in
+        // the active tab.
+        //
+        // Only the invalid case is corrected here. When the TabBar has kept a
+        // usable index it is left alone: Qt already shifts it for removals below
+        // the selection, and second-guessing that would double-count.
+        var newIndex = tabBar.currentIndex
+        if (newIndex < 0 || newIndex >= tabsModel.count)
+            newIndex = Math.min(index, tabsModel.count - 1)   // the tab that took its slot
+        newIndex = Math.max(0, newIndex)
         tabBar.currentIndex = newIndex
+        _structuralSelection = false
         _previousIndex = newIndex
+
+        // ...and again after the event loop turn. TabBar is a Container that
+        // recomputes its OWN currentIndex as the Repeater destroys the removed
+        // delegate, which happens after this function returns -- so the value set
+        // above is correct for an instant and then discarded, leaving the bar with
+        // nothing selected. Reproducible by typing `exit` in the active tab.
+        //
+        // The deferred pass only acts when the index is INVALID, so it cannot
+        // fight a legitimate selection the user or Qt made in between.
+        var desired = newIndex
+        Qt.callLater(function() {
+            if (tabsModel.count <= 0) return
+            var fixed = Math.max(0, Math.min(desired, tabsModel.count - 1))
+            // MEASURED: closing the CURRENT tab leaves currentIndex numerically
+            // unchanged (0 -> 0) because the tab below shifts up into the slot.
+            // onCurrentIndexChanged therefore never fires, and TabBar -- a
+            // Container that marks its current button on that transition -- never
+            // re-marks one against the NEW delegates. The bar renders with nothing
+            // selected while the index is perfectly valid and the StackLayout shows
+            // the right pane, which is exactly the reported symptom.
+            //
+            // Force the transition the unchanged value denied us. -1 is a legal
+            // Container state (no current item) and the onCurrentIndexChanged
+            // handler already guards `currentIndex >= 0` before touching profiles.
+            if (tabBar.currentIndex === fixed)
+                tabBar.currentIndex = -1
+            tabBar.currentIndex = fixed
+            _previousIndex = fixed
+        })
 
         if (wasCurrent) {
             loadTabProfile(newIndex)
         }
+        broadcastAllTabMetadata()
     }
 
     // Deferred split-tree data for session restore (consumed by _restoreTimer)
     property var _pendingRestore: null
 
-    function restoreTabs(tabs, activeTabIndex, windowTitle) {
+    function restoreTabs(tabs, activeTabIndex, windowTitle, savedWindowUuid, savedFounder) {
+        // Migrate a legacy snapshot once: choose the first saved pane before
+        // any reorder, then remap its session id when it is reattached.
+        var first = tabs.length ? tabs[0].splitTree : null
+        while (first && first.type !== "leaf") first = first.child1
+        windowFounderSession = savedFounder || (first ? first.sessionId : "") || ""
+        _windowFounderChosen = windowFounderSession !== ""
         customWindowTitle = windowTitle || ""
+        // Adopting the saved uuid is what makes a RESTORED window still find its
+        // note. Minting a fresh one here would silently orphan it.
+        if (savedWindowUuid)
+            windowUuid = savedWindowUuid
+        else if (windowUuid === "")
+            windowUuid = _mintWindowUuid()   // state saved before windows had one
 
         // Stage 1: Append all tabs to the model (synchronous — Repeater creates items)
+        var used = {}
+        var adoptions = []
         for (var i = 0; i < tabs.length; i++) {
             var profile = tabs[i].profileString || defaultProfileString
+            // The saved id, so the tab still finds its note. A second tab
+            // saved with the same id gets a new one: the note stays with the
+            // first.
+            var tabId = tabs[i].tabUuid
+            if (!_isLowerUuid(tabId)) {
+                // Saved before tabs had ids, when the tab's note was its
+                // focused pane's. That note becomes the tab note (TAB_ADOPT),
+                // and the tab's id is the id it comes from (sources[0]), not a
+                // new one: should the app quit before this tab id is saved,
+                // the next launch derives the same one and finds the note
+                // already moved.
+                var sources = _savedNoteSources(tabs[i].splitTree)
+                tabId = sources.length > 0 && !used[sources[0]] ? sources[0] : _mintWindowUuid()
+                if (sources.length > 0)
+                    adoptions.push({tabId: tabId, sources: sources})
+            } else {
+                if (used[tabId])
+                    tabId = _mintWindowUuid()
+                // An adoption still waiting when this was saved (captureState).
+                // The daemon does nothing if it was done.
+                var waiting = tabs[i].adoptSources
+                if (Array.isArray(waiting) && waiting.length > 0)
+                    adoptions.push({tabId: tabId, sources: waiting})
+            }
+            used[tabId] = true
             tabsModel.append({
                 title: "", customTitle: tabs[i].customTitle || "",
                 currentDir: "", foregroundProcess: "", foregroundProcessLabel: "",
-                badgeCount: 0, initialWorkDir: "",
-                profileString: profile, profileIndex: tabs[i].profileIndex || 0
+                badgeCount: 0, remoteControlled: false, hasNote: false, noteUnsaved: false, initialWorkDir: "",
+                initialCommand: "", openedInBackground: false, openToken: "",
+                profileString: profile, profileIndex: tabs[i].profileIndex || 0,
+                autoAnswer: tabs[i].autoAnswer || "inherit",
+                tabUuid: tabId
             })
         }
 
         // Stage 2: Defer split tree restoration to next event loop (items exist now)
-        _pendingRestore = {tabs: tabs, activeTabIndex: activeTabIndex}
+        _pendingRestore = {tabs: tabs, activeTabIndex: activeTabIndex, adoptions: adoptions}
         _restoreTimer.start()
+    }
+
+    /// Whether `s` is an id as the daemon writes them: a lowercase uuid.
+    function _isLowerUuid(s) {
+        if (typeof s !== "string" || s.length !== 36) return false
+        for (var i = 0; i < 36; i++) {
+            var c = s.charAt(i)
+            if (i === 8 || i === 13 || i === 18 || i === 23) {
+                if (c !== "-") return false
+            } else if (!((c >= "0" && c <= "9") || (c >= "a" && c <= "f"))) {
+                return false
+            }
+        }
+        return true
+    }
+
+    /// The session ids the notes of a saved split tree may be kept under, in
+    /// the order TAB_ADOPT prefers them: the focused pane, then every pane in
+    /// allLeaves() order. Each pane gives its saved id, then the older ids of a
+    /// note migration never confirmed (noteLineageFrom), newest first. Uuids
+    /// only, once each, at most 64 (TAB_ADOPT_MAX_SOURCES in protocol.h).
+    function _savedNoteSources(tree) {
+        var leaves = []
+        var walk = function(node) {
+            if (!node) return
+            if (node.type === "leaf") {
+                leaves.push(node)
+            } else {
+                walk(node.child1)
+                walk(node.child2)
+            }
+        }
+        walk(tree)
+        for (var i = 0; i < leaves.length; i++) {
+            if (leaves[i].isFocused) {
+                leaves.unshift(leaves.splice(i, 1)[0])
+                break
+            }
+        }
+        var sources = []
+        var seen = {}
+        for (var j = 0; j < leaves.length; j++) {
+            var lineage = String(leaves[j].noteLineageFrom || "").split(",").reverse()
+            var ids = [leaves[j].sessionId].concat(lineage)
+            for (var k = 0; k < ids.length; k++) {
+                if (sources.length >= 64) return sources
+                if (_isLowerUuid(ids[k]) && !seen[ids[k]]) {
+                    seen[ids[k]] = true
+                    sources.push(ids[k])
+                }
+            }
+        }
+        return sources
     }
 
     Timer {
@@ -344,12 +2023,23 @@ Item {
             var data = _pendingRestore
             _pendingRestore = null
 
-            // Restore split trees for all tabs
+            // Before any pane is built: a pane sends its note migration as soon
+            // as it has a session id, and a migration that went first would
+            // copy the note the tab is taking to the new session as well.
+            var adoptions = data.adoptions || []
+            for (var a = 0; a < adoptions.length; a++)
+                sessionManager.adoptTabNote(adoptions[a].tabId, adoptions[a].sources)
+
             for (var i = 0; i < data.tabs.length; i++) {
                 var splitTree = data.tabs[i].splitTree
                 if (splitTree) {
                     var rootPane = tabRepeater.itemAt(i)
-                    if (rootPane) rootPane.restoreFromTree(splitTree)
+                    if (rootPane) rootPane.restoreFromTree(splitTree, {
+                        tabIndex: i,
+                        windowId: windowId,
+                        customTitle: data.tabs[i].customTitle || "",
+                        customWindowTitle: customWindowTitle
+                    })
                 }
             }
 
@@ -359,7 +2049,29 @@ Item {
             _previousIndex = tabBar.currentIndex
             terminalWindow._restoreMode = false
             terminalWindow._wasRestored = true
+            terminalWindow._pendingRestoreRefresh = true
             loadTabProfile(tabBar.currentIndex)
+            broadcastAllTabMetadata()
+            fetchTabNotes()
+            // Seed the restored per-tab auto-answer policy onto every leaf (the
+            // daemon defaults each restored session to OFF, so a re-push is
+            // mandatory; the per-session send lands on onSessionIdChanged).
+            refreshAllAutoAnswer()
+            _focusActiveTabTimer.start()
+            // Every saved session in this window has now been attached or found
+            // gone, so panes waiting to start a new shell may go ahead once the
+            // other restoring windows are done too. See startShellWhenAllowed().
+            appRoot.releaseShellCreation(terminalWindow)
+        }
+    }
+
+    // Restore can finish before the active pane gets the final focus handoff.
+    // Reassert focus once the restored tabs and panes have settled.
+    Timer {
+        id: _focusActiveTabTimer
+        interval: 100; repeat: false
+        onTriggered: {
+            terminalWindow.focusActivePaneLater()
         }
     }
 
@@ -456,6 +2168,157 @@ Item {
         if (tabIndex >= 0 && tabIndex < tabsModel.count) {
             tabsModel.setProperty(tabIndex, "customTitle", "")
         }
+        broadcastAllTabMetadata()
+    }
+
+    function broadcastAllTabMetadata() {
+        for (var i = 0; i < tabsModel.count; i++) {
+            var rootPane = tabRepeater.itemAt(i)
+            if (!rootPane) continue
+            var entry = tabsModel.get(i)
+            var leaves = rootPane.allLeaves()
+            var places = panePlaceWords(rootPane)
+            var mainLeaf = rootPane.mainLeaf()
+            for (var j = 0; j < leaves.length; j++) {
+                var term = leaves[j].terminal
+                if (term) {
+                    term.tabIndex = i
+                    term.windowId = windowId
+                    term.customTitle = entry.customTitle || ""
+                    term.customWindowTitle = customWindowTitle
+                    // Which tab and which of its panes this is, for the daemon
+                    // and the AI tools: the tab by its id, the pane by where it
+                    // sits and what the person named it.
+                    term.tabUuid = entry.tabUuid || ""
+                    term.paneIndex = j
+                    term.paneCount = leaves.length
+                    term.paneMain = leaves[j] === mainLeaf
+                    term.panePlace = places[j] || ""
+                    term.paneName = leaves[j].paneName || ""
+                }
+            }
+        }
+    }
+
+    /// Right after a split, every pane of the tab sends its META at once,
+    /// with the new count, its index and its place, rather than on a later
+    /// turn or the poll. Until those METAs come, the daemon still has the old
+    /// count for the other panes, and takes a new pane it has not been told
+    /// about for a tab of its own (list_tabs, the whole-tab close). A pane
+    /// whose session id has not come yet sends nothing here; it sends when
+    /// its id comes.
+    function sendTabPaneMetas(tabIndex) {
+        var rootPane = tabRepeater.itemAt(tabIndex)
+        if (!rootPane) return
+        var leaves = rootPane.allLeaves()
+        for (var j = 0; j < leaves.length; j++)
+            if (leaves[j].terminal)
+                leaves[j].terminal.sendMetaNow()
+    }
+
+    /// Where each pane of a tab sits, in allLeaves() order: "left",
+    /// "top-right", "middle"... A tab's only pane has no place (""). Worked out
+    /// from the split structure alone, every split counted as halves, so
+    /// dragging a divider never changes a pane's place.
+    function panePlaceWords(rootPane) {
+        var boxes = []
+        function walk(node, x0, y0, x1, y1) {
+            if (!node) return
+            if (node.isLeaf) { boxes.push([x0, y0, x1, y1]); return }
+            if (node.splitOrientation === Qt.Horizontal) {
+                walk(node.child1, x0, y0, (x0 + x1) / 2, y1)
+                walk(node.child2, (x0 + x1) / 2, y0, x1, y1)
+            } else {
+                walk(node.child1, x0, y0, x1, (y0 + y1) / 2)
+                walk(node.child2, x0, (y0 + y1) / 2, x1, y1)
+            }
+        }
+        // By thirds: centred in the outer third of an axis is that side of it.
+        function side(lo, hi, low, high) {
+            if (lo === 0 && hi === 1) return ""       // spans the whole axis
+            var c = (lo + hi) / 2
+            return c < 1 / 3 ? low : (c > 2 / 3 ? high : "middle")
+        }
+        walk(rootPane, 0, 0, 1, 1)
+        var words = []
+        for (var i = 0; i < boxes.length; i++) {
+            var h = side(boxes[i][0], boxes[i][2], "left", "right")
+            var v = side(boxes[i][1], boxes[i][3], "top", "bottom")
+            if (h === "middle" && v === "middle") words.push("center")
+            else if (h !== "" && v !== "") words.push(v + "-" + h)
+            else words.push(v + h)
+        }
+        return words
+    }
+
+    // Auto-answer permission policy (Phase 1 plumbing). The Mac holds the
+    // per-tab tri-state (inherit/on/off); the daemon holds one effective bool
+    // per session. Resolve the effective bool for a tab and deliver it to every
+    // leaf of that tab (splits included). autoAnswerPermissions is a GLOBAL app
+    // setting — never route it through the pane-local profileSettings.
+    function pushAutoAnswerPolicy(tabIndex) {
+        if (tabIndex < 0 || tabIndex >= tabsModel.count) return
+        var rootPane = tabRepeater.itemAt(tabIndex)
+        if (!rootPane) return
+        var tri = tabsModel.get(tabIndex).autoAnswer || "inherit"
+        var eff = (tri === "inherit") ? appSettings.autoAnswerPermissions
+                                      : (tri === "on")
+        var leaves = rootPane.allLeaves()
+        for (var j = 0; j < leaves.length; j++) {
+            var term = leaves[j].terminal
+            if (!term) continue
+            // Skip a pane a remote client set explicitly: a bulk re-push (daemon
+            // reconnect / global-setting change / session restore) must not stomp
+            // a per-pane override. Only setTabAutoAnswer (an explicit LOCAL user
+            // action) clears autoAnswerExplicit, so a local menu change still
+            // reaches every leaf.
+            if (term.autoAnswerExplicit) continue
+            term.sendAutoAnswerPolicy(eff)
+        }
+    }
+
+    // Re-resolve + re-push every tab in THIS window (daemon reconnect,
+    // global-setting change, session restore).
+    function refreshAllAutoAnswer() {
+        for (var i = 0; i < tabsModel.count; i++)
+            pushAutoAnswerPolicy(i)
+    }
+
+    // Re-seed every leaf in this window from the app-wide trigger-phrase list.
+    // Skips panes a REMOTE armed explicitly (autoAnswerPhrasesExplicit): a global
+    // settings edit must not silently discard a per-session choice made from
+    // another device. autoAnswerExplicit is a different flag guarding a different
+    // axis (the ON/OFF policy) and is deliberately not consulted here.
+    function refreshAllAutoAnswerPhrases() {
+        for (var i = 0; i < tabsModel.count; i++) {
+            var rootPane = tabRepeater.itemAt(i)
+            if (!rootPane) continue
+            var leaves = rootPane.allLeaves()
+            for (var j = 0; j < leaves.length; j++) {
+                var term = leaves[j].terminal
+                if (term && !term.autoAnswerPhrasesExplicit)
+                    term.applyAutoAnswerPhrases()
+            }
+        }
+    }
+
+    // Per-tab override change from the tab context menu (explicit LOCAL action).
+    function setTabAutoAnswer(index, value) {
+        if (index < 0 || index >= tabsModel.count) return
+        tabsModel.setProperty(index, "autoAnswer", value)
+        // Local intent overrides any remote per-pane overrides: clear the explicit
+        // flag on EVERY leaf BEFORE resolving, so the tri-state below reaches all
+        // panes (including split leaves a remote client toggled individually) that
+        // pushAutoAnswerPolicy would otherwise skip.
+        var rootPane = tabRepeater.itemAt(index)
+        if (rootPane) {
+            var leaves = rootPane.allLeaves()
+            for (var j = 0; j < leaves.length; j++) {
+                if (leaves[j].terminal)
+                    leaves[j].terminal.autoAnswerExplicit = false
+            }
+        }
+        pushAutoAnswerPolicy(index)
     }
 
     function openRenameDialog(tabIndex) {
@@ -464,6 +2327,7 @@ Item {
         var name = nativeAlert.prompt(qsTr("Rename selected Tab"), qsTr("Enter new name:"), current)
         if (name !== "") {
             tabsModel.setProperty(tabIndex, "customTitle", name)
+            broadcastAllTabMetadata()
         }
     }
 
@@ -478,17 +2342,1208 @@ Item {
         customWindowTitle = ""
     }
 
+    // --- Pane names ----------------------------------------------------------
+    //
+    // A pane's name is the pane's own (SplitPane.paneName), separate from its
+    // tab's. Only a split tab offers to set one; a tab's only pane keeps the one
+    // it had, unseen, until the tab is split again.
+
+    /// The pane the Pane menu acts on in tab `tabIndex`: its focused pane, else
+    /// its first. Without side effects (focusedLeaf() focuses one), so menu
+    /// bindings can call it.
+    function paneMenuLeaf(tabIndex) {
+        var rootPane = tabRepeater.itemAt(tabIndex)
+        if (!rootPane) return null
+        var leaves = rootPane.allLeaves()
+        for (var i = 0; i < leaves.length; i++)
+            if (leaves[i].isFocused) return leaves[i]
+        return leaves.length > 0 ? leaves[0] : null
+    }
+
+    /// The pane showing terminal `t` now, in any tab, or null when it is gone.
+    /// A prompt runs a nested event loop, and the pane it was opened for can
+    /// close, or become its tab's only pane, before it returns. Its terminal
+    /// stays with its session through both, so the pane is found again by it.
+    function _leafOfTerminal(t) {
+        if (!t) return null
+        for (var i = 0; i < tabsModel.count; i++) {
+            var rootPane = tabRepeater.itemAt(i)
+            if (!rootPane) continue
+            var leaves = rootPane.allLeaves()
+            for (var j = 0; j < leaves.length; j++)
+                if (leaves[j].terminal === t) return leaves[j]
+        }
+        return null
+    }
+
+    /// `leaf` is the pane whose header was double-clicked; the menu passes
+    /// nothing and means the current tab's focused pane.
+    function openRenamePaneDialog(leaf) {
+        if (!leaf) leaf = paneMenuLeaf(currentIndex)
+        if (!leaf || !leaf.parentSplitPane || !leaf.terminal) return
+        var t = leaf.terminal
+        var current = leaf.paneName !== "" ? leaf.paneName : leaf.paneHeaderTitle
+        var name = nativeAlert.prompt(qsTr("Rename selected Pane"), qsTr("Enter new name:"), current)
+        if (name === "") return
+        leaf = _leafOfTerminal(t)
+        if (!leaf) return
+        leaf.paneName = name
+        broadcastAllTabMetadata()
+    }
+
+    function resetPaneName(leaf) {
+        if (!leaf) leaf = paneMenuLeaf(currentIndex)
+        if (!leaf || leaf.paneName === "") return
+        leaf.paneName = ""
+        broadcastAllTabMetadata()
+    }
+
+    /// A remote client named the pane showing terminal `t` (MSG_PANE_RENAME):
+    /// applied as the dialog applies a name, so only to a pane of a split tab,
+    /// and an empty name as resetPaneName. broadcastAllTabMetadata() hands the
+    /// name to the pane's terminal, which sends it in its META; it is saved
+    /// with the split tree as the dialog's is.
+    function applyRemotePaneName(t, name) {
+        var leaf = _leafOfTerminal(t)
+        if (!leaf) return
+        if (name === "") {
+            resetPaneName(leaf)
+            return
+        }
+        if (!leaf.parentSplitPane) return
+        leaf.paneName = name
+        broadcastAllTabMetadata()
+    }
+
+    // --- Dim Unfocused Panes ---------------------------------------------------
+    //
+    // Each pane keeps its own dim (SplitPane.paneDim), which goes with it when
+    // it moves; the tab's Dim Unfocused Panes sets every pane of the tab at once.
+
+    /// The dim a tab's slider starts at: its focused pane's.
+    function _paneDimOf(rootPane) {
+        var leaf = rootPane.focusedLeaf() || rootPane.allLeaves()[0]
+        return leaf ? leaf.paneDim : appSettings.unfocusedPaneDim
+    }
+
+    function _setPaneDimOf(rootPane, dim) {
+        var leaves = rootPane.allLeaves()
+        for (var i = 0; i < leaves.length; i++) leaves[i].paneDim = dim
+    }
+
+    /// A split tab's Dim Unfocused Panes: a slider over the window, so the
+    /// panes change as it moves.
+    function openPaneDimPopup(tabIndex) {
+        var rootPane = tabRepeater.itemAt(tabIndex)
+        if (!rootPane || rootPane.allLeaves().length < 2) return
+        paneDimPopup.rootPane = rootPane
+        paneDimPopup.open()
+    }
+
+    Popup {
+        id: paneDimPopup
+        // The tab by its pane, not its index: tabs can close or move while it
+        // is open. A closed tab's reads as null.
+        property Item rootPane: null
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        modal: false
+        focus: true
+        padding: 16
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        onAboutToShow: dimSlider.value = tabsRoot._paneDimOf(rootPane)
+        onClosed: rootPane = null
+        contentItem: ColumnLayout {
+            spacing: 10
+            Label { text: qsTr("Dim Unfocused Panes"); font.bold: true }
+            SimpleSlider {
+                id: dimSlider
+                Layout.preferredWidth: 260
+                minimumValue: 0
+                maximumValue: 0.8
+                stepSize: 0.05
+                onValueChanged: if (paneDimPopup.opened && paneDimPopup.rootPane)
+                                    tabsRoot._setPaneDimOf(paneDimPopup.rootPane, value)
+            }
+            Button {
+                Layout.alignment: Qt.AlignRight
+                text: qsTr("Done")
+                onClicked: paneDimPopup.close()
+            }
+        }
+    }
+
+    // --- Swap Panes, Rotate Split and divider moves ----------------------------
+    //
+    // The tab's root pane rearranges its tree in place (SplitPane.swapLeaves,
+    // swapWithSibling, rotateSplitOf, sizeSplitOf): every terminal keeps its session and
+    // its shell. Its paneLayoutChanged(true) then sends every pane's META at
+    // once (onPaneLayoutChanged below). The new layout is saved like any split
+    // change, by the next save of the session state.
+
+    /// Swap Panes: the current tab's focused pane trades places with its
+    /// sibling, which moves as a whole when it is itself split. True when the
+    /// tree changed.
+    function swapFocusedPane() {
+        var rootPane = tabRepeater.itemAt(currentIndex)
+        return !!(rootPane && _canRearrange() && rootPane.swapWithSibling(paneMenuLeaf(currentIndex)))
+    }
+
+    /// Rotate Split: the parent split of the current tab's focused pane turns,
+    /// side by side to stacked or back, keeping its ratio. True when it did.
+    function rotateFocusedSplit() {
+        var rootPane = tabRepeater.itemAt(currentIndex)
+        return !!(rootPane && _canRearrange() && rootPane.rotateSplitOf(paneMenuLeaf(currentIndex)))
+    }
+
+    /// No tree is rearranged while this window is being rebuilt, nor while a
+    /// tab or pane is being added: its terminal waits for its session in a
+    /// nested event loop (see _appending), in which a shortcut or a request
+    /// can arrive. A pane being split is refused by the root pane itself.
+    function _canRearrange() {
+        return !terminalWindow._restoreMode && !_appending
+    }
+
+    /// Rearrange panes for an AI tool (MSG_PANE_ARRANGE_REQ, PROTOCOL.md
+    /// section 13), by `op`: "swap" the panes running `paneSessionId` and
+    /// `otherSessionId`, "rotate" the parent split of the pane running
+    /// `paneSessionId`, or "size" a split around it, its side getting
+    /// `percent` % of the split `axis` names (SplitPane.splitToSizeOf).
+    /// `expectedTabId` is the tab the daemon has for that pane, or empty.
+    /// Checked as it is carried out, in the protocol's order, and returns the
+    /// outcome: "refused" for a pane in no tab here, "tab changed" when a pane
+    /// is not in that tab (with no tab id, when the two are not in one tab),
+    /// "not split" for a rotation of a tab's only pane and for a size with no
+    /// such split, "refused" when the tree cannot change now, else "ok" -- by
+    /// which time every pane of the tab has sent its META.
+    function arrangePanesForAgent(op, paneSessionId, otherSessionId, expectedTabId, percent, axis) {
+        if (op !== "swap" && op !== "rotate" && op !== "size") return "refused"
+        var swap = op === "swap"
+        var tabIndex = _tabIndexForSession(paneSessionId)
+        var otherIndex = swap ? _tabIndexForSession(otherSessionId) : tabIndex
+        if (tabIndex < 0 || otherIndex < 0) return "refused"
+        if (expectedTabId && (tabsModel.get(tabIndex).tabUuid || "") !== expectedTabId) return "tab changed"
+        if (otherIndex !== tabIndex) return "tab changed"
+        var rootPane = tabRepeater.itemAt(tabIndex)
+        if (!rootPane) return "refused"
+        var leaf = _leafOfTerminal(_terminalForSession(paneSessionId))
+        if (op === "rotate" && rootPane.allLeaves().length < 2) return "not split"
+        if (op === "size" && leaf && !rootPane.splitToSizeOf(leaf, axis)) return "not split"
+        if (!_canRearrange()) return "refused"
+        var done = op === "rotate" ? rootPane.rotateSplitOf(leaf)
+                 : op === "size" ? rootPane.sizeSplitOf(leaf, percent / 100, axis)
+                 : rootPane.swapLeaves(leaf, _leafOfTerminal(_terminalForSession(otherSessionId)))
+        return done ? "ok" : "refused"
+    }
+
+    // --- Profiles for AI tools -------------------------------------------------
+
+    /// The row of tab `tabId` as TAB_LIST shows it: a tab id, or for a tab
+    /// without one the session id of its pane. -1 when it is not here.
+    function _rowForListedTab(tabId) {
+        var row = _rowForTabUuid(tabId)
+        return row >= 0 ? row : _tabIndexForSession(tabId)
+    }
+
+    function holdsTab(tabId) { return !!tabId && _rowForListedTab(tabId) >= 0 }
+
+    /// The pane a tab's own profile follows: its focused pane, else its first
+    /// (as focusedLeaf picks, without moving the focus).
+    function _profileLeafOf(rootPane) {
+        if (!rootPane) return null
+        var leaves = rootPane.allLeaves()
+        for (var i = 0; i < leaves.length; i++)
+            if (leaves[i].isFocused) return leaves[i]
+        return leaves.length > 0 ? leaves[0] : null
+    }
+
+    /// The panes an AI tool's profile request reaches (MSG_PROFILE_REQ): the
+    /// pane running `paneId` for scope "pane", every pane of tab `tabId` for
+    /// "tab", every pane of every tab here for "window". Returns {outcome:
+    /// "ok", panes: [{tabIndex, leaf}], shown: the pane a read shows, the one
+    /// named or else the tab's focused one}; "tab changed" when the tab or
+    /// the pane is gone or they are apart, or when the panes reached are not
+    /// exactly `paneIds`, the ones the daemon checked; "refused" while this
+    /// window cannot change (_canRearrange).
+    function profileTarget(tabId, paneId, scope, paneIds) {
+        var tabIndex = _rowForListedTab(tabId)
+        if (tabIndex < 0) return { outcome: "tab changed" }
+        var leaf = paneId ? _leafOfTerminal(_terminalForSession(paneId)) : null
+        if (paneId && (!leaf || _tabIndexForSession(paneId) !== tabIndex)) return { outcome: "tab changed" }
+        if (scope === "pane" && !leaf) return { outcome: "tab changed" }
+        var first = scope === "window" ? 0 : tabIndex
+        var last = scope === "window" ? tabsModel.count - 1 : tabIndex
+        var panes = []
+        for (var i = first; i <= last; i++) {
+            var rootPane = tabRepeater.itemAt(i)
+            if (!rootPane) return { outcome: "tab changed" }
+            var leaves = scope === "pane" ? [leaf] : rootPane.allLeaves()
+            for (var j = 0; j < leaves.length; j++)
+                panes.push({ tabIndex: i, leaf: leaves[j] })
+        }
+        var reached = []
+        for (var k = 0; k < panes.length; k++) {
+            var t = panes[k].leaf.terminal
+            if (!t || !panes[k].leaf.paneProfileSettings) return { outcome: "tab changed" }
+            reached.push(t.getDaemonSessionId())
+        }
+        if (reached.sort().join(",") !== paneIds.slice().sort().join(",")) return { outcome: "tab changed" }
+        if (!_canRearrange()) return { outcome: "refused" }
+        return { outcome: "ok", panes: panes, shown: leaf || _profileLeafOf(tabRepeater.itemAt(tabIndex)) }
+    }
+
+    /// Gives each of `panes` (from profileTarget) the look `looks[i]`, chosen
+    /// as profile `indices[i]`, as the Profiles menu gives the current tab
+    /// one: the tab's own profile follows its focused pane and the window's
+    /// its current tab, so a tab switch keeps the new look.
+    function setPaneLooks(panes, looks, indices) {
+        for (var i = 0; i < panes.length; i++) {
+            var ps = panes[i].leaf.paneProfileSettings
+            ps.loadFromString(looks[i])
+            ps.currentProfileIndex = indices[i]
+            var tabIndex = panes[i].tabIndex
+            if (_profileLeafOf(tabRepeater.itemAt(tabIndex)) !== panes[i].leaf) continue
+            tabsModel.setProperty(tabIndex, "profileString", ps.composeProfileString())
+            tabsModel.setProperty(tabIndex, "profileIndex", indices[i])
+            if (tabIndex !== tabBar.currentIndex) continue
+            _isLoadingTabProfile = true
+            terminalWindow.profileSettings.loadFromString(looks[i])
+            terminalWindow.profileSettings.currentProfileIndex = indices[i]
+            if (appRoot.activeTerminalWindow === terminalWindow)
+                terminalWindow.profileSettings.syncToAppSettings()
+            _isLoadingTabProfile = false
+        }
+    }
+
+    /// Every stored profile index here, for ApplicationSettings.profileUses:
+    /// the window's own, and per tab its row's and each of its panes'.
+    function profileHolders() {
+        var tabs = []
+        for (var i = 0; i < tabsModel.count; i++) {
+            var rootPane = tabRepeater.itemAt(i)
+            var leaves = rootPane ? rootPane.allLeaves() : []
+            var panes = []
+            for (var j = 0; j < leaves.length; j++)
+                if (leaves[j].paneProfileSettings) panes.push(leaves[j].paneProfileSettings.currentProfileIndex)
+            tabs.push({ row: tabsModel.get(i).profileIndex, panes: panes })
+        }
+        return { window: terminalWindow.profileSettings.currentProfileIndex, tabs: tabs }
+    }
+
+    /// After profile row `removed` is deleted, every stored index here past
+    /// it moves down one, so it still names the profile it named. None names
+    /// `removed` itself: a profile in use is not removed (profileUses).
+    function remapProfileIndices(removed) {
+        var seen = []
+        var move = function(ps) {
+            if (!ps || seen.indexOf(ps) >= 0) return
+            seen.push(ps)
+            ps.currentProfileIndex = ProfileTools.indexAfterRemoval(ps.currentProfileIndex, removed)
+        }
+        for (var i = 0; i < tabsModel.count; i++) {
+            var row = tabsModel.get(i).profileIndex
+            var moved = ProfileTools.indexAfterRemoval(row, removed)
+            if (moved !== row) tabsModel.setProperty(i, "profileIndex", moved)
+            var rootPane = tabRepeater.itemAt(i)
+            var leaves = rootPane ? rootPane.allLeaves() : []
+            for (var j = 0; j < leaves.length; j++) move(leaves[j].paneProfileSettings)
+        }
+        move(terminalWindow.profileSettings)
+    }
+
+    // --- Notes ---------------------------------------------------------------
+
+    /// The pane a note belongs to: the FOCUSED leaf of the tab, not the tab.
+    /// A note is per session, and a split tab holds several.
+    function _noteTerminal(tabIndex) {
+        var rootPane = tabRepeater.itemAt(tabIndex)
+        if (!rootPane) return null
+        var leaves = rootPane.allLeaves()
+        for (var i = 0; i < leaves.length; i++)
+            if (leaves[i].isFocused && leaves[i].terminal) return leaves[i].terminal
+        return leaves.length > 0 ? leaves[0].terminal : null
+    }
+
+    // Drafts that have been sent but not answered, keyed by note AND request
+    // id (_pendingKey).
+    //
+    // Not on a timer: a timer cannot tell a slow success from a lost request.
+    // Every write carries an id the daemon echoes, so each draft ends exactly
+    // once -- accepted, refused, or abandoned when the connection drops.
+    property var _pendingNotes: ({})
+
+    // Text the user wrote that the daemon did not store, keyed by note
+    // (_draftKey). It survives the pane, the editor and the connection -- but
+    // NOT a quit: most of these keys are session ids, which change on restore,
+    // so persisting them would mostly resurrect text against sessions that no
+    // longer exist, and would put unsaved note content in a third place on
+    // disk. The messages that mention it say "until you quit" for that reason.
+    //
+    // This is deliberately PASSIVE, except that a conflict reopens the editor
+    // deferred out of the signal (see _onNoteRejected). A modal driven by a
+    // network event is a trap: the disconnect signal fires BEFORE DaemonClient
+    // starts reconnecting, so a modal there stops the app reconnecting at all.
+    property var _unsavedDrafts: ({})
+
+    /// A note is named by an id and a scope: "s" a pane's note, by its session
+    /// id; "w" the window's note, by the session id of the pane it is reached
+    /// through; "t" a tab's note, by its tab id. With a daemon that keeps no tab
+    /// notes, a tab's note is the "s" note of its focused pane, as it always was.
+    function _draftKey(id, scope) {
+        return id + "|" + scope
+    }
+
+    /// A write sent and not yet answered. Pane and window notes number their
+    /// writes per pane and tab notes have a numbering of their own, so one
+    /// number is routinely outstanding for several notes at once -- including
+    /// a tab note and the note of the pane whose session id became its tab id.
+    function _pendingKey(id, scope, requestId) {
+        return id + "|" + scope + "|" + requestId
+    }
+
+    /// Monotonic, so an acknowledgement can be matched to the draft it answers.
+    property int _draftGeneration: 0
+
+    function _keepUnsavedDraft(id, scope, draft, baseRev, reason) {
+        _unsavedDrafts[_draftKey(id, scope)] = {
+            "draft": draft, "baseRev": baseRev, "reason": reason,
+            "generation": ++_draftGeneration
+        }
+        _refreshNoteBadgeOf(id, scope)
+    }
+
+    /// True while ANY note under this tab is unsaved: its own and its panes'.
+    /// Recomputed rather than latched: one pane's acknowledgement must not
+    /// clear a badge that another pane's unsaved draft is still earning.
+    function _tabHasUnsavedDraft(index) {
+        var row = index >= 0 && index < tabsModel.count ? tabsModel.get(index) : null
+        if (row && row.tabUuid && _unsavedDrafts[_draftKey(row.tabUuid, "t")]) return true
+        var rootPane = tabRepeater.itemAt(index)
+        if (!rootPane) return false
+        var leaves = rootPane.allLeaves()
+        for (var i = 0; i < leaves.length; i++) {
+            var t = leaves[i].terminal
+            if (!t) continue
+            var id = t.getDaemonSessionId()
+            if (!id) continue
+            if (_unsavedDrafts[_draftKey(id, "s")]) return true
+            if (_unsavedDrafts[_draftKey(id, "w")]) return true
+        }
+        return false
+    }
+
+    /// The row of the tab with this tab id, or -1 once it is gone.
+    function _rowForTabUuid(tabId) {
+        if (!tabId) return -1
+        for (var i = 0; i < tabsModel.count; i++)
+            if (tabsModel.get(i).tabUuid === tabId) return i
+        return -1
+    }
+
+    /// Refresh the glyph of the tab a note belongs to.
+    function _refreshNoteBadgeOf(id, scope) {
+        var idx = scope === "t" ? _rowForTabUuid(id) : _tabIndexForSession(id)
+        if (idx >= 0) _refreshNoteBadgeAt(idx)
+    }
+
+    function _refreshNoteBadgeAt(idx) {
+        if (idx < 0 || idx >= tabsModel.count) return
+        var rootPane = tabRepeater.itemAt(idx)
+        var unsaved = _tabHasUnsavedDraft(idx)
+        // The glyph shows the tab's note: its own once the daemon keeps tab
+        // notes, else the note of any of its panes, as it always has.
+        var noted = sessionManager.panesSupported
+                  ? sessionManager.tabNoteText(tabsModel.get(idx).tabUuid) !== ""
+                  : !!(rootPane && rootPane.anyLeafHasNote())
+        tabsModel.setProperty(idx, "noteUnsaved", unsaved)
+        tabsModel.setProperty(idx, "hasNote", unsaved || noted)
+        // Each pane's header badge shows an unsaved draft of its own note.
+        var leaves = rootPane ? rootPane.allLeaves() : []
+        for (var i = 0; i < leaves.length; i++) {
+            var t = leaves[i].terminal
+            var id = t ? t.getDaemonSessionId() : ""
+            leaves[i].paneNoteUnsaved = !!(id && _unsavedDrafts[_draftKey(id, "s")])
+        }
+    }
+
+    /// A pending write whose session is gone will never be answered: its
+    /// KSession went with the pane, taking the outstanding request set. Move the
+    /// text somewhere that outlives the pane rather than leaving it in a map
+    /// nothing will ever look at again. A tab note's write is the backend's,
+    /// which outlives any tab, so it is still answered and stays where it is.
+    function _sweepOrphanedDrafts() {
+        for (var key in _pendingNotes) {
+            var p = _pendingNotes[key]
+            if (!p || p.scope === "t" || _terminalForSession(p.id)) continue
+            delete _pendingNotes[key]
+            _keepUnsavedDraft(p.id, p.scope, p.draft, p.baseRev,
+                              qsTr("That pane closed before this was confirmed, so it may not have been saved."))
+        }
+    }
+
+    /// Ask the daemon for every tab's note. Nothing sends the app its tab
+    /// notes unasked: one it did not write is known only once asked for, or
+    /// pushed after a change. Does nothing without a daemon that keeps tab
+    /// notes.
+    function fetchTabNotes() {
+        for (var i = 0; i < tabsModel.count; i++)
+            sessionManager.fetchTabNote(tabsModel.get(i).tabUuid)
+    }
+
+    /// Show remote clients again every pane's AI session and its question
+    /// about a new one (PreprocessedTerminal.publishAiState): a new daemon
+    /// connection has heard neither.
+    function _publishAiStates() {
+        for (var i = 0; i < tabsModel.count; i++) {
+            var rootPane = tabRepeater.itemAt(i)
+            if (!rootPane) continue
+            var leaves = rootPane.allLeaves()
+            for (var j = 0; j < leaves.length; j++)
+                if (leaves[j].terminal) leaves[j].terminal.publishAiState()
+        }
+    }
+
+    Connections {
+        target: sessionManager
+        // A new connection: any tab's note may have changed meanwhile, and it
+        // knows nothing of the panes' AI sessions.
+        function onDaemonConnected() {
+            tabsRoot.fetchTabNotes()
+            tabsRoot._publishAiStates()
+        }
+        function onTabNoteChanged(tabId) {
+            tabsRoot._refreshNoteBadgeOf(tabId, "t")
+            tabsRoot._noteWaitsMayGo()
+        }
+        // Answers from an earlier connection will not come; a new one is asked
+        // for every tab's note (onDaemonConnected).
+        function onTabNotesReset() { tabsRoot._noteWaitsMayGo() }
+        function onTabNoteAccepted(requestId, tabId) { tabsRoot._onNoteAccepted(requestId, "t", tabId) }
+        function onTabNoteRejected(requestId, status, currentText, tabId) {
+            tabsRoot._onNoteRejected(requestId, status, "t", currentText, tabId)
+        }
+        function onTabNoteWritesAbandoned(requestIds) { tabsRoot._onNoteWritesAbandoned(requestIds, true) }
+        // The tab glyphs switch between each tab's own note and its panes'.
+        function onPanesSupportedChanged() {
+            for (var i = 0; i < tabsModel.count; i++)
+                tabsRoot._refreshNoteBadgeAt(i)
+        }
+    }
+
+    /// The pane holding `sessionId`, across every tab: its tab index (-1 when no
+    /// pane holds it), how many panes that tab has, and its terminal.
+    function _findSessionLeaf(sessionId) {
+        for (var i = 0; i < tabsModel.count; i++) {
+            var rootPane = tabRepeater.itemAt(i)
+            if (!rootPane) continue
+            var leaves = rootPane.allLeaves()
+            for (var j = 0; j < leaves.length; j++) {
+                var t = leaves[j].terminal
+                if (t && t.getDaemonSessionId() === sessionId)
+                    return { tabIndex: i, leafCount: leaves.length, terminal: t }
+            }
+        }
+        return { tabIndex: -1, leafCount: 0, terminal: null }
+    }
+
+    function _tabIndexForSession(sessionId) { return _findSessionLeaf(sessionId).tabIndex }
+
+    /// The panes of the tab shown now may each have a question about a new AI
+    /// session waiting for that tab (PreprocessedTerminal.aiSessionChange):
+    /// offered now rather than at their next poll.
+    function _offerAiSessionChanges() {
+        var rootPane = tabRepeater.itemAt(currentIndex)
+        if (!rootPane) return
+        var leaves = rootPane.allLeaves()
+        for (var j = 0; j < leaves.length; j++)
+            if (leaves[j].terminal) leaves[j].terminal.offerAiSessionChange()
+    }
+
+    /// The id of the tab one of whose panes runs `sessionId`, or null when no
+    /// tab here holds it. A session runs in one pane at a time (see
+    /// detachPaneToNewTab), so this is the only tab that holds it.
+    function tabIdOfSession(sessionId) {
+        if (!sessionId) return null
+        for (var i = 0; i < tabsModel.count; i++) {
+            var rootPane = tabRepeater.itemAt(i)
+            if (!rootPane) continue
+            var leaves = rootPane.allLeaves()
+            for (var j = 0; j < leaves.length; j++)
+                if (leaves[j].terminal && leaves[j].terminal.sessionId === sessionId)
+                    return tabsModel.get(i).tabUuid || ""
+        }
+        return null
+    }
+
+    /// Resolve a pane by its daemon session id, across every tab.
+    ///
+    /// Not by tab index: a refusal arrives long after the modal closed, and by
+    /// then tabs may have been reordered or closed. Reopening against "whatever
+    /// is at index 3 now" would let a draft overwrite a different session's note.
+    function _terminalForSession(sessionId) { return sessionId ? _findSessionLeaf(sessionId).terminal : null }
+
+    /// "Tab Note": the tab's own note once the daemon keeps tab notes, else the
+    /// note of its focused pane, as it always was.
+    function openNoteDialog(tabIndex, windowScope) {
+        if (!windowScope && sessionManager.panesSupported) {
+            _openTabNote(tabIndex)
+            return
+        }
+        _openNoteOf(_noteTerminal(tabIndex), windowScope)
+    }
+
+    function _openTabNote(tabIndex) {
+        if (tabIndex < 0 || tabIndex >= tabsModel.count) return
+        if (!sessionManager.tabNotesAvailable()) {
+            nativeAlert.message(qsTr("Notes unavailable"),
+                                qsTr("This session is not connected to a daemon that supports notes."))
+            return
+        }
+        _openNoteBy(tabsModel.get(tabIndex).tabUuid, "t")
+    }
+
+    /// The note of one pane: a pane of a split tab, or a tab's only pane while
+    /// it still holds the note it kept from a split. `leaf` is the pane whose
+    /// header badge was clicked; the menu passes nothing and means the current
+    /// tab's focused pane. Only a daemon that keeps tab notes has pane notes:
+    /// with any other, a pane's note is its tab's.
+    function openPaneNoteDialog(leaf) {
+        if (!sessionManager.panesSupported) return
+        if (!leaf) leaf = paneMenuLeaf(currentIndex)
+        if (!leaf || !leaf.terminal) return
+        if (!leaf.parentSplitPane && !leaf.terminal.hasNote()) return
+        _openNoteOf(leaf.terminal, false)
+    }
+
+    function _openNoteOf(t, windowScope) {
+        if (!t) return
+        if (!t.notesSupported()) {
+            nativeAlert.message(qsTr("Notes unavailable"),
+                                qsTr("This session is not connected to a daemon that supports notes."))
+            return
+        }
+        var sessionId = t.getDaemonSessionId()
+        if (!sessionId) return
+        _openNoteBy(sessionId, windowScope ? "w" : "s")
+    }
+
+    function _openNoteBy(id, scope) {
+        if (!id) return
+        // A draft that never reached the daemon wins over the stored value: it is
+        // the newer of the two, and it is the one the user would lose.
+        var kept = _unsavedDrafts[_draftKey(id, scope)]
+        if (kept) {
+            _editNote(id, scope, kept.baseRev, kept.draft, kept.reason)
+            return
+        }
+        // The revision the editor OPENS on, passed unchanged to the write.
+        // Re-reading it later would defeat the check: an edit arriving from a
+        // remote client while the dialog was open would move it forward, and
+        // this write would then silently overwrite what was never seen.
+        _editNote(id, scope, _noteRevision(id, scope), _noteText(id, scope), "")
+    }
+
+    /// A tab note is kept by the backend, by tab id; a pane or window note by
+    /// the pane's terminal, which is gone ("" and 0) once the pane is.
+    function _noteText(id, scope) {
+        if (scope === "t") return sessionManager.tabNoteText(id)
+        var t = _terminalForSession(id)
+        if (!t) return ""
+        return scope === "w" ? t.windowNoteText() : t.noteText()
+    }
+
+    function _noteRevision(id, scope) {
+        if (scope === "t") return sessionManager.tabNoteRevision(id)
+        var t = _terminalForSession(id)
+        if (!t) return 0
+        return scope === "w" ? t.windowNoteRevision() : t.noteRevision()
+    }
+
+    /// Whether what the note belongs to is still here: its tab, or its pane.
+    function _noteOwnerExists(id, scope) {
+        return scope === "t" ? _rowForTabUuid(id) >= 0 : !!_terminalForSession(id)
+    }
+
+    /// Send the write; its request id, or 0 when nothing was sent.
+    function _writeNote(id, scope, text, baseRev) {
+        if (scope === "t") return sessionManager.writeTabNote(id, text, baseRev)
+        var t = _terminalForSession(id)
+        return t ? t.writeNote(scope === "w", text, baseRev) : 0
+    }
+
+    function _noteKind(scope) {
+        if (scope === "w") return qsTr("Window Note")
+        if (scope === "s" && sessionManager.panesSupported) return qsTr("Pane Note")
+        return qsTr("Tab Note")
+    }
+
+    /// One remembered editor size per note kind.
+    function _noteSizeKey(scope) {
+        if (scope === "w") return "window"
+        if (scope === "s" && sessionManager.panesSupported) return "pane"
+        return "tab"
+    }
+
+    /// Guards against a SECOND editor opening inside the first one's modal loop.
+    /// Qt's Cocoa dispatcher keeps timers and posted events running during a
+    /// modal session, so a deferred rejection can land while one is on screen.
+    property bool _noteEditorOpen: false
+
+    /// The name a note is shown under. A tab note, and the note of a
+    /// single-pane tab, use exactly the tab strip's text. A pane note uses its
+    /// pane's header; without pane notes, a panel in a split uses its OWN
+    /// title: the strip shows whichever panel has focus, and this note may
+    /// belong to another one. A window note uses the window's title.
+    function _noteSubject(id, scope) {
+        if (scope === "w") return currentTitle
+        var entry
+        if (scope === "t") {
+            var row = _rowForTabUuid(id)
+            if (row < 0) return ""
+            entry = tabsModel.get(row)
+            return displayTitle(entry.customTitle, entry.title, entry.currentDir,
+                                entry.foregroundProcess, entry.foregroundProcessLabel)
+        }
+        var found = _findSessionLeaf(id)
+        if (found.tabIndex < 0) return ""
+        if (sessionManager.panesSupported) {
+            var leaf = _leafOfTerminal(found.terminal)
+            return leaf ? leaf.paneHeaderTitle : ""
+        }
+        entry = tabsModel.get(found.tabIndex)
+        if (found.leafCount === 1)
+            return displayTitle(entry.customTitle, entry.title, entry.currentDir,
+                                entry.foregroundProcess, entry.foregroundProcessLabel)
+        var t = found.terminal
+        return displayTitle(entry.customTitle, t.title, t.currentDir,
+                            t.foregroundProcessName || "", t.foregroundProcessLabel || "")
+    }
+
+    /// The terminal whose AI session a note window shows: a pane note's own
+    /// pane; for a tab note, the tab's only pane or, in a split tab, its
+    /// focused pane -- the one whose title the tab strip shows. A window note
+    /// shows none.
+    function _noteAiTerminal(id, scope) {
+        if (scope === "w") return null
+        if (scope === "t") {
+            var row = _rowForTabUuid(id)
+            return row >= 0 ? _noteTerminal(row) : null
+        }
+        return _terminalForSession(id)
+    }
+
+    /// Select the tab of the pane showing terminal `t` and focus that pane.
+    /// False when the pane is gone.
+    function _showPane(t) {
+        for (var i = 0; i < tabsModel.count; i++) {
+            var rootPane = tabRepeater.itemAt(i)
+            if (!rootPane) continue
+            var leaves = rootPane.allLeaves()
+            for (var j = 0; j < leaves.length; j++) {
+                if (leaves[j].terminal !== t) continue
+                if (tabBar.currentIndex !== i)
+                    tabBar.currentIndex = i
+                rootPane.focusPane(leaves[j], false)
+                return true
+            }
+        }
+        return false
+    }
+
+    /// The line that resumes `session` at a prompt of `shell` (a name as
+    /// AiSessionLookup.shellAtPrompt gives one, or a path), or "" when its
+    /// folder cannot be written for that shell. Into the session's folder
+    /// first, wherever the command runs: an AI finds its sessions by folder,
+    /// and a login shell may start elsewhere. With && the AI does not start
+    /// when the folder is gone. The folder is quoted for that shell
+    /// (AiSessionLookup.quotedForShell): csh and tcsh read a ! even inside
+    /// single quotes, and a new tab or pane expands the $VARIABLEs in its
+    /// command before its shell reads it.
+    function _resumeLine(session, shell) {
+        if (!session.folder) return session.resumeCommand
+        var folder = aiSessions.quotedForShell(session.folder, shell)
+        return folder !== "" ? "cd " + folder + " && " + session.resumeCommand : ""
+    }
+
+    /// Carry out the Resume Session choice of a note window that showed
+    /// `session`, the AI session last seen in terminal `t`, in front
+    /// (_resumeAiSessionQuietly), saying why when it cannot be done.
+    function _resumeAiSession(choice, t, session) {
+        _resumeAiSessionQuietly(choice, t, session, true, function(outcome, text) {
+            if (text !== "") nativeAlert.message(qsTr("Cannot resume"), text)
+        })
+    }
+
+    /// Resume `session`, the AI session last seen in terminal `t`, as
+    /// `choice` says: "here" types its resume command at the pane's shell
+    /// prompt, "tab" runs it in a new tab, "paneRight" and "paneDown" in a new
+    /// pane beside that one. `t` reads null once its pane has closed.
+    /// `inFront`: the pane, or the new tab or pane, is shown and has the
+    /// keyboard, as for a choice the person made; without it, the tab in front
+    /// and the focus stay where they are and a new tab opens behind. Says
+    /// nothing itself: calls done(outcome, text) once, `done` null for none --
+    /// `outcome` "ok", "gone" (no session to resume, or its pane closed), "ai
+    /// running", "not at prompt", "busy" (no tab or split can be made now),
+    /// "failed" (its folder cannot be quoted, or no new tab or pane came of
+    /// it) or "unknown" (the new one had no session id in time), and `text`
+    /// what the Mac says when it was not done, "" for nothing.
+    function _resumeAiSessionQuietly(choice, t, session, inFront, done) {
+        var answered = false
+        var finish = function(outcome, text) {
+            if (answered) return
+            answered = true
+            if (done) done(outcome, text)
+        }
+        if (!session || !session.resumeCommand) {
+            finish("gone", "")
+            return
+        }
+        if (t && t.aiRunningNow()) {
+            finish("ai running", qsTr("This session is already running an AI session."))
+            return
+        }
+        if (choice !== "tab" && (!t || !_leafOfTerminal(t))) {
+            finish("gone", qsTr("The pane this session ran in has closed."))
+            return
+        }
+        // "here" types the line into the pane's own shell, which need not be
+        // the login shell, and only while it is at its prompt, read now: what
+        // the pane last reported is up to two seconds old. A new tab or pane
+        // runs it through the person's login shell (shellPropsForCommand).
+        var shell = sessionManager.loginShell()
+        if (choice === "here") {
+            shell = t.shellAtPrompt()
+            if (shell === "") {
+                finish("not at prompt", qsTr("A session can only be resumed here at a shell prompt."))
+                return
+            }
+        }
+        var line = _resumeLine(session, shell)
+        if (line === "") {
+            finish("failed", qsTr("The folder of this session cannot be quoted for %1.")
+                             .arg(shell.substring(shell.lastIndexOf("/") + 1)))
+            return
+        }
+        if (choice === "here") {
+            // Typed before the pane is shown, so that as little as can be
+            // comes between the look at its prompt and the line.
+            t.runAtPrompt(line)
+            if (inFront) _showPane(t)
+            finish("ok", "")
+            return
+        }
+        // A new tab or pane starts in the folder too, unless it holds a $: the
+        // terminal would expand that (Session::setInitialWorkingDirectory) and
+        // start in another folder. The line's cd takes it there all the same.
+        var startIn = session.folder && session.folder.indexOf("$") === -1 ? session.folder : ""
+        if (choice === "tab") {
+            var opened = addTabForAgent(startIn, line, session.tool, function(id, gone) {
+                finish(id ? "ok" : (gone ? "failed" : "unknown"), "")
+            }, inFront)
+            if (!opened)
+                finish("busy", qsTr("A tab cannot be opened while panes are being rearranged."))
+        } else if (choice === "paneRight" || choice === "paneDown") {
+            if (inFront) _showPane(t)
+            splitPaneForAgent(t.getDaemonSessionId(), choice === "paneDown",
+                              startIn, line, "",
+                              function(outcome) {
+                                  if (outcome === "ok")
+                                      finish("ok", "")
+                                  else if (outcome === "refused")
+                                      finish("busy", qsTr("The pane could not be split."))
+                                  else if (outcome === "failed")
+                                      finish("failed", qsTr("The pane could not be split."))
+                                  else
+                                      finish("unknown", "")
+                              }, "", inFront)
+        } else {
+            finish("failed", "")
+        }
+    }
+
+    /// A remote client's Resume (main.qml resumeAiSessionForRemote) of the AI
+    /// session with id `aiId` held by the pane running `paneSessionId`, where
+    /// `where` says: "here", "tab", "right" or "down". Read again as the note
+    /// window reads it (_editNote), and resumed behind, saying nothing
+    /// (_resumeAiSessionQuietly). Calls done(outcome) once: "gone" when no
+    /// pane of this window runs that session, or it holds another AI session
+    /// now, or one that cannot be resumed; "busy" while a note editor is open,
+    /// whose own Resume Session could start the same session again; else the
+    /// outcome of the resume.
+    function resumeAiSessionForRemote(paneSessionId, where, aiId, done) {
+        var t = _terminalForSession(paneSessionId)
+        var session = t ? t.aiSessionForNote() : null
+        if (!session || !session.resumeCommand || session.sessionId !== aiId) {
+            done("gone")
+            return
+        }
+        if (_noteEditorOpen) {
+            done("busy")
+            return
+        }
+        var choice = where === "right" ? "paneRight" : (where === "down" ? "paneDown" : where)
+        _resumeAiSessionQuietly(choice, t, session, false, function(outcome) { done(outcome) })
+    }
+
+    /// A remote client's answer to the question the pane running
+    /// `paneSessionId` asks about a new AI session, `aiId`
+    /// (PreprocessedTerminal.answerAiSessionChange): `update` keeps the new
+    /// session, false quits its AI. Whether the pane was asking that.
+    function answerAiSessionChangeForRemote(paneSessionId, update, aiId) {
+        var t = _terminalForSession(paneSessionId)
+        return !!t && t.answerAiSessionChange(aiId, update)
+    }
+
+    /// Resume `session`, the AI session of a pane Reopen Closed Tab has just
+    /// put back, once, at the prompt of that pane's new shell, terminal `t`:
+    /// as Resume Session "On This Session" of its note window does, saying
+    /// nothing and leaving the pane where it is (_resumeAiSessionQuietly), as
+    /// soon as the shell is at its prompt. Looked for by a short timer for up
+    /// to _resumeAtPromptMs, and given up once anything is typed into the
+    /// pane, its shell is replaced, it holds another AI session or it closes
+    /// (_tryResumeAtPrompt). A session not resumed stays in the pane's note
+    /// window, to be resumed from there.
+    function _resumeAiSessionOnceAtPrompt(t, session) {
+        if (!t || !session || !session.sessionId) return
+        var waiter = _resumeAtPromptWaiter.createObject(tabsRoot, {
+            paneTerminal: t, session: session, paneSessionId: t.getDaemonSessionId()
+        })
+        waiter.start()
+    }
+
+    /// One look of a waiter of _resumeAiSessionOnceAtPrompt at its pane:
+    /// whether to look again.
+    function _tryResumeAtPrompt(waiter) {
+        var t = waiter.paneTerminal
+        // Closed, or typed into: a line typed now would run with what the
+        // person typed.
+        if (!t || !_leafOfTerminal(t) || t.typedInto) return false
+        var id = t.getDaemonSessionId()
+        if (id === "") return true   // its shell has not started yet
+        // Another daemon session than the one it started in: the daemon has
+        // started its shell again, in its place (sessionReplaced).
+        if (waiter.paneSessionId === "") waiter.paneSessionId = id
+        else if (id !== waiter.paneSessionId) return false
+        if (t.shellAtPrompt() === "") return true
+        // The pane still holds the session it was put back with, and that
+        // session is checked again as it is typed: what is typed is what
+        // AiSessionLookup.savedSession gives of it, kept under the pane's
+        // session -- a program it resumes, a UUID, a folder it keeps, the
+        // resume command made again from the first two, and a Codex session
+        // looked at again (recheck).
+        var wanted = waiter.session
+        var held = t.aiSession
+        var kept = aiSessions.savedSession(id)
+        if (held.program !== wanted.program || held.sessionId !== wanted.sessionId
+                || kept.program !== wanted.program || kept.sessionId !== wanted.sessionId)
+            return false
+        _resumeAiSessionQuietly("here", t, kept, false, null)
+        return false
+    }
+
+    // How long a pane Reopen Closed Tab put back waits for its new shell's
+    // prompt to resume its AI session there (_resumeAiSessionOnceAtPrompt).
+    readonly property int _resumeAtPromptMs: 15000
+
+    Component {
+        id: _resumeAtPromptWaiter
+        Timer {
+            id: resumeWaiter
+            // Followed by its terminal, which reads null once the pane is gone.
+            property Item paneTerminal: null
+            property var session: null
+            // The daemon session its shell started in, "" until it has one.
+            property string paneSessionId: ""
+            property int waited: 0
+            interval: 250
+            repeat: true
+            onTriggered: {
+                waited += interval
+                var again = false
+                try {
+                    again = tabsRoot._tryResumeAtPrompt(resumeWaiter)
+                } finally {
+                    // Also when the look threw: never looked at again then.
+                    if (!again || waited >= tabsRoot._resumeAtPromptMs) {
+                        stop()
+                        destroy()
+                    }
+                }
+            }
+        }
+    }
+
+    /// What saving a note says when what it belongs to has gone, as
+    /// _saveEditedNote takes it: { title, text, kept }.
+    function _noteGoneTexts(scope) {
+        if (scope === "t")
+            return { title: qsTr("Tab is gone"),
+                     text: qsTr("The tab this note belongs to has closed."),
+                     kept: qsTr("That tab closed before this could be saved.") }
+        if (scope === "s" && sessionManager.panesSupported)
+            return { title: qsTr("Pane is gone"),
+                     text: qsTr("The pane this note belongs to has closed."),
+                     kept: qsTr("That pane closed before this could be saved.") }
+        return { title: qsTr("Tab is gone"),
+                 text: qsTr("The session this note belongs to has closed."),
+                 kept: qsTr("That session closed before this could be saved.") }
+    }
+
+    /// `baseRev` is the revision the user's edit is based on and NEVER changes
+    /// inside one editing session.
+    function _editNote(id, scope, baseRev, seedText, banner) {
+        if (_noteEditorOpen) {
+            // Already editing. The draft is filed, so the reason will be waiting
+            // the next time this note is opened.
+            return
+        }
+        var gone = _noteGoneTexts(scope)
+        if (!_noteOwnerExists(id, scope)) {
+            nativeAlert.message(gone.title, gone.text)
+            return
+        }
+        var kind = _noteKind(scope)
+        var subject = _noteSubject(id, scope)
+        var title = subject !== "" ? subject : kind
+        var hint = banner !== ""
+                 ? banner
+                 : qsTr("Closing saves. Paste a URL over selected text to link it.")
+
+        // The AI session the window shows, and offers to resume.
+        var aiTerminal = _noteAiTerminal(id, scope)
+        var aiSession = aiTerminal ? aiTerminal.aiSessionForNote() : ({})
+
+        // One remembered size per note kind, not per session: a per-session
+        // entry would outlive its session in the preferences.
+        _noteEditorOpen = true
+        var text = nativeAlert.promptNote(title, hint, seedText, _noteSizeKey(scope),
+                                          subject !== "" ? kind : "", aiSession)
+        var closeChoice = nativeAlert.lastNoteAction()
+        _noteEditorOpen = false
+
+        // The note is saved first, however that ends, and the choice is
+        // carried out after.
+        _saveEditedNote(id, scope, baseRev, text, gone.title, gone.text, gone.kept)
+        if (closeChoice === "setUpAITools")
+            appRoot.openAIToolsSetup(terminalWindow)
+        else if (closeChoice !== "")
+            _resumeAiSession(closeChoice, aiTerminal, aiSession)
+    }
+
+    /// Save what the note editor of _editNote returned.
+    function _saveEditedNote(id, scope, baseRev, text, goneTitle, goneText, keptReason) {
+        // Re-resolve: the modal runs a nested event loop, so the session can be
+        // replaced under it (a daemon restart restarts the shell in place), or
+        // the tab closed. Writing through what was found before the dialog
+        // would reach a uuid that no longer matches the one the pending draft
+        // is filed under.
+        if (!_noteOwnerExists(id, scope)) {
+            // Keep it rather than print it into a dismissable alert: if that
+            // session ever comes back -- a restore, a reattach -- the editor
+            // will seed from this.
+            _keepUnsavedDraft(id, scope, text, baseRev, keptReason)
+            nativeAlert.message(goneTitle,
+                                goneText + " " + qsTr("Your text is kept until you quit, in case it comes back."))
+            return
+        }
+
+        // Refusals the daemon would issue anyway, caught here so the answer is
+        // immediate. The text is FILED rather than reopened: closing now saves,
+        // so reopening on a validation failure would be a window the user cannot
+        // get out of without fixing it.
+        var problem = ""
+        if (_utf8Length(text) > 4096)   // NOTE_MAX_BYTES
+            problem = qsTr("A note holds up to 4096 bytes. Yours is longer, so it was not saved.")
+        else if (_hasControlChars(text))
+            problem = qsTr("A note cannot contain control characters, so it was not saved.")
+        if (problem !== "") {
+            _keepUnsavedDraft(id, scope, text, baseRev, problem)
+            nativeAlert.message(qsTr("Not saved"),
+                                problem + "\n\n" + qsTr("Your text is kept until you quit — reopen the note to fix it."))
+            return
+        }
+
+        if (text === _noteText(id, scope)) return
+
+        // FILED FIRST, always. If the send then fails there is nothing to
+        // recover, and if it succeeds the acknowledgement clears this entry.
+        _keepUnsavedDraft(id, scope, text, baseRev, qsTr("Saving…"))
+
+        var requestId = _writeNote(id, scope, text, baseRev)
+        if (!requestId) {
+            // Nothing was sent, so no answer is coming. Do NOT reopen: closing
+            // saves, so reopening on a send failure is a window the user cannot
+            // leave while the connection is down. The text is already filed.
+            _keepUnsavedDraft(id, scope, text, baseRev,
+                              qsTr("Not connected — the note was not saved."))
+            nativeAlert.message(qsTr("Not saved"),
+                                qsTr("There is no connection to the daemon. Your text is kept until you quit — reopen the note to try again."))
+            return
+        }
+        _pendingNotes[_pendingKey(id, scope, requestId)] = {
+            "scope": scope, "id": id, "draft": text, "baseRev": baseRev,
+            "requestId": requestId,
+            "generation": _unsavedDrafts[_draftKey(id, scope)].generation
+        }
+    }
+
+    /// The write landed. Retire the draft -- there is nothing left to recover.
+    function _onNoteAccepted(requestId, scope, id) {
+        var key = _pendingKey(id, scope, requestId)
+        var p = _pendingNotes[key]
+        delete _pendingNotes[key]
+        // Only the draft THIS write was carrying. A late acknowledgement must
+        // not erase newer text: send A, reopen, file an oversized B, then A's
+        // answer arrives.
+        var draftKey = _draftKey(id, scope)
+        var kept = _unsavedDrafts[draftKey]
+        if (kept && p && kept.generation === p.generation)
+            delete _unsavedDrafts[draftKey]
+        _refreshNoteBadgeOf(id, scope)
+    }
+
+    /// The connection dropped with these writes unanswered. EVERY one of them is
+    /// kept. `tabScope`: they are tab note writes, which the backend numbers;
+    /// otherwise pane and window note writes, which each pane numbers.
+    ///
+    /// Nothing is reopened here. This runs inside DaemonClient's disconnect
+    /// signal, before it starts reconnecting, so anything modal would stall the
+    /// reconnect. The drafts wait in _unsavedDrafts instead.
+    function _onNoteWritesAbandoned(requestIds, tabScope) {
+        for (var i = 0; i < requestIds.length; i++) {
+            for (var key in _pendingNotes) {
+                var p = _pendingNotes[key]
+                if (!p) continue
+                if (String(p.requestId) !== String(requestIds[i]) || (p.scope === "t") !== !!tabScope) continue
+                delete _pendingNotes[key]
+                // Never over newer text: send A, reopen, file B, then the drop
+                // arrives for A -- refiling A here would throw B away.
+                if (_hasNewerDraft(p)) continue
+                // The ORIGINAL base revision. The daemon commits before it
+                // replies, so a drop means the outcome is UNKNOWN, not "nothing
+                // was stored" -- rebasing onto a newer value the user never saw
+                // is how a recovered draft overwrites somebody else's note.
+                _keepUnsavedDraft(p.id, p.scope, p.draft, p.baseRev,
+                                  qsTr("The connection dropped before this was confirmed, so it may not have been saved."))
+            }
+        }
+    }
+
+    /// A draft was filed AFTER this write went out, so its text is newer than
+    /// the write's. An answer to the write must leave it alone.
+    function _hasNewerDraft(p) {
+        var kept = _unsavedDrafts[_draftKey(p.id, p.scope)]
+        return !!(kept && kept.generation > p.generation)
+    }
+
+    /// A write came back refused. Keep the draft with the reason; on a conflict,
+    /// put it back in the editor so the user can merge rather than retype.
+    function _onNoteRejected(requestId, status, scope, currentText, id) {
+        // Matched on the REQUEST ID: two writes to one note can be outstanding
+        // at once, and the note alone cannot tell them apart.
+        var key = _pendingKey(id, scope, requestId)
+        var p = _pendingNotes[key]
+        if (!p) return
+        delete _pendingNotes[key]
+        // Newer text was filed since this write went out; it stays as it is.
+        if (_hasNewerDraft(p)) return
+
+        var why
+        switch (status) {
+            case 1:  why = qsTr("Someone else changed this note first."); break   // NOTE_CONFLICT
+            case 2:  why = qsTr("The note is too long."); break   // NOTE_TOO_LARGE
+            case 3:  why = qsTr("The note contains characters that cannot be stored."); break   // NOTE_BAD_TEXT
+            case 4:  why = scope === "t" ? qsTr("That tab is no longer there.")
+                                         : qsTr("That session is no longer there."); break   // NOTE_NOT_FOUND
+            case 6:  why = qsTr("It could not be saved. Try again."); break   // NOTE_STORE_FAIL
+            default: why = qsTr("It was not saved."); break
+        }
+        var now = currentText === ""
+                ? qsTr("It is currently empty.")
+                : qsTr("It now reads: %1").arg(currentText)
+
+        // Rebase onto the value THIS refusal delivered, not onto whatever the
+        // cache holds by the time the user closes the editor again. The banner
+        // shows exactly this text, so authorising an overwrite of it is their
+        // decision.
+        var rebased = _noteRevision(id, scope)
+
+        // Kept FIRST. Whatever happens to the dialog below -- the pane closes,
+        // the user dismisses it, the app quits -- the text is already safe and
+        // the editor will seed from it next time.
+        _keepUnsavedDraft(id, scope, p.draft, rebased, why + "\n" + now)
+
+        // Only a CONFLICT reopens the editor: there is a winning text to merge
+        // against. Any other refusal would fail the same way again when the
+        // editor closed -- a store that cannot write reopened it forever. Those
+        // wait, filed with their reason, behind the tab's unsaved badge.
+        if (status !== 1) return   // NOTE_CONFLICT
+
+        // Deferred out of the signal stack. Opening a native modal from inside a
+        // daemon callback re-enters the event loop underneath the code that
+        // emitted it.
+        Qt.callLater(function() {
+            if (typeof tabsRoot === "undefined" || !tabsRoot) return
+            var d = tabsRoot._unsavedDrafts[tabsRoot._draftKey(id, scope)]
+            if (!d) return   // already resolved or reopened
+            tabsRoot._editNote(id, scope, d.baseRev, d.draft, d.reason)
+        })
+    }
+
+    function _hasControlChars(s) {
+        for (var i = 0; i < s.length; i++) {
+            var c = s.charCodeAt(i)
+            if (c === 0x0A || c === 0x09) continue   // newline and tab are fine
+            if (c < 0x20 || (c >= 0x7F && c <= 0x9F)) return true   // C0, DEL and C1 controls
+        }
+        return false
+    }
+
+    function _utf8Length(s) {
+        var n = 0
+        for (var i = 0; i < s.length; i++) {
+            var c = s.charCodeAt(i)
+            if (c < 0x80) n += 1
+            else if (c < 0x800) n += 2
+            else if (c >= 0xD800 && c <= 0xDBFF) { n += 4; i++ }   // surrogate pair
+            else n += 3
+        }
+        return n
+    }
+
     Component.onCompleted: {
         terminalWindow.profileSettings.currentProfileIndex = appSettings.currentProfileIndex
         _initialWorkDir = terminalWindow.initialWorkDir
+        // Mint before any tab exists, so the first SESSION_META already carries it.
+        //
+        // NOT in restore mode: this runs during createObject, which is BEFORE
+        // _restoreWindow's deferred restoreTabs() call, so minting here would
+        // put a throwaway uuid on disk and the saved one would only replace it
+        // at the next periodic save. restoreTabs() owns both steps in that case.
+        //
+        // The identity becomes durable at the next ordinary session-state save,
+        // not here: captureAllState() reads live delegates, and during
+        // construction or restore those have no session ids yet, so a save here
+        // would replace a good _SESSION_STATE with a half-built one. A crash
+        // between creating a window and the next save orphans a note written in
+        // that window (the record survives on disk, nothing claims its uuid).
+        if (!terminalWindow._restoreMode && windowUuid === "")
+            windowUuid = _mintWindowUuid()
         if (!terminalWindow._restoreMode) {
             addTab()
             _previousIndex = 0
             _initialized = true
             loadTabProfile(0)
+            broadcastAllTabMetadata()
         } else {
             _initialized = true
         }
+        // window.onActiveChanged may have fired BEFORE this point with
+        // `_initialized` still false and bailed. In that case focus is never
+        // delivered to the terminal and the user has to click it before
+        // typing. Trigger the focus path here once initialization is done.
+        if (terminalWindow.active)
+            terminalWindow.focusActivePaneLater()
     }
 
     ColumnLayout {
@@ -500,8 +3555,9 @@ Item {
         // The tabContainer is a pill-shaped rounded Rectangle; clip: true
         // gives the tab strip rounded ends. Ghost tab is a sibling of
         // rowLayout so it floats above everything (z: 100).
-        Item {
+        Rectangle {
             id: tabRow
+            color: palette.window
             Layout.fillWidth: true
             Layout.preferredHeight: rowLayout.implicitHeight + 6
             visible: tabsModel.count > 1
@@ -533,6 +3589,12 @@ Item {
                         background: Item {}
 
                         onCurrentIndexChanged: {
+                            // Hang-watchdog correlation marker (see hangwatchdog.h):
+                            // brackets the switch so a captured freeze shows whether a
+                            // tab switch preceded it AND how long THIS handler took
+                            // (a small delta => the stall is below QML, in present).
+                            if (typeof hangProbe !== 'undefined')
+                                hangProbe.note("tabSwitch->" + currentIndex)
                             if (!tabsRoot._initialized) return
                             // Skip profile save/load during drag reorder —
                             // tabsModel.move() triggers intermediate index changes.
@@ -550,17 +3612,28 @@ Item {
                                 tabsRoot.loadTabProfile(currentIndex)
                             }
 
-                            // Clear badge on the newly selected tab
-                            var root = tabRepeater.itemAt(currentIndex)
-                            if (root) {
-                                var leaf = root.focusedLeaf()
-                                if (leaf && leaf.paneBadgeCount > 0) {
-                                    leaf.paneBadgeCount = 0
-                                    root.badgeCountChanged()
+                            // Clear the badge on the newly selected tab -- but ONLY
+                            // when the user actually selected it. After a close or a
+                            // detach the index moves on its own, and treating that as
+                            // "read" erases an unread badge on a tab nobody opened.
+                            if (!tabsRoot._structuralSelection) {
+                                var root = tabRepeater.itemAt(currentIndex)
+                                if (root) {
+                                    var leaf = root.focusedLeaf()
+                                    if (leaf) {
+                                        leaf._aaCancelIdleBadge()
+                                        if (leaf.paneBadgeCount > 0) {
+                                            leaf.paneBadgeCount = 0
+                                            root.badgeCountChanged()
+                                        }
+                                    }
                                 }
                             }
 
                             tabsRoot._previousIndex = currentIndex
+                            tabsRoot._offerAiSessionChanges()
+                            if (typeof hangProbe !== 'undefined')
+                                hangProbe.note("tabSwitchDone->" + currentIndex)
                         }
 
                     Repeater {
@@ -568,6 +3641,9 @@ Item {
                         model: tabsModel
                         TabButton {
                             id: tabButton
+                            // This tab's panes handed over to an AI tool.
+                            readonly property var handedOver:
+                                tabsRoot._handedOverPanes(index, sessionManager.handovers, tabRepeater.count)
                             // Source tab is invisible during drag; neighbors see it shift away
                             opacity: (tabsRoot._dragActive && tabsRoot._dragSourceIndex === index) ? 0.0 : 1.0
                             Behavior on opacity {
@@ -628,7 +3704,7 @@ Item {
                                             ? Qt.rgba(tabsRoot._tabTextColor.r, tabsRoot._tabTextColor.g, tabsRoot._tabTextColor.b, 0.15)
                                             : "transparent"
                                     }
-                                    contentItem: Label {
+                                    contentItem: Text {
                                         text: "\u00d7"
                                         color: tabDragArea._hoveringClose ? tabsRoot._tabTextColor : tabsRoot._tabCloseColor
                                         horizontalAlignment: Text.AlignHCenter
@@ -636,13 +3712,66 @@ Item {
                                     }
                                 }
 
-                                Label {
+                                Text {
+                                    id: tabTitleLabel
+                                    textFormat: Text.PlainText
                                     text: tabsRoot.displayTitle(model.customTitle, model.title, model.currentDir, model.foregroundProcess, model.foregroundProcessLabel)
                                     elide: Text.ElideRight
                                     horizontalAlignment: Text.AlignHCenter
                                     Layout.fillWidth: true
                                     Layout.alignment: Qt.AlignVCenter
                                     color: tabsRoot._tabTextColor
+                                }
+
+                                // Remote control indicator (SF Symbol binoculars)
+                                Image {
+                                    visible: model.remoteControlled
+                                    source: visible ? "image://sfsymbol/binoculars.fill?size=14&mono=1&dark=" + (_isDark ? "1" : "0") : ""
+                                    sourceSize: Qt.size(28, 28)
+                                    Layout.preferredWidth: 14
+                                    Layout.preferredHeight: 14
+                                    fillMode: Image.PreserveAspectFit
+                                    Layout.alignment: Qt.AlignVCenter
+                                    opacity: 0.7
+                                }
+
+                                // Handed over to an AI tool (SF Symbol sparkles):
+                                // the person let an AI in another tab use this
+                                // one. Its tooltip names that tab.
+                                Image {
+                                    id: handoverGlyph
+                                    visible: tabButton.handedOver.length > 0
+                                    source: visible ? "image://sfsymbol/sparkles?size=14&mono=1&dark=" + (_isDark ? "1" : "0") : ""
+                                    sourceSize: Qt.size(28, 28)
+                                    Layout.preferredWidth: 14
+                                    Layout.preferredHeight: 14
+                                    fillMode: Image.PreserveAspectFit
+                                    Layout.alignment: Qt.AlignVCenter
+                                    opacity: 0.7
+                                }
+
+                                // Note indicator (SF Symbol note.text) -- also the
+                                // quickest way to open the note it stands for.
+                                Image {
+                                    id: noteGlyph
+                                    visible: model.hasNote
+                                    // A different glyph while text is waiting to
+                                    // be saved, so an unsaved draft is visible
+                                    // without opening anything.
+                                    source: visible ? "image://sfsymbol/"
+                                            + (model.noteUnsaved ? "note.text.badge.plus" : "note.text")
+                                            + "?size=14&mono=1&dark=" + (_isDark ? "1" : "0") : ""
+                                    sourceSize: Qt.size(28, 28)
+                                    Layout.preferredWidth: 14
+                                    Layout.preferredHeight: 14
+                                    fillMode: Image.PreserveAspectFit
+                                    Layout.alignment: Qt.AlignVCenter
+                                    // Brightens when the pointer is over it. The
+                                    // CLICK is handled by tabDragArea below, not
+                                    // here: that MouseArea fills the whole tab and
+                                    // is stacked above this one, so a nested
+                                    // handler would never see the press.
+                                    opacity: tabDragArea.overNoteGlyph ? 1.0 : 0.7
                                 }
 
                                 // Bell badge indicator (right side, SF Symbol)
@@ -677,8 +3806,70 @@ Item {
                                 anchors.fill: parent
                                 acceptedButtons: Qt.LeftButton | Qt.RightButton
                                 hoverEnabled: true
+
+                                /// True while the pointer is over the note glyph.
+                                ///
+                                /// Hit-tested here rather than with a MouseArea on
+                                /// the glyph itself: this one fills the tab and is
+                                /// declared after the contentItem, so it is stacked
+                                /// on top and swallows every press before a nested
+                                /// handler could see it.
+                                readonly property bool overNoteGlyph: {
+                                    if (!noteGlyph.visible || !containsMouse) return false
+                                    var p = noteGlyph.mapFromItem(tabDragArea, mouseX, mouseY)
+                                    // A little slack: 14px is a small target.
+                                    return p.x >= -3 && p.y >= -3
+                                        && p.x <= noteGlyph.width + 3
+                                        && p.y <= noteGlyph.height + 3
+                                }
+
+                                /// True while the pointer is over the handed-over
+                                /// marker, hit-tested here for the same reason.
+                                readonly property bool overHandoverGlyph: {
+                                    if (!handoverGlyph.visible || !containsMouse) return false
+                                    var p = handoverGlyph.mapFromItem(tabDragArea, mouseX, mouseY)
+                                    return p.x >= -3 && p.y >= -3
+                                        && p.x <= handoverGlyph.width + 3
+                                        && p.y <= handoverGlyph.height + 3
+                                }
+
+                                // The handed-over marker's tooltip. The owner's
+                                // title is a tab's own text, drawn as plain text.
+                                ToolTip {
+                                    visible: tabDragArea.overHandoverGlyph && !tabsRoot._dragActive
+                                    delay: 500
+                                    contentItem: Text {
+                                        textFormat: Text.PlainText
+                                        text: tabsRoot.handoverTooltip(tabButton.handedOver)
+                                        color: tabsRoot._isDark ? "#E0E0E0" : "#333333"
+                                    }
+                                    background: Rectangle {
+                                        color: tabsRoot._isDark ? "#3A3C38" : "#F5F5F5"
+                                        border.color: tabsRoot._isDark ? "#505350" : "#CCCCCC"
+                                        radius: 4
+                                    }
+                                }
+
+                                // Full tab title tooltip on hover
+                                ToolTip {
+                                    visible: tabDragArea.containsMouse && !tabDragArea.overHandoverGlyph
+                                             && !tabsRoot._dragActive
+                                    delay: 2000
+                                    contentItem: Text {
+                                        textFormat: Text.PlainText
+                                        text: tabTitleLabel.text
+                                        color: tabsRoot._isDark ? "#E0E0E0" : "#333333"
+                                    }
+                                    background: Rectangle {
+                                        color: tabsRoot._isDark ? "#3A3C38" : "#F5F5F5"
+                                        border.color: tabsRoot._isDark ? "#505350" : "#CCCCCC"
+                                        radius: 4
+                                    }
+                                }
                                 cursorShape: tabsRoot._dragActive && tabsRoot._dragSourceIndex === index
-                                             ? Qt.ClosedHandCursor : Qt.ArrowCursor
+                                             ? Qt.ClosedHandCursor
+                                             : (overNoteGlyph ? Qt.PointingHandCursor
+                                                              : Qt.ArrowCursor)
 
                                 property point _pressPos: Qt.point(0, 0)
                                 property bool _dragging: false
@@ -728,7 +3919,17 @@ Item {
                                     if (mouse.button === Qt.RightButton) {
                                         tabContextMenu.tabIndex = index
                                         tabContextMenu.hasCustomTitle = (model.customTitle !== "")
+                                        // By session, as they are now: the menu can
+                                        // stay open while tabs move.
+                                        tabContextMenu.handedOverSessions = tabButton.handedOver.map(
+                                            function(pane) { return pane.session })
+                                        var menuRoot = tabRepeater.itemAt(index)
+                                        tabContextMenu.splitTab = !!menuRoot && menuRoot.allLeaves().length > 1
                                         tabContextMenu.popup()
+                                        return
+                                    }
+                                    if (overNoteGlyph) {
+                                        tabsRoot.openNoteDialog(index, false)
                                     }
                                 }
                             }
@@ -739,6 +3940,8 @@ Item {
                         id: tabContextMenu
                         property int tabIndex: -1
                         property bool hasCustomTitle: false
+                        property var handedOverSessions: []
+                        property bool splitTab: false
                         MenuItem {
                             text: qsTr("Close Tab")
                             onTriggered: tabsRoot.closeTab(tabContextMenu.tabIndex)
@@ -756,6 +3959,22 @@ Item {
                         }
                         MenuSeparator { }
                         MenuItem {
+                            text: qsTr("Tab Note…")
+                            onTriggered: tabsRoot.openNoteDialog(tabContextMenu.tabIndex, false)
+                        }
+                        MenuItem {
+                            text: qsTr("Dim Unfocused Panes…")
+                            enabled: tabContextMenu.splitTab
+                            onTriggered: tabsRoot.openPaneDimPopup(tabContextMenu.tabIndex)
+                        }
+                        MenuItem {
+                            text: qsTr("Take Back from AI")
+                            visible: tabContextMenu.handedOverSessions.length > 0
+                            height: visible ? implicitHeight : 0
+                            onTriggered: tabsRoot.takeBackFromAI(tabContextMenu.handedOverSessions)
+                        }
+                        MenuSeparator { }
+                        MenuItem {
                             text: qsTr("Rename Window…")
                             onTriggered: tabsRoot.openRenameWindowDialog()
                         }
@@ -765,6 +3984,11 @@ Item {
                             height: visible ? implicitHeight : 0
                             onTriggered: tabsRoot.resetWindowTitle()
                         }
+                        MenuItem {
+                            text: qsTr("Window Note…")
+                            onTriggered: tabsRoot.openNoteDialog(tabContextMenu.tabIndex, true)
+                        }
+                        MenuSeparator { }
                     }
                     }
                 }
@@ -794,7 +4018,7 @@ Item {
                             color: addTabButton.hovered ? tabsRoot._addBtnHoverColor : tabsRoot._addBtnColor
                         }
                     }
-                    contentItem: Label {
+                    contentItem: Text {
                         text: "+"
                         color: tabsRoot._addBtnTextColor
                         font.pixelSize: 18
@@ -819,8 +4043,9 @@ Item {
                 opacity: 0.85
                 z: 100
 
-                Label {
+                Text {
                     anchors.centerIn: parent
+                    textFormat: Text.PlainText
                     text: tabsRoot._dragTabTitle
                     elide: Text.ElideRight
                     width: parent.width - 16
@@ -841,7 +4066,9 @@ Item {
                 model: tabsModel
                 SplitPane {
                     initialWorkDir: model.initialWorkDir || ""
-                    property bool shouldHaveFocus: terminalWindow.active && StackLayout.isCurrentItem
+                    initialCommand: model.initialCommand || ""
+                    openedInBackground: model.openedInBackground || false
+                    shouldHaveFocus: terminalWindow.active && StackLayout.isCurrentItem
                     onShouldHaveFocusChanged: {
                         if (shouldHaveFocus) {
                             activateFocused()
@@ -864,10 +4091,58 @@ Item {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     onTabCloseRequested: tabsRoot.closeTab(index)
+                    // A pane was split off, closed or detached, or panes were
+                    // swapped or a split turned: every pane of the tab may now
+                    // have another index, count or place.
+                    onPaneLayoutChanged: function(sendNow) {
+                        tabsRoot.broadcastAllTabMetadata()
+                        if (sendNow)
+                            tabsRoot.sendTabPaneMetas(index)
+                    }
                     onBadgeCountChanged: {
                         var count = totalBadgeCount()
                         tabsModel.setProperty(index, "badgeCount", count)
                         tabsRoot._updateTotalBadge()
+                    }
+                    onRemoteControlChanged: {
+                        tabsModel.setProperty(index, "remoteControlled", hasRemoteControlled())
+                    }
+                    onNoteStateChanged: {
+                        tabsRoot._refreshNoteBadgeAt(index)
+                        tabsRoot._sweepOrphanedDrafts()
+                        tabsRoot._noteWaitsMayGo()
+                    }
+                    onNoteRejected: function(requestId, status, windowScope, currentText, sessionId) {
+                        tabsRoot._onNoteRejected(requestId, status, windowScope ? "w" : "s", currentText, sessionId)
+                    }
+                    onNoteAccepted: function(requestId, windowScope, sessionId) {
+                        tabsRoot._onNoteAccepted(requestId, windowScope ? "w" : "s", sessionId)
+                    }
+                    onNoteWritesAbandoned: function(requestIds) {
+                        tabsRoot._onNoteWritesAbandoned(requestIds, false)
+                    }
+                    onAutoAnswerPolicyPushed: function(enabled) {
+                        // Receive path: a remote client toggled auto-answer for a
+                        // pane in this tab. KSession already applied it to the local
+                        // detector and the pane's autoAnswerEffective +
+                        // autoAnswerExplicit were set upstream (PreprocessedTerminal
+                        // handler). The daemon already holds the value, so send
+                        // NOTHING here — routing back through setTabAutoAnswer would
+                        // re-send and race: a newer toggle from another client could
+                        // be overwritten by this stale echo (lost update). Just
+                        // reflect it into the model.
+                        //
+                        // Mirror the value into the tab tri-state ONLY for a
+                        // single-leaf tab; a split tab's single tri-state can't
+                        // represent per-pane values, so leave it unchanged (the
+                        // per-pane behavior still holds via autoAnswerEffective).
+                        if (hasMultipleLeaves()) return
+                        tabsModel.setProperty(index, "autoAnswer", enabled ? "on" : "off")
+                        // Keep the single leaf flagged explicit (already set by the
+                        // ksession handler) so a later bulk refresh doesn't stomp it
+                        // if the global flips; a plain refresh resolves the same value.
+                        if (terminal)
+                            terminal.autoAnswerExplicit = true
                     }
                 }
             }

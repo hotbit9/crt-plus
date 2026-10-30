@@ -21,6 +21,8 @@ class FontManager : public QObject
     Q_PROPERTY(qreal lineSpacing READ lineSpacing WRITE setLineSpacing NOTIFY lineSpacingChanged)
     Q_PROPERTY(qreal baseFontScaling READ baseFontScaling WRITE setBaseFontScaling NOTIFY baseFontScalingChanged)
     Q_PROPERTY(bool lowResolutionFont READ lowResolutionFont NOTIFY lowResolutionFontChanged)
+    Q_PROPERTY(qreal baseWidth READ baseWidth NOTIFY terminalFontChanged)
+    Q_PROPERTY(int pixelSize READ pixelSize NOTIFY terminalFontChanged)
 
 public:
     explicit FontManager(QObject *parent = nullptr);
@@ -28,6 +30,7 @@ public:
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void beginBatchUpdate();
     Q_INVOKABLE void endBatchUpdate();
+    Q_INVOKABLE QString fontFilePath(const QString &fontName) const;
 
     FontListModel *fontList();
     FontListModel *filteredFontList();
@@ -55,6 +58,9 @@ public:
 
     bool lowResolutionFont() const;
 
+    qreal baseWidth() const;
+    int pixelSize() const;
+
 signals:
     void fontSourceChanged();
     void rasterizationChanged();
@@ -71,7 +77,6 @@ signals:
                              int lineSpacing,
                              qreal screenScaling,
                              qreal fontWidth,
-                             QString fallbackFontFamily,
                              bool lowResolutionFont);
 
 private:
@@ -105,6 +110,8 @@ private:
     qreal m_lineSpacing = 0.1;
     qreal m_baseFontScaling = 0.75;
     bool m_lowResolutionFont = false;
+    qreal m_baseWidth = 1.0;
+    int m_pixelSize = 32;
 
     QHash<QString, QString> m_loadedFamilies;
     QSet<QString> m_bundledFamilies;

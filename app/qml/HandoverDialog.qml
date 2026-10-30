@@ -1,0 +1,330 @@
+/*******************************************************************************
+* Copyright (c) 2026 "Alex Fabri"
+* https://crtplus.fromhelloworld.com
+* https://github.com/hotbit9
+*
+* This file is part of CRT Plus.
+*
+* CRT Plus is free software: you can redistribute it and/or modify
+* it under the terms of the GNU General Public License as published by
+* the Free Software Foundation, either version 3 of the License, or
+* (at your option) any later version.
+*
+* This program is distributed in the hope that it will be useful,
+* but WITHOUT ANY WARRANTY; without even the implied warranty of
+* MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+* GNU General Public License for more details.
+*
+* You should have received a copy of the GNU General Public License
+* along with this program.  If not, see <http://www.gnu.org/licenses/>.
+*******************************************************************************/
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+// An AI tool in one tab asks for another of the person's tabs: Allow or Deny.
+// One ask at a time, the others waiting behind it in the order they came --
+// except the asks one AI made together for several tabs (a group), shown and
+// answered as one, Allow All or Deny. An ask also closes when it ends elsewhere -- answered on a paired device, out
+// of time, cancelled -- and when its time runs out here.
+//
+// NOT modal, and never a native modal alert: while the person decides, the app
+// has to go on answering the daemon's reads of its tabs' screens.
+ApplicationWindow {
+    id: dialog
+    title: "CRT Plus"
+    width: 460
+    height: content.implicitHeight + 2 * content.anchors.margins
+    flags: Qt.Dialog | Qt.WindowStaysOnTopHint
+    modality: Qt.NonModal
+    visible: false
+
+    /// Where the asks come from and the answers go: the app's sessionManager.
+    property var backend: null
+    /// True while the app quits. Its windows are closed then, and closing this
+    /// one is nobody's answer.
+    property bool appQuitting: false
+
+    /// The asks, the one shown first. Each is the backend's ask with the time it
+    /// runs out, in ms since the epoch, as `deadline`.
+    property var queue: []
+    readonly property var current: queue.length > 0 ? queue[0] : null
+    /// The asks shown: the one at the head of the queue, with every other ask
+    /// waiting in its group.
+    readonly property var shown: !current ? []
+                                 : current.group === 0 ? [current]
+                                 : queue.filter(function(a) { return a.group === current.group })
+    /// Each grouped ask's group, by ask id, from the daemon's word that comes
+    /// before the asks.
+    property var _groupOf: ({})
+    /// Whole seconds left for the asks shown: those of the first to run out.
+    property int secondsLeft: 0
+    /// Allow does nothing for the first moment an ask is shown: a click meant
+    /// for what was there before -- the ask just answered, or the window this
+    /// one came up over -- must not allow what the person has not read.
+    property bool allowArmed: false
+    property string _shownKey: ""
+
+    Connections {
+        target: dialog.backend
+        function onHandoverAsked(ask) { dialog.enqueue(ask) }
+        function onHandoverDone(askId, outcome) { dialog.drop(askId) }
+        function onHandoverGrouped(groupId, askIds) { dialog.group(groupId, askIds) }
+    }
+
+    function group(groupId, askIds) {
+        for (var i = 0; i < askIds.length; i++)
+            _groupOf[askIds[i]] = groupId
+        // Asks already here join it too.
+        var next = queue.map(function(a) {
+            if (_groupOf[a.askId] === undefined || a.group === _groupOf[a.askId]) return a
+            var joined = Object.assign({}, a)
+            joined.group = _groupOf[a.askId]
+            return joined
+        })
+        queue = next
+        _update()
+    }
+
+    function enqueue(ask) {
+        var entry = {
+            askId: ask.askId,
+            group: _groupOf[ask.askId] !== undefined ? _groupOf[ask.askId] : 0,
+            deadline: Date.now() + Math.max(0, ask.secondsLeft || 0) * 1000,
+            askerAi: ask.askerAi || "",
+            askerTitle: ask.askerTitle || "",
+            targetTitle: ask.targetTitle || "",
+            targetCommand: ask.targetCommand || "",
+            targetFolder: ask.targetFolder || "",
+            reason: ask.reason || ""
+        }
+        // The same ask again takes its old place, with the time it has now.
+        var next = queue.slice()
+        var at = -1
+        for (var i = 0; i < next.length; i++)
+            if (next[i].askId === entry.askId) at = i
+        if (at >= 0) next[at] = entry
+        else next.push(entry)
+        queue = next
+        _update()
+        if (!current) return
+        show()
+        raise()
+        requestActivate()
+    }
+
+    /// The ask is over, however it ended: it leaves the queue unanswered.
+    function drop(askId) {
+        delete _groupOf[askId]
+        var next = queue.filter(function(a) { return a.askId !== askId })
+        if (next.length === queue.length) return
+        queue = next
+        _update()
+    }
+
+    /// The person's answer to the asks shown, all of them.
+    function answer(allow) {
+        var asks = shown
+        if (asks.length === 0 || (allow && !allowArmed)) return
+        for (var i = 0; i < asks.length; i++) {
+            if (backend) backend.answerHandover(asks[i].askId, allow)
+            drop(asks[i].askId)
+        }
+    }
+
+    // Show the ask at the head of the queue, or go away when none is left. An
+    // ask whose time ran out, shown or waiting, ends here unanswered.
+    function _update() {
+        var now = Date.now()
+        var live = queue.filter(function(a) { return a.deadline > now })
+        if (live.length !== queue.length) queue = live
+        if (!current) {
+            _shownKey = ""
+            armTimer.stop()
+            allowArmed = false
+            hide()
+            return
+        }
+        var asks = shown
+        var deadline = Math.min.apply(null, asks.map(function(a) { return a.deadline }))
+        secondsLeft = Math.ceil((deadline - now) / 1000)
+        // Any change to what is shown -- a tab joining the list above all -- and
+        // Allow waits again: a click meant for the list as it was must not allow
+        // what is on it now.
+        var key = asks.map(function(a) { return a.askId }).join(",")
+        if (key !== _shownKey) {
+            _shownKey = key
+            allowArmed = false
+            armTimer.restart()
+            denyButton.forceActiveFocus()
+        }
+    }
+
+    // Closing the window denies the asks it shows; the next one takes their place.
+    onClosing: function(close) {
+        if (appQuitting) return
+        answer(false)
+        if (current) close.accepted = false
+    }
+
+    function askText(asks) {
+        if (asks.length === 0) return ""
+        var ask = asks[0]
+        var who = ask.askerAi !== "" ? ask.askerAi : "An AI tool"
+        var from = ask.askerTitle !== "" ? " in the tab \"" + ask.askerTitle + "\"" : " in another tab"
+        if (asks.length > 1) return who + from + " asks to use " + asks.length + " of your tabs:"
+        var what = ask.targetTitle !== "" ? " asks to use your tab \"" + ask.targetTitle + "\"."
+                                          : " asks to use one of your tabs."
+        return who + from + what
+    }
+
+    function targetText(ask) {
+        return ask.targetTitle !== "" ? "\"" + ask.targetTitle + "\"" : "A tab with no title"
+    }
+
+    function runningText(ask) {
+        if (!ask || ask.targetCommand === "") return ""
+        return "Running there now: " + ask.targetCommand
+               + (ask.targetFolder !== "" ? " — in " + ask.targetFolder : "")
+    }
+
+    function reasonText(ask) {
+        if (!ask || ask.reason === "") return ""
+        return "It says: \"" + ask.reason + "\""
+    }
+
+    function clock(seconds) {
+        var s = Math.max(0, seconds)
+        var rest = s % 60
+        return Math.floor(s / 60) + ":" + (rest < 10 ? "0" : "") + rest
+    }
+
+    Timer {
+        id: armTimer
+        interval: 1000
+        onTriggered: dialog.allowArmed = true
+    }
+
+    Timer {
+        interval: 250
+        repeat: true
+        running: dialog.current !== null
+        onTriggered: dialog._update()
+    }
+
+    // Deny is the default button: Return and Enter give it, as Escape does,
+    // whichever button has the focus. Allow takes a click, or Space on it.
+    Shortcut {
+        sequences: ["Escape", "Return", "Enter"]
+        enabled: dialog.current !== null
+        onActivated: dialog.answer(false)
+    }
+
+    ColumnLayout {
+        id: content
+        anchors.fill: parent
+        anchors.margins: 20
+        spacing: 12
+
+        Label {
+            Layout.fillWidth: true
+            wrapMode: Text.WordWrap
+            font.bold: true
+            textFormat: Text.PlainText
+            text: qsTr("Hand a tab to an AI tool?")
+        }
+
+        // The tabs' titles, the AI's name, the command and folder, and the
+        // AI's own words: none of it is the app's, so all of it is plain text.
+        Label {
+            id: askLabel
+            Layout.fillWidth: true
+            wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+            textFormat: Text.PlainText
+            text: dialog.askText(dialog.shown)
+        }
+
+        Label {
+            id: runningLabel
+            Layout.fillWidth: true
+            visible: dialog.shown.length === 1 && text !== ""
+            wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+            textFormat: Text.PlainText
+            text: dialog.runningText(dialog.current)
+        }
+
+        // Several tabs: each one, and what runs there.
+        Repeater {
+            model: dialog.shown.length > 1 ? dialog.shown : []
+            delegate: ColumnLayout {
+                required property var modelData
+                Layout.fillWidth: true
+                Layout.leftMargin: 12
+                spacing: 2
+
+                Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                    textFormat: Text.PlainText
+                    text: "• " + dialog.targetText(modelData)
+                }
+                Label {
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 12
+                    visible: text !== ""
+                    opacity: 0.8
+                    wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                    textFormat: Text.PlainText
+                    text: dialog.runningText(modelData)
+                }
+            }
+        }
+
+        Label {
+            id: reasonLabel
+            Layout.fillWidth: true
+            visible: text !== ""
+            wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+            textFormat: Text.PlainText
+            text: dialog.reasonText(dialog.current)
+        }
+
+        Label {
+            Layout.fillWidth: true
+            wrapMode: Text.WordWrap
+            textFormat: Text.PlainText
+            text: dialog.shown.length > 1
+                  ? qsTr("If you allow it, it may type commands in those tabs and run them, start AI tools there, read them and close them, until its own tab closes or you take them back.")
+                  : qsTr("If you allow it, it may type commands in that tab and run them, start AI tools there, read it and close it, until its own tab closes or you take the tab back.")
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.topMargin: 4
+            spacing: 8
+
+            Label {
+                id: expiresLabel
+                Layout.fillWidth: true
+                opacity: 0.6
+                textFormat: Text.PlainText
+                text: qsTr("Expires in %1").arg(dialog.clock(dialog.secondsLeft))
+            }
+
+            Button {
+                id: allowButton
+                text: dialog.shown.length > 1 ? qsTr("Allow All") : qsTr("Allow")
+                enabled: dialog.allowArmed
+                onClicked: dialog.answer(true)
+            }
+
+            Button {
+                id: denyButton
+                text: qsTr("Deny")
+                highlighted: true
+                focus: true
+                onClicked: dialog.answer(false)
+            }
+        }
+    }
+}

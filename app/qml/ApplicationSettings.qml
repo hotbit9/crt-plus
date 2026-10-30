@@ -22,6 +22,8 @@ import QtQuick.Controls 2.0
 import CoolRetroTerm 1.0
 
 import "utils.js" as Utils
+import "AiCatalog.js" as AiCatalog
+import "ProfileTools.js" as ProfileTools
 
 QtObject {
     readonly property string version: appVersion
@@ -40,17 +42,246 @@ QtObject {
 
     // GENERAL SETTINGS ///////////////////////////////////////////////////////
     property bool autoRestoreSessions: false
+    // Closing a tab or window DELETES any note on it, so by default the app asks
+    // first. Off for anyone who finds the prompt more annoying than the loss.
+    property bool confirmNoteDeletion: true
+    // Shared with every client. The Mac sends its value on each connect and each
+    // change here; a change made on a remote client arrives through the daemon
+    // and is applied WITHOUT being sent back.
+    property bool _applyingRemoteNotePrefs: false
+    onConfirmNoteDeletionChanged: {
+        if (!_applyingRemoteNotePrefs) sessionManager.sendNotePrefs(confirmNoteDeletion)
+    }
+    property Connections _notePrefsConnections: Connections {
+        target: sessionManager
+        function onDaemonConnected() {
+            sessionManager.sendNotePrefs(confirmNoteDeletion)
+        }
+        function onNotePrefsReceived(confirm) {
+            _applyingRemoteNotePrefs = true
+            confirmNoteDeletion = confirm
+            _applyingRemoteNotePrefs = false
+        }
+    }
+    // Whether an AI tool may answer a question another AI's tab is asking, by
+    // typing the option as a person would. Off until the person turns it on: it
+    // lets one AI approve what another proposes. The daemon holds the value and
+    // refuses to type without it; sent on every connect and every change.
+    property bool aiMayAnswerPrompts: false
+    // Whether an AI tool may type an instruction into another tab's AI, as the
+    // person would (send_to_tab), and ask for a tab to be handed over to it.
+    // Off until the person turns it on. The daemon types only into a tab with
+    // an AI tool in the foreground, never into a question, and never at a shell
+    // prompt, unless the person handed that tab over when an AI tool asked for it.
+    property bool aiMaySendToTabs: false
+    // Whether an AI tool may close tabs at all, and whether it may reach past the
+    // tabs it owns. Both off: a tab is the person's. What a tool owns is the
+    // daemon's to say -- the tabs it opened, and what those opened in turn; every
+    // tab of a window if it runs in that window's first tab. Never its own tab,
+    // and never the last tab of the last window.
+    property bool aiMayCloseTabs: false
+    property bool aiMayCloseAnyTab: false
+    onAiMayCloseTabsChanged: _sendTabPrefs()
+    onAiMayCloseAnyTabChanged: _sendTabPrefs()
+    // Whether programs running OUTSIDE CRT Plus -- an AI in another terminal, a
+    // script -- may use the tools at all. Off: only tools running in a CRT Plus tab
+    // get in, which the daemon checks from the process tree. Any program the person
+    // runs could otherwise read every tab's screen.
+    property bool aiAllowOutsideTools: false
+    onAiAllowOutsideToolsChanged: _sendTabPrefs()
+    // Whether an AI tool may change profiles and how panes look (apply, set,
+    // create, update, rename, delete, set default). Reading them needs no switch.
+    property bool aiMayChangeProfiles: false
+    onAiMayChangeProfilesChanged: _sendTabPrefs()
+    onAiMaySendToTabsChanged: _sendTabPrefs()
+    function _sendTabPrefs() {
+        sessionManager.sendTabPrefs(aiMayAnswerPrompts, aiNudges, aiAnswerAutomatically, aiMaySendToTabs,
+                                    aiMayCloseTabs, aiMayCloseAnyTab, aiAllowOutsideTools, aiMayChangeProfiles)
+    }
+    onAiMayAnswerPromptsChanged: _sendTabPrefs()
+    // Whether an AI tool is told that another tab has sent it a message, by one
+    // fixed line typed into its tab. On by default: the line never carries the
+    // message, and without it a message waits until the tool happens to look.
+    property bool aiNudges: true
+    onAiNudgesChanged: _sendTabPrefs()
+    // Whether CRT Plus has asked at a launch to set the AI tools up (main.qml
+    // _offerAIToolsSetup). Set whichever way the person answered, so it is
+    // asked once; the button in Settings > AI stays for later.
+    property bool aiToolsSetupOffered: false
+    // Whether Claude Code may use the CRT Plus tools without asking each time:
+    // the permission rule mcp__crt-plus in its user settings, which setting the
+    // AI tools up puts in, or with this off takes out (main.qml
+    // aiToolsSetupCommand). A click on its switch in Settings > AI changes the
+    // rule at once (main.qml applyClaudeToolsPermission); this Mac's alone, so
+    // no paired device moves it.
+    property bool aiClaudeToolsAllowed: true
+    // Which questions an AI tool may answer in another tab, and with what:
+    // [{ id, question, answer, enabled }, ...], the person's to edit. Only ticked
+    // rows count, and an answer not on them is refused; paired devices are sent
+    // the whole list to show. Seeded from sessionManager.tabAnswerDefaultRules().
+    // ALWAYS reassign the whole array when editing, as with autoAnswerPhrases:
+    // in-place mutation emits no change signal.
+    property var aiAnswerRules: sessionManager.tabAnswerDefaultRules()
+    // Whether CRT Plus answers a listed question by itself, the moment it
+    // appears, in a tab an AI tool opened -- no AI has to notice it. Off until the
+    // person turns it on, and it does nothing without aiMayAnswerPrompts.
+    property bool aiAnswerAutomatically: false
+    onAiAnswerAutomaticallyChanged: _sendTabPrefs()
+    onAiAnswerRulesChanged: _sendTabRules()
+    // The ticked rows, which the daemon goes by, and the whole list, which
+    // paired devices show.
+    function _sendTabRules() {
+        sessionManager.sendTabAnswerRules(aiAnswerRules)
+        sessionManager.sendTabRuleList(aiAnswerRules)
+    }
+    property Connections _tabPrefsConnections: Connections {
+        target: sessionManager
+        function onDaemonConnected() {
+            _sendTabPrefs()
+            _sendTabRules()
+        }
+        // A paired device asked to turn one switch on or off. It moves under the
+        // same rule as its checkbox in Settings > AI -- a switch that needs
+        // another one only moves while that one is on -- and the answer is the
+        // switches as they now stand, sent even when nothing moved: that is how
+        // the device learns its request was handled.
+        function onTabPrefChangeRequested(setting, on, deviceName) {
+            if (!aiSwitchMayMove(setting) || appSettings[setting] === on) {
+                _sendTabPrefs()
+                return
+            }
+            appSettings[setting] = on   // its change handler sends the switches
+            remoteAIChangeCount++
+            remoteAIChange = { "kind": "switch", "device": deviceName, "setting": setting, "on": on }
+        }
+        // A paired device asked to tick or untick one row of aiAnswerRules: the
+        // first row with that id, since the list sent to it shows no later one.
+        // The row changes as its checkbox in Settings > AI changes it -- the whole
+        // list reassigned, which saves it and sends it -- and the answer is the
+        // whole list as it now stands, sent even when nothing changed or no row
+        // has that id.
+        function onTabRuleChangeRequested(rowId, on, deviceName) {
+            var i = _indexOfId(aiAnswerRules, rowId)
+            if (i < 0 || aiAnswerRules[i].enabled === on) {
+                sessionManager.sendTabRuleList(aiAnswerRules)
+                return
+            }
+            var row = aiAnswerRules[i]
+            aiAnswerRules = _withEnabled(aiAnswerRules, i, on)   // its change handler sends both lists
+            remoteAIChangeCount++
+            remoteAIChange = { "kind": "rule", "device": deviceName, "question": row.question,
+                               "answer": row.answer, "on": on }
+        }
+        // The same for the default of one trigger phrase in autoAnswerPhrases,
+        // the first with that id; its change saves it, arms the open tabs again
+        // and sends the phrases. Unlike a row, a request that changes nothing
+        // gets no answer: every copy of the phrases carries a new list version,
+        // and a phrase choice a device made for one tab against the version
+        // before would then be dropped. The device's own timeout ends its wait.
+        function onAutoAnswerPhraseChangeRequested(phraseId, on, deviceName) {
+            var i = _indexOfId(autoAnswerPhrases, phraseId)
+            if (i < 0 || autoAnswerPhrases[i].enabled === on)
+                return
+            var phrase = autoAnswerPhrases[i]
+            autoAnswerPhrases = _withEnabled(autoAnswerPhrases, i, on)
+            remoteAIChangeCount++
+            remoteAIChange = { "kind": "phrase", "device": deviceName, "phrase": phrase.text, "on": on }
+        }
+    }
+    // Where the first item with this id is in aiAnswerRules or autoAnswerPhrases,
+    // or -1.
+    function _indexOfId(list, id) {
+        for (var i = 0; list && i < list.length; i++)
+            if (list[i] && list[i].id === id) return i
+        return -1
+    }
+    // A copy of one of those lists, to reassign whole, with item `index`
+    // ticked or unticked and everything else in it kept.
+    function _withEnabled(list, index, on) {
+        var out = list.slice()
+        var item = ({})
+        for (var key in list[index])
+            item[key] = list[index][key]
+        item.enabled = on
+        out[index] = item
+        return out
+    }
+    // The last change a paired device made in Settings > AI -- a switch
+    // ("kind": "switch"), a row of aiAnswerRules ("rule") or a trigger phrase's
+    // default ("phrase") -- shown in every terminal window until the person
+    // closes it, so that a change made from elsewhere does not go unnoticed
+    // here. Not saved.
+    property var remoteAIChange: null
+    property int remoteAIChangeCount: 0
+    // Whether a switch may move now: the two that mean something only with
+    // another one move only while that one is on. Settings > AI enables their
+    // checkboxes by it and a paired device's request is held by it, so the rule
+    // is written once.
+    function aiSwitchMayMove(setting) {
+        switch (setting) {
+        case "aiAnswerAutomatically": return aiMayAnswerPrompts
+        case "aiMayCloseAnyTab":      return aiMayCloseTabs
+        }
+        return true
+    }
+    // Each switch's checkbox text. Settings > AI takes its checkboxes' text from
+    // here too, so that notice can never name a switch differently.
+    function aiSwitchLabel(setting) {
+        switch (setting) {
+        case "aiAllowOutsideTools":   return qsTr("Let tools outside CRT Plus use these tools")
+        case "aiMayAnswerPrompts":    return qsTr("Let AI tools answer questions in other tabs")
+        case "aiAnswerAutomatically": return qsTr("Answer these by itself in tabs an AI tool opened")
+        case "aiMaySendToTabs":       return qsTr("Let AI tools type instructions into other tabs")
+        case "aiMayCloseTabs":        return qsTr("Let AI tools close tabs when you ask them to")
+        case "aiMayCloseAnyTab":      return qsTr("Let them close any tab, not only their own")
+        case "aiMayChangeProfiles":   return qsTr("Let AI tools change profiles and how tabs look")
+        case "aiNudges":              return qsTr("Tell an AI tool when another tab sends it a message")
+        }
+        return setting
+    }
     property int scrollSpeed: 3
+    // How dark a split tab's unfocused panes are drawn, 0 to 0.8, for a new
+    // tab; each pane then keeps its own (SplitPane.paneDim). A pane still on
+    // the default follows it when it changes.
+    property real unfocusedPaneDim: 0.5
+    property real _unfocusedPaneDimWas: 0.5  // a plain value, not a binding to it
+    signal unfocusedPaneDimMoved(real from, real to)
+    onUnfocusedPaneDimChanged: {
+        var from = _unfocusedPaneDimWas
+        _unfocusedPaneDimWas = unfocusedPaneDim
+        unfocusedPaneDimMoved(from, unfocusedPaneDim)
+    }
+    // Whether a split tab's pane headers show for a new tab; each pane then
+    // keeps its own (SplitPane.paneHeaderShown). A hidden one shows while the
+    // pointer is over its pane.
+    property bool paneHeadersShown: true
 
     readonly property string defaultAttentionChars: "\u2733\u25C7\u270B"  // ✳ ◇ ✋
     property string attentionChars: defaultAttentionChars
+    // Global default for auto-answering AI coding-assistant permission prompts
+    // on your behalf. Per-tab tri-state override lives in TerminalTabs; the
+    // resolved effective bool is pushed to the daemon per session. Default OFF.
+    property bool autoAnswerPermissions: false
+    // User-editable auto-answer trigger phrases: [{ id, text, enabled }, ...].
+    // Seeded from the detector's OWN variant table via
+    // sessionManager.autoAnswerDefaultPhrases(), so the settings list can never
+    // drift from what the matcher actually knows. `enabled` is the DEFAULT a new
+    // session starts with, not a live override -- per-session state diverges from
+    // here once a session exists.
+    // ALWAYS reassign the whole array when editing: in-place element mutation
+    // emits no autoAnswerPhrasesChanged, so it would neither save nor push.
+    property var autoAnswerPhrases: sessionManager.autoAnswerDefaultPhrases()
+    // Quiescence window (ms) for the auto-answer "done, waiting" badge: when a
+    // pane has auto-answer ON, its AI-attention title marker only raises a badge
+    // if it survives untouched this long (a serviced prompt clears well within
+    // it). Code-level tunable — no UI, intentionally not persisted.
+    property int autoAnswerIdleBadgeMs: 5000
     property bool showMenubar: false
 
     property bool showTerminalSize: true
     property real windowScaling: 1.0
 
     property int effectsFrameSkip: 3
-    property bool verbose: false
 
     property real bloomQuality: 0.5
     property real burnInQuality: 0.5
@@ -77,6 +308,8 @@ QtObject {
     property string _backgroundColor: "#000000"
     property string _fontColor: "#ff8100"
     property string _frameColor: "#ffffff"
+    property string terminalColorScheme: "cool-retro-term"
+    property bool preserveAnsiColors: false
     property string saturatedColor: Utils.mix(Utils.strToColor(_fontColor), Utils.strToColor("#FFFFFF"), (saturationColor * 0.5))
     // Hi-Z (unterminated) boosts brightness and glow - signal voltage increases without 75Ω termination
     readonly property real effectiveBrightness: highImpedance ? Math.min(1.0, brightness + 0.35) : brightness
@@ -108,6 +341,7 @@ QtObject {
     property bool flatFrame: false  // Flat solid color without 3D bevel shading
 
     property real _frameSize: 0.2
+    property real _frameTopBottom: 1.0  // top/bottom frame thickness, as a share of the left/right one
     property real frameSize: _frameSize * 0.075
 
     property real _screenRadius: 0.2
@@ -153,6 +387,14 @@ QtObject {
     property int currentProfileIndex: -1
     property var builtinProfileDefaults: ({})
 
+    // Profile list version — monotonic counter sent with MSG_PROFILE_LIST
+    // so the remote client can echo it back in MSG_PROFILE_SELECT for staleness checks.
+    property int _profileListVersion: 0
+    // Monotonic, Mac-authored. Lets a later per-session arming message be
+    // rejected against a stale list. Gaps are expected: it increments before the
+    // connectivity check, so a push attempted while disconnected burns a number.
+    property int _autoAnswerPhraseListVersion: 0
+
     // Dirty tracking: detect unsaved changes vs. the loaded profile.
     // _profileRevision increments on every property change; referencing it in
     // profileDirty forces QML to re-evaluate the binding (QML can't track
@@ -182,6 +424,20 @@ QtObject {
 
     property Storage storage: Storage {}
 
+    // Debounced settings persistence. Restarted by the change signals of every
+    // general setting (see the wiring in Component.onCompleted) so an edit lands
+    // in _CURRENT_SETTINGS ~1s later, surviving ANY exit — force-kill, an
+    // installer stop, a crash — not just the graceful paths that reach
+    // storeSettings() (markQuitting on QEvent::Quit, or close() on last-window).
+    // Those paths never fire in the installer-stop workflow, which is why newer
+    // keys (autoAnswerPermissions, scrollSpeed, …) never reached disk. Debounced
+    // (1s, non-repeating) to coalesce slider drags into a single SQLite write.
+    property Timer _settingsSaveTimer: Timer {
+        interval: 1000
+        repeat: false
+        onTriggered: storeSettings()
+    }
+
     function stringify(obj) {
         var replacer = function (key, val) {
             return val.toFixed ? Number(val.toFixed(4)) : val
@@ -198,8 +454,25 @@ QtObject {
             "bloomQuality": bloomQuality,
             "burnInQuality": burnInQuality,
             "autoRestoreSessions": autoRestoreSessions,
+            "confirmNoteDeletion": confirmNoteDeletion,
             "attentionChars": attentionChars,
-            "scrollSpeed": scrollSpeed
+            "autoAnswerPermissions": autoAnswerPermissions,
+            "aiMayAnswerPrompts": aiMayAnswerPrompts,
+            "aiNudges": aiNudges,
+            "aiToolsSetupOffered": aiToolsSetupOffered,
+            "aiClaudeToolsAllowed": aiClaudeToolsAllowed,
+            "aiAnswerRules": aiAnswerRules,
+            "aiAnswerAutomatically": aiAnswerAutomatically,
+            "aiMaySendToTabs": aiMaySendToTabs,
+            "aiMayCloseTabs": aiMayCloseTabs,
+            "aiMayCloseAnyTab": aiMayCloseAnyTab,
+            "aiAllowOutsideTools": aiAllowOutsideTools,
+            "aiMayChangeProfiles": aiMayChangeProfiles,
+            "aiAnswerRulesOffered": _aiAnswerRuleIdsOffered(),
+            "scrollSpeed": scrollSpeed,
+            "unfocusedPaneDim": unfocusedPaneDim,
+            "paneHeadersShown": paneHeadersShown,
+            "autoAnswerPhrases": autoAnswerPhrases
         }
         return stringify(settings)
     }
@@ -208,6 +481,8 @@ QtObject {
         var profile = {
             "backgroundColor": _backgroundColor,
             "fontColor": _fontColor,
+            "terminalColorScheme": terminalColorScheme,
+            "preserveAnsiColors": preserveAnsiColors,
             "flickering": flickering,
             "horizontalSync": horizontalSync,
             "staticNoise": staticNoise,
@@ -234,6 +509,7 @@ QtObject {
             "cursorShape": cursorShape,
             "cursorCharacter": cursorCharacter,
             "frameSize": _frameSize,
+            "frameTopBottom": _frameTopBottom,
             "screenRadius": _screenRadius,
             "frameColor": _frameColor,
             "frameShininess": _frameShininess,
@@ -268,9 +544,6 @@ QtObject {
 
         loadSettingsString(settingsString)
         loadProfileString(profileString)
-
-        if (verbose)
-            console.log("Loading settings: " + settingsString + profileString)
     }
 
     function storeSettings() {
@@ -281,11 +554,6 @@ QtObject {
         storage.setSetting("_CURRENT_PROFILE", profileString)
         storage.setSetting("_DEFAULT_PROFILE_NAME", defaultProfileName)
         storage.setSetting("_MODIFIED_BUILTINS", composeModifiedBuiltinsString())
-
-        if (verbose) {
-            console.log("Storing settings: " + settingsString)
-            console.log("Storing profile: " + profileString)
-        }
     }
 
     function composeModifiedBuiltinsString() {
@@ -343,10 +611,34 @@ QtObject {
 
         autoRestoreSessions = settings.autoRestoreSessions
                 !== undefined ? settings.autoRestoreSessions : autoRestoreSessions
+        confirmNoteDeletion = settings.confirmNoteDeletion
+                !== undefined ? settings.confirmNoteDeletion : confirmNoteDeletion
 
         attentionChars = settings.attentionChars !== undefined ? settings.attentionChars : attentionChars
 
+        autoAnswerPermissions = settings.autoAnswerPermissions !== undefined ? settings.autoAnswerPermissions : autoAnswerPermissions
+        aiMayAnswerPrompts = settings.aiMayAnswerPrompts !== undefined ? settings.aiMayAnswerPrompts : aiMayAnswerPrompts
+        aiNudges = settings.aiNudges !== undefined ? settings.aiNudges : aiNudges
+        aiToolsSetupOffered = settings.aiToolsSetupOffered !== undefined ? settings.aiToolsSetupOffered : aiToolsSetupOffered
+        aiClaudeToolsAllowed = settings.aiClaudeToolsAllowed !== undefined ? settings.aiClaudeToolsAllowed : aiClaudeToolsAllowed
+        aiAnswerRules = _mergeAiAnswerRules(settings.aiAnswerRules, settings.aiAnswerRulesOffered)
+        aiAnswerAutomatically = settings.aiAnswerAutomatically !== undefined ? settings.aiAnswerAutomatically : aiAnswerAutomatically
+        aiMaySendToTabs = settings.aiMaySendToTabs !== undefined ? settings.aiMaySendToTabs : aiMaySendToTabs
+        aiMayCloseTabs = settings.aiMayCloseTabs !== undefined ? settings.aiMayCloseTabs : aiMayCloseTabs
+        aiMayCloseAnyTab = settings.aiMayCloseAnyTab !== undefined ? settings.aiMayCloseAnyTab : aiMayCloseAnyTab
+        aiAllowOutsideTools = settings.aiAllowOutsideTools !== undefined ? settings.aiAllowOutsideTools : aiAllowOutsideTools
+        aiMayChangeProfiles = settings.aiMayChangeProfiles !== undefined ? settings.aiMayChangeProfiles : aiMayChangeProfiles
+
         scrollSpeed = settings.scrollSpeed !== undefined ? settings.scrollSpeed : scrollSpeed
+        unfocusedPaneDim = settings.unfocusedPaneDim !== undefined ? settings.unfocusedPaneDim : unfocusedPaneDim
+        paneHeadersShown = settings.paneHeadersShown !== undefined ? settings.paneHeadersShown : paneHeadersShown
+
+        // Merge rather than overwrite. A stored list would otherwise win forever,
+        // so a trigger phrase shipped in a later release would silently never
+        // appear for anyone who already has settings on disk. The user's own
+        // text/enabled/order win for ids they already have; genuinely new
+        // built-ins are appended with their defaults.
+        autoAnswerPhrases = _mergeAutoAnswerPhrases(settings.autoAnswerPhrases)
     }
 
     function loadProfileString(profileString) {
@@ -355,6 +647,8 @@ QtObject {
         _backgroundColor = settings.backgroundColor
                 !== undefined ? settings.backgroundColor : _backgroundColor
         _fontColor = settings.fontColor !== undefined ? settings.fontColor : _fontColor
+        terminalColorScheme = settings.terminalColorScheme !== undefined ? settings.terminalColorScheme : "cool-retro-term"
+        preserveAnsiColors = settings.preserveAnsiColors !== undefined ? settings.preserveAnsiColors : false
 
         horizontalSync = settings.horizontalSync
                 !== undefined ? settings.horizontalSync : horizontalSync
@@ -392,6 +686,7 @@ QtObject {
 
         _margin = settings.margin !== undefined ? settings.margin : _margin
         _frameSize = settings.frameSize !== undefined ? settings.frameSize : _frameSize
+        _frameTopBottom = settings.frameTopBottom !== undefined ? settings.frameTopBottom : 1.0
         _screenRadius = settings.screenRadius !== undefined ? settings.screenRadius : _screenRadius
         _frameColor = settings.frameColor !== undefined ? settings.frameColor : _frameColor
         _frameShininess = settings.frameShininess !== undefined ? settings.frameShininess : _frameShininess
@@ -413,8 +708,144 @@ QtObject {
         _profileSnapshot = composeProfileString()
     }
 
+    function sendProfileList() {
+        _profileListVersion++
+        var list = []
+        for (var i = 0; i < profilesList.count; i++) {
+            var entry = profilesList.get(i)
+            list.push({ "name": entry.text, "separator": (entry.obj_string === "") })
+        }
+        sessionManager.sendProfileList(list, _profileListVersion)
+    }
+
+    // Union of the stored list with the current built-ins, keyed by id. Stored
+    // entries keep their text, enabled state and order; unseen built-ins are
+    // appended. Passing undefined (no stored value) yields the defaults.
+    // The stored list wins for the rows it has, in its order. A built-in row is
+    // appended only if this installation has never been offered it (`offered`,
+    // the ids saved as aiAnswerRulesOffered) -- so a row shipped in a later
+    // release turns up, and a row the person removed stays removed.
+    function _mergeAiAnswerRules(stored, offered) {
+        var defaults = sessionManager.tabAnswerDefaultRules()
+        if (stored === undefined || stored === null)
+            return defaults
+        var merged = []
+        var seen = ({})
+        // How far over the list each shipped row's question may sit is read off
+        // that program's screen, not off the stored list: a release that learns
+        // better must reach everyone, and a row the person writes is a plain one.
+        var apart = ({})
+        for (var a = 0; a < defaults.length; a++)
+            apart[defaults[a].id] = defaults[a].setApart === true
+        for (var o = 0; offered && o < offered.length; o++)
+            seen[offered[o]] = true
+        for (var i = 0; i < stored.length; i++) {
+            var row = stored[i]
+            if (!row || !row.id) continue
+            merged.push({ "id": row.id,
+                          "question": row.question !== undefined ? row.question : "",
+                          "answer": row.answer !== undefined ? row.answer : "",
+                          "enabled": row.enabled === true,
+                          "setApart": apart[row.id] === true })
+            seen[row.id] = true
+        }
+        for (var d = 0; d < defaults.length; d++)
+            if (!seen[defaults[d].id])
+                merged.push(defaults[d])
+        return merged
+    }
+
+    function _aiAnswerRuleIdsOffered() {
+        var defaults = sessionManager.tabAnswerDefaultRules()
+        var ids = []
+        for (var d = 0; d < defaults.length; d++)
+            ids.push(defaults[d].id)
+        return ids
+    }
+
+    // A phrase's id names the AI program it is for by its prefix ("codex.tool";
+    // AiCatalog). A list saved before the prefixes existed holds bare ids
+    // ("proceed", "user.1700000000"), and every phrase of that time was Claude
+    // Code's: such an id becomes "claude.<id>" here, once, and is saved so.
+    function _mergeAutoAnswerPhrases(stored) {
+        var defaults = sessionManager.autoAnswerDefaultPhrases()
+        if (stored === undefined || stored === null || !stored.length)
+            return defaults
+        var merged = []
+        var seen = ({})
+        var apart = _shippedPhraseSetApart(defaults)
+        for (var i = 0; i < stored.length; i++) {
+            var row = stored[i]
+            if (!row || !row.id) continue
+            var id = AiCatalog.aiOf(row.id) ? row.id : "claude." + row.id
+            merged.push({ "id": id,
+                          "text": row.text !== undefined ? row.text : "",
+                          "enabled": row.enabled === true,
+                          "setApart": _phraseSetApart(apart, id, row) })
+            seen[id] = true
+        }
+        for (var d = 0; d < defaults.length; d++)
+            if (!seen[defaults[d].id])
+                merged.push(defaults[d])
+        return merged
+    }
+
+    // Whether each shipped phrase's question may sit one paragraph above the
+    // options (setApart), by id. As for the rules, it is read off that
+    // program's screen, not off the stored list: a release that learns better
+    // must reach everyone, and a phrase the person writes is a plain one
+    // unless its row says otherwise.
+    function _shippedPhraseSetApart(defaults) {
+        var apart = ({})
+        for (var a = 0; a < defaults.length; a++)
+            apart[defaults[a].id] = defaults[a].setApart === true
+        return apart
+    }
+    function _phraseSetApart(apart, id, row) {
+        return apart[id] !== undefined ? apart[id] : row.setApart === true
+    }
+
+    // Push the phrases into the IN-PROCESS matcher. Its variant table is a
+    // process-global static, so this runs once per app -- at startup and on each
+    // edit -- never per session. The list never reaches the daemon (which has its
+    // own detect-only recognizer), so there is no daemonReconnected re-push.
+    // Each row goes with its setApart as the shipped table has it, so that an
+    // edit that rebuilt the rows without the field changes nothing there.
+    function pushAutoAnswerPhrases() {
+        var list = autoAnswerPhrases || []
+        var apart = _shippedPhraseSetApart(sessionManager.autoAnswerDefaultPhrases())
+        var out = []
+        for (var i = 0; i < list.length; i++) {
+            var row = list[i]
+            if (!row || !row.id) continue
+            out.push({ "id": row.id, "text": row.text, "enabled": row.enabled === true,
+                       "setApart": _phraseSetApart(apart, row.id, row) })
+        }
+        sessionManager.setAutoAnswerPhrases(out)
+    }
+
+    // Ids whose settings checkbox is ON. Seeds each NEW session's enabled set.
+    // Push the phrase list OUTWARD to remote clients. Distinct from
+    // pushAutoAnswerPhrases(), which configures the in-process matcher: this one
+    // is about what a REMOTE can see, and is a no-op when the daemon lacks
+    // CAP_AUTO_ANSWER_PHRASES.
+    function sendAutoAnswerPhrases() {
+        _autoAnswerPhraseListVersion++
+        sessionManager.sendAutoAnswerPhrases(autoAnswerPhrases, _autoAnswerPhraseListVersion)
+    }
+
+    function autoAnswerEnabledPhraseIds() {
+        var ids = []
+        var list = autoAnswerPhrases || []
+        for (var i = 0; i < list.length; i++)
+            if (list[i].enabled === true && list[i].id)
+                ids.push(list[i].id)
+        return ids
+    }
+
     function storeCustomProfiles() {
         storage.setSetting("_CUSTOM_PROFILES", composeCustomProfilesString())
+        Qt.callLater(sendProfileList)
     }
 
     function loadCustomProfiles() {
@@ -430,12 +861,7 @@ QtObject {
             profilesList.append({"text": "----Custom", "obj_string": "", "builtin": false})
         }
         for (var i = 0; i < customProfiles.length; i++) {
-            var profile = customProfiles[i]
-
-            if (verbose)
-                console.log("Loading custom profile: " + stringify(profile))
-
-            profilesList.append(profile)
+            profilesList.append(customProfiles[i])
         }
     }
 
@@ -463,6 +889,61 @@ QtObject {
     function setDefaultProfile(index) {
         defaultProfileName = profilesList.get(index).text
         storage.setSetting("_DEFAULT_PROFILE_NAME", defaultProfileName)
+    }
+
+    // A profile was removed from row `index` (removeCustomProfile).
+    signal profileRemoved(int index)
+
+    /// What keeps profile `index` from being removed: the windows, tabs and
+    /// panes of every window that chose it, and whether it is the default
+    /// (ProfileTools.profileUses). Settings' Remove and the AI tool both ask.
+    function profileUses(index) {
+        return ProfileTools.profileUses(appRoot.profileHolders(), index,
+                                        profilesList.get(index).text === defaultProfileName)
+    }
+
+    /// Why profile `index` cannot be removed now, or null when it can
+    /// (ProfileTools.removalProblem): it is no custom profile, a session
+    /// restore waits or runs, or something uses it (profileUses).
+    function profileRemovalProblem(index) {
+        var row = index >= 0 && index < profilesList.count ? profilesList.get(index) : null
+        return ProfileTools.removalProblem(row, row ? profileUses(index) : null, appRoot.restoreWaiting())
+    }
+
+    /// Removes custom profile `index` unless profileRemovalProblem says it
+    /// cannot be. Every stored profile index after it moves down one, in every
+    /// window, tab and pane, so each still names the profile it named. Returns
+    /// null once removed, else why not, with nothing changed.
+    function removeCustomProfile(index) {
+        var problem = profileRemovalProblem(index)
+        if (problem) return problem
+        profilesList.remove(index)
+        // First, so paired devices get the new list before the moved indices.
+        storeCustomProfiles()
+        appRoot.remapProfileIndices(index)
+        currentProfileIndex = ProfileTools.indexAfterRemoval(currentProfileIndex, index)
+        // The saved layout names each tab's profile by row: saved now, with
+        // the moved rows, so a relaunch before the next save restores each
+        // tab with its own profile.
+        appRoot.saveSessionState()
+        profileRemoved(index)
+        return null
+    }
+
+    /// Saves `profileString` as profile `index`, as Settings' Update does.
+    function updateProfileString(index, profileString) {
+        profilesList.setProperty(index, "obj_string", profileString)
+        storeCustomProfiles()
+        storage.setSetting("_MODIFIED_BUILTINS", composeModifiedBuiltinsString())
+    }
+
+    /// Renames custom profile `index`; the default follows it. Tabs keep it:
+    /// they hold its index.
+    function renameProfile(index, newName) {
+        var wasDefault = profilesList.get(index).text === defaultProfileName
+        profilesList.setProperty(index, "text", newName)
+        storeCustomProfiles()
+        if (wasDefault) setDefaultProfile(index)
     }
 
     function isBuiltinProfileModified(index) {
@@ -496,6 +977,7 @@ QtObject {
                                 "obj_string": profileString,
                                 "builtin": false
                             })
+        Qt.callLater(sendProfileList)
     }
 
     // PROFILES ///////////////////////////////////////////////////////////////
@@ -535,6 +1017,53 @@ QtObject {
                 "frameShininess": 0,
                 "solidFrameColor": false,
                 "flatFrame": false,
+                "highImpedance": false,
+                "fontScaling": 0.8,
+                "useCustomCommand": false,
+                "customCommand": "",
+                "editorCommand": "",
+                "remoteEditorCommand": "",
+                "promptCharacters": "$, #, %, >"
+            }'
+            builtin: true
+        }
+        ListElement {
+            text: "Cupertino Color"
+            obj_string: '{
+                "ambientLight": 0,
+                "backgroundColor": "#212734",
+                "bloom": 0,
+                "brightness": 0.5,
+                "burnIn": 0,
+                "chromaColor": 0,
+                "contrast": 1,
+                "flickering": 0,
+                "fontColor": "#e6e6e6",
+                "fontName": "Menlo",
+                "fontSource": 1,
+                "fontWidth": 1,
+                "lineSpacing": 0,
+                "glowingLine": 0,
+                "horizontalSync": 0,
+                "jitter": 0,
+                "rasterization": 4,
+                "rgbShift": 0,
+                "saturationColor": 0,
+                "screenCurvature": 0,
+                "screenRadius": 0,
+                "staticNoise": 0,
+                "terminalColorScheme": "CupertinoColor",
+                "preserveAnsiColors": true,
+                "windowOpacity": 1,
+                "margin": 0.3,
+                "blinkingCursor": true,
+                "cursorShape": 0,
+                "cursorCharacter": "",
+                "frameSize": 0.4,
+                "frameColor": "#212734",
+                "frameShininess": 0,
+                "solidFrameColor": true,
+                "flatFrame": true,
                 "highImpedance": false,
                 "fontScaling": 0.8,
                 "useCustomCommand": false,
@@ -1225,12 +1754,17 @@ QtObject {
         return -1
     }
 
+    function getProfileIndexByString(profileString) {
+        for (var i = 0; i < profilesList.count; i++) {
+            if (profilesList.get(i).obj_string === profileString)
+                return i
+        }
+        return -1
+    }
+
     Component.onCompleted: {
         // Manage the arguments from the QML side.
         var args = Qt.application.arguments
-        if (args.indexOf("--verbose") !== -1) {
-            verbose = true
-        }
         if (args.indexOf("--default-settings") === -1) {
             loadSettings()
         }
@@ -1276,10 +1810,11 @@ QtObject {
         // Connect all profile properties to revision counter for dirty tracking
         var profileProps = [
             "_backgroundColor", "_fontColor", "_frameColor", "flickering",
+            "terminalColorScheme", "preserveAnsiColors",
             "horizontalSync", "staticNoise", "chromaColor", "saturationColor",
             "screenCurvature", "glowingLine", "burnIn", "bloom", "jitter",
             "rgbShift", "brightness", "contrast", "highImpedance", "ambientLight",
-            "windowOpacity", "_margin", "_frameSize", "_screenRadius",
+            "windowOpacity", "_margin", "_frameSize", "_frameTopBottom", "_screenRadius",
             "_frameShininess", "solidFrameColor", "flatFrame", "blinkingCursor",
             "cursorShape", "cursorCharacter",
             "useCustomCommand", "customCommand",
@@ -1299,10 +1834,61 @@ QtObject {
         fontManager.lineSpacingChanged.connect(fontRevision)
         fontManager.fontScalingChanged.connect(fontRevision)
 
+        // Debounce-persist the general settings on any change. Mirrors the
+        // profile-revision wiring above and uses the same appSettings[...] signal
+        // lookup. Wired here — after loadSettings() — so the load-time property
+        // assignments don't trigger a spurious save. Keep this list in sync with
+        // composeSettingsString(); every key it writes must appear here.
+        var settingsProps = [
+            "effectsFrameSkip", "windowScaling", "showTerminalSize", "showMenubar",
+            "bloomQuality", "burnInQuality", "autoRestoreSessions", "attentionChars",
+            "confirmNoteDeletion", "aiMayAnswerPrompts", "aiNudges", "aiToolsSetupOffered", "aiClaudeToolsAllowed", "aiAnswerRules",
+            "aiAnswerAutomatically", "aiMaySendToTabs", "aiMayCloseTabs", "aiMayCloseAnyTab", "aiAllowOutsideTools",
+            "aiMayChangeProfiles", "autoAnswerPermissions", "scrollSpeed", "unfocusedPaneDim", "paneHeadersShown",
+            "autoAnswerPhrases"
+        ]
+        for (var sp = 0; sp < settingsProps.length; sp++) {
+            var ssig = appSettings[settingsProps[sp] + "Changed"]
+            if (ssig) ssig.connect(function() { _settingsSaveTimer.restart() })
+        }
+
+        // Configure the in-process matcher from the stored list, then re-push on
+        // every edit. Direct, not Qt.callLater: no daemon dependency, and it must
+        // be in effect BEFORE initializedSettings() triggers session restore.
+        pushAutoAnswerPhrases()
+        autoAnswerPhrasesChanged.connect(pushAutoAnswerPhrases)
+        // The WIRE push is deferred; the matcher push above must not be.
+        autoAnswerPhrasesChanged.connect(function() { Qt.callLater(sendAutoAnswerPhrases) })
+
         // Take initial snapshot after all loading is complete
         _profileSnapshot = composeProfileString()
 
         initializedSettings()
+
+        // Send initial profile list to daemon (may silently fail if not
+        // connected yet — the reconnected signal is the reliable path).
+        Qt.callLater(sendProfileList)
+        sessionManager.daemonReconnected.connect(sendProfileList)
+        // Cold start, and again after a relink: the daemon drops its stored copy
+        // when the last local client disconnects, so reconnecting must re-push.
+        Qt.callLater(sendAutoAnswerPhrases)
+        sessionManager.daemonReconnected.connect(sendAutoAnswerPhrases)
+
+        // Re-push the profile list whenever a remote client attaches. The
+        // daemon forwards its STORED list to a freshly-attached remote only
+        // when that copy is NON-empty (send_stored_profile_list). For a
+        // long-lived shared session the stored copy can be empty at the
+        // remote's attach time — the Mac's other push triggers (startup,
+        // daemon-reconnect, profile edits) all fire on the LOCAL link and can
+        // miss a remote that connects mid-session, so the remote's profile
+        // menu comes up empty. Pushing here (the daemon then re-broadcasts to
+        // already-authenticated remotes) guarantees the list reaches them.
+        remoteAccessBackend.remoteClientCountChanged.connect(function() {
+            if (remoteAccessBackend.remoteClientCount > 0) {
+                Qt.callLater(sendProfileList)
+                Qt.callLater(sendAutoAnswerPhrases)
+            }
+        })
     }
 
     // VARS ///////////////////////////////////////////////////////////////////

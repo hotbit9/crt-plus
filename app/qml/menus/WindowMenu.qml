@@ -41,6 +41,9 @@ MenuBar {
             }
         }
         MenuItem { action: newTabAction }
+        MenuItem { action: reopenClosedTabAction }
+        MenuItem { action: nextTabAction }
+        MenuItem { action: previousTabAction }
         MenuSeparator { }
         MenuItem { action: renameTabAction }
         MenuItem {
@@ -51,6 +54,7 @@ MenuBar {
             }
             onTriggered: terminalTabs.resetCustomTitle(terminalTabs.currentIndex)
         }
+        MenuItem { action: tabNoteAction }
         MenuSeparator { }
         MenuItem { action: renameWindowAction }
         MenuItem {
@@ -58,6 +62,7 @@ MenuBar {
             enabled: terminalTabs.customWindowTitle !== ""
             onTriggered: terminalTabs.resetWindowTitle()
         }
+        MenuItem { action: windowNoteAction }
         MenuSeparator { }
         MenuItem { action: closeWindowAction }
     }
@@ -65,10 +70,19 @@ MenuBar {
         title: qsTr("Pane")
         MenuItem { action: splitHorizontalAction }
         MenuItem { action: splitVerticalAction }
+        MenuItem { action: swapPanesAction }
+        MenuItem { action: rotateSplitAction }
+        MenuItem { action: dimPanesAction }
+        MenuItem { action: paneHeaderAction }
         MenuSeparator {}
         MenuItem { action: nextPaneAction }
         MenuItem { action: previousPaneAction }
         MenuSeparator {}
+        MenuItem { action: renamePaneAction }
+        MenuItem { action: resetPaneNameAction }
+        MenuItem { action: paneNoteAction }
+        MenuSeparator {}
+        MenuItem { action: detachPaneAction }
         MenuItem { action: closePaneAction }
     }
     Menu {
@@ -88,14 +102,25 @@ MenuBar {
         id: windowMenu
         title: qsTr("Window")
         MenuItem { action: minimizeAction }
+        MenuItem { action: nextWindowAction }
         MenuSeparator { }
         Repeater {
             model: appRoot.windows.length
             MenuItem {
+                id: windowEntry
                 required property int index
+                contentItem: Label {
+                    text: windowEntry.text
+                    textFormat: Text.PlainText
+                    font: windowEntry.font
+                    color: windowEntry.palette.text
+                    elide: Text.ElideRight
+                    verticalAlignment: Text.AlignVCenter
+                    leftPadding: windowEntry.indicator ? windowEntry.indicator.width + windowEntry.spacing : 0
+                }
                 text: appRoot.windows[index] ? (appRoot.windows[index].title || "CRT Plus") : "CRT Plus"
                 checkable: true
-                checked: appRoot.windows[index] === terminalWindow
+                checked: appRoot.windows[index] === appRoot.activeTerminalWindow
                 onTriggered: {
                     var win = appRoot.windows[index]
                     if (win) {
@@ -115,6 +140,8 @@ MenuBar {
                 required property int index
                 required property string obj_string
                 text: appSettings.profilesList.get(index).text
+                checkable: true
+                checked: index === terminalWindow.profileSettings.currentProfileIndex
                 enabled: obj_string !== ""
                 onTriggered: {
                     terminalWindow.profileSettings.currentProfileIndex = index

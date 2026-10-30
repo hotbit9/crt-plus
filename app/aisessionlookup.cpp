@@ -1,0 +1,907 @@
+/*******************************************************************************
+* Copyright (c) 2026 "Alex Fabri"
+* https://crtplus.fromhelloworld.com
+* https://github.com/hotbit9/crt-plus
+*
+* This file is part of CRT Plus.
+*
+* CRT Plus is free software: you can redistribute it and/or modify
+* it under the terms of the GNU General Public License as published by
+* the Free Software Foundation, either version 3 of the License, or
+* (at your option) any later version.
+*
+* This program is distributed in the hope that it will be useful,
+* but WITHOUT ANY WARRANTY; without even the implied warranty of
+* MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+* GNU General Public License for more details.
+*
+* You should have received a copy of the GNU General Public License
+* along with this program.  If not, see <http://www.gnu.org/licenses/>.
+*******************************************************************************/
+#include "aisessionlookup.h"
+
+#include <QDate>
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QRegularExpression>
+#include <QSaveFile>
+#include <QSet>
+
+#include <algorithm>
+#include <cstring>
+#include <functional>
+#include <utility>
+#include <vector>
+
+#include <fcntl.h>
+#include <libproc.h>
+#include <pwd.h>
+#include <signal.h>
+#include <sys/proc_info.h>
+#include <sys/stat.h>
+#include <sys/sysctl.h>
+#include <unistd.h>
+
+// How each program can be told apart, measured with Claude Code 2.1, Codex
+// 0.157 and Copilot CLI 1.0, and with the Antigravity CLI of October 2026:
+//   Claude Code  writes ~/.claude/sessions/<pid>.json with its sessionId and cwd.
+//   Codex        a node script whose native child holds
+//                ~/.codex/thread-writer-locks/<id>.lock open from its start;
+//                the session can be resumed once
+//                ~/.codex/sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl exists,
+//                which comes with the first message.
+//   Copilot CLI  a node script whose native child holds
+//                ~/.copilot/session-state/<id>/inuse.<its pid>.hold open;
+//                workspace.yaml there names the session's folder.
+//   Antigravity  one process; it holds
+//                ~/.gemini/antigravity-cli/presence/<id>.lock open once the
+//                first message is sent. The file stays after it exits, so only
+//                a file held open counts.
+// A Codex session the CLI runs in its shared background server
+// (codex app-server) belongs to that server's process, not to the terminal's,
+// and is not found.
+
+namespace {
+
+// How many of a group's processes are looked at, oldest first. The AI program
+// is the group's leader or the leader's first child; the processes after it
+// are the tools and servers it started, which can be many.
+constexpr size_t kMaxGroupProcesses = 16;
+
+// The longest first line of a Codex session file that is read. It carries the
+// model's instructions, about 22 KB in Codex 0.157.
+constexpr qint64 kMaxRolloutHeaderBytes = 1024 * 1024;
+
+// The largest Claude Code session file that is read; they are about 500 bytes.
+constexpr qint64 kMaxClaudeSessionBytes = 256 * 1024;
+
+// The session IDs of all four programs are UUIDs. Nothing else read from their
+// files is taken: the ID goes into a command typed at a shell prompt.
+bool isUuid(const QString &text)
+{
+    // Anchored as a whole: "$" alone would let a trailing newline through.
+    static const QRegularExpression uuid(QRegularExpression::anchoredPattern(QStringLiteral(
+        "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")));
+    return uuid.match(text).hasMatch();
+}
+
+// The command that resumes session `id` of `program`, run in the session's
+// folder, or an empty string for a program not looked for. Made from the two
+// alone, wherever the session was read from: it is typed at a shell prompt.
+QString resumeCommandOf(const QString &program, const QString &id)
+{
+    if (!isUuid(id))
+        return QString();
+    if (program == QLatin1String("claude"))
+        return QStringLiteral("claude --resume ") + id;
+    if (program == QLatin1String("codex"))
+        return QStringLiteral("codex resume ") + id;
+    if (program == QLatin1String("copilot"))
+        return QStringLiteral("copilot --resume=") + id;
+    if (program == QLatin1String("agy"))
+        return QStringLiteral("agy --conversation=") + id;
+    return QString();
+}
+
+// Each pane's last session, kept across app restarts (savedSession()):
+//   {"format": "crt-plus-pane-ai-sessions", "version": 1,
+//    "panes": {"<daemon session id>": {"program": "claude", "sessionId": "<id>",
+//                                      "folder": "/Users/me/project", "savedAt": <ms>}}}
+// No resume command is written: savedSession() makes it again.
+const char kSavedFormat[] = "crt-plus-pane-ai-sessions";
+constexpr int kSavedVersion = 1;
+
+// At most this many panes' sessions are kept; past it, the one kept longest
+// ago goes.
+constexpr qsizetype kMaxSavedSessions = 512;
+
+// The longest folder kept, in bytes: macOS's PATH_MAX less its closing NUL.
+constexpr qsizetype kMaxSavedFolderBytes = 1023;
+
+// The largest file read. 512 sessions with the longest folders come to about
+// 600 KB; a larger file is not one this app wrote, and is not read.
+constexpr qint64 kMaxSavedFileBytes = 1024 * 1024;
+
+QString savedSessionsPath()
+{
+    return QDir::homePath()
+        + QStringLiteral("/Library/Application Support/CRT Plus/pane-ai-sessions.json");
+}
+
+// Whether `text` cannot be typed at a shell prompt as what it is: it holds a
+// control character, which the terminal acts on before the shell reads the
+// line, or a format character (a right-to-left override, a zero-width space)
+// or a line or paragraph separator, which show it as other text than it is;
+// or it is not valid text.
+bool holdsUntypable(const QString &text)
+{
+    if (!text.isValidUtf16())
+        return true;
+    const QList<uint> codePoints = text.toUcs4();
+    for (const uint c : codePoints) {
+        switch (QChar::category(char32_t(c))) {
+        case QChar::Other_Control:
+        case QChar::Other_Format:
+        case QChar::Separator_Line:
+        case QChar::Separator_Paragraph:
+            return true;
+        default:
+            break;
+        }
+    }
+    return false;
+}
+
+// Whether `folder` can be kept: none (empty), or an absolute path a resume
+// can type, quoted, at a shell prompt (holdsUntypable()).
+bool isKeepableFolder(const QString &folder)
+{
+    if (folder.isEmpty())
+        return true;
+    if (!folder.startsWith(QLatin1Char('/')) || folder.toUtf8().size() > kMaxSavedFolderBytes)
+        return false;
+    return !holdsUntypable(folder);
+}
+
+struct GroupProcess {
+    pid_t pid;
+    quint64 startUsec;  // when it started, in microseconds since 1970; 0 when unknown
+};
+
+quint64 startTimeUsec(pid_t pid)
+{
+    struct proc_bsdinfo info;
+    if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof(info)) != int(sizeof(info)))
+        return 0;
+    return quint64(info.pbi_start_tvsec) * 1000000ULL + quint64(info.pbi_start_tvusec);
+}
+
+// The processes of group `pgid`, oldest first, the leader included. The
+// program the person started is older than anything it starts in turn, so
+// the first process that holds a session is the one that runs it.
+std::vector<GroupProcess> groupProcesses(pid_t pgid)
+{
+    std::vector<pid_t> pids(256);
+    const int bytes = proc_listpids(PROC_PGRP_ONLY, uint32_t(pgid), pids.data(),
+                                    int(pids.size() * sizeof(pid_t)));
+    const int count = bytes > 0 ? std::min(bytes / int(sizeof(pid_t)), int(pids.size())) : 0;
+
+    std::vector<GroupProcess> group;
+    bool leaderListed = false;
+    for (int i = 0; i < count; ++i) {
+        if (pids[i] <= 0)
+            continue;
+        leaderListed = leaderListed || pids[i] == pgid;
+        group.push_back({pids[i], startTimeUsec(pids[i])});
+    }
+    if (!leaderListed)
+        group.push_back({pgid, startTimeUsec(pgid)});
+
+    std::stable_sort(group.begin(), group.end(), [](const GroupProcess &a, const GroupProcess &b) {
+        if ((a.startUsec == 0) != (b.startUsec == 0))
+            return b.startUsec == 0;  // unknown start times last
+        return a.startUsec < b.startUsec;
+    });
+    if (group.size() > kMaxGroupProcesses)
+        group.resize(kMaxGroupProcesses);
+    return group;
+}
+
+// The arguments `pid` was started with. KERN_PROCARGS2 gives argc, the
+// executable's path, its padding, then the arguments.
+QStringList processArguments(pid_t pid)
+{
+    int mib[3] = {CTL_KERN, KERN_PROCARGS2, pid};
+    size_t size = 0;
+    if (sysctl(mib, 3, nullptr, &size, nullptr, 0) == -1 || size < sizeof(int))
+        return {};
+    QByteArray buffer(qsizetype(size), '\0');
+    if (sysctl(mib, 3, buffer.data(), &size, nullptr, 0) == -1 || size < sizeof(int))
+        return {};
+
+    int argc = 0;
+    std::memcpy(&argc, buffer.constData(), sizeof(int));
+    const char *p = buffer.constData() + sizeof(int);
+    const char *end = buffer.constData() + size;
+    while (p < end && *p != '\0')
+        ++p;
+    while (p < end && *p == '\0')
+        ++p;
+
+    QStringList arguments;
+    for (int i = 0; i < argc && p < end; ++i) {
+        const char *argument = p;
+        while (p < end && *p != '\0')
+            ++p;
+        arguments << QString::fromUtf8(argument, qsizetype(p - argument));
+        ++p;
+    }
+    return arguments;
+}
+
+QString processCwd(pid_t pid)
+{
+    struct proc_vnodepathinfo info;
+    if (proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, sizeof(info)) != int(sizeof(info)))
+        return QString();
+    return QString::fromUtf8(info.pvi_cdir.vip_path);
+}
+
+// At most this many of a process's open files are looked at, the lowest
+// numbered first, as the kernel lists them. Each costs a call, on the GUI
+// thread. The file a program holds from its start has a low number; one
+// opened by a process that already had more files than this open is not
+// seen, and its session goes unfound.
+constexpr size_t kMaxOpenFilesScanned = 4096;
+
+// The paths, relative to `dir`, of the files `pid` holds open inside it.
+// `dir` is a canonical path, as the kernel names open files.
+QStringList openFilesIn(pid_t pid, const QString &dir)
+{
+    QStringList paths;
+    const int needed = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nullptr, 0);
+    if (needed <= 0)
+        return paths;
+    // Room for a few opened between the two calls.
+    std::vector<struct proc_fdinfo> fds(std::min(size_t(needed) / sizeof(struct proc_fdinfo) + 16,
+                                                 kMaxOpenFilesScanned));
+    const int got = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, fds.data(),
+                                 int(fds.size() * sizeof(struct proc_fdinfo)));
+    if (got <= 0)
+        return paths;
+
+    const QByteArray prefix = (dir + QLatin1Char('/')).toUtf8();
+    const int count = std::min(got / int(sizeof(struct proc_fdinfo)), int(fds.size()));
+    for (int i = 0; i < count; ++i) {
+        if (fds[i].proc_fdtype != PROX_FDTYPE_VNODE)
+            continue;
+        struct vnode_fdinfowithpath info;
+        if (proc_pidfdinfo(pid, fds[i].proc_fd, PROC_PIDFDVNODEPATHINFO, &info, sizeof(info))
+                != int(sizeof(info)))
+            continue;
+        const char *path = info.pvip.vip_path;
+        if (std::strncmp(path, prefix.constData(), size_t(prefix.size())) == 0)
+            paths << QString::fromUtf8(path + prefix.size());
+    }
+    return paths;
+}
+
+struct HeldSession {
+    pid_t pid = 0;  // the process holding it
+    QString id;
+};
+
+// The session whose file a process of `group` holds open in `dir` (under the
+// home folder); `idOf` gives the session ID a file names, or an empty string
+// for a file that is not one of them. The oldest process holding one wins.
+// One process holding several -- which none was seen to do -- gives the file
+// created first: the session it was started or resumed with.
+HeldSession heldSession(const std::vector<GroupProcess> &group, const QString &dirUnderHome,
+                        const std::function<QString(const QString &, pid_t)> &idOf)
+{
+    const QString dir = QFileInfo(QDir::homePath() + QLatin1Char('/') + dirUnderHome)
+                            .canonicalFilePath();
+    if (dir.isEmpty())
+        return {};  // the program has never run here
+
+    for (const GroupProcess &process : group) {
+        HeldSession found;
+        QDateTime foundBorn;
+        for (const QString &file : openFilesIn(process.pid, dir)) {
+            const QString id = idOf(file, process.pid);
+            if (id.isEmpty())
+                continue;
+            const QFileInfo info(dir + QLatin1Char('/') + file);
+            const QDateTime born = info.birthTime().isValid() ? info.birthTime() : info.lastModified();
+            if (found.id.isEmpty() || (born.isValid() && foundBorn.isValid() && born < foundBorn)) {
+                found.pid = process.pid;
+                found.id = id;
+                foundBorn = born;
+            }
+        }
+        if (!found.id.isEmpty())
+            return found;
+    }
+    return {};
+}
+
+// "<id>.lock" -> id
+QString idOfLockFile(const QString &file)
+{
+    if (!file.endsWith(QLatin1String(".lock")))
+        return QString();
+    const QString id = file.chopped(5);
+    return isUuid(id) ? id : QString();
+}
+
+QVariantMap sessionMap(const QString &program, const QString &id, const QString &folder,
+                       const QString &resumeCommand)
+{
+    return {
+        {QStringLiteral("program"), program},
+        {QStringLiteral("sessionId"), id},
+        {QStringLiteral("folder"), folder},
+        {QStringLiteral("resumeCommand"), resumeCommand},
+    };
+}
+
+QVariantMap claudeSession(const std::vector<GroupProcess> &group)
+{
+    const QString dir = QDir::homePath() + QStringLiteral("/.claude/sessions/");
+    for (const GroupProcess &process : group) {
+        QFile file(dir + QString::number(process.pid) + QStringLiteral(".json"));
+        if (!file.open(QIODevice::ReadOnly))
+            continue;
+        const QJsonObject session = QJsonDocument::fromJson(file.read(kMaxClaudeSessionBytes)).object();
+        const QString id = session.value(QStringLiteral("sessionId")).toString();
+        if (!isUuid(id))
+            continue;
+        if (session.contains(QStringLiteral("pid"))
+                && session.value(QStringLiteral("pid")).toDouble() != double(process.pid))
+            continue;
+        // A file left behind by an earlier process with the same pid was
+        // started before this one. Claude Code's startedAt is about a second
+        // after its process started; one more than five seconds before it is
+        // refused.
+        const double startedAtMs = session.value(QStringLiteral("startedAt")).toDouble();
+        if (startedAtMs > 0 && process.startUsec > 0
+                && startedAtMs * 1000.0 + 5e6 < double(process.startUsec))
+            continue;
+        QString folder = session.value(QStringLiteral("cwd")).toString();
+        if (folder.isEmpty())
+            folder = processCwd(process.pid);
+        return sessionMap(QStringLiteral("claude"), id, folder,
+                          resumeCommandOf(QStringLiteral("claude"), id));
+    }
+    return {};
+}
+
+// The file Codex keeps session `id` in, or an empty string while there is none.
+QString codexRolloutFile(const QString &id)
+{
+    // A version 7 UUID starts with the time it was made, in milliseconds, and
+    // Codex files the session under that day, local time:
+    // sessions/2026/10/13/rollout-2026-10-13T10-45-55-<id>.jsonl. The days
+    // either side are looked at too, in case the two disagree about midnight.
+    QList<QDate> days;
+    if (id.at(14) == QLatin1Char('7')) {
+        bool ok = false;
+        const qint64 ms = (id.left(8) + id.mid(9, 4)).toLongLong(&ok, 16);
+        if (ok) {
+            const QDate day = QDateTime::fromMSecsSinceEpoch(ms).date();
+            days << day << day.addDays(-1) << day.addDays(1);
+        }
+    }
+    if (days.isEmpty()) {
+        const QDate today = QDate::currentDate();
+        days << today << today.addDays(-1);
+    }
+
+    const QString root = QDir::homePath() + QStringLiteral("/.codex/sessions/");
+    const QStringList pattern{QStringLiteral("rollout-*-") + id + QStringLiteral(".jsonl")};
+    for (const QDate &day : std::as_const(days)) {
+        const QDir dir(root + day.toString(QStringLiteral("yyyy/MM/dd")));
+        const QStringList found = dir.entryList(pattern, QDir::Files);
+        if (!found.isEmpty())
+            return dir.filePath(found.first());
+    }
+    return QString();
+}
+
+// The folder the Codex session file `path` of session `id` records, from its
+// first line: {"type":"session_meta","payload":{"id":..., "cwd":...}}.
+QString codexRolloutFolder(const QString &path, const QString &id)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return QString();
+    const QJsonObject record = QJsonDocument::fromJson(file.readLine(kMaxRolloutHeaderBytes)).object();
+    if (record.value(QStringLiteral("type")).toString() != QLatin1String("session_meta"))
+        return QString();
+    const QJsonObject payload = record.value(QStringLiteral("payload")).toObject();
+    if (payload.value(QStringLiteral("id")).toString() != id)
+        return QString();
+    return payload.value(QStringLiteral("cwd")).toString();
+}
+
+QVariantMap codexSession(const std::vector<GroupProcess> &group)
+{
+    const HeldSession held = heldSession(group, QStringLiteral(".codex/thread-writer-locks"),
+                                         [](const QString &file, pid_t) { return idOfLockFile(file); });
+    if (held.id.isEmpty())
+        return {};
+    const QString rollout = codexRolloutFile(held.id);
+    QString folder = rollout.isEmpty() ? QString() : codexRolloutFolder(rollout, held.id);
+    if (folder.isEmpty())
+        folder = processCwd(held.pid);
+    return sessionMap(QStringLiteral("codex"), held.id, folder,
+                      rollout.isEmpty() ? QString() : resumeCommandOf(QStringLiteral("codex"), held.id));
+}
+
+// A YAML scalar as workspace.yaml writes one: plain, 'single' or "double" quoted.
+QString yamlScalar(QString value)
+{
+    value = value.trimmed();
+    if (value.size() >= 2 && value.startsWith(QLatin1Char('"')) && value.endsWith(QLatin1Char('"'))) {
+        // YAML's double-quoted escapes are JSON's, as far as a path needs them.
+        const QJsonArray parsed = QJsonDocument::fromJson("[" + value.toUtf8() + "]").array();
+        return parsed.size() == 1 ? parsed.at(0).toString() : QString();
+    }
+    if (value.size() >= 2 && value.startsWith(QLatin1Char('\'')) && value.endsWith(QLatin1Char('\'')))
+        return value.mid(1, value.size() - 2).replace(QLatin1String("''"), QLatin1String("'"));
+    const int comment = value.indexOf(QLatin1String(" #"));
+    return comment >= 0 ? value.left(comment).trimmed() : value;
+}
+
+// The most of a workspace.yaml that is read; Copilot CLI 1.0 writes about 600
+// bytes. It is read on the GUI thread, at each poll while Copilot CLI runs.
+constexpr qint64 kMaxWorkspaceYamlBytes = 64 * 1024;
+
+// The value of `key` at the top level of a small YAML file such as
+// workspace.yaml ("cwd: /Users/me/project"), or an empty string. Only whole
+// lines of the file's first kMaxWorkspaceYamlBytes are read: what is left of
+// a line cut there could start like another key.
+QString yamlValue(const QString &path, const QString &key)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+        return QString();
+    QByteArray data = file.read(kMaxWorkspaceYamlBytes + 1);
+    if (data.size() > kMaxWorkspaceYamlBytes)
+        data.truncate(data.lastIndexOf('\n', kMaxWorkspaceYamlBytes) + 1);
+    const QByteArray prefix = key.toUtf8() + ':';
+    const QList<QByteArray> lines = data.split('\n');
+    for (const QByteArray &line : lines) {
+        if (line.startsWith(prefix))
+            return yamlScalar(QString::fromUtf8(line.mid(prefix.size())));
+    }
+    return QString();
+}
+
+QVariantMap copilotSession(const std::vector<GroupProcess> &group)
+{
+    // "<id>/inuse.<pid>.hold", held by the process it names.
+    const HeldSession held = heldSession(group, QStringLiteral(".copilot/session-state"),
+                                         [](const QString &file, pid_t pid) {
+        const int slash = file.indexOf(QLatin1Char('/'));
+        if (slash < 0)
+            return QString();
+        const QString id = file.left(slash);
+        const QString name = file.mid(slash + 1);
+        const QString own = QStringLiteral("inuse.") + QString::number(pid);
+        if (!isUuid(id) || (name != own + QStringLiteral(".hold") && name != own + QStringLiteral(".lock")))
+            return QString();
+        return id;
+    });
+    if (held.id.isEmpty())
+        return {};
+    // The session's folder as Copilot CLI records it: its process can be in
+    // another one.
+    QString folder = yamlValue(QDir::homePath() + QStringLiteral("/.copilot/session-state/")
+                                   + held.id + QStringLiteral("/workspace.yaml"),
+                               QStringLiteral("cwd"));
+    if (folder.isEmpty())
+        folder = processCwd(held.pid);
+    return sessionMap(QStringLiteral("copilot"), held.id, folder,
+                      resumeCommandOf(QStringLiteral("copilot"), held.id));
+}
+
+QVariantMap antigravitySession(const std::vector<GroupProcess> &group)
+{
+    const HeldSession held = heldSession(group, QStringLiteral(".gemini/antigravity-cli/presence"),
+                                         [](const QString &file, pid_t) { return idOfLockFile(file); });
+    if (held.id.isEmpty())
+        return {};
+    return sessionMap(QStringLiteral("agy"), held.id, processCwd(held.pid),
+                      resumeCommandOf(QStringLiteral("agy"), held.id));
+}
+
+// The login shells of this Mac -- those /etc/shells lists, and the person's
+// own -- each by its real path, as the kernel names a running executable.
+QSet<QString> loginShells()
+{
+    QSet<QString> shells;
+    const auto add = [&shells](const QString &path) {
+        const QString real = QFileInfo(path).canonicalFilePath();
+        if (!real.isEmpty())
+            shells.insert(real);
+    };
+    QFile file(QStringLiteral("/etc/shells"));
+    if (file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        while (!file.atEnd()) {
+            const QString line = QString::fromUtf8(file.readLine(4096)).trimmed();
+            if (line.startsWith(QLatin1Char('/')))  // the rest are comments and blank lines
+                add(line);
+        }
+    }
+    if (const struct passwd *user = getpwuid(getuid()); user && user->pw_shell)
+        add(QString::fromUtf8(user->pw_shell));
+    add(qEnvironmentVariable("SHELL"));
+    return shells;
+}
+
+// Whether `pid` is the only process in its own process group. Taken not to
+// be when the group cannot be listed, or has more processes than are looked
+// at.
+bool isAloneInGroup(pid_t pid)
+{
+    std::vector<pid_t> pids(1024);
+    const int bytes = proc_listpids(PROC_PGRP_ONLY, uint32_t(pid), pids.data(),
+                                    int(pids.size() * sizeof(pid_t)));
+    if (bytes <= 0)
+        return false;
+    const int count = std::min(bytes / int(sizeof(pid_t)), int(pids.size()));
+    if (count >= int(pids.size()))
+        return false;
+    for (int i = 0; i < count; ++i) {
+        if (pids[i] > 0 && pids[i] != pid)
+            return false;
+    }
+    return true;
+}
+
+// Whether `dir`, the folder the sessions file is kept in, is this user's own
+// and nobody else's to read: made when missing, and cut to owner-only when
+// wider. Not a symbolic link, nor another user's folder: either would have
+// the file written where someone else chose. The folder is opened once and
+// looked at and changed through that, so what is cut is what was checked.
+bool isPrivateFolder(const QString &dir)
+{
+    if (!QFileInfo::exists(dir) && !QDir().mkpath(dir))
+        return false;
+    const int fd = ::open(QFile::encodeName(dir).constData(),
+                          O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0)
+        return false;
+    struct stat st;
+    const bool isPrivate = fstat(fd, &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == getuid()
+                           && ((st.st_mode & (S_IRWXG | S_IRWXO)) == 0 || fchmod(fd, S_IRWXU) == 0);
+    ::close(fd);
+    return isPrivate;
+}
+
+} // namespace
+
+QString AiSessionLookup::programOf(int processGroup) const
+{
+    if (processGroup <= 0)
+        return QString();
+    const QStringList arguments = processArguments(pid_t(processGroup));
+    if (arguments.isEmpty())
+        return QString();
+    QString name = QFileInfo(arguments.first()).fileName();
+    if (name.startsWith(QLatin1Char('-')))  // a login shell: "-zsh"
+        name.remove(0, 1);
+    if (name != QLatin1String("node") && name != QLatin1String("bun") && name != QLatin1String("deno"))
+        return name;
+    // The script is the first argument that is not one of the runner's flags.
+    for (int i = 1; i < arguments.size(); ++i) {
+        if (!arguments.at(i).startsWith(QLatin1Char('-')))
+            return QFileInfo(arguments.at(i)).fileName();
+    }
+    return name;
+}
+
+QString AiSessionLookup::shellAtPrompt(int processGroup) const
+{
+    const pid_t pid = pid_t(processGroup);
+    if (pid <= 1)
+        return QString();
+    struct proc_bsdinfo info;
+    if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof(info)) != int(sizeof(info)))
+        return QString();
+    // The pane's shell leads its terminal's session, as crt-sessiond starts
+    // it, and at its prompt its own group is the terminal's foreground group.
+    // e_tpgid is that group as the terminal has it now, not as it was last
+    // reported, which can be two seconds ago: a program the shell started
+    // since would get the line.
+    if (!(info.pbi_flags & PROC_FLAG_CONTROLT) || !(info.pbi_flags & PROC_FLAG_SLEADER)
+            || pid_t(info.pbi_pgid) != pid || pid_t(info.e_tpgid) != pid)
+        return QString();
+    // A shell without job control runs what it starts in its own group.
+    if (!isAloneInGroup(pid))
+        return QString();
+    // Its executable, not its first argument, which any program can set to
+    // a shell's name.
+    char path[PROC_PIDPATHINFO_MAXSIZE];
+    if (proc_pidpath(pid, path, sizeof(path)) <= 0)
+        return QString();
+    const QString executable = QFileInfo(QString::fromUtf8(path)).canonicalFilePath();
+    if (executable.isEmpty() || !loginShells().contains(executable))
+        return QString();
+    return QFileInfo(executable).fileName();
+}
+
+QString AiSessionLookup::quotedForShell(const QString &text, const QString &shell) const
+{
+    if (holdsUntypable(text))
+        return QString();
+    static const QSet<QString> bourneShells{
+        QStringLiteral("sh"), QStringLiteral("ash"), QStringLiteral("dash"), QStringLiteral("bash"),
+        QStringLiteral("ksh"), QStringLiteral("ksh93"), QStringLiteral("mksh"), QStringLiteral("oksh"),
+        QStringLiteral("pdksh"), QStringLiteral("loksh"), QStringLiteral("yash"), QStringLiteral("zsh"),
+    };
+    const QString name = QFileInfo(shell).fileName();
+    const bool csh = name == QLatin1String("csh") || name == QLatin1String("tcsh");
+    const bool fish = name == QLatin1String("fish");
+    if (!csh && !fish && !bourneShells.contains(name)) {
+        static const QRegularExpression plain(
+            QRegularExpression::anchoredPattern(QStringLiteral("[A-Za-z0-9_./-]+")));
+        return plain.match(text).hasMatch() ? text : QString();
+    }
+
+    QString quoted(QLatin1Char('\''));
+    for (const QChar c : text) {
+        // What cannot stay inside the quotes closes them, goes escaped outside
+        // them and reopens them: a ' for every shell but fish, which reads \'
+        // and \\ as escapes inside its own; for csh and tcsh a !, which they
+        // expand inside them, and a \, an escape inside them once
+        // backslash_quote is set; and a $ for every shell, as
+        // ShellCommand::expand takes a $ for a variable unless a \ comes
+        // before it.
+        if (fish && (c == QLatin1Char('\'') || c == QLatin1Char('\\'))) {
+            quoted += QLatin1Char('\\');
+            quoted += c;
+        } else if (c == QLatin1Char('\'') || c == QLatin1Char('$')
+                   || (csh && (c == QLatin1Char('!') || c == QLatin1Char('\\')))) {
+            quoted += QLatin1String("'\\");
+            quoted += c;
+            quoted += QLatin1Char('\'');
+        } else {
+            quoted += c;
+        }
+    }
+    return quoted + QLatin1Char('\'');
+}
+
+QVariantMap AiSessionLookup::sessionOf(int processGroup, const QString &program) const
+{
+    if (processGroup <= 0)
+        return {};
+    // Each program is looked for only by the files it keeps, so a program
+    // that is none of these costs nothing.
+    QVariantMap (*lookup)(const std::vector<GroupProcess> &) = nullptr;
+    if (program == QLatin1String("claude"))
+        lookup = claudeSession;
+    else if (program == QLatin1String("codex"))
+        lookup = codexSession;
+    else if (program == QLatin1String("copilot"))
+        lookup = copilotSession;
+    else if (program == QLatin1String("agy"))
+        lookup = antigravitySession;
+    if (!lookup)
+        return {};
+    QVariantMap session = lookup(groupProcesses(pid_t(processGroup)));
+    // A folder is taken only as saveSession() would keep it: a resume types
+    // it at a shell prompt, wherever it was read from.
+    if (!isKeepableFolder(session.value(QStringLiteral("folder")).toString()))
+        session.insert(QStringLiteral("folder"), QString());
+    return session;
+}
+
+QVariantMap AiSessionLookup::recheck(const QVariantMap &session) const
+{
+    const QString id = session.value(QStringLiteral("sessionId")).toString();
+    if (session.value(QStringLiteral("program")).toString() != QLatin1String("codex")
+            || !isUuid(id) || !session.value(QStringLiteral("resumeCommand")).toString().isEmpty())
+        return session;
+    const QString rollout = codexRolloutFile(id);
+    if (rollout.isEmpty())
+        return session;
+    QVariantMap updated = session;
+    updated.insert(QStringLiteral("resumeCommand"), resumeCommandOf(QStringLiteral("codex"), id));
+    const QString folder = codexRolloutFolder(rollout, id);
+    if (!folder.isEmpty() && isKeepableFolder(folder))
+        updated.insert(QStringLiteral("folder"), folder);
+    return updated;
+}
+
+bool AiSessionLookup::quitAi(int processGroup, const QString &program,
+                             const QString &sessionId) const
+{
+    const pid_t group = pid_t(processGroup);
+    // To killpg(), 0 is this app's own group and a negative one a single
+    // process; group 1 is launchd's.
+    if (group <= 1 || group == getpgrp() || group == getpid())
+        return false;
+    // The process programOf() reads must still lead the group: once the
+    // group has ended, its number can go to a process in another one.
+    if (getpgid(group) != group)
+        return false;
+    if (resumeCommandOf(program, sessionId).isEmpty() || programOf(processGroup) != program
+            || sessionOf(processGroup, program).value(QStringLiteral("sessionId")).toString() != sessionId)
+        return false;
+    return killpg(group, SIGTERM) == 0;
+}
+
+QVariantMap AiSessionLookup::savedSession(const QString &paneSessionId)
+{
+    loadSaved();
+    const auto it = m_saved.constFind(paneSessionId);
+    if (it == m_saved.cend())
+        return {};
+    // A Codex session can be resumed only once its first message is saved,
+    // which recheck() looks for.
+    if (it->program == QLatin1String("codex"))
+        return recheck(sessionMap(it->program, it->sessionId, it->folder, QString()));
+    return sessionMap(it->program, it->sessionId, it->folder,
+                      resumeCommandOf(it->program, it->sessionId));
+}
+
+double AiSessionLookup::savedAtMs(const QString &paneSessionId)
+{
+    loadSaved();
+    const auto it = m_saved.constFind(paneSessionId);
+    return it == m_saved.cend() ? 0 : double(it->savedAtMs);
+}
+
+bool AiSessionLookup::saveSession(const QString &paneSessionId, const QVariantMap &session)
+{
+    if (!isUuid(paneSessionId))
+        return false;
+    loadSaved();
+    SavedSession saved;
+    saved.program = session.value(QStringLiteral("program")).toString();
+    saved.sessionId = session.value(QStringLiteral("sessionId")).toString();
+    saved.folder = session.value(QStringLiteral("folder")).toString();
+    if (resumeCommandOf(saved.program, saved.sessionId).isEmpty() || !isKeepableFolder(saved.folder)) {
+        forgetSession(paneSessionId);
+        return false;
+    }
+
+    const auto it = m_saved.find(paneSessionId);
+    if (it != m_saved.end() && it->program == saved.program && it->sessionId == saved.sessionId
+            && it->folder == saved.folder) {
+        it->fromFile = false;
+        return m_savedUnwritten ? writeSaved() : true;
+    }
+    saved.savedAtMs = QDateTime::currentMSecsSinceEpoch();
+    m_saved.insert(paneSessionId, saved);
+    while (m_saved.size() > kMaxSavedSessions) {
+        auto oldest = m_saved.end();
+        for (auto other = m_saved.begin(); other != m_saved.end(); ++other) {
+            if (other.key() != paneSessionId
+                    && (oldest == m_saved.end() || other->savedAtMs < oldest->savedAtMs))
+                oldest = other;
+        }
+        if (oldest == m_saved.end())
+            break;
+        m_saved.erase(oldest);
+    }
+    return writeSaved();
+}
+
+void AiSessionLookup::forgetSession(const QString &paneSessionId)
+{
+    loadSaved();
+    if (m_saved.remove(paneSessionId) > 0)
+        writeSaved();
+}
+
+void AiSessionLookup::forgetUnclaimedSessions()
+{
+    loadSaved();
+    bool dropped = false;
+    for (auto it = m_saved.begin(); it != m_saved.end();) {
+        if (it->fromFile) {
+            it = m_saved.erase(it);
+            dropped = true;
+        } else {
+            ++it;
+        }
+    }
+    if (dropped)
+        writeSaved();
+}
+
+// Read once, at the first use. Whatever does not pass the checks
+// saveSession() makes is left out, and with more than kMaxSavedSessions the
+// ones kept most recently are taken.
+void AiSessionLookup::loadSaved()
+{
+    if (m_savedLoaded)
+        return;
+    m_savedLoaded = true;
+
+    QFile file(savedSessionsPath());
+    if (!file.open(QIODevice::ReadOnly))
+        return;
+    const QByteArray data = file.read(kMaxSavedFileBytes + 1);
+    if (data.size() > kMaxSavedFileBytes)
+        return;
+    const QJsonObject root = QJsonDocument::fromJson(data).object();
+    if (root.value(QStringLiteral("format")).toString() != QLatin1String(kSavedFormat)
+            || root.value(QStringLiteral("version")).toInt() != kSavedVersion)
+        return;
+
+    std::vector<std::pair<QString, SavedSession>> found;
+    const QJsonObject panes = root.value(QStringLiteral("panes")).toObject();
+    for (auto it = panes.constBegin(); it != panes.constEnd(); ++it) {
+        const QJsonObject record = it.value().toObject();
+        if (!record.value(QStringLiteral("program")).isString()
+                || !record.value(QStringLiteral("sessionId")).isString()
+                || !record.value(QStringLiteral("folder")).isString())
+            continue;
+        SavedSession saved;
+        saved.program = record.value(QStringLiteral("program")).toString();
+        saved.sessionId = record.value(QStringLiteral("sessionId")).toString();
+        saved.folder = record.value(QStringLiteral("folder")).toString();
+        const double savedAt = record.value(QStringLiteral("savedAt")).toDouble();
+        saved.savedAtMs = savedAt > 0 && savedAt < 1e15 ? qint64(savedAt) : 0;
+        saved.fromFile = true;
+        if (!isUuid(it.key()) || resumeCommandOf(saved.program, saved.sessionId).isEmpty()
+                || !isKeepableFolder(saved.folder))
+            continue;
+        found.emplace_back(it.key(), saved);
+    }
+    std::stable_sort(found.begin(), found.end(), [](const auto &a, const auto &b) {
+        return a.second.savedAtMs > b.second.savedAtMs;
+    });
+    if (found.size() > size_t(kMaxSavedSessions))
+        found.resize(size_t(kMaxSavedSessions));
+    for (const auto &entry : found)
+        m_saved.insert(entry.first, entry.second);
+}
+
+// The whole file, written to a new one that then takes its place, so that a
+// crash leaves the old file or the new one, never part of either. A write
+// that failed is made again by the next saveSession(), even one that changes
+// nothing.
+bool AiSessionLookup::writeSaved()
+{
+    QJsonObject panes;
+    for (auto it = m_saved.cbegin(); it != m_saved.cend(); ++it) {
+        panes.insert(it.key(), QJsonObject{
+            {QStringLiteral("program"), it->program},
+            {QStringLiteral("sessionId"), it->sessionId},
+            {QStringLiteral("folder"), it->folder},
+            {QStringLiteral("savedAt"), double(it->savedAtMs)},
+        });
+    }
+    const QJsonObject root{
+        {QStringLiteral("format"), QLatin1String(kSavedFormat)},
+        {QStringLiteral("version"), kSavedVersion},
+        {QStringLiteral("panes"), panes},
+    };
+
+    m_savedUnwritten = true;
+    const QString path = savedSessionsPath();
+    // Nor through a symbolic link at the file's path: QSaveFile would replace
+    // the file it points to.
+    if (!isPrivateFolder(QFileInfo(path).absolutePath()) || QFileInfo(path).isSymLink())
+        return false;
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly))
+        return false;
+    file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    file.write(QJsonDocument(root).toJson(QJsonDocument::Compact));
+    if (!file.commit())
+        return false;
+    m_savedUnwritten = false;
+    return true;
+}

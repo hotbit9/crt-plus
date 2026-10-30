@@ -1,10 +1,15 @@
 #import <Cocoa/Cocoa.h>
 #include <QMenu>
 #include <QAction>
+#include <QMetaMethod>
 #include <QMetaObject>
+#include <QObject>
+#include <QSet>
+#include "DaemonClient.h"
 #ifdef HAVE_SPARKLE
 #import <Sparkle/Sparkle.h>
 static SPUStandardUpdaterController *s_sparkleController = nil;
+static id<SPUUpdaterDelegate> s_sparkleDelegate = nil;
 #endif
 
 // Finder Services provider: handles "New CRT Plus at Folder" and
@@ -64,6 +69,17 @@ void setRegularApp() {
     [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
 }
 
+// A terminal is waited on whenever it is open: without this, macOS may throttle
+// it (App Nap, timer coalescing) and schedule it like background work while the
+// Mac is busy. Held for the life of the app: retained, as this target has no
+// ARC, and never ended.
+void holdLatencyCriticalActivity() {
+    static id<NSObject> activity = [[[NSProcessInfo processInfo]
+        beginActivityWithOptions:(NSActivityUserInitiated | NSActivityLatencyCritical)
+                          reason:@"Terminal sessions"] retain];
+    (void)activity;
+}
+
 void setDockBadge(int count) {
     if (count > 0)
         [[NSApp dockTile] setBadgeLabel:[NSString stringWithFormat:@"%d", count]];
@@ -97,10 +113,349 @@ void registerServiceProvider(QObject *rootObject)
                              returnTypes:@[]];
 }
 
+void registerSleepWakeHandler()
+{
+    NSWorkspace *ws = [NSWorkspace sharedWorkspace];
+    [[ws notificationCenter] addObserverForName:NSWorkspaceDidWakeNotification
+                                         object:nil
+                                          queue:[NSOperationQueue mainQueue]
+                                     usingBlock:^(NSNotification *note) {
+        Q_UNUSED(note);
+        Konsole::DaemonClient::instance()->reconnect();
+    }];
+}
+
 #ifdef HAVE_SPARKLE
+namespace {
+
+struct RunningSessionSummary {
+    QString sessionId;
+    QString title;
+    QString foregroundProcess;
+};
+
+bool invokeStringFunction(QObject *object, const char *method, QString *result)
+{
+    QVariant value;
+    if (!QMetaObject::invokeMethod(object, method, Q_RETURN_ARG(QVariant, value)))
+        return false;
+    if (result)
+        *result = value.toString();
+    return true;
+}
+
+QString sessionDisplayTitle(QObject *terminalObject)
+{
+    const QString customTitle = terminalObject->property("customTitle").toString().trimmed();
+    if (!customTitle.isEmpty())
+        return customTitle;
+
+    const QString title = terminalObject->property("title").toString().trimmed();
+    if (!title.isEmpty())
+        return title;
+
+    const QString currentDir = terminalObject->property("currentDir").toString().trimmed();
+    if (!currentDir.isEmpty())
+        return currentDir;
+
+    return QStringLiteral("CRT Plus");
+}
+
+QString sessionForegroundProcess(QObject *terminalObject)
+{
+    const QString label = terminalObject->property("foregroundProcessLabel").toString().trimmed();
+    if (!label.isEmpty())
+        return label;
+
+    const QString name = terminalObject->property("foregroundProcessName").toString().trimmed();
+    if (!name.isEmpty())
+        return name;
+
+    return QStringLiteral("shell");
+}
+
+QList<RunningSessionSummary> collectRunningSessions(QObject *rootObject)
+{
+    QList<RunningSessionSummary> sessions;
+    if (rootObject == nullptr)
+        return sessions;
+
+    QSet<QString> seenSessionIds;
+    const QList<QObject *> objects = rootObject->findChildren<QObject *>();
+    for (QObject *object : objects) {
+        if (!object->property("customTitle").isValid())
+            continue;
+
+        QString sessionId;
+        if (!invokeStringFunction(object, "getDaemonSessionId", &sessionId))
+            continue;
+        sessionId = sessionId.trimmed();
+        if (sessionId.isEmpty() || seenSessionIds.contains(sessionId))
+            continue;
+
+        seenSessionIds.insert(sessionId);
+        sessions.append({
+            sessionId,
+            sessionDisplayTitle(object),
+            sessionForegroundProcess(object),
+        });
+    }
+
+    return sessions;
+}
+
+NSString *sessionRestartAlertText(QObject *rootObject, NSInteger *countOut)
+{
+    const QList<RunningSessionSummary> sessions = collectRunningSessions(rootObject);
+    if (countOut)
+        *countOut = sessions.size();
+
+    QStringList lines;
+    for (const RunningSessionSummary &session : sessions) {
+        lines << QStringLiteral("• %1 (%2)")
+                     .arg(session.title, session.foregroundProcess);
+    }
+
+    QString message = QStringLiteral(
+        "CRT Plus will save session state before installing this update, and you can restore it when the app relaunches.\n\n"
+        "Running sessions (%1):").arg(sessions.size());
+    if (!lines.isEmpty())
+        message += QStringLiteral("\n") + lines.join(QLatin1Char('\n'));
+
+    return message.toNSString();
+}
+
+void markQuittingForSparkleInstall(QObject *rootObject)
+{
+    if (rootObject == nullptr)
+        return;
+    if (rootObject->property("_isQuitting").toBool())
+        return;
+
+    QMetaObject::invokeMethod(rootObject, "markQuitting", Qt::DirectConnection);
+}
+
+BOOL flagValueIsTrue(id value)
+{
+    if ([value isKindOfClass:[NSNumber class]]) {
+        return [value boolValue];
+    }
+    if ([value isKindOfClass:[NSString class]]) {
+        NSString *trimmed = [[(NSString *)value stringByTrimmingCharactersInSet:
+                              [NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
+        return [trimmed isEqualToString:@"true"] ||
+               [trimmed isEqualToString:@"yes"] ||
+               [trimmed isEqualToString:@"1"];
+    }
+    if ([value isKindOfClass:[NSArray class]]) {
+        for (id entry in (NSArray *)value) {
+            if (flagValueIsTrue(entry))
+                return YES;
+        }
+    }
+    if ([value isKindOfClass:[NSDictionary class]]) {
+        NSDictionary *dict = (NSDictionary *)value;
+        for (NSString *contentKey in @[@"_text", @"text", @"value", @"contents"]) {
+            id nested = dict[contentKey];
+            if (nested != nil && flagValueIsTrue(nested))
+                return YES;
+        }
+    }
+    return NO;
+}
+
+id findRequiresSessionRestartValue(id node)
+{
+    if ([node isKindOfClass:[NSDictionary class]]) {
+        NSDictionary *dict = (NSDictionary *)node;
+        for (id key in dict) {
+            if ([key isKindOfClass:[NSString class]]) {
+                NSString *stringKey = (NSString *)key;
+                if ([stringKey isEqualToString:@"crt:requiresSessionRestart"] ||
+                        [stringKey isEqualToString:@"requiresSessionRestart"]) {
+                    return dict[key];
+                }
+            }
+        }
+        for (id value in dict.allValues) {
+            id nested = findRequiresSessionRestartValue(value);
+            if (nested != nil)
+                return nested;
+        }
+    } else if ([node isKindOfClass:[NSArray class]]) {
+        for (id entry in (NSArray *)node) {
+            id nested = findRequiresSessionRestartValue(entry);
+            if (nested != nil)
+                return nested;
+        }
+    }
+    return nil;
+}
+
+BOOL appcastItemRequiresSessionRestart(SUAppcastItem *item)
+{
+    id rawValue = findRequiresSessionRestartValue(item.propertiesDictionary);
+    return rawValue != nil && flagValueIsTrue(rawValue);
+}
+
+} // namespace
+
+@interface CRTPlusSparkleDelegate : NSObject <SPUUpdaterDelegate>
+@property (assign) QObject *rootObject;
+@property (strong) NSMutableDictionary<NSString *, NSNumber *> *requiresRestartByVersion;
+@end
+
+@implementation CRTPlusSparkleDelegate
+
+- (instancetype)init
+{
+    self = [super init];
+    if (self != nil) {
+        _requiresRestartByVersion = [[NSMutableDictionary alloc] init];
+    }
+    return self;
+}
+
+- (NSString *)cacheKeyForItem:(SUAppcastItem *)item
+{
+    if (item.versionString != nil && item.versionString.length > 0)
+        return item.versionString;
+    if (item.displayVersionString != nil && item.displayVersionString.length > 0)
+        return item.displayVersionString;
+    return @"";
+}
+
+- (BOOL)requiresSessionRestartForItem:(SUAppcastItem *)item
+{
+    NSString *cacheKey = [self cacheKeyForItem:item];
+    NSNumber *cached = self.requiresRestartByVersion[cacheKey];
+    if (cached != nil)
+        return cached.boolValue;
+
+    BOOL requiresRestart = appcastItemRequiresSessionRestart(item);
+    self.requiresRestartByVersion[cacheKey] = @(requiresRestart);
+    return requiresRestart;
+}
+
+- (BOOL)runSessionRestartAlertWithInstallHandler:(void (^)(void))installHandler
+{
+    __block NSModalResponse response = NSAlertFirstButtonReturn;
+    dispatch_block_t showAlert = ^{
+        NSInteger sessionCount = 0;
+        NSString *details = sessionRestartAlertText(self.rootObject, &sessionCount);
+        NSAlert *alert = [[NSAlert alloc] init];
+        alert.messageText = [NSString stringWithFormat:
+            @"This update will restart crt-sessiond and affect %ld running session%@.",
+            (long)sessionCount, sessionCount == 1 ? @"" : @"s"];
+        alert.informativeText = details;
+        alert.alertStyle = NSAlertStyleInformational;
+        [alert addButtonWithTitle:@"Postpone"];
+        [alert addButtonWithTitle:@"Save & Install"];
+        response = [alert runModal];
+    };
+
+    if ([NSThread isMainThread]) {
+        showAlert();
+    } else {
+        dispatch_sync(dispatch_get_main_queue(), showAlert);
+    }
+
+    if (response == NSAlertSecondButtonReturn) {
+        // User clicked "Save & Install" — persist state and let Sparkle install.
+        markQuittingForSparkleInstall(self.rootObject);
+        if (installHandler != nil)
+            installHandler();
+        return YES;
+    }
+
+    // User clicked "Postpone" — return NO so Sparkle does NOT treat this as
+    // deferred-install-on-quit. Returning YES would tell Sparkle "we'll handle
+    // installation later" and silently swallow the update; NO instead means
+    // "do not relaunch/install now" and Sparkle will retry on the next check
+    // cycle (default 24h, or whenever the user picks Check for Updates…).
+    return NO;
+}
+
+- (void)updater:(SPUUpdater *)updater didFinishLoadingAppcast:(SUAppcast *)appcast
+{
+    Q_UNUSED(updater);
+
+    [self.requiresRestartByVersion removeAllObjects];
+    for (SUAppcastItem *item in appcast.items) {
+        NSString *cacheKey = [self cacheKeyForItem:item];
+        self.requiresRestartByVersion[cacheKey] = @(appcastItemRequiresSessionRestart(item));
+    }
+}
+
+- (BOOL)updater:(SPUUpdater *)updater shouldPostponeRelaunchForUpdate:(SUAppcastItem *)item untilInvokingBlock:(void (^)(void))installHandler
+{
+    Q_UNUSED(updater);
+
+    if (![self requiresSessionRestartForItem:item])
+        return NO;
+
+    return [self runSessionRestartAlertWithInstallHandler:installHandler];
+}
+
+- (BOOL)updater:(SPUUpdater *)updater willInstallUpdateOnQuit:(SUAppcastItem *)item immediateInstallationBlock:(void (^)(void))immediateInstallHandler
+{
+    Q_UNUSED(updater);
+
+    if (![self requiresSessionRestartForItem:item])
+        return NO;
+
+    return [self runSessionRestartAlertWithInstallHandler:immediateInstallHandler];
+}
+
+- (void)updater:(SPUUpdater *)updater willInstallUpdate:(SUAppcastItem *)item
+{
+    Q_UNUSED(updater);
+    Q_UNUSED(item);
+
+    // Sparkle's install/relaunch path does not reliably flow through Qt's
+    // QEvent::Quit, so persist session state here before handing control to
+    // the installer or relaunch helper.
+    //
+    // What IS guaranteed on return: markQuittingForSparkleInstall() invokes
+    // QML markQuitting() with Qt::DirectConnection, which runs synchronously
+    // on this (main) thread. markQuitting() chains:
+    //   1. saveSessionState()         → QtQuick.LocalStorage SQLite
+    //                                   transaction committed (synchronous),
+    //                                   followed by _saveAllScrollback()
+    //                                   which writes each .enc via QFile
+    //                                   close + rename (synchronous, atomic
+    //                                   at the filesystem-metadata level).
+    //   2. appSettings.storeSettings()       → SQLite transaction committed.
+    //   3. appSettings.storeCustomProfiles() → SQLite transaction committed.
+    // None of these involve crt-sessiond — there is no MSG_SAVE_STATE that
+    // could leave data buffered in the daemon socket — so by the time this
+    // method returns, all writes have been issued to the kernel and all
+    // renames have completed. Sparkle's subsequent installer launch cannot
+    // race against an in-flight write from our process.
+    //
+    // What is NOT guaranteed: we do not call fsync() / QSaveFile::commit()
+    // on the .enc files, and SQLite's default journal_mode (WAL) with
+    // synchronous=NORMAL flushes to the OS but does not force a disk barrier.
+    // A power loss in the small window between return-to-kernel and
+    // physical-platter-commit can still lose the most recent writes. That is
+    // the same durability envelope as the rest of the app's persistence, and
+    // acceptable here — the Sparkle relaunch itself is not a crash event.
+    markQuittingForSparkleInstall(self.rootObject);
+}
+
+@end
+
 void initSparkle() {
+    if (s_sparkleController != nil)
+        return;
+    s_sparkleDelegate = [[CRTPlusSparkleDelegate alloc] init];
     s_sparkleController = [[SPUStandardUpdaterController alloc]
-        initWithStartingUpdater:NO updaterDelegate:nil userDriverDelegate:nil];
+        initWithStartingUpdater:NO updaterDelegate:s_sparkleDelegate userDriverDelegate:nil];
+}
+
+void setSparkleRootObject(QObject *rootObject) {
+    CRTPlusSparkleDelegate *delegate = (CRTPlusSparkleDelegate *)s_sparkleDelegate;
+    delegate.rootObject = rootObject;
 }
 
 void sparkleStartUpdater() {
@@ -137,4 +492,3 @@ void insertCheckForUpdatesMenuItem() {
     [appMenu insertItem:item atIndex:insertIndex + 1];
 }
 #endif
-

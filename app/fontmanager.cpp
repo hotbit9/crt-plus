@@ -3,6 +3,8 @@
 #include <QFont>
 #include <QFontDatabase>
 #include <QFontMetricsF>
+#include <QFileInfo>
+#include <QDir>
 #include <QtGlobal>
 #include <QtMath>
 
@@ -28,12 +30,10 @@ QStringList FontManager::retrieveMonospaceFonts()
 {
     QStringList result;
 
-    QFontDatabase fontDatabase;
-    const QStringList fontFamilies = fontDatabase.families();
+    const QStringList fontFamilies = QFontDatabase::families();
 
     for (const QString &fontFamily : fontFamilies) {
-        QFont font(fontFamily);
-        if (fontDatabase.isFixedPitch(font.family())) {
+        if (QFontDatabase::isFixedPitch(fontFamily)) {
             result.append(fontFamily);
         }
     }
@@ -190,6 +190,16 @@ void FontManager::setBaseFontScaling(qreal baseFontScaling)
 bool FontManager::lowResolutionFont() const
 {
     return m_lowResolutionFont;
+}
+
+qreal FontManager::baseWidth() const
+{
+    return m_baseWidth;
+}
+
+int FontManager::pixelSize() const
+{
+    return m_pixelSize;
 }
 
 void FontManager::setFontSubstitutions(const QString &family, const QStringList &substitutes)
@@ -544,12 +554,14 @@ void FontManager::updateComputedFont()
         emit lowResolutionFontChanged();
     }
 
+    m_baseWidth = font->baseWidth;
+    m_pixelSize = pixelSize;
+
     emit terminalFontChanged(fontFamily,
                              pixelSize,
                              lineSpacing,
                              screenScaling,
                              fontWidth,
-                             fallbackFontFamily,
                              font->lowResolutionFont);
 }
 
@@ -561,6 +573,42 @@ const FontEntry *FontManager::findFontByName(const QString &name) const
         }
     }
     return nullptr;
+}
+
+QString FontManager::fontFilePath(const QString &fontName) const
+{
+    const FontEntry *font = findFontByName(fontName);
+    if (!font)
+        return QString();
+
+    if (!font->source.isEmpty())
+        return font->source;
+
+    if (!font->isSystemFont)
+        return QString();
+
+    const QStringList roots = {
+        QStringLiteral("/System/Library/Fonts"),
+        QStringLiteral("/System/Library/Fonts/Supplemental"),
+        QStringLiteral("/Library/Fonts"),
+        QDir::homePath() + QStringLiteral("/Library/Fonts")
+    };
+    const QStringList extensions = {
+        QStringLiteral("ttc"),
+        QStringLiteral("ttf"),
+        QStringLiteral("otf")
+    };
+
+    for (const QString &root : roots) {
+        for (const QString &extension : extensions) {
+            const QString candidate = root + QStringLiteral("/") + font->family
+                + QStringLiteral(".") + extension;
+            if (QFileInfo::exists(candidate))
+                return candidate;
+        }
+    }
+
+    return QString();
 }
 
 QString FontManager::resolveFontFamily(const QString &sourcePath)

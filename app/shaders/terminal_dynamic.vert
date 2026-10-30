@@ -25,8 +25,11 @@ layout(std140, binding = 0) uniform ubuf {
     float flickering;
     vec2 scaleNoiseSize;
     float frameShininess;
-    float frameSize;
+    vec2 frameSize;          // per axis: utils.js frameSizePerAxis()
     float bloom;
+    float preserveAnsiColors;
+    vec2 marginFraction;
+    vec4 profileFrameColor;
 };
 
 layout(binding = 0) uniform sampler2D noiseSource;
@@ -35,9 +38,11 @@ layout(location = 0) out vec2 qt_TexCoord0;
 layout(location = 1) out float vBrightness;
 layout(location = 2) out float vDistortionScale;
 layout(location = 3) out float vDistortionFreq;
+layout(location = 4) out float vNativeAnsi;
 
 void main() {
     qt_TexCoord0 = qt_MultiTexCoord0;
+    vNativeAnsi = preserveAnsiColors;
 
     vec2 coords = vec2(fract(time / 2.048), fract(time / 1048.576));
     vec4 initialNoiseTexel = texture(noiseSource, coords);

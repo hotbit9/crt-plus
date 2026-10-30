@@ -49,7 +49,6 @@ QtObject {
         db.transaction(
             function(tx) {
                 var rs = tx.executeSql('INSERT OR REPLACE INTO settings VALUES (?,?);', [setting,value]);
-                //console.log(rs.rowsAffected)
                 if (rs.rowsAffected > 0) {
                     res = "OK";
                 } else {

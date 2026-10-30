@@ -32,6 +32,8 @@ QtObject {
     property string _backgroundColor: "#000000"
     property string _fontColor: "#ff8100"
     property string _frameColor: "#ffffff"
+    property string terminalColorScheme: "cool-retro-term"
+    property bool preserveAnsiColors: false
     property real flickering: 0.1
     property real horizontalSync: 0.08
     property real staticNoise: 0.12
@@ -50,6 +52,7 @@ QtObject {
     property real windowOpacity: 1.0
     property real _margin: 0.5
     property real _frameSize: 0.2
+    property real _frameTopBottom: 1.0  // top/bottom frame thickness, as a share of the left/right one
     property real _screenRadius: 0.2
     property real _frameShininess: 0.2
     property bool solidFrameColor: false  // Use frame color directly instead of mixing with font/background
@@ -81,6 +84,26 @@ QtObject {
     property color backgroundColor: Utils.mix(Utils.strToColor(saturatedColor), Utils.strToColor(_backgroundColor), (0.7 + (contrast * 0.3)))
 
     property color frameColor: Utils.strToColor(_frameColor)
+    // The frame's colour as TerminalFrame draws it: the frame colour itself
+    // when solid, otherwise mixed with the screen's colours.
+    readonly property color frameTint: solidFrameColor
+        ? frameColor
+        : Utils.mix(
+            Utils.scaleColor(Utils.mix(fontColor, backgroundColor, 0.2), 0.2),
+            Utils.sum(frameColor, Qt.rgba(0.1, 0.1, 0.1, 1.0)),
+            0.125 + 0.750 * ambientLight
+        )
+    // The colour of the frame's top edge, for a pane header sitting on it: a
+    // bevelled frame lights its top at a third (terminal_frame.frag), and shine
+    // lets the black behind the frame through. With no frame, the screen's
+    // background darkened.
+    readonly property color frameTopColor: {
+        if (_frameSize <= 0)
+            return Utils.mix(backgroundColor, Qt.rgba(0, 0, 0, 1), 0.5)
+        if (flatFrame)
+            return frameTint
+        return Utils.scaleColor(frameTint, 0.33 * (1.0 - frameShininess * 0.4))
+    }
 
     property real frameShininess: _frameShininess * 0.5
     property real frameSize: _frameSize * 0.075
@@ -108,6 +131,8 @@ QtObject {
         var profile = {
             "backgroundColor": _backgroundColor,
             "fontColor": _fontColor,
+            "terminalColorScheme": terminalColorScheme,
+            "preserveAnsiColors": preserveAnsiColors,
             "flickering": flickering,
             "horizontalSync": horizontalSync,
             "staticNoise": staticNoise,
@@ -134,6 +159,7 @@ QtObject {
             "cursorShape": cursorShape,
             "cursorCharacter": cursorCharacter,
             "frameSize": _frameSize,
+            "frameTopBottom": _frameTopBottom,
             "screenRadius": _screenRadius,
             "frameColor": _frameColor,
             "frameShininess": _frameShininess,
@@ -161,6 +187,8 @@ QtObject {
 
         _backgroundColor = s.backgroundColor !== undefined ? s.backgroundColor : _backgroundColor
         _fontColor = s.fontColor !== undefined ? s.fontColor : _fontColor
+        terminalColorScheme = s.terminalColorScheme !== undefined ? s.terminalColorScheme : "cool-retro-term"
+        preserveAnsiColors = s.preserveAnsiColors !== undefined ? s.preserveAnsiColors : false
         horizontalSync = s.horizontalSync !== undefined ? s.horizontalSync : horizontalSync
         flickering = s.flickering !== undefined ? s.flickering : flickering
         staticNoise = s.staticNoise !== undefined ? s.staticNoise : staticNoise
@@ -184,6 +212,7 @@ QtObject {
         lineSpacing = s.lineSpacing !== undefined ? s.lineSpacing : lineSpacing
         _margin = s.margin !== undefined ? s.margin : _margin
         _frameSize = s.frameSize !== undefined ? s.frameSize : _frameSize
+        _frameTopBottom = s.frameTopBottom !== undefined ? s.frameTopBottom : 1.0
         _screenRadius = s.screenRadius !== undefined ? s.screenRadius : _screenRadius
         _frameColor = s.frameColor !== undefined ? s.frameColor : _frameColor
         _frameShininess = s.frameShininess !== undefined ? s.frameShininess : _frameShininess
@@ -211,6 +240,8 @@ QtObject {
         _backgroundColor = appSettings._backgroundColor
         _fontColor = appSettings._fontColor
         _frameColor = appSettings._frameColor
+        terminalColorScheme = appSettings.terminalColorScheme
+        preserveAnsiColors = appSettings.preserveAnsiColors
         flickering = appSettings.flickering
         horizontalSync = appSettings.horizontalSync
         staticNoise = appSettings.staticNoise
@@ -229,6 +260,7 @@ QtObject {
         windowOpacity = appSettings.windowOpacity
         _margin = appSettings._margin
         _frameSize = appSettings._frameSize
+        _frameTopBottom = appSettings._frameTopBottom
         _screenRadius = appSettings._screenRadius
         _frameShininess = appSettings._frameShininess
         solidFrameColor = appSettings.solidFrameColor
@@ -260,6 +292,8 @@ QtObject {
         appSettings._backgroundColor = _backgroundColor
         appSettings._fontColor = _fontColor
         appSettings._frameColor = _frameColor
+        appSettings.terminalColorScheme = terminalColorScheme
+        appSettings.preserveAnsiColors = preserveAnsiColors
         appSettings.flickering = flickering
         appSettings.horizontalSync = horizontalSync
         appSettings.staticNoise = staticNoise
@@ -278,6 +312,7 @@ QtObject {
         appSettings.windowOpacity = windowOpacity
         appSettings._margin = _margin
         appSettings._frameSize = _frameSize
+        appSettings._frameTopBottom = _frameTopBottom
         appSettings._screenRadius = _screenRadius
         appSettings._frameShininess = _frameShininess
         appSettings.solidFrameColor = solidFrameColor

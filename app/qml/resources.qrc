@@ -18,6 +18,7 @@
         <file>main.qml</file>
         <file>SettingsTerminalTab.qml</file>
         <file>SettingsAITab.qml</file>
+        <file>SettingsRemoteAccessTab.qml</file>
         <file>fonts/apple2/PrintChar21.ttf</file>
         <file>fonts/ibm-3278/3270NerdFontMono-Regular.ttf</file>
         <file>Storage.qml</file>
@@ -28,6 +29,8 @@
         <file>TerminalTabs.qml</file>
         <file>images/crt256.png</file>
         <file>utils.js</file>
+        <file>AiCatalog.js</file>
+        <file>ProfileTools.js</file>
         <file>images/allNoise512.png</file>
         <file>fonts/fixedsys-excelsior/FSEX301-L2.ttf</file>
         <file>fonts/cozette/CozetteVector.ttf</file>
@@ -49,6 +52,7 @@
         <file>fonts/pet-me/PetMe.ttf</file>
         <file>BurnInEffect.qml</file>
         <file>RestoreSessionDialog.qml</file>
+        <file>HandoverDialog.qml</file>
         <file>fonts/terminus/TerminessNerdFontMono-Regular.ttf</file>
         <file>fonts/departure-mono/DepartureMonoNerdFontMono-Regular.otf</file>
         <file>fonts/opendyslexic/OpenDyslexicMNerdFontMono-Regular.otf</file>

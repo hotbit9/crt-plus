@@ -2,6 +2,7 @@ import QtQuick 2.2
 import QtQuick.Controls 2.4
 import QtQuick.Layouts 1.1
 import QtQuick.Dialogs
+import "ProfileTools.js" as ProfileTools
 
 RowLayout {
     id: profilesTab
@@ -18,6 +19,43 @@ RowLayout {
         function onProfileChanged() {
             selectedIndex = appSettings.currentProfileIndex
         }
+        // Here or by an AI tool: the selection stays on the profile it was on.
+        function onProfileRemoved(index) {
+            selectedIndex = selectedIndex === index ? appSettings.currentProfileIndex
+                                                    : ProfileTools.indexAfterRemoval(selectedIndex, index)
+        }
+    }
+
+    /// Why profile `name` cannot be removed, for the person: what uses it
+    /// (appSettings.profileUses) and what to do first.
+    function inUseMessage(name, uses) {
+        var users = ProfileTools.usersPhrase(uses)
+        if (users === "")
+            return qsTr("%1 is the default profile. Choose another default profile first.").arg(name)
+        if (!uses.isDefault)
+            return qsTr("%1 is used by %2. Choose another profile for them first.").arg(name).arg(users)
+        return qsTr("%1 is used by %2 and is the default profile. Choose another profile for them, and another default profile, first.")
+            .arg(name).arg(users)
+    }
+
+    /// Tells the person why profile `name` was not removed
+    /// (appSettings.profileRemovalProblem).
+    function explainRemoval(name, problem) {
+        if (problem.kind === "uses")
+            nativeAlert.message(qsTr("Profile in use"), inUseMessage(name, problem.uses))
+        else if (problem.kind === "restore")
+            nativeAlert.message(qsTr("Restoring tabs"),
+                                qsTr("%1 cannot be removed while CRT Plus restores your last session. Try again once it is done.").arg(name))
+    }
+
+    /// The profile list's rows, for ProfileTools.findCustomProfile.
+    function profileRows() {
+        var rows = []
+        for (var i = 0; i < appSettings.profilesList.count; i++) {
+            var row = appSettings.profilesList.get(i)
+            rows.push({ text: row.text, obj_string: row.obj_string, builtin: row.builtin })
+        }
+        return rows
     }
 
     // PROFILE LISTS ////////////////////////////////////////////////////////
@@ -54,8 +92,8 @@ RowLayout {
                     Repeater {
                         model: appSettings.profilesList
                         delegate: Rectangle {
-                            property bool isSeparator: appSettings.profilesList.get(index).obj_string === ""
-                            property bool isBuiltin: appSettings.profilesList.get(index).builtin
+                            property bool isSeparator: model.obj_string === ""
+                            property bool isBuiltin: model.builtin
                             width: builtinColumn.width
                             height: isBuiltin && !isSeparator ? delegateLabel.height : 0
                             visible: isBuiltin && !isSeparator
@@ -68,8 +106,10 @@ RowLayout {
                             Label {
                                 id: delegateLabel
                                 leftPadding: 4
+                                // A profile's name, an AI tool's among them: plain text.
+                                textFormat: Text.PlainText
                                 text: {
-                                    var name = appSettings.profilesList.get(index).text
+                                    var name = model.text
                                     if (name === appSettings.defaultProfileName)
                                         return name + " \u2605"
                                     return name
@@ -110,8 +150,8 @@ RowLayout {
                     Repeater {
                         model: appSettings.profilesList
                         delegate: Rectangle {
-                            property bool isSeparator: appSettings.profilesList.get(index).obj_string === ""
-                            property bool isBuiltin: appSettings.profilesList.get(index).builtin
+                            property bool isSeparator: model.obj_string === ""
+                            property bool isBuiltin: model.builtin
                             width: customColumn.width
                             height: !isBuiltin && !isSeparator ? delegateLabel.height : 0
                             visible: !isBuiltin && !isSeparator
@@ -124,8 +164,10 @@ RowLayout {
                             Label {
                                 id: delegateLabel
                                 leftPadding: 4
+                                // A profile's name, an AI tool's among them: plain text.
+                                textFormat: Text.PlainText
                                 text: {
-                                    var name = appSettings.profilesList.get(index).text
+                                    var name = model.text
                                     if (name === appSettings.defaultProfileName)
                                         return name + " \u2605"
                                     return name
@@ -175,11 +217,7 @@ RowLayout {
                      && appSettings.profileDirty
             onClicked: {
                 var idx = appSettings.currentProfileIndex
-                appSettings.profilesList.setProperty(idx, "obj_string",
-                                                     appSettings.composeProfileString())
-                appSettings.storeCustomProfiles()
-                appSettings.storage.setSetting("_MODIFIED_BUILTINS",
-                                               appSettings.composeModifiedBuiltinsString())
+                appSettings.updateProfileString(idx, appSettings.composeProfileString())
                 appSettings._profileSnapshot = appSettings.composeProfileString()
                 selectedIndex = idx
                 feedbackLabel.text = qsTr("\u2713 Updated"); feedbackTimer.restart()
@@ -203,31 +241,27 @@ RowLayout {
             enabled: selectedIndex >= 0 && !appSettings.profilesList.get(
                          selectedIndex).builtin
             onClicked: {
-                var profileName = appSettings.profilesList.get(selectedIndex).text
+                var chosen = appSettings.profilesList.get(selectedIndex)
+                var profileName = chosen.text
+                var profileString = chosen.obj_string
+                var problem = appSettings.profileRemovalProblem(selectedIndex)
+                if (problem) {
+                    explainRemoval(profileName, problem)
+                    return
+                }
                 if (nativeAlert.confirm(qsTr("Remove selected Profile"),
                                         qsTr("Confirm to remove \"%1\"?").arg(profileName),
                                         qsTr("Remove"))) {
-                    var removedIndex = selectedIndex
-                    var wasLoaded = (removedIndex === appSettings.currentProfileIndex)
-
-                    if (appSettings.profilesList.get(removedIndex).text === appSettings.defaultProfileName) {
-                        appSettings.defaultProfileName = ""
-                        appSettings.storage.setSetting("_DEFAULT_PROFILE_NAME", "")
+                    // Found and checked again: an AI tool may have changed
+                    // the list, or chosen this profile, while the alert was
+                    // up. Found by what it is: a built-in may have its name.
+                    var index = ProfileTools.findCustomProfile(profileRows(), profileName, profileString, selectedIndex)
+                    if (index < 0) return
+                    problem = appSettings.removeCustomProfile(index)
+                    if (problem) {
+                        explainRemoval(profileName, problem)
+                        return
                     }
-
-                    appSettings.profilesList.remove(removedIndex)
-                    appSettings.storeCustomProfiles()
-
-                    if (wasLoaded) {
-                        var defaultIndex = appSettings.getProfileIndexByName(appSettings.defaultProfileName)
-                        if (defaultIndex < 0) defaultIndex = 0
-                        appSettings.loadProfile(defaultIndex)
-                        selectedIndex = defaultIndex
-                    } else if (removedIndex < appSettings.currentProfileIndex) {
-                        appSettings.currentProfileIndex--
-                        selectedIndex = appSettings.currentProfileIndex
-                    }
-
                     feedbackLabel.text = qsTr("\u2713 Removed"); feedbackTimer.restart()
                 }
             }
@@ -265,9 +299,6 @@ RowLayout {
             }
             function loadFile(url) {
                 try {
-                    if (appSettings.verbose)
-                        console.log("Loading file: " + url)
-
                     var profileObject = JSON.parse(fileIO.read(url))
                     var name = profileObject.name
 
@@ -309,9 +340,6 @@ RowLayout {
                                 urlString.length - 5, urlString.length)
                     var urlTail = (extension === ".json" ? "" : ".json")
                     url += urlTail
-
-                    if (appSettings.verbose)
-                        console.log("Storing file: " + url)
 
                     var profileObject = appSettings.profilesList.get(
                                 selectedIndex)

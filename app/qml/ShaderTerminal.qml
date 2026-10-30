@@ -58,18 +58,23 @@ Item {
     property color backgroundColor: profileSettings.backgroundColor
 
     property real screenCurvature: profileSettings.screenCurvature * appSettings.screenCurvatureSize * terminalWindow.normalizedWindowScale
-    property real frameSize: profileSettings.frameSize * terminalWindow.normalizedWindowScale
+    property size frameSize: Utils.frameSizePerAxis(profileSettings.frameSize, terminalWindow.normalizedWindowScale, width, height, profileSettings._frameTopBottom)
 
     property real chromaColor: profileSettings.chromaColor
 
     property real ambientLight: profileSettings.ambientLight * 0.2
 
     property size virtualResolution
+    property size marginFraction
     property size screenResolution
 
+    // kterminal's grid is frameGridScale times larger along the longer axis
+    // (PreprocessedTerminal.qml), to make up for the frame shrinking it less there.
+    // Dividing that out leaves the density what it is for the grid without it.
+    property size _frameGridScale: Utils.frameGridScale(profileSettings.frameSize, terminalWindow.normalizedWindowScale, width, height, profileSettings._frameTopBottom)
     property real _screenDensity: Math.min(
-        screenResolution.width / virtualResolution.width,
-        screenResolution.height / virtualResolution.height
+        screenResolution.width * _frameGridScale.width / virtualResolution.width,
+        screenResolution.height * _frameGridScale.height / virtualResolution.height
     )
 
     ShaderEffect {
@@ -102,6 +107,8 @@ Item {
                                               (height * 0.75) / (noiseTexture.height * appSettings.windowScaling * profileSettings.totalFontScaling))
 
         property size virtualResolution: parent.virtualResolution
+        property size marginFraction: parent.marginFraction
+        property color profileFrameColor: profileSettings.frameColor
 
         // Rasterization might display oversamping issues if virtual resolution is close to physical display resolution.
         // We progressively disable rasterization from 4x up to 2x resolution.
@@ -110,9 +117,10 @@ Item {
         property real time: timeManager ? timeManager.time : 0
         property ShaderEffectSource noiseSource: noiseShaderSource
 
-        property real frameSize: parent.frameSize
+        property size frameSize: parent.frameSize
         property real frameShininess: profileSettings.frameShininess
         property real bloom: parent.bloomSource ? profileSettings.effectiveBloom * 2.5 : 0
+        property real preserveAnsiColors: profileSettings.preserveAnsiColors ? 1.0 : 0.0
 
         anchors.fill: parent
         blending: false
@@ -157,6 +165,10 @@ Item {
             TerminalFrame {
                 id: terminalFrame
                 profileSettings: shaderTerminalRoot.profileSettings
+                // The text's frame, not one worked out from this item's size: the
+                // item is windowScaling times smaller, which made the frame thicker
+                // than the gap the text leaves for it.
+                frameSize: shaderTerminalRoot.frameSize
                 blending: false
                 anchors.fill: parent
             }
@@ -184,7 +196,8 @@ Item {
 
         property real screen_brightness: Utils.lint(0.5, 1.5, profileSettings.effectiveBrightness)
         property real frameShininess: profileSettings.frameShininess
-        property real frameSize: parent.frameSize
+        property size frameSize: parent.frameSize
+        property real preserveAnsiColors: profileSettings.preserveAnsiColors ? 1.0 : 0.0
 
         blending: false
         visible: false

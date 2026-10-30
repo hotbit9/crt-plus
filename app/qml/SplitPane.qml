@@ -22,6 +22,8 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
+import "utils.js" as Utils
+
 Item {
     id: splitPaneRoot
 
@@ -32,19 +34,102 @@ Item {
     property TerminalContainer terminal: null
     property QtObject paneProfileSettings: null
     property Item splitView: null
+    // The share of a restored split that its first child had when saved, or the
+    // half of a split made in a tab not shown yet, held until the person drags
+    // its divider (0: none). SplitView keeps the first child's size
+    // in pixels and gives the second whatever is left, so a ratio applied while the
+    // window is still reaching its size, or to a tab not shown yet, would drift.
+    property real _restoredRatio: 0
+    onWidthChanged: if (_restoredRatio > 0) _applySplitRatio(_restoredRatio)
+    onHeightChanged: if (_restoredRatio > 0) _applySplitRatio(_restoredRatio)
     property Item child1: null
     property Item child2: null
     property Item parentSplitPane: null
     property bool isFocused: true
+    property bool shouldHaveFocus: false
     property bool _skipAutoCreate: false
     property bool _alive: true
     property string initialWorkDir: ""
+    // A whole command line for a tab opened on request (TerminalTabs'
+    // addTabForAgent), run through the person's login shell.
+    property string initialCommand: ""
+    // Set for a tab an AI opened behind the one being used. Leaving the tab
+    // selection alone is not enough: a terminal takes keyboard focus as it
+    // starts (autoFocusOnStart defaults to true), so without this the tab
+    // stayed where it was while the keys went to the hidden one.
+    property bool openedInBackground: false
     property bool _syncingPaneProfile: false
     property var _splitPaneComponentCache: null
     // When a leaf is promoted via removeChild, the survivor SplitPane is kept
     // as a transparent wrapper so the terminal inside it never gets reparented
     // (reparenting QQuickPaintedItem + ShaderEffect chains corrupts rendering).
     property Item _terminalWrapper: null
+
+    // The name the person gave this pane, separate from its tab's; empty means
+    // the automatic title. It follows the pane's terminal through splits and
+    // promotions, is saved in the split tree, and stays on a tab's only pane
+    // without showing, so it comes back when the tab is split again.
+    property string paneName: ""
+    // How dark this pane is drawn while another pane of its split tab has the
+    // focus, 0 to 0.8. A new tab's pane starts at the Settings default, a
+    // split's new pane at its pane's; it then goes with the pane's terminal as
+    // paneName does, and the tab's Dim Unfocused Panes sets every pane at once.
+    property real paneDim: 0.5
+    // The pane the tab was split from: the tab's title follows it, whichever
+    // pane has the focus. It goes with its terminal as paneName does; when it
+    // closes, the first pane left takes over.
+    property bool isMainPane: false
+    // Set by TerminalTabs while text written for this pane's note is waiting
+    // to be saved; the header's badge shows it.
+    property bool paneNoteUnsaved: false
+    // Whether this pane's header shows. Hidden, it takes no room and shows over
+    // the top of the pane while the pointer is over the pane. A new tab's pane
+    // starts at the Settings default, a split's new pane at its pane's; it then
+    // goes with the pane's terminal as paneName does.
+    property bool paneHeaderShown: true
+    // A header names each pane of a split tab. A tab's only pane has none, and
+    // neither has a promoted survivor's wrapper (it has no parent pane).
+    readonly property bool paneHeaderVisible: isLeaf && !!parentSplitPane && _alive
+    readonly property int _paneHeaderBarHeight: Math.max(20, Math.ceil(paneHeaderLabel.implicitHeight) + 8)
+    // The top border of the pane's screen frame. The header sits on it, so the
+    // frame stays as thick at the top as at the bottom; only a border thinner
+    // than the header makes room for the rest. Worked out from the pane's own
+    // size, which the terminal's depends on.
+    readonly property real _frameTopBorder: {
+        var ps = paneProfileSettings || terminalWindow.profileSettings
+        if (!ps || !(ps.frameSize > 0)) return 0
+        return Utils.frameSideBorder(ps.frameSize, terminalWindow.normalizedWindowScale, width, height)
+               * ps._frameTopBottom
+    }
+    readonly property bool _paneHeaderOnFrame: _frameTopBorder >= _paneHeaderBarHeight
+    // The room the header takes above the terminal: none while it is hidden or
+    // fits on the frame.
+    readonly property int paneHeaderHeight: paneHeaderVisible && paneHeaderShown && !_paneHeaderOnFrame
+                                            ? Math.ceil(_paneHeaderBarHeight - _frameTopBorder) : 0
+    // Never the tab's name: that one belongs to the tab.
+    readonly property string paneHeaderTitle: {
+        if (paneName !== "") return paneName
+        if (!terminal) return ""
+        return terminalTabs.paneAutoTitle(terminal.title, terminal.currentDir,
+                                          terminal.foregroundProcessName, terminal.foregroundProcessLabel)
+    }
+
+    /// Create a terminal, or a pane's profile, for a pane of this tab. Both
+    /// are created by the ROOT's component: an object lives in the context of
+    /// the pane whose component created it, and only the root lives as long as
+    /// the tab. A pane's own one died with it -- a leaf that becomes the
+    /// wrapper of a promoted survivor (removeChild) is destroyed by the next
+    /// split (_splitNow), and the terminal and profile it had made were left
+    /// unable to run any of their functions: closing the pane beside it, or
+    /// splitting again, failed.
+    function _createTerminal(parentItem, props) {
+        return _rootPane()._terminalComponent.createObject(parentItem, props)
+    }
+    function _createProfile() {
+        return _rootPane()._profileSettingsComponent.createObject(terminalWindow)
+    }
+    readonly property Component _terminalComponent: terminalComponent
+    readonly property Component _profileSettingsComponent: profileSettingsComponent
 
     function _getSplitPaneComponent() {
         if (!_splitPaneComponentCache)
@@ -58,7 +143,7 @@ Item {
     }
 
     function _createPaneProfile() {
-        var ps = profileSettingsComponent.createObject(terminalWindow)
+        var ps = _createProfile()
         ps.loadFromString(terminalWindow.profileSettings.composeProfileString())
         ps.currentProfileIndex = terminalWindow.profileSettings.currentProfileIndex
         return ps
@@ -66,12 +151,50 @@ Item {
 
     property int paneBadgeCount: 0
 
+    // M4: the ONE place the badge reaches the wire. paneBadgeCount is a plain
+    // property, so this fires for every raise AND every clear -- bell, activity,
+    // the auto-answer idle timer, focus, window activate, tab select, and the
+    // remote-attach clear. Hooking the individual sites instead would be four
+    // hooks today and would silently miss the fifth someone adds later.
+    //
+    // Guarded (M6b): during a split or survivor promotion a pane can briefly
+    // hold no terminal, or hold one it no longer owns.
+    onPaneBadgeCountChanged: _publishAttention()
+
+    function _publishAttention() {
+        if (!terminal || !_alive) return
+        if (terminal._owningPane !== undefined && terminal._owningPane !== splitPaneRoot) return
+        terminal.setAttentionFlagged(paneBadgeCount > 0)
+    }
+    // Latches for one auto-answer attention episode so a pane that stays quiet
+    // badges at most once; cleared when the marker disappears (episode over) or
+    // the badge is cleared by focus/select/activate. See _aaIdleTimer.
+    property bool _aaIdleBadged: false
+
     signal tabCloseRequested()
+    // Emitted on the ROOT pane after a split, a pane removal, a swap or a
+    // rotation, so every pane of the tab can be told its new index, count and
+    // place. `sendNow` is true for all but a removal: the tab then sends every
+    // pane's META at once.
+    signal paneLayoutChanged(bool sendNow)
     signal focusedTitleChanged(string title)
     signal focusedCurrentDirChanged(string dir)
     signal focusedForegroundProcessChanged(string name, string label)
     signal focusedTerminalSizeChanged(size terminalSize)
     signal badgeCountChanged()
+    signal remoteControlChanged()
+    // Emitted on the ROOT pane when any leaf's note changes, so the tab strip
+    // can show its indicator. The note itself is per SESSION, not per tab.
+    signal noteStateChanged()
+    // Re-emitted on the ROOT pane when a write this app sent was refused, so the
+    // tab strip can put the user's draft back in front of them.
+    signal noteRejected(int requestId, int status, bool windowScope, string currentText, string sessionId)
+    signal noteAccepted(int requestId, bool windowScope, string sessionId)
+    signal noteWritesAbandoned(var requestIds)
+    // Emitted on the ROOT pane when the daemon pushes a per-session auto-answer
+    // policy change for any leaf of this tab (a remote client toggled it).
+    // Routed regardless of focus — the target pane need not be the focused leaf.
+    signal autoAnswerPolicyPushed(bool enabled)
 
     // Return the currently focused leaf
     function focusedLeaf() {
@@ -81,10 +204,28 @@ Item {
             if (leaves[i].isFocused) return leaves[i]
         }
         if (leaves.length > 0) {
-            focusPane(leaves[0])
+            focusPane(leaves[0], undefined, false)
             return leaves[0]
         }
         return null
+    }
+
+    /// The pane the tab's title follows: the main pane, or the first one.
+    function mainLeaf() {
+        var leaves = allLeaves()
+        for (var i = 0; i < leaves.length; i++)
+            if (leaves[i].isMainPane) return leaves[i]
+        return leaves.length > 0 ? leaves[0] : null
+    }
+
+    /// On the root after its panes changed: exactly one main pane, the first
+    /// pane when it closed or none was saved, and the tab's title from it.
+    function _ensureMainPane() {
+        var leaves = allLeaves()
+        var main = mainLeaf()
+        for (var i = 0; i < leaves.length; i++)
+            leaves[i].isMainPane = (leaves[i] === main)
+        _emitMainSignals(main)
     }
 
     // Recursively collect all leaf SplitPanes in left-to-right order
@@ -96,8 +237,14 @@ Item {
         return result
     }
 
-    // Set focus on one leaf, unfocus all others (called on root)
-    function focusPane(leaf, showBorder) {
+    // Set focus on one leaf, unfocus all others (called on root).
+    //
+    // `acknowledge` distinguishes a USER looking at a pane from the code merely
+    // repairing focus after restructuring. Clearing a badge means "you have seen
+    // this"; a detach, a pane close or a shell exit is not the user reading
+    // anything. Structural callers pass false, or a detach silently erases an
+    // unread badge on a pane nobody touched.
+    function focusPane(leaf, showBorder, acknowledge) {
         var leaves = allLeaves()
         for (var i = 0; i < leaves.length; i++) {
             leaves[i].isFocused = (leaves[i] === leaf)
@@ -108,9 +255,12 @@ Item {
             if (showBorder !== false && leaves.length > 1)
                 leaf.flashBorder()
             _syncPaneToWindow(leaf)
-            if (leaf.paneBadgeCount > 0) {
-                leaf.paneBadgeCount = 0
-                badgeCountChanged()
+            if (acknowledge !== false) {
+                leaf._aaCancelIdleBadge()
+                if (leaf.paneBadgeCount > 0) {
+                    leaf.paneBadgeCount = 0
+                    badgeCountChanged()
+                }
             }
         }
     }
@@ -118,6 +268,14 @@ Item {
     // Push a pane's profile to the window-level profileSettings (and appSettings)
     function _syncPaneToWindow(leaf) {
         if (!leaf || !leaf.paneProfileSettings) return
+        // Only for a pane of the window's current tab. The window's profile is
+        // the current tab's: TerminalTabs saves every change of it into the
+        // current tab's row and its focused pane, and _syncingPaneProfile only
+        // holds that off when it is set on the current tab's root. Pushed from a
+        // tab not shown, a pane closed there by a remote client or an AI tool
+        // gave the tab in front the hidden tab's look. That tab's own profile
+        // is loaded when it is selected (loadTabProfile).
+        if (terminalTabs.currentRootSplitPane() !== _rootPane()) return
         _syncingPaneProfile = true
         terminalWindow.profileSettings.loadFromString(
             leaf.paneProfileSettings.composeProfileString())
@@ -153,15 +311,21 @@ Item {
         return 0
     }
 
-    // Emit all focused-* signals so TerminalTabs can update its model
+    // Emit all focused-* signals so TerminalTabs can update its model. The
+    // title, directory and process are the main pane's, whichever has focus.
     function _emitFocusedSignals(leaf) {
+        if (!leaf || !leaf.terminal) return
+        _emitMainSignals(mainLeaf())
+        focusedTerminalSizeChanged(leaf.terminal.terminalSize)
+    }
+
+    function _emitMainSignals(leaf) {
         if (!leaf || !leaf.terminal) return
         focusedTitleChanged(leaf.terminal.title || "")
         focusedCurrentDirChanged(leaf.terminal.currentDir || "")
         focusedForegroundProcessChanged(
             leaf.terminal.foregroundProcessName || "",
             leaf.terminal.foregroundProcessLabel || "")
-        focusedTerminalSizeChanged(leaf.terminal.terminalSize)
     }
 
     // Activate the currently focused leaf's terminal (for tab switching)
@@ -171,10 +335,29 @@ Item {
             leaf.terminal.activate()
     }
 
-    // Split this leaf into a branch
-    function split(orientation, newTermProps) {
-        if (!isLeaf || !terminal) return
+    // While split() builds the new pane: its terminal's start runs a nested
+    // event loop, in which another split of this same leaf can arrive (an AI
+    // asking for a pane, a shortcut). Splitting a leaf that is half way to
+    // becoming a branch would build a second pair over the first.
+    property bool _splitting: false
 
+    // Split this leaf into a branch. Returns the new pane, or null when this
+    // pane cannot be split now. `keepFocus` leaves the focus where it was --
+    // a pane opened for an AI tool -- instead of moving it to the new pane.
+    function split(orientation, newTermProps, keepFocus) {
+        if (!isLeaf || !terminal || _splitting) return null
+        _splitting = true
+        try {
+            return _splitNow(orientation, newTermProps, keepFocus)
+        } finally {
+            _splitting = false
+        }
+    }
+
+    function _splitNow(orientation, newTermProps, keepFocus) {
+        var wasFocused = isFocused
+        // A tab's only pane has no header to take the choice from.
+        var headerShown = paneHeaderVisible ? paneHeaderShown : appSettings.paneHeadersShown
         var existingTerminal = terminal
         var existingProfile = paneProfileSettings
         var wrapper = _terminalWrapper
@@ -193,6 +376,15 @@ Item {
             "_skipAutoCreate": true
         })
         c1.paneProfileSettings = existingProfile
+        // The original terminal keeps its pane's name, including one kept
+        // unseen while this was its tab's only pane. A tab's only pane with
+        // no name of its own takes the name the tab was given, if any: it
+        // was the tab until now.
+        c1.paneName = (paneName === "" && !parentSplitPane)
+                ? (existingTerminal.customTitle || "") : paneName
+        c1.paneDim = paneDim
+        c1.paneHeaderShown = headerShown
+        c1.isMainPane = isMainPane || !parentSplitPane
         existingTerminal.anchors.fill = undefined
         fileIO.reparentItem(existingTerminal, c1)
         existingTerminal.anchors.fill = c1
@@ -214,53 +406,133 @@ Item {
             "isFocused": false,
             "_skipAutoCreate": true
         })
-        var newProfile = profileSettingsComponent.createObject(terminalWindow)
-        newProfile.loadFromString(existingProfile.composeProfileString())
-        newProfile.currentProfileIndex = existingProfile.currentProfileIndex
-        c2.paneProfileSettings = newProfile
-        // Pass profileSettings as initial property (see comment in onCompleted below)
         var termProps = newTermProps || {}
+        // The new pane takes this one's profile, unless it comes with one of
+        // its own: a closed pane put back (TerminalTabs._reopenClosedPane).
+        // Like the name, a pane's, not a terminal property.
+        var ownProfile = typeof termProps.paneProfileString === "string" && termProps.paneProfileString !== ""
+        var newProfile = _createProfile()
+        newProfile.loadFromString(ownProfile ? termProps.paneProfileString : existingProfile.composeProfileString())
+        newProfile.currentProfileIndex = (ownProfile && termProps.paneProfileIndex !== undefined)
+                ? termProps.paneProfileIndex : existingProfile.currentProfileIndex
+        delete termProps.paneProfileString
+        delete termProps.paneProfileIndex
+        c2.paneProfileSettings = newProfile
+        // A name asked for with the new pane is the PANE's, not a terminal
+        // property: taken out before the rest goes to createObject. Without
+        // one the new pane starts on its automatic title.
+        c2.paneName = (typeof termProps.paneName === "string") ? termProps.paneName : ""
+        c2.paneDim = paneDim
+        c2.paneHeaderShown = headerShown
+        delete termProps.paneName
+        // Pass profileSettings as initial property (see comment in onCompleted below)
         termProps.profileSettings = newProfile
-        var newTerminal = terminalComponent.createObject(c2, termProps)
+        // A split shares its tab's auto-answer policy: seed the new pane with the
+        // existing pane's resolved value so its onSessionIdChanged send is correct.
+        // Carry the explicit-override flag too, so splitting a pane a remote client
+        // toggled individually keeps that override across the next bulk refresh
+        // (see autoAnswerExplicit; not persisted across app restart).
+        termProps.autoAnswerEffective = existingTerminal.autoAnswerEffective
+        termProps.autoAnswerExplicit = existingTerminal.autoAnswerExplicit
+        // Inherit the tab's identity BEFORE the terminal is created, exactly as
+        // _restoreLeaf does ("Must be set before attach to avoid race"). Both
+        // default to 0 (PreprocessedTerminal), and the new pane's session reports
+        // whatever it holds when its meta first goes out. A remote client drops
+        // windowId == 0 from its window grouping entirely
+        // (ConnectionManager: alive.filter { $0.windowId != 0 }), so a split pane
+        // stamped 0 vanished from the window on the client -- it showed one pane
+        // instead of two, while the session stayed in the flat list and could
+        // still be attached to.
+        //
+        // Set here rather than via a broadcastAllTabMetadata() after the split, so
+        // there is no window in which the session announces itself as ungrouped.
+        termProps.windowId = existingTerminal.windowId
+        termProps.tabIndex = existingTerminal.tabIndex
+        var newTerminal = _createTerminal(c2, termProps)
         c2.terminal = newTerminal
         _rootPane()._connectTerminalToPane(newTerminal, c2)
-
-        // Set equal sizes
-        if (orientation === Qt.Horizontal) {
-            c1.SplitView.preferredWidth = splitPaneRoot.width / 2
-            c2.SplitView.preferredWidth = splitPaneRoot.width / 2
-        } else {
-            c1.SplitView.preferredHeight = splitPaneRoot.height / 2
-            c2.SplitView.preferredHeight = splitPaneRoot.height / 2
-        }
 
         // Convert from leaf to branch
         paneProfileSettings = null
         terminal = null
         _terminalWrapper = null
+        paneName = ""          // moved to c1 with the terminal
         splitView = sv
         child1 = c1
         child2 = c2
         splitOrientation = orientation
 
-        // Focus the new pane (suppress border flash during split)
-        _rootPane().focusPane(c2, false)
+        // Equal sizes. A pane in a tab that is not showing has no size yet (an
+        // AI splitting a background tab): halves of 0 gave the first pane none
+        // and the second the whole tab once shown. Hold the half then, as a
+        // restored split holds its ratio, until the tab has a size.
+        var size = orientation === Qt.Horizontal ? width : height
+        _restoredRatio = size > 0 ? 0 : 0.5
+        _applySplitRatio(0.5)
+
+        if (keepFocus) {
+            // The pane that had the focus keeps it, and its terminal the
+            // keyboard, which moving it into c1 took away. Nothing is
+            // activated in a tab or window that is not the person's.
+            if (wasFocused) {
+                c1.isFocused = true
+                if (_rootPane().shouldHaveFocus)
+                    existingTerminal.activate()
+            }
+        } else {
+            // Focus the new pane (suppress border flash during split)
+            _rootPane().focusPane(c2, false)
+        }
+        _rootPane().paneLayoutChanged(true)
+        return c2
     }
 
     // Close the currently focused pane (called on root)
     function closeFocusedPane() {
-        var leaf = focusedLeaf()
+        closePane(focusedLeaf())
+    }
+
+    /// Close `leaf`, a pane of this tab (called on root). The only pane of a
+    /// tab closes as its tab.
+    function closePane(leaf) {
         if (!leaf) return
         if (leaf === splitPaneRoot && isLeaf) {
             tabCloseRequested()
             return
         }
-        if (leaf.parentSplitPane)
-            leaf.parentSplitPane.removeChild(leaf)
+        // Closing ONE pane of a split destroys its session, so its note goes
+        // with it -- the same bargain as closing a tab, and it deserves the same
+        // question. A note not known yet is not none: it is asked for first, and
+        // the close starts again once it is known (TerminalTabs._retryNoteWaits).
+        if (terminalTabs.waitForPaneNote(splitPaneRoot, leaf.terminal)) return
+        var noted = !!leaf.terminal && leaf.terminal.hasNote()
+        if (noted) {
+            if (!terminalTabs.confirmPaneNoteLoss()) return
+            // Re-check: the prompt runs a nested event loop, and the pane can be
+            // taken away underneath it by a remote close or a shell exit.
+            if (!leaf || !leaf._alive) return
+        }
+        if (!leaf.parentSplitPane) return
+        // Kept for Reopen Closed Tab, before its note goes.
+        terminalTabs.rememberClosedPane(leaf)
+        if (noted) leaf.deleteLeafNotes()
+        leaf.parentSplitPane.removeChild(leaf)
     }
 
     // Remove a child and promote the surviving sibling
-    function removeChild(deadChild) {
+    /// Remove `deadChild` and promote its sibling.
+    ///
+    /// `keepSessions` detaches instead of destroying: the local QML view is torn
+    /// down but the DAEMON session is left running, so it can be re-attached
+    /// elsewhere. That is what "detach pane to its own tab" needs -- the pane is
+    /// a view onto a session that lives in the daemon, and moving it means
+    /// dropping this view and building a new one bound to the same uuid.
+    ///
+    /// The survivor-promotion below is untouched by the flag, which matters: the
+    /// wrapper dance exists because reparenting a live QQuickPaintedItem +
+    /// ShaderEffect chain corrupts rendering, and a detach must not become a
+    /// second way to get that wrong.
+    function removeChild(deadChild, keepSessions) {
         var survivor = (deadChild === child1) ? child2 : child1
         var oldSv = splitView
 
@@ -269,7 +541,8 @@ Item {
         // ShaderEffectSource to stop capturing and go ghostly).
         deadChild._alive = false
         deadChild.visible = false
-        deadChild.destroyAllSessions()
+        if (!keepSessions)
+            deadChild.destroyAllSessions()
         if (deadChild.isLeaf) {
             _destroyLeafContents(deadChild)
         } else {
@@ -282,8 +555,15 @@ Item {
             _reparentAsWrapper(survivor)
             terminal = survivor.terminal
             paneProfileSettings = survivor.paneProfileSettings
+            // The name goes with the terminal. When this makes it its tab's
+            // only pane, the name is kept without showing.
+            paneName = survivor.paneName
+            paneDim = survivor.paneDim
+            paneHeaderShown = survivor.paneHeaderShown
+            isMainPane = survivor.isMainPane
             _terminalWrapper = survivor
             splitOrientation = -1
+            _restoredRatio = 0
             splitView = null
             child1 = null
             child2 = null
@@ -292,6 +572,8 @@ Item {
             // Branch promotion: wrap survivor so its terminal descendants never move
             _reparentAsWrapper(survivor)
             splitView = survivor.splitView
+            _restoredRatio = survivor._restoredRatio
+            if (splitView) splitView.ownerPane = splitPaneRoot
             child1 = survivor.child1
             child2 = survivor.child2
             splitOrientation = survivor.splitOrientation
@@ -315,7 +597,17 @@ Item {
                 leaves[i].terminal.visible = true
         }
         if (leaves.length > 0)
-            root.focusPane(leaves[0])
+            root.focusPane(leaves[0], undefined, false)
+
+        // A MEMBERSHIP change needs an aggregate recompute even when no surviving
+        // count changed: removing the pane that held the only badge emits nothing
+        // by itself, leaving the tab's cached badgeCount showing a badge for a
+        // session that is no longer in it. The note glyph has exactly the same
+        // shape -- close or detach the only noted pane and no surviving note
+        // changes, so nothing would clear the tab's indicator.
+        root.badgeCountChanged()
+        root.noteStateChanged()
+        root.paneLayoutChanged(false)
     }
 
     // Recursively destroy an entire subtree (used when a branch is the dead child)
@@ -369,28 +661,287 @@ Item {
         }
     }
 
+    // --- Swap Panes, Rotate Split and divider moves (all called on root) -----
+    //
+    // Nothing here starts, stops or re-attaches a shell: every terminal stays
+    // the same object, with its session. Each change ends with
+    // paneLayoutChanged(true), so the tab re-stamps its panes and sends every
+    // pane's META at once, as after a split.
+
+    /// Nothing is rearranged while a pane of this tab is being split: its
+    /// terminal's start runs a nested event loop, in which a swap or rotation
+    /// can arrive, and the leaf is half way to becoming a branch.
+    function _rearrangeBlocked() {
+        var leaves = allLeaves()
+        for (var i = 0; i < leaves.length; i++)
+            if (leaves[i]._splitting) return true
+        return false
+    }
+
+    /// A pane of this tab that is part of a split, with a terminal.
+    function _isSplitLeafOfThisTab(leaf) {
+        return !!(leaf && leaf.isLeaf && leaf._alive && leaf.terminal && leaf.parentSplitPane
+                  && leaf._rootPane() === splitPaneRoot)
+    }
+
+    /// Swap two panes of this tab: leaves `a` and `b` trade places. Two panes
+    /// of one split keep their own sizes, its divider moving to the other
+    /// side; panes of different splits take each other's place and size, as
+    /// every split keeps its ratio. Each pane's shell goes with what is its own: terminal,
+    /// profile, name, unsaved-note mark, badge and focus. Returns false,
+    /// changing nothing, unless they are two different panes of this split tab
+    /// and no pane of it is being split.
+    ///
+    /// The leaves stay in their SplitViews and swap what they show. Moving a
+    /// leaf to another SplitView would take it off the window on the way
+    /// (Container.takeItem clears its parent), and a terminal's rendering chain
+    /// does not survive that; its terminal is moved the way split() moves one.
+    function swapLeaves(a, b) {
+        if (a === b || !_isSplitLeafOfThisTab(a) || !_isSplitLeafOfThisTab(b) || _rearrangeBlocked())
+            return false
+        var siblings = a.parentSplitPane === b.parentSplitPane
+        var ratio = siblings ? a.parentSplitPane._splitRatio() : 0
+        var ta = a.terminal, tb = b.terminal
+        var focusedTerminal = a.isFocused ? ta : (b.isFocused ? tb : null)
+        var badgeA = a.paneBadgeCount, badgeB = b.paneBadgeCount
+        var idleA = { pending: a._aaIdlePending(), badged: a._aaIdleBadged }
+        var idleB = { pending: b._aaIdlePending(), badged: b._aaIdleBadged }
+        a._aaCancelIdleBadge()
+        b._aaCancelIdleBadge()
+        // The badges go with their sessions. Neither terminal has an owner
+        // while they move, so no pane publishes a flag for one: a clear on the
+        // way would reach the daemon as that pane's attention going away.
+        ta._owningPane = null
+        tb._owningPane = null
+        a.paneBadgeCount = badgeB
+        b.paneBadgeCount = badgeA
+
+        _moveTerminalInto(ta, b)
+        _moveTerminalInto(tb, a)
+        var wrapperA = a._terminalWrapper, wrapperB = b._terminalWrapper
+        a._terminalWrapper = null
+        b._terminalWrapper = null
+        _destroyEmptyWrapper(wrapperA)
+        _destroyEmptyWrapper(wrapperB)
+
+        var swap = function(name) { var v = a[name]; a[name] = b[name]; b[name] = v }
+        swap("paneProfileSettings")
+        swap("paneName")
+        swap("paneDim")
+        swap("paneHeaderShown")
+        swap("isMainPane")
+        swap("paneNoteUnsaved")
+        swap("isFocused")
+        a.terminal = tb
+        b.terminal = ta
+        // No previous owner, so nothing is transferred; each pane publishes
+        // the flag its terminal already had.
+        _connectTerminalToPane(ta, b)
+        _connectTerminalToPane(tb, a)
+        b._aaIdleBadged = idleA.badged
+        a._aaIdleBadged = idleB.badged
+        if (idleA.pending) b._aaArmIdleBadge()
+        if (idleB.pending) a._aaArmIdleBadge()
+        if (siblings) a.parentSplitPane._applySwappedRatio(ratio)
+        // Moving hid the focused terminal for a moment, which takes the
+        // keyboard away; it gets it back where the person is looking.
+        if (focusedTerminal && shouldHaveFocus)
+            focusedTerminal.activate()
+        paneLayoutChanged(true)
+        return true
+    }
+
+    /// Swap Panes: `leaf` trades places with its sibling. A sibling that is a
+    /// single pane is swapLeaves(); one that is itself split moves as a whole,
+    /// keeping its own layout. Either way each side keeps its own size.
+    function swapWithSibling(leaf) {
+        if (!_isSplitLeafOfThisTab(leaf) || _rearrangeBlocked()) return false
+        var p = leaf.parentSplitPane
+        var sibling = (p.child1 === leaf) ? p.child2 : p.child1
+        if (!sibling) return false
+        if (sibling.isLeaf) return swapLeaves(leaf, sibling)
+        var sv = p.splitView
+        if (!sv || sv.count !== 2 || sv.itemAt(0) !== p.child1 || sv.itemAt(1) !== p.child2)
+            return false
+        var ratio = p._splitRatio()
+        // Reorders the two within their SplitView: nothing is reparented.
+        sv.moveItem(1, 0)
+        var first = p.child1
+        p.child1 = p.child2
+        p.child2 = first
+        p._applySwappedRatio(ratio)
+        paneLayoutChanged(true)
+        return true
+    }
+
+    /// Rotate Split: `leaf`'s parent split turns from side by side to stacked,
+    /// or back, keeping its ratio. No pane moves to another split.
+    function rotateSplitOf(leaf) {
+        if (!_isSplitLeafOfThisTab(leaf) || _rearrangeBlocked()) return false
+        var p = leaf.parentSplitPane
+        if (!p.splitView) return false
+        var ratio = p._splitRatio()
+        var turned = (p.splitOrientation === Qt.Horizontal) ? Qt.Vertical : Qt.Horizontal
+        p.splitView.orientation = turned
+        p.splitOrientation = turned
+        p._applySplitRatio(ratio)
+        paneLayoutChanged(true)
+        return true
+    }
+
+    /// The split whose divider sizeSplitOf(`leaf`, ..., `axis`) moves: with
+    /// `axis` "width" the nearest split above `leaf` with its two sides side by
+    /// side, with "height" the nearest with them one above the other, and with
+    /// "" `leaf`'s own parent split. Null for a leaf of no split of this tab,
+    /// when there is no such split, and for any other `axis`.
+    function splitToSizeOf(leaf, axis) {
+        if (!_isSplitLeafOfThisTab(leaf)) return null
+        if (axis === "") return leaf.parentSplitPane
+        var want = axis === "width" ? Qt.Horizontal : axis === "height" ? Qt.Vertical : -2
+        for (var p = leaf.parentSplitPane; p; p = p.parentSplitPane)
+            if (p.splitOrientation === want) return p
+        return null
+    }
+
+    /// Move a divider for an AI tool: in the split splitToSizeOf(`leaf`,
+    /// `axis`) finds, the side holding `leaf` gets `share` (0.05 to 0.95) of
+    /// it, as if the person had dragged that divider. No pane moves and no
+    /// focus changes. Returns false, changing nothing, when there is no such
+    /// split, `share` is out of range, or a pane of this tab is being split.
+    function sizeSplitOf(leaf, share, axis) {
+        if (typeof share !== "number" || !(share >= 0.05 && share <= 0.95) || _rearrangeBlocked()) return false
+        var p = splitToSizeOf(leaf, axis)
+        if (!p || !p.splitView) return false
+        var side = leaf
+        while (side.parentSplitPane !== p) side = side.parentSplitPane
+        var ratio = (side === p.child1) ? share : 1 - share
+        // A ratio held from a restore is re-applied on every resize: it takes the new one.
+        if (p._restoredRatio > 0) p._restoredRatio = ratio
+        p._applySplitRatio(ratio)
+        paneLayoutChanged(true)
+        return true
+    }
+
+    /// The share of this branch that its first child has. A tab that was
+    /// never shown has no size yet; its children's preferred sizes, set by the
+    /// split or the restore that made them, hold the ratio then.
+    function _splitRatio() {
+        if (!child1 || !child2) return 0.5
+        if (_restoredRatio > 0) return _restoredRatio
+        var horizontal = splitOrientation === Qt.Horizontal
+        var whole = horizontal ? width : height
+        if (whole > 0) {
+            var r = (horizontal ? child1.width : child1.height) / whole
+            if (r > 0 && r < 1) return r
+        }
+        var p1 = horizontal ? child1.SplitView.preferredWidth : child1.SplitView.preferredHeight
+        var p2 = horizontal ? child2.SplitView.preferredWidth : child2.SplitView.preferredHeight
+        return (p1 > 0 && p2 > 0) ? p1 / (p1 + p2) : 0.5
+    }
+
+    /// After its two children traded places, size them to the share each had
+    /// before: the first now has what was `ratio`'s other side. A ratio kept
+    /// from a restore is kept for the swapped order.
+    function _applySwappedRatio(ratio) {
+        if (_restoredRatio > 0) _restoredRatio = 1 - ratio
+        _applySplitRatio(1 - ratio)
+    }
+
+    /// Size this branch's children to `ratio` along its orientation, as
+    /// restoreFromTree() does.
+    function _applySplitRatio(ratio) {
+        if (!child1 || !child2) return
+        var r = (ratio > 0 && ratio < 1) ? ratio : 0.5
+        var horizontal = splitOrientation === Qt.Horizontal
+        var ref = horizontal ? width : height
+        if (ref <= 0) ref = 1000
+        if (horizontal) {
+            child1.SplitView.preferredWidth = ref * r
+            child2.SplitView.preferredWidth = ref * (1 - r)
+        } else {
+            child1.SplitView.preferredHeight = ref * r
+            child2.SplitView.preferredHeight = ref * (1 - r)
+        }
+    }
+
+    /// Move terminal `t` into leaf `leaf`, as _splitNow() moves the one it
+    /// keeps: straight from wherever it is, never off the window.
+    function _moveTerminalInto(t, leaf) {
+        t.anchors.fill = undefined
+        fileIO.reparentItem(t, leaf)
+        t.anchors.fill = leaf
+        t.visible = true
+    }
+
+    /// A wrapper (see _terminalWrapper) whose terminal has been moved out.
+    function _destroyEmptyWrapper(wrapper) {
+        if (!wrapper) return
+        wrapper.terminal = null
+        wrapper.paneProfileSettings = null
+        wrapper.visible = false
+        wrapper.destroy()
+    }
+
+    /// Whether a "done, waiting" badge is pending on this leaf (_aaIdleTimer).
+    function _aaIdlePending() {
+        return _aaIdleTimer.running
+    }
+
     // Capture the split tree structure for session persistence
     function captureSplitTree() {
         if (isLeaf) {
             var node = {
                 "type": "leaf",
                 "sessionId": terminal ? terminal.getDaemonSessionId() : "",
-                "isFocused": isFocused
+                "isFocused": isFocused,
+                // The badge belongs to the SESSION, not to the pane rectangle, so
+                // it has to survive capture/restore -- detach-to-tab destroys the
+                // pane and rebuilds it around the same daemon session.
+                "badgeCount": paneBadgeCount
+            }
+            if (paneName !== "")
+                node.paneName = paneName
+            node.paneDim = paneDim
+            node.paneHeaderShown = paneHeaderShown
+            if (isMainPane)
+                node.isMainPane = true
+            // A note lineage that never got confirmed. The sessionId above is
+            // the NEW id, which has no record of its own, so without this the
+            // note would be stranded under an id nothing remembers.
+            if (terminal) {
+                var lineage = terminal.pendingNoteLineage()
+                if (lineage && lineage !== "")
+                    node.noteLineageFrom = lineage
+            }
+            // Persist the daemon-reported original creation time so a restore
+            // after a daemon restart preserves true session age (ordering +
+            // uptime) instead of resetting it to the restore moment.
+            if (terminal) {
+                var ca = terminal.getDaemonCreatedAt()
+                if (ca > 0)
+                    node.createdAt = ca
             }
             if (paneProfileSettings) {
                 node.profileString = paneProfileSettings.composeProfileString()
                 node.profileIndex = paneProfileSettings.currentProfileIndex
             }
+            // Scrollback replay geometry: the emulator's screen size, which is the
+            // size the scrollback is captured at. Not terminal.terminalSize -- that
+            // only updates while the pane drives the session size (window active,
+            // tab current), so a window never activated since launch saved 1x1 for
+            // every tab. No size is saved rather than one that is not a size.
+            if (terminal) {
+                var lines = terminal.screenLines()
+                var columns = terminal.screenColumns()
+                if (lines > 1 && columns > 1) {
+                    node.rows = lines
+                    node.cols = columns
+                }
+            }
             return node
         }
-        var ratio = 0.5
-        if (child1 && splitView) {
-            // Inactive tabs in StackLayout may have zero dimensions — keep default 0.5
-            if (splitOrientation === Qt.Horizontal && splitPaneRoot.width > 0)
-                ratio = child1.width / splitPaneRoot.width
-            else if (splitOrientation === Qt.Vertical && splitPaneRoot.height > 0)
-                ratio = child1.height / splitPaneRoot.height
-        }
+        // A tab not shown has no size; _splitRatio() reads its children's preferred sizes then.
+        var ratio = _splitRatio()
         return {
             "type": "branch",
             "orientation": splitOrientation,
@@ -423,12 +974,132 @@ Item {
         return total
     }
 
+    // Auto-answer "done, waiting" quiescence gate (per leaf). Auto-answer
+    // services permission prompts without the user, so a prompt's attention
+    // marker appears and clears within ~1-2s as the tool resumes. The marker
+    // still worth a badge is "finished, waiting for you" — it appears and the
+    // pane then goes SILENT. So on an auto-answer pane the attention-title
+    // handler defers the badge to this timer: it fires only if the marker
+    // survives untouched for the full window (see onTitleChanged wiring).
+    Timer {
+        id: _aaIdleTimer
+        interval: appSettings.autoAnswerIdleBadgeMs
+        repeat: false
+        onTriggered: {
+            if (splitPaneRoot._aaIdleBadged) return
+            var root = splitPaneRoot._rootPane()
+            if (!splitPaneRoot._isSeen()) {
+                splitPaneRoot._aaIdleBadged = true
+                splitPaneRoot.paneBadgeCount++
+                root.badgeCountChanged()
+            }
+        }
+    }
+
+    // (Re)arm the quiescence window on every attention-title change while the
+    // episode hasn't badged yet: a fresh marker arms it, a marker whose text
+    // keeps changing (tool redrawing) restarts it so it can't fire mid-work.
+    function _aaArmIdleBadge() {
+        if (_aaIdleBadged) return
+        _aaIdleTimer.restart()
+    }
+    // Terminal output while the window is pending means the pane isn't quiet
+    // yet — restart it. Wired to activityDetected; see the report note that
+    // that signal is currently inert (activity monitoring is disabled), so the
+    // attention-title path above carries the gate on its own today.
+    function _aaResetIdleIfPending() {
+        if (_aaIdleTimer.running) _aaIdleTimer.restart()
+    }
+    // Cancel a pending done-waiting badge and let the next marker start a fresh
+    // episode. Called both when the marker clears (prompt serviced / tool
+    // resumed) and when the user looks at the pane (focus/select/activate).
+    function _aaCancelIdleBadge() {
+        _aaIdleTimer.stop()
+        _aaIdleBadged = false
+    }
+
+    // A tab shows the indicator when ANY of its panes carries a note.
+    function anyLeafHasNote() {
+        return leavesWithNotes().length > 0
+    }
+
+    /// Every session id under this pane that carries a note. A close counts them
+    /// to say how many notes it is about to delete.
+    function leavesWithNotes() {
+        var out = []
+        var leaves = allLeaves()
+        for (var i = 0; i < leaves.length; i++) {
+            var t = leaves[i].terminal
+            if (t && t.hasNote()) out.push(t.getDaemonSessionId())
+        }
+        return out
+    }
+
+    /// Delete the note of every leaf under this pane. Called when the panes are
+    /// going away for good.
+    function deleteLeafNotes() {
+        var leaves = allLeaves()
+        for (var i = 0; i < leaves.length; i++) {
+            var t = leaves[i].terminal
+            if (t && t.hasNote()) t.deleteNote(false)
+        }
+    }
+
+    /// Whether this leaf's output is on someone's screen right now: it is the
+    /// focused pane of the Mac's active tab, or a remote client attached to its
+    /// session has its app in the foreground. A badge is for output nobody is
+    /// looking at, so none is raised for a leaf that is seen.
+    function _isSeen() {
+        var root = _rootPane()
+        if (root.shouldHaveFocus && isFocused) return true
+        return !!(terminal && terminal.remoteWatching)
+    }
+
+    function hasRemoteControlled() {
+        var leaves = allLeaves()
+        for (var i = 0; i < leaves.length; i++)
+            if (leaves[i].terminal && leaves[i].terminal.remoteOwnsSize)
+                return true
+        return false
+    }
+
     // Signal connections use closures that capture `pane`. When a terminal is
     // promoted via removeChild, it gets reconnected to a new pane, but the old
     // anonymous connections can't be disconnected. A plain JS token object acts
     // as a gate: when reconnecting, the old token is invalidated so old handlers
     // bail out immediately without touching the (possibly destroyed) old pane.
     function _connectTerminalToPane(t, pane) {
+        // M6: badge ownership follows the TERMINAL, because the badge describes
+        // the SESSION, not the rectangle it happens to be drawn in.
+        //
+        // split() moves an existing terminal into a freshly created child whose
+        // paneBadgeCount starts at 0, and survivor promotion rebinds a terminal
+        // to the parent, which kept ITS own count. Without a transfer the
+        // KSession flag (owned by the terminal) and the badge (owned by the pane)
+        // desynchronise permanently: an unread badge is silently dropped, or one
+        // terminal's badge is handed to a different session.
+        //
+        // ORDER MATTERS. Claim ownership BEFORE touching either count, so the old
+        // pane's onPaneBadgeCountChanged hook sees it no longer owns this
+        // terminal and bails out instead of publishing a spurious "clear" for a
+        // session whose badge merely moved.
+        var prevPane = t._owningPane
+        t._owningPane = pane
+        if (prevPane && prevPane !== pane) {
+            // INSTALL the source session's count exactly, including zero. The
+            // earlier "only copy into an empty destination" rule preserved an
+            // unrelated destination count, which let a promoted survivor inherit
+            // a badge belonging to a different session.
+            pane.paneBadgeCount = prevPane.paneBadgeCount
+            prevPane.paneBadgeCount = 0
+            // M6b: a pending done-waiting timer on the old pane would otherwise
+            // fire later and re-badge a pane that no longer owns this session.
+            if (prevPane._aaCancelIdleBadge) prevPane._aaCancelIdleBadge()
+        }
+        // Re-assert the flag from the owning leaf, so the wire matches the badge
+        // after any rebind.
+        if (pane._publishAttention) pane._publishAttention()
+
         var token = { valid: true }
         if (t._connectionToken) t._connectionToken.valid = false
         t._connectionToken = token
@@ -440,29 +1111,51 @@ Item {
             // CLI tools like Claude (✳) and Gemini (✋) prefix the terminal
             // title with a distinctive Unicode character when they need
             // attention. Treat this as a notification for badges/dock icon.
+            // Auto-answer OFF: badge immediately, exactly as without the
+            // feature. Auto-answer ON: defer to the per-pane quiescence timer —
+            // a serviced prompt clears the marker fast (below), while the
+            // "done, waiting" state keeps it and goes silent, so only the
+            // latter should badge. Read t.autoAnswerEffective per event so a
+            // mid-session toggle (local or remote) takes effect on the next
+            // title change; bell/activity badges are unaffected.
             var raw = t.title || ""
-            if (raw.length > 0 && appSettings.attentionChars.indexOf(raw.charAt(0)) !== -1) {
-                if (!root.shouldHaveFocus || !pane.isFocused) {
-                    pane.paneBadgeCount++
-                    root.badgeCountChanged()
+            var isAttention = raw.length > 0 &&
+                              appSettings.attentionChars.indexOf(raw.charAt(0)) !== -1
+            if (isAttention) {
+                if (!pane._isSeen()) {
+                    if (t.autoAnswerEffective) {
+                        pane._aaArmIdleBadge()
+                    } else {
+                        // No auto-answer: the marker is the user's cue — badge
+                        // now, dropping any window left pending from before AA
+                        // was toggled off (avoids a later duplicate badge).
+                        pane._aaCancelIdleBadge()
+                        pane.paneBadgeCount++
+                        root.badgeCountChanged()
+                    }
                 }
+            } else {
+                // Marker gone (prompt serviced / tool resumed, or AA toggled
+                // mid-pending): unconditionally cancel any pending badge so it
+                // can't fire for a cleared marker.
+                pane._aaCancelIdleBadge()
             }
 
-            var leaf = root.focusedLeaf()
+            var leaf = root.mainLeaf()
             if (leaf && leaf.terminal === t)
                 root.focusedTitleChanged(raw)
         })
         t.onCurrentDirChanged.connect(function() {
             if (!token.valid) return
             var root = pane._rootPane()
-            var leaf = root.focusedLeaf()
+            var leaf = root.mainLeaf()
             if (leaf && leaf.terminal === t)
                 root.focusedCurrentDirChanged(t.currentDir || "")
         })
         t.foregroundProcessChanged.connect(function() {
             if (!token.valid) return
             var root = pane._rootPane()
-            var leaf = root.focusedLeaf()
+            var leaf = root.mainLeaf()
             if (leaf && leaf.terminal === t)
                 root.focusedForegroundProcessChanged(
                     t.foregroundProcessName || "", t.foregroundProcessLabel || "")
@@ -474,9 +1167,86 @@ Item {
             if (leaf && leaf.terminal === t)
                 root.focusedTerminalSizeChanged(t.terminalSize)
         })
+        t.onRemoteOwnsSizeChanged.connect(function() {
+            if (!token.valid) return
+            // Despite the name, remoteOwnsSize means "a remote client is
+            // attached" (see PersistentPty.cpp, handleSessionControlStatus).
+            pane._rootPane().remoteControlChanged()
+        })
+        t.onRemoteWatchingChanged.connect(function() {
+            if (!token.valid) return
+            // Someone started WATCHING this pane's session on another device: a
+            // remote client attached with its app in the foreground, or brought
+            // its app back while attached. What was unread on the Mac is being
+            // read there, so clear it exactly as a local focus would, including a
+            // pending auto-answer "done, waiting" badge -- otherwise that timer
+            // fires seconds later and re-badges a pane the user is watching.
+            //
+            // Never on the way out (detach, or the app going to the background):
+            // that would swallow a badge the user never saw. While watched, new
+            // badges are not raised at all -- see _isSeen(). Attached alone does
+            // not count: a remote client can stay attached for a while after its
+            // app is backgrounded, and nobody is looking then.
+            if (t.remoteWatching) {
+                var root = pane._rootPane()
+                pane._aaCancelIdleBadge()
+                if (pane.paneBadgeCount > 0) {
+                    pane.paneBadgeCount = 0
+                    root.badgeCountChanged()
+                }
+            }
+        })
+        t.noteStateChanged.connect(function() {
+            if (!token.valid) return
+            pane._rootPane().noteStateChanged()
+        })
+        t.noteRejected.connect(function(requestId, status, windowScope, currentText, sessionId) {
+            if (!token.valid) return
+            pane._rootPane().noteRejected(requestId, status, windowScope, currentText, sessionId)
+        })
+        t.noteAccepted.connect(function(requestId, windowScope, sessionId) {
+            if (!token.valid) return
+            pane._rootPane().noteAccepted(requestId, windowScope, sessionId)
+        })
+        t.noteWritesAbandoned.connect(function(requestIds) {
+            if (!token.valid) return
+            pane._rootPane().noteWritesAbandoned(requestIds)
+        })
+        t.autoAnswerPolicyPushed.connect(function(enabled) {
+            if (!token.valid) return
+            // Forward to the root pane regardless of which leaf is focused —
+            // the daemon push targets THIS specific pane's session. The pane's
+            // own autoAnswerEffective + detector are already updated upstream;
+            // the root handler only reflects it into the tab's tri-state.
+            pane._rootPane().autoAnswerPolicyPushed(enabled)
+        })
         t.sessionFinished.connect(function() {
             if (!token.valid) return
             pane._handleSessionFinished(pane)
+        })
+        t.sessionReplaced.connect(function() {
+            if (!token.valid) return
+            // M7: the shell was replaced IN PLACE by a new daemon session while
+            // this pane survived. Reset both ownership layers -- KSession already
+            // cleared its own flag before emitting, and the pending done-waiting
+            // timer must not fire a badge for a session that no longer exists.
+            pane._aaCancelIdleBadge()
+            if (pane.paneBadgeCount > 0) {
+                pane.paneBadgeCount = 0
+                pane._rootPane().badgeCountChanged()
+            }
+        })
+        t.attentionAcknowledged.connect(function() {
+            if (!token.valid) return
+            // The AI tool that owns this pane's tab read it and acknowledged its
+            // attention: clear exactly as focusing the pane does (focusPane's
+            // acknowledge), including a pending done-waiting badge. KSession
+            // asks only when no question is on the screen.
+            pane._aaCancelIdleBadge()
+            if (pane.paneBadgeCount > 0) {
+                pane.paneBadgeCount = 0
+                pane._rootPane().badgeCountChanged()
+            }
         })
         t.activated.connect(function() {
             if (!token.valid) return
@@ -485,7 +1255,7 @@ Item {
         t.bellRequested.connect(function() {
             if (!token.valid) return
             var root = pane._rootPane()
-            if (!root.shouldHaveFocus || !pane.isFocused) {
+            if (!pane._isSeen()) {
                 pane.paneBadgeCount++
                 root.badgeCountChanged()
             }
@@ -493,7 +1263,10 @@ Item {
         t.activityDetected.connect(function() {
             if (!token.valid) return
             var root = pane._rootPane()
-            if (!root.shouldHaveFocus || !pane.isFocused) {
+            // Output while an auto-answer idle window is pending means the pane
+            // isn't quiet yet — restart it so the done-waiting badge holds off.
+            pane._aaResetIdleIfPending()
+            if (!pane._isSeen()) {
                 if (pane.paneBadgeCount === 0) {
                     pane.paneBadgeCount = 1
                     root.badgeCountChanged()
@@ -506,24 +1279,234 @@ Item {
             delete termProps.splitOrientation
             pane.split(orientation, termProps)
         })
+
+        // SAMPLE the note state once, now that we are listening for changes to
+        // it. Connecting a signal says nothing about the value it already has,
+        // and on a restore the value has ALREADY arrived by this point:
+        // _restoreLeaf() creates the terminal first, and that constructor runs
+        // startSession(), whose attach spins a nested event loop (PersistentPty)
+        // in which the daemon's note reply is delivered. So noteChanged fires
+        // before this function has connected anything, and without this the tab
+        // keeps a restored note with no indicator until the next edit.
+        //
+        // Deferred: during restore the pane is not yet parented into the tab, so
+        // _rootPane() would climb to the wrong place if called inline.
+        Qt.callLater(function() {
+            if (!token.valid) return
+            var root = pane._rootPane()
+            if (root) root.noteStateChanged()
+        })
     }
 
     // When a shell exits: close the pane (or the whole tab if it's the last one)
     function _handleSessionFinished(pane) {
+        // A window closing for good destroys its sessions after it has left
+        // the app's windows (appRoot.closeWindow): a shell that finishes then
+        // closes nothing, and must not prompt or be kept after the window.
+        if (appRoot.windows.indexOf(terminalWindow) === -1) return
         var root = _rootPane()
         if (pane === root && pane.isLeaf) {
             root.tabCloseRequested()
             return
         }
-        if (pane.parentSplitPane)
+        if (pane.parentSplitPane) {
+            // Kept for Reopen Closed Tab, as a tab whose shell exits is
+            // (closeTab), before removeChild takes the pane away.
+            terminalTabs.rememberExitedPane(pane)
             pane.parentSplitPane.removeChild(pane)
+        }
     }
+
+    // The header of a pane in a split tab: the pane's name or automatic title,
+    // then, on the right, a sparkles glyph while the pane is handed over to an AI
+    // tool, a red dot while it asks for attention, a badge while it holds a note,
+    // and a close glyph. It is drawn as part of the pane's frame, in the colour of
+    // the frame's top edge, with the title in the screen's text colour, dimmed
+    // while another pane has the focus. Clicking focuses the pane,
+    // double-clicking renames it, the note badge opens its note as the tab
+    // strip's note glyph does, and the close glyph closes the pane.
+    Rectangle {
+        id: paneHeader
+        readonly property QtObject ps: splitPaneRoot.paneProfileSettings || terminalWindow.profileSettings
+        // Null-safe: while a window closes, its profile can go before its panes.
+        readonly property color fg: ps ? ps.fontColor : "white"
+        readonly property color barColor: ps ? ps.frameTopColor : "black"
+        readonly property bool darkBackground: _luma(barColor) < 0.5
+        // The screen's text colour, unless the frame is too close to it to
+        // read: then plain white or near black.
+        readonly property color textColor: darkBackground
+            ? (_luma(fg) >= 0.45 ? fg : "white")
+            : "#1c1c1e"
+        function _luma(c) { return c.r * 0.299 + c.g * 0.587 + c.b * 0.114 }
+        // The AI tool this pane is handed over to, as the tab strip's marker
+        // takes it: [{ session, ownerTitle }], empty when it is not handed over.
+        readonly property var handedOver: {
+            var id = splitPaneRoot.terminal ? splitPaneRoot.terminal.sessionId : ""
+            var h = sessionManager.handovers
+            return (id && h && h[id] !== undefined) ? [{ session: id, ownerTitle: h[id] }] : []
+        }
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        height: splitPaneRoot._paneHeaderOnFrame ? splitPaneRoot._frameTopBorder
+                                                 : splitPaneRoot._paneHeaderBarHeight
+        // A hidden header fades in over the top of the pane while the pointer
+        // is over the pane.
+        opacity: splitPaneRoot.paneHeaderShown || paneHover.hovered ? 1 : 0
+        Behavior on opacity {
+            enabled: !splitPaneRoot.paneHeaderShown
+            NumberAnimation { duration: 120 }
+        }
+        visible: splitPaneRoot.paneHeaderVisible && opacity > 0
+        // Above a promoted survivor's wrapper, below the dim overlay and the
+        // focus border, which cover the header as they cover the terminal.
+        z: 99
+        // On the frame, the frame itself shows through.
+        color: splitPaneRoot._paneHeaderOnFrame ? "transparent" : barColor
+
+        Text {
+            id: paneHeaderLabel
+            anchors.left: parent.left
+            anchors.right: paneHeaderGlyphs.left
+            anchors.leftMargin: 8
+            anchors.rightMargin: 8
+            anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
+            text: splitPaneRoot.paneHeaderTitle
+            elide: Text.ElideRight
+            font.family: "Menlo"
+            font.pixelSize: 11
+            color: paneHeader.textColor
+            opacity: splitPaneRoot.isFocused || paneHeaderMouse.containsMouse ? 1.0 : 0.6
+        }
+
+        Row {
+            id: paneHeaderGlyphs
+            anchors.right: parent.right
+            anchors.rightMargin: 8
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 6
+
+            // Handed over to an AI tool: the tab strip's marker.
+            Image {
+                id: paneHandoverGlyph
+                visible: paneHeader.handedOver.length > 0
+                source: visible ? "image://sfsymbol/sparkles?size=12&mono=1&dark="
+                                  + (paneHeader.darkBackground ? "1" : "0") : ""
+                sourceSize: Qt.size(24, 24)
+                width: 12
+                height: 12
+                fillMode: Image.PreserveAspectFit
+                anchors.verticalCenter: parent.verticalCenter
+                opacity: 0.7
+            }
+
+            // Asks for attention: a dot, as the header is too low for the bell.
+            Rectangle {
+                visible: splitPaneRoot.paneBadgeCount > 0
+                width: 7
+                height: 7
+                radius: 3.5
+                color: "#FF3B30"
+                anchors.verticalCenter: parent.verticalCenter
+            }
+
+            Image {
+                id: paneNoteBadge
+                // Only a daemon that keeps tab notes has pane notes; with any
+                // other, a pane's note is its tab's, shown on the tab strip.
+                visible: sessionManager.panesSupported
+                         && (splitPaneRoot.paneNoteUnsaved
+                             || (splitPaneRoot.terminal ? splitPaneRoot.terminal.hasNote() : false))
+                // The tab strip's glyphs: a different one while text is waiting to
+                // be saved.
+                source: visible ? "image://sfsymbol/"
+                        + (splitPaneRoot.paneNoteUnsaved ? "note.text.badge.plus" : "note.text")
+                        + "?size=12&mono=1&dark=" + (paneHeader.darkBackground ? "1" : "0") : ""
+                sourceSize: Qt.size(24, 24)
+                width: 12
+                height: 12
+                fillMode: Image.PreserveAspectFit
+                anchors.verticalCenter: parent.verticalCenter
+                opacity: paneHeaderMouse.overNoteBadge ? 1.0 : 0.7
+            }
+
+            Image {
+                id: paneCloseGlyph
+                source: "image://sfsymbol/xmark?size=10&mono=1&dark=" + (paneHeader.darkBackground ? "1" : "0")
+                sourceSize: Qt.size(20, 20)
+                width: 10
+                height: 10
+                fillMode: Image.PreserveAspectFit
+                anchors.verticalCenter: parent.verticalCenter
+                opacity: paneHeaderMouse.overClose ? 1.0 : 0.5
+            }
+        }
+
+        MouseArea {
+            id: paneHeaderMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            // Hit-tested here, with a little slack, rather than with a MouseArea
+            // on each glyph: this one fills the header and is stacked above them.
+            function _over(item) {
+                if (!item.visible || !containsMouse) return false
+                var p = item.mapFromItem(paneHeaderMouse, mouseX, mouseY)
+                return p.x >= -3 && p.y >= -3 && p.x <= item.width + 3 && p.y <= item.height + 3
+            }
+            readonly property bool overNoteBadge: _over(paneNoteBadge)
+            readonly property bool overClose: _over(paneCloseGlyph)
+            readonly property bool overHandover: _over(paneHandoverGlyph)
+            cursorShape: (overNoteBadge || overClose) ? Qt.PointingHandCursor : Qt.ArrowCursor
+            onClicked: {
+                if (overClose) {
+                    splitPaneRoot._rootPane().closePane(splitPaneRoot)
+                    return
+                }
+                splitPaneRoot._rootPane().focusPane(splitPaneRoot)
+                if (overNoteBadge)
+                    terminalTabs.openPaneNoteDialog(splitPaneRoot)
+            }
+            onDoubleClicked: if (!overClose) terminalTabs.openRenamePaneDialog(splitPaneRoot)
+
+            // The handed-over marker's tooltip, worded as the tab strip's. The
+            // owner's title is a tab's own text, drawn as plain text.
+            ToolTip {
+                visible: paneHeaderMouse.overHandover
+                delay: 500
+                contentItem: Text {
+                    textFormat: Text.PlainText
+                    text: terminalTabs.handoverTooltip(paneHeader.handedOver)
+                }
+            }
+        }
+    }
+
+    // The pointer over this pane, for a hidden header. Passive: the terminal
+    // still gets every move and click.
+    HoverHandler {
+        id: paneHover
+        enabled: splitPaneRoot.paneHeaderVisible && !splitPaneRoot.paneHeaderShown
+    }
+
+    // A pane still on the Settings default follows it; one given its own dim
+    // keeps that. The default moves in steps while its slider is dragged.
+    Connections {
+        target: appSettings
+        enabled: splitPaneRoot.isLeaf
+        function onUnfocusedPaneDimMoved(from, to) {
+            if (Math.abs(splitPaneRoot.paneDim - from) < 1e-6)
+                splitPaneRoot.paneDim = to
+        }
+    }
+
+    function _validDim(v) { return typeof v === "number" && v >= 0 && v <= 0.8 }
 
     // Dim unfocused panes with a dark overlay
     Rectangle {
         anchors.fill: parent
         color: "black"
-        opacity: 0.5
+        opacity: splitPaneRoot.paneDim
         z: 100
         visible: splitPaneRoot.isLeaf && splitPaneRoot.parentSplitPane && !splitPaneRoot.isFocused
     }
@@ -553,6 +1536,10 @@ Item {
     Component {
         id: splitViewComponent
         SplitView {
+            // The pane this split belongs to: dragging the divider ends the hold
+            // of its restored ratio.
+            property Item ownerPane: null
+            onResizingChanged: if (resizing && ownerPane) ownerPane._restoredRatio = 0
             anchors.fill: parent
             handle: Rectangle {
                 implicitWidth: 4
@@ -566,14 +1553,23 @@ Item {
         id: terminalComponent
         TerminalContainer {
             anchors.fill: parent
+            // Below the header of the pane that owns this terminal, which is not
+            // always the item it sits in: after a promotion that is the
+            // survivor's wrapper, filling the owning pane.
+            anchors.topMargin: _owningPane ? _owningPane.paneHeaderHeight : 0
+            // Only the current tab is allowed to push resize events back into
+            // the PTY. Hidden StackLayout pages can see transient widths while
+            // restoring or switching tabs, but they still repaint locally.
+            sessionSizeActive: splitPaneRoot._rootPane().shouldHaveFocus
         }
     }
 
-    // Restore a split tree from saved state (session persistence)
-    function restoreFromTree(tree) {
+    // Restore a split tree from saved state (session persistence).
+    // tabMeta is forwarded to every leaf — see _restoreLeaf().
+    function restoreFromTree(tree, tabMeta) {
         if (!tree) return
         if (tree.type === "leaf") {
-            _restoreLeaf(tree)
+            _restoreLeaf(tree, tabMeta)
             return
         }
         // Branch: build tree structure (similar to split() but from saved state)
@@ -598,14 +1594,17 @@ Item {
             c2.SplitView.preferredHeight = refSize * (1 - ratio)
         }
         splitView = sv; child1 = c1; child2 = c2; splitOrientation = tree.orientation
-        c1.restoreFromTree(tree.child1)
-        c2.restoreFromTree(tree.child2)
+        _restoredRatio = ratio
+        sv.ownerPane = splitPaneRoot
+        c1.restoreFromTree(tree.child1, tabMeta)
+        c2.restoreFromTree(tree.child2, tabMeta)
+        if (!parentSplitPane) _ensureMainPane()
     }
 
-    function _restoreLeaf(leafData) {
+    function _restoreLeaf(leafData, tabMeta) {
         var ps
         if (leafData.profileString) {
-            ps = profileSettingsComponent.createObject(terminalWindow)
+            ps = _createProfile()
             ps.loadFromString(leafData.profileString)
             if (leafData.profileIndex !== undefined)
                 ps.currentProfileIndex = leafData.profileIndex
@@ -613,18 +1612,67 @@ Item {
             ps = _createPaneProfile()
         }
         paneProfileSettings = ps
-        var props = {profileSettings: ps, _attachSessionId: leafData.sessionId || ""}
-        var t = terminalComponent.createObject(splitPaneRoot, props)
-        _rootPane()._connectTerminalToPane(t, splitPaneRoot)
+        paneName = (typeof leafData.paneName === "string") ? leafData.paneName : ""
+        paneDim = _validDim(leafData.paneDim) ? leafData.paneDim : appSettings.unfocusedPaneDim
+        paneHeaderShown = typeof leafData.paneHeaderShown === "boolean"
+                ? leafData.paneHeaderShown : appSettings.paneHeadersShown
+        isMainPane = leafData.isMainPane === true
+        var props = {
+            profileSettings: ps,
+            _attachSessionId: leafData.sessionId || "",
+            // Carry an unconfirmed lineage across the restart. Preferring it
+            // over sessionId matters: the note is under the ORIGINAL id, not
+            // under the intermediate one the last run ended up with.
+            _pendingNoteMigrationFrom: leafData.noteLineageFrom || "",
+            _savedRows: leafData.rows || 0,
+            _savedCols: leafData.cols || 0,
+            _attachCreatedAt: leafData.createdAt || 0,
+            autoFocusOnStart: !!leafData.isFocused && !!_rootPane().shouldHaveFocus
+        }
+        // A closed tab put back (TerminalTabs.reopenClosedTab): its pane's new
+        // shell starts in the folder the old one was in, unless the folder
+        // holds a $, which the terminal would expand into another folder
+        // (Session::setInitialWorkingDirectory). A saved layout has no folder.
+        if (leafData.folder && leafData.folder.indexOf("$") === -1)
+            props.initialWorkDir = leafData.folder
+        // Must be set before attach to avoid race: onSessionMetaReceived
+        // writes tabsModel by tabIndex; default 0 corrupts row 0 with
+        // every restored tab's customTitle.
+        if (tabMeta) {
+            props.tabIndex = tabMeta.tabIndex
+            props.windowId = tabMeta.windowId
+            props.customTitle = tabMeta.customTitle || ""
+            props.customWindowTitle = tabMeta.customWindowTitle || ""
+        }
+        var t = _createTerminal(splitPaneRoot, props)
+        // ORDER: assign `terminal` BEFORE wiring ownership. _publishAttention()
+        // guards on the pane having a terminal, so the previous order made the
+        // publish inside _connectTerminalToPane a silent no-op.
         terminal = t
+        _rootPane()._connectTerminalToPane(t, splitPaneRoot)
+        // A closed tab put back: the AI session last seen in its pane comes
+        // back for the note window, kept under the session this pane gets
+        // (PreprocessedTerminal.aiSession).
+        if (leafData.aiSession && leafData.aiSession.sessionId)
+            t.aiSession = leafData.aiSession
+        // Restore the badge ONLY for a genuine re-attach to the SAME session. If
+        // there was no session to attach to, this pane is a fresh shell and
+        // inherits nothing.
+        if (leafData.badgeCount > 0 && (leafData.sessionId || "") !== "")
+            paneBadgeCount = leafData.badgeCount
         isFocused = leafData.isFocused || false
     }
+
+    // Only the root emits it.
+    onPaneLayoutChanged: if (!parentSplitPane) _ensureMainPane()
 
     // Auto-create the initial terminal when instantiated as a leaf
     // (skipped for children created by split(), which manage their own terminals)
     Component.onCompleted: {
         if (isLeaf && !terminal && !_skipAutoCreate && !terminalWindow._restoreMode) {
             paneProfileSettings = _createPaneProfile()
+            paneDim = appSettings.unfocusedPaneDim
+            paneHeaderShown = appSettings.paneHeadersShown
             // Pass profileSettings as initial property so it's set BEFORE
             // Component.onCompleted — the font handler connect() in
             // PreprocessedTerminal must bind to the pane's FontManager,
@@ -632,9 +1680,26 @@ Item {
             var props = {profileSettings: paneProfileSettings}
             if (initialWorkDir !== "")
                 props.initialWorkDir = initialWorkDir
-            var t = terminalComponent.createObject(splitPaneRoot, props)
+            if (openedInBackground)
+                props.autoFocusOnStart = false
+            if (initialCommand !== "") {
+                // Through the login shell, as if typed into a new tab (see
+                // TerminalTabs.shellPropsForCommand).
+                var shell = terminalTabs.shellPropsForCommand(initialCommand)
+                props.shellCommand = shell.shellCommand
+                props.shellArgs = shell.shellArgs
+            }
+            var t = _createTerminal(splitPaneRoot, props)
             _rootPane()._connectTerminalToPane(t, splitPaneRoot)
             terminal = t
+            if (shouldHaveFocus) {
+                // Startup can create the first terminal after the window/tab is
+                // already considered active, so force focus once the item tree settles.
+                Qt.callLater(function() {
+                    if (shouldHaveFocus)
+                        activateFocused()
+                })
+            }
         }
     }
 }

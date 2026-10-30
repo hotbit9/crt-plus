@@ -14,6 +14,7 @@
 #endif
 
 layout(location = 0) in vec2 qt_TexCoord0;
+layout(location = 1) in float vNativeAnsi;
 layout(location = 0) out vec4 fragColor;
 
 layout(std140, binding = 0) uniform ubuf {
@@ -22,9 +23,10 @@ layout(std140, binding = 0) uniform ubuf {
     float screenCurvature;
     float rgbShift;
     float frameShininess;
-    float frameSize;
+    vec2 frameSize;          // per axis: utils.js frameSizePerAxis()
     float screen_brightness;
     float bloom;
+    float preserveAnsiColors;
 };
 
 layout(binding = 1) uniform sampler2D source;
@@ -41,6 +43,7 @@ vec2 distortCoordinates(vec2 coords){
 }
 
 void main() {
+    float nativeAnsi = step(0.5, max(preserveAnsiColors, vNativeAnsi));
     vec2 cc = vec2(0.5) - qt_TexCoord0;
 
     float shownDraw = 1.0;
@@ -89,10 +92,10 @@ void main() {
     finalColor = mix(finalColor, reflectionColor, isReflection);
 #endif
 
-    finalColor *= screen_brightness;
+    finalColor *= mix(screen_brightness, 1.0, nativeAnsi);
 
     float noise = rand2(qt_TexCoord0) - 0.5;
-    finalColor = clamp(finalColor + vec3(noise * 0.025), 0.0, 1.0);
+    finalColor = clamp(finalColor + vec3(noise * 0.025 * (1.0 - nativeAnsi)), 0.0, 1.0);
 
     fragColor = vec4(finalColor, qt_Opacity);
 }

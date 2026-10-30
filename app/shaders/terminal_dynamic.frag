@@ -17,6 +17,7 @@ layout(location = 0) in vec2 qt_TexCoord0;
 layout(location = 1) in float vBrightness;
 layout(location = 2) in float vDistortionScale;
 layout(location = 3) in float vDistortionFreq;
+layout(location = 4) in float vNativeAnsi;
 
 layout(location = 0) out vec4 fragColor;
 
@@ -42,8 +43,11 @@ layout(std140, binding = 0) uniform ubuf {
     float flickering;
     vec2 scaleNoiseSize;
     float frameShininess;
-    float frameSize;
+    vec2 frameSize;          // per axis: utils.js frameSizePerAxis()
     float bloom;
+    float preserveAnsiColors;
+    vec2 marginFraction;
+    vec4 profileFrameColor;
 };
 
 layout(binding = 0) uniform sampler2D noiseSource;
@@ -132,6 +136,7 @@ vec3 convertWithChroma(vec3 inColor) {
 }
 
 void main() {
+    float nativeAnsi = step(0.5, max(preserveAnsiColors, vNativeAnsi));
     vec2 cc = vec2(0.5) - qt_TexCoord0;
     float distance = length(cc);
 
@@ -165,16 +170,48 @@ void main() {
     txt_color = max(txt_color, burnInColor);
 #endif
 
-    txt_color += vec3(color);
+    txt_color += vec3(color * (1.0 - nativeAnsi));
     txt_color = applyRasterization(staticCoords, txt_color, virtualResolution, rasterizationIntensity);
 
-    vec3 finalColor = convertWithChroma(txt_color);
+    vec3 finalColor = mix(convertWithChroma(txt_color), txt_color, nativeAnsi);
     float brightness = mix(1.0, vBrightness, step(0.0, flickering));
     finalColor *= brightness;
 
 #if CRT_DISPLAY_FRAME == 1
     finalColor = mix(finalColor, frameColor.rgb, frameColor.a);
 #endif
+
+    // Margin band -> frame color. Moved OUTSIDE the CRT_DISPLAY_FRAME guard so it runs
+    // even when the loaded shader variant is frame0 (frameEnabled false at runtime).
+    // With preserveAnsiColors (nativeAnsi == 1) the
+    // empty/black kterminalSource margin border bypasses convertWithChroma (which
+    // would otherwise map black -> backgroundColor) and renders black. Repaint that
+    // border with the frame color. The test runs in staticCoords -- the same
+    // frameSize-distorted coordinates the static shader used to sample the screen --
+    // so it lands on the real margin instead of the outer quad edge, and is limited
+    // to the on-screen area (the bezel is already composited above). Gated on
+    // nativeAnsi so non-ANSI profiles keep their convertWithChroma margin.
+    // marginFraction == 0 disables this for profiles without a margin.
+    float onScreen = step(0.0, staticCoords.x) * step(staticCoords.x, 1.0)
+                   * step(0.0, staticCoords.y) * step(staticCoords.y, 1.0);
+    // Extend the band a hair past the margin boundary on its inner edge. The
+    // screenBuffer's unpainted (black) FBO border bilinear-blends with the content
+    // right at the seam, leaving a ~1px dark line exactly where the margin meets
+    // the terminal; overlapping the content edge by ~2 virtual px paints over it.
+    // seamGuard is 0 when there is no margin (marginFraction == 0) so margin-less
+    // profiles get no band. For frameColor == backgroundColor (Cupertino default)
+    // the overlap is imperceptible.
+    vec2 seamGuard = step(vec2(0.0001), marginFraction) * (2.0 / max(virtualResolution, vec2(1.0)));
+    float inBandX = step(staticCoords.x, marginFraction.x + seamGuard.x) + step(1.0 - marginFraction.x - seamGuard.x, staticCoords.x);
+    float inBandY = step(staticCoords.y, marginFraction.y + seamGuard.y) + step(1.0 - marginFraction.y - seamGuard.y, staticCoords.y);
+    float inMarginBand = clamp(inBandX + inBandY, 0.0, 1.0) * onScreen * nativeAnsi;
+    // Fill the band with the profile's frame color, passed as an explicit uniform.
+    // We can't sample it from frameSource here: TerminalFrame's flat path emits
+    // alpha==0 in the screen interior and ShaderEffectSource colors are premultiplied,
+    // so frameColor.rgb reads back black exactly where the margin is. profileFrameColor
+    // is a straight (non-premultiplied) uniform = profileSettings.frameColor, so the
+    // margin follows the (settable) Frame color and matches the bezel.
+    finalColor = mix(finalColor, profileFrameColor.rgb, inMarginBand);
 
     fragColor = vec4(finalColor, qt_Opacity);
 }

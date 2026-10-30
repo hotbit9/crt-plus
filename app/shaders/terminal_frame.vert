@@ -8,7 +8,7 @@ layout(std140, binding = 0) uniform ubuf {
     float qt_Opacity;
     float screenCurvature;
     vec4 frameColor;
-    float frameSize;
+    vec2 frameSize;          // per axis: utils.js frameSizePerAxis()
     float screenRadius;
     vec2 viewportSize;
     float ambientLight;

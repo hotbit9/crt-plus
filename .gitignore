@@ -45,6 +45,7 @@ build
 # Daemon binary
 
 crt-sessiond
+/crt-note
 
 # Mac OSX
 

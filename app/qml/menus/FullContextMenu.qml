@@ -22,6 +22,17 @@ import QtQuick.Controls 2.3
 
 Menu {
     id: contextmenu
+    // The app's palette comes out mixed on macOS: a light base with dark-mode
+    // text, so every item was drawn white on white. The menu takes both from one
+    // place, whether macOS is dark, per state; submenus get the same palette
+    // (they do not inherit it).
+    readonly property bool _dark: Application.styleHints.colorScheme === Qt.ColorScheme.Dark
+    palette.active.base: _dark ? "#262626" : "#ffffff"
+    palette.inactive.base: _dark ? "#262626" : "#ffffff"
+    palette.disabled.base: _dark ? "#262626" : "#ffffff"
+    palette.active.text: _dark ? "#e6e6e6" : "#1d1d1f"
+    palette.inactive.text: _dark ? "#e6e6e6" : "#1d1d1f"
+    palette.disabled.text: _dark ? "#6e6e6e" : "#a6a6a6"
     property string openFilePath: ""
     property int openFileCoordX: 0
     property int openFileCoordY: 0
@@ -43,6 +54,53 @@ Menu {
     onAboutToShow: {
         hasClipboardText = fileIO.clipboardHasText()
         hasSelection = kterminal.hasSelection()
+        _reloadAutoAnswerPhrases()
+        _reloadAutoAnswerPolicy()
+    }
+
+    // Tri-state for THIS pane's tab. Seeded explicitly on every open rather than
+    // bound: a checkable MenuItem's click assigns `checked` imperatively and
+    // permanently breaks any binding on it.
+    function _reloadAutoAnswerPolicy() {
+        var idx = terminalContainer.tabIndex
+        var aa = "inherit"
+        if (idx >= 0 && idx < terminalTabs.tabsModel.count)
+            aa = terminalTabs.tabsModel.get(idx).autoAnswer || "inherit"
+        aaInheritItem.checked = (aa === "inherit")
+        aaOnItem.checked = (aa === "on")
+        aaOffItem.checked = (aa === "off")
+    }
+
+    // Local mirror of THIS pane's armed set, rebuilt on every open. The
+    // clear+repopulate is load-bearing: a clicked MenuItem assigns `checked`
+    // imperatively and permanently breaks any binding on it, so each open must
+    // destroy and recreate the delegates to get a fresh `checked: armed`
+    // binding. Role names avoid `id` (reserved) and `text` (collides with
+    // MenuItem.text).
+    ListModel { id: autoAnswerPhraseModel }
+
+    function _reloadAutoAnswerPhrases() {
+        autoAnswerPhraseModel.clear()
+        // Read at use time -- autoAnswerEnabledPhrases() is Q_INVOKABLE with no
+        // NOTIFY, so a binding would evaluate once and then go stale.
+        var armedIds = terminalContainer.autoAnswerArmedPhrases()
+        var list = appSettings.autoAnswerPhrases || []
+        for (var i = 0; i < list.length; i++) {
+            if (!list[i].id) continue
+            autoAnswerPhraseModel.append({ "pid": list[i].id,
+                                           "label": list[i].text,
+                                           "armed": armedIds.indexOf(list[i].id) >= 0 })
+        }
+    }
+
+    function _toggleAutoAnswerPhrase(row, phraseId) {
+        var cur = autoAnswerPhraseModel.get(row)
+        if (!cur) return
+        // Take the next state from the MODEL, not from MenuItem.checked, whose
+        // binding the click has already broken.
+        var next = !cur.armed
+        autoAnswerPhraseModel.setProperty(row, "armed", next)
+        terminalContainer.setAutoAnswerPhraseArmed(phraseId, next)
     }
 
     // -- Open file/folder/link items (contextual) --
@@ -90,7 +148,20 @@ Menu {
 
     // -- Copy & Paste (always visible) --
     MenuItem {
-        text: qsTr("Copy")
+        // While a TUI holds mouse tracking (claude's fullscreen renderer, vim,
+        // htop), a plain drag is ENCODED AND SENT TO THE APP rather than making a
+        // selection, so nothing is selected and Copy sits greyed out with no clue
+        // why. Shift is the override (TerminalDisplay honours ShiftModifier on
+        // press/drag/release/wheel), but nothing on screen says so, and the
+        // disabled Copy item is exactly where someone looks when they cannot copy.
+        //
+        // Only relabelled in that specific dead-end: mouse tracking on, nothing
+        // selected, and no path under the cursor to fall back on. With a selection
+        // (Shift-dragged) or a path, Copy is enabled and reads normally.
+        readonly property bool mouseGrabbedSelection:
+            kterminal.terminalUsesMouse && !contextmenu.hasSelection
+            && contextmenu.openFilePath === ""
+        text: mouseGrabbedSelection ? qsTr("Copy — hold \u21E7 to select") : qsTr("Copy")
         enabled: contextmenu.hasSelection || contextmenu.openFilePath !== ""
         onTriggered: {
             if (contextmenu.hasSelection)
@@ -104,14 +175,25 @@ Menu {
         enabled: contextmenu.hasClipboardText
         onTriggered: kterminal.pasteClipboard()
     }
+    // This pane, while the person has it handed over to an AI tool. The tab
+    // bar's menu offers the same, but a window with one tab shows no tab bar.
+    MenuItem {
+        text: qsTr("Take Back from AI")
+        visible: ksession.sessionId !== ""
+                 && sessionManager.handovers[ksession.sessionId] !== undefined
+        height: visible ? implicitHeight : 0
+        onTriggered: sessionManager.takeBackTab(ksession.sessionId)
+    }
 
     // -- Submenus mirroring the menu bar --
     MenuSeparator {}
 
     Menu {
+        palette: contextmenu.palette
         title: qsTr("Shell")
         MenuItem { action: newWindowAction }
         MenuItem { action: newTabAction }
+        MenuItem { action: reopenClosedTabAction }
         MenuSeparator {}
         MenuItem { action: renameTabAction }
         MenuItem {
@@ -122,6 +204,7 @@ Menu {
             }
             onTriggered: terminalTabs.resetCustomTitle(terminalTabs.currentIndex)
         }
+        MenuItem { action: tabNoteAction }
         MenuSeparator {}
         MenuItem { action: renameWindowAction }
         MenuItem {
@@ -129,29 +212,133 @@ Menu {
             enabled: terminalTabs.customWindowTitle !== ""
             onTriggered: terminalTabs.resetWindowTitle()
         }
+        MenuItem { action: windowNoteAction }
         MenuSeparator {}
         MenuItem { action: closeWindowAction }
     }
     Menu {
+        palette: contextmenu.palette
         title: qsTr("Pane")
         MenuItem { action: splitHorizontalAction }
         MenuItem { action: splitVerticalAction }
+        MenuItem { action: swapPanesAction }
+        MenuItem { action: rotateSplitAction }
+        MenuItem { action: dimPanesAction }
+        MenuItem { action: paneHeaderAction }
         MenuSeparator {}
         MenuItem { action: nextPaneAction }
         MenuItem { action: previousPaneAction }
         MenuSeparator {}
+        MenuItem { action: renamePaneAction }
+        MenuItem { action: resetPaneNameAction }
+        MenuItem { action: paneNoteAction }
+        MenuSeparator {}
+        MenuItem { action: detachPaneAction }
         MenuItem { action: closePaneAction }
     }
     Menu {
+        palette: contextmenu.palette
+        title: qsTr("Auto-Answer")
+
+        // Per-TAB policy (fans out to every pane in the tab) -- moved here from
+        // the tab's own right-click menu, which was unreachable in a single-tab
+        // window because the tab row is hidden when there is only one tab.
+        Menu {
+            palette: contextmenu.palette
+            title: qsTr("Permissions")
+            MenuItem {
+                id: aaInheritItem
+                text: qsTr("Inherit Global Setting")
+                checkable: true
+                autoExclusive: true
+                onTriggered: terminalTabs.setTabAutoAnswer(terminalContainer.tabIndex, "inherit")
+            }
+            MenuItem {
+                id: aaOnItem
+                text: qsTr("On")
+                checkable: true
+                autoExclusive: true
+                onTriggered: terminalTabs.setTabAutoAnswer(terminalContainer.tabIndex, "on")
+            }
+            MenuItem {
+                id: aaOffItem
+                text: qsTr("Off")
+                checkable: true
+                autoExclusive: true
+                onTriggered: terminalTabs.setTabAutoAnswer(terminalContainer.tabIndex, "off")
+            }
+        }
+
+        // Per-PANE armed phrase set. Deliberately a different scope from
+        // Permissions above: each split pane is its own session with its own
+        // armed set, which is what the client edits too.
+        Menu {
+            palette: contextmenu.palette
+            title: qsTr("Phrases")
+
+            // Static items first, Repeater last -- the ordering proven elsewhere in
+            // this app's menus.
+            MenuItem {
+                text: qsTr("Reset to Global Defaults")
+                enabled: terminalContainer.autoAnswerPhrasesExplicit
+                onTriggered: {
+                    terminalContainer.applyAutoAnswerPhrases()
+                    terminalContainer.autoAnswerPhrasesExplicit = false
+                }
+        }
+        MenuItem {
+            text: qsTr("No trigger phrases configured")
+            enabled: false
+            visible: autoAnswerPhraseModel.count === 0
+            height: visible ? implicitHeight : 0
+        }
+        MenuSeparator {}
+
+        Repeater {
+            model: autoAnswerPhraseModel
+            MenuItem {
+                required property int index
+                required property string pid
+                required property string label
+                required property bool armed
+                text: label
+                checkable: true
+                checked: armed
+                onTriggered: contextmenu._toggleAutoAnswerPhrase(index, pid)
+            }
+            }
+        }
+    }
+    Menu {
+        palette: contextmenu.palette
         id: profilesMenu
         title: qsTr("Profiles")
         Repeater {
             model: appSettings.profilesList
             MenuItem {
+                id: profileItem
                 required property int index
                 required property string obj_string
                 text: appSettings.profilesList.get(index).text
+                checkable: true
+                checked: index === terminalWindow.profileSettings.currentProfileIndex
                 enabled: obj_string !== ""
+                // A profile's name, an AI tool's among them, is plain text,
+                // which the style's own label would read as markup. Laid out
+                // as that label is: after the check mark, in the same colors.
+                contentItem: Text {
+                    readonly property real indicatorPadding: profileItem.indicator
+                                                             ? profileItem.indicator.width + profileItem.spacing : 0
+                    leftPadding: !profileItem.mirrored ? indicatorPadding : 0
+                    rightPadding: profileItem.mirrored ? indicatorPadding : 0
+                    text: profileItem.text
+                    font: profileItem.font
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    verticalAlignment: Text.AlignVCenter
+                    color: profileItem.down || profileItem.highlighted ? profileItem.palette.highlightedText
+                                                                       : profileItem.palette.text
+                }
                 onTriggered: {
                     terminalWindow.profileSettings.currentProfileIndex = index
                     terminalTabs.loadProfileForCurrentTab(obj_string)

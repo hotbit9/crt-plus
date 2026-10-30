@@ -214,6 +214,46 @@ Flickable {
             }
         }
 
+        // SPLIT PANES //////////////////////////////////////////////////////////
+        SectionHeader {
+            text: qsTr("Split Panes")
+        }
+        GridLayout {
+            Layout.fillWidth: true
+            columns: 2
+            Label {
+                text: qsTr("Dim Unfocused Panes")
+            }
+            SimpleSlider {
+                Layout.fillWidth: true
+                minimumValue: 0
+                maximumValue: 0.8
+                stepSize: 0.05
+                onValueChanged: appSettings.unfocusedPaneDim = value
+                Binding on value { value: appSettings.unfocusedPaneDim }
+            }
+            Item { width: 1; height: 1 }
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                opacity: 0.7
+                text: qsTr("For new tabs, and for panes still on this default. A tab's own: Pane > Dim Unfocused Panes…")
+            }
+            Item { width: 1; height: 1 }
+            StyledCheckBox {
+                text: qsTr("Show Pane Headers")
+                onCheckedChanged: appSettings.paneHeadersShown = checked
+                Binding on checked { value: appSettings.paneHeadersShown }
+            }
+            Item { width: 1; height: 1 }
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                opacity: 0.7
+                text: qsTr("For new tabs. A hidden header shows while the pointer is over its pane. A pane's own: Pane > Show Pane Header (⌥⌘T).")
+            }
+        }
+
         // SHELL ////////////////////////////////////////////////////////////////
         SectionHeader {
             text: qsTr("Shell")
@@ -243,6 +283,11 @@ Flickable {
                 text: qsTr("Restore windows and tabs on launch")
                 checked: appSettings.autoRestoreSessions
                 onCheckedChanged: appSettings.autoRestoreSessions = checked
+            }
+            StyledCheckBox {
+                text: qsTr("Ask before closing a tab or window with a note")
+                checked: appSettings.confirmNoteDeletion
+                onCheckedChanged: appSettings.confirmNoteDeletion = checked
             }
         }
 

@@ -1,10 +1,20 @@
 QT += qml quick widgets sql quickcontrols2 network
 TARGET = crt-plus
-APP_VERSION = $$system(git -C \"$$PWD/..\" describe --tags --abbrev=0 2>/dev/null)
+# Xcode 26.4+ SDK: Qt headers call __yield() without including <arm_acle.h>
+QMAKE_CXXFLAGS += -Wno-error=implicit-function-declaration
+APP_VERSION = $$system(git -C \"$$PWD/..\" describe --tags --abbrev=0 2>/dev/null | sed -e \'s/^v//\')
 isEmpty(APP_VERSION): APP_VERSION = "1.0.0"
 APP_BUILD = $$system(git -C \"$$PWD/..\" rev-list --count HEAD 2>/dev/null)
 isEmpty(APP_BUILD): APP_BUILD = "0"
 DEFINES += APP_VERSION=\\\"$$APP_VERSION\\\" APP_BUILD=\\\"$$APP_BUILD\\\"
+
+# Build id: short git SHA, used as the HELLO build_id sent to crt-sessiond.
+# Must match the daemon's DAEMON_BUILD_ID (set the same way in daemon.pro) so
+# the daemon doesn't self-exit on every connect from a tarball-built app.
+APP_BUILD_ID = $$system(git -C \"$$PWD/..\" rev-parse --short=12 HEAD 2>/dev/null)
+!isEmpty(APP_BUILD_ID) {
+    DEFINES += APP_BUILD_ID=\\\"$$APP_BUILD_ID\\\"
+}
 
 DESTDIR = $$OUT_PWD/../
 
@@ -17,18 +27,27 @@ HEADERS += \
     fontmanager.h \
     fontlistmodel.h \
     daemonlauncher.h \
-    sessionmanagerbackend.h
+    sessionmanagerbackend.h \
+    remoteaccessbackend.h \
+    scrollbackcrypto.h \
+    scrollbackhelper.h \
+    aisessionlookup.h
 
 SOURCES += main.cpp \
     fileio.cpp \
     fontmanager.cpp \
     fontlistmodel.cpp \
     daemonlauncher.cpp \
-    sessionmanagerbackend.cpp
+    sessionmanagerbackend.cpp \
+    remoteaccessbackend.cpp \
+    scrollbackcrypto.cpp \
+    scrollbackhelper.cpp \
+    hangwatchdog.cpp \
+    aisessionlookup.cpp
 
-HEADERS += macutils.h badgehelper.h sfsymbolprovider.h nativealert.h
+HEADERS += macutils.h badgehelper.h sfsymbolprovider.h nativealert.h hangwatchdog.h
 OBJECTIVE_SOURCES += macutils.mm sfsymbolprovider.mm nativealert.mm
-LIBS += -framework AppKit
+LIBS += -framework AppKit -framework Security
 PLIST = $$DESTDIR/crt-plus.app/Contents/Info.plist
 # Sparkle update framework (optional — only if third_party/Sparkle is present)
 SPARKLE_DIR = $$PWD/../third_party/Sparkle
@@ -44,6 +63,21 @@ exists($$SPARKLE_DIR/Sparkle.framework) {
     # Sparkle plist entries (feed URL and public signing key)
     QMAKE_POST_LINK += /usr/libexec/PlistBuddy -c \"Set :SUFeedURL 'https://crtplus.fromhelloworld.com/update/appcast.xml'\" \"$$PLIST\" 2>/dev/null || /usr/libexec/PlistBuddy -c \"Add :SUFeedURL string 'https://crtplus.fromhelloworld.com/update/appcast.xml'\" \"$$PLIST\" ;
     QMAKE_POST_LINK += /usr/libexec/PlistBuddy -c \"Set :SUPublicEDKey '/13lX64sKZsLSMeR5loxKflg9pWzFV7ymsxEEkvaOaA='\" \"$$PLIST\" 2>/dev/null || /usr/libexec/PlistBuddy -c \"Add :SUPublicEDKey string '/13lX64sKZsLSMeR5loxKflg9pWzFV7ymsxEEkvaOaA='\" \"$$PLIST\" ;
+}
+# Companion app banner (optional — only if companion_app.pri is present)
+exists($$PWD/companion_app.pri) {
+    include($$PWD/companion_app.pri)
+    DEFINES += HAVE_COMPANION_APP
+    # Generate header (spaces in values break DEFINES; write a header instead)
+    COMPANION_HDR = $$OUT_PWD/companion_app_config.h
+    COMPANION_HDR_CONTENT = \
+        "$${LITERAL_HASH}pragma once" \
+        "$${LITERAL_HASH}define COMPANION_APP_NAME \"$$COMPANION_APP_NAME\"" \
+        "$${LITERAL_HASH}define COMPANION_APP_DESC \"$$COMPANION_APP_DESC\"" \
+        "$${LITERAL_HASH}define COMPANION_APP_URL \"$$COMPANION_APP_URL\"" \
+        "$${LITERAL_HASH}define COMPANION_APP_CAPTION \"$$COMPANION_APP_CAPTION\""
+    write_file($$COMPANION_HDR, COMPANION_HDR_CONTENT)
+    INCLUDEPATH += $$OUT_PWD
 }
 # Set display name to "CRT Plus" (Finder shows this instead of the binary name)
 QMAKE_POST_LINK += /usr/libexec/PlistBuddy -c \"Set :CFBundleDisplayName 'CRT Plus'\" \"$$DESTDIR/crt-plus.app/Contents/Info.plist\" 2>/dev/null || /usr/libexec/PlistBuddy -c \"Add :CFBundleDisplayName string 'CRT Plus'\" \"$$DESTDIR/crt-plus.app/Contents/Info.plist\" ;
@@ -71,6 +105,8 @@ QMAKE_POST_LINK += /usr/libexec/PlistBuddy -c \"Delete :NSServices\" \"$$PLIST\"
     /usr/libexec/PlistBuddy -c \"Add :NSServices:1:NSSendFileTypes array\" \"$$PLIST\" && \
     /usr/libexec/PlistBuddy -c \"Add :NSServices:1:NSSendFileTypes:0 string public.folder\" \"$$PLIST\" && \
     /usr/libexec/PlistBuddy -c \"Add :NSServices:1:NSRequiredContext dict\" \"$$PLIST\" ;
+# Microphone usage description (allows child CLI tools to request mic access)
+QMAKE_POST_LINK += /usr/libexec/PlistBuddy -c \"Set :NSMicrophoneUsageDescription 'Allow command-line tools running in CRT Plus (such as voice-enabled assistants) to access the microphone.'\" \"$$PLIST\" 2>/dev/null || /usr/libexec/PlistBuddy -c \"Add :NSMicrophoneUsageDescription string 'Allow command-line tools running in CRT Plus (such as voice-enabled assistants) to access the microphone.'\" \"$$PLIST\" ;
 # Version keys
 QMAKE_POST_LINK += /usr/libexec/PlistBuddy -c \"Set :CFBundleShortVersionString '$$APP_VERSION'\" \"$$PLIST\" 2>/dev/null || /usr/libexec/PlistBuddy -c \"Add :CFBundleShortVersionString string '$$APP_VERSION'\" \"$$PLIST\" ;
 QMAKE_POST_LINK += /usr/libexec/PlistBuddy -c \"Set :CFBundleVersion '$$APP_BUILD'\" \"$$PLIST\" 2>/dev/null || /usr/libexec/PlistBuddy -c \"Add :CFBundleVersion string '$$APP_BUILD'\" \"$$PLIST\" ;
@@ -115,7 +151,7 @@ for(raster_mode, RASTER_MODES) {
                 dynamic_target = shader_variant_$${dynamic_variant}
                 $${dynamic_target}.target = $${dynamic_output}
                 $${dynamic_target}.depends = $$DYNAMIC_SHADER
-                $${dynamic_target}.commands = $$QSB_BIN --glsl \"100 es,120,150\" --hlsl 50 --msl 12 --qt6 -DCRT_RASTER_MODE=$${raster_mode} -DCRT_BURN_IN=$${burn_in} -DCRT_DISPLAY_FRAME=$${display_frame} -DCRT_CHROMA=$${chroma_on} -o $${dynamic_output} $$DYNAMIC_SHADER
+                $${dynamic_target}.commands = $$QSB_BIN --glsl \"100 es,120,150\" --hlsl 50 --msl 12 --qt6 -DCRT_RASTER_MODE=$${raster_mode} -DCRT_BURN_IN=$${burn_in} -DCRT_DISPLAY_FRAME=$${display_frame} -DCRT_CHROMA=$${chroma_on} -o \"$${dynamic_output}\" \"$$DYNAMIC_SHADER\"
                 QMAKE_EXTRA_TARGETS += $${dynamic_target}
                 VARIANT_OUTPUTS += $${dynamic_output}
             }
@@ -132,7 +168,7 @@ for(rgb_shift, BINARY_FLAGS) {
                 static_target = shader_variant_$${static_variant}
                 $${static_target}.target = $${static_output}
                 $${static_target}.depends = $$STATIC_SHADER
-                $${static_target}.commands = $$QSB_BIN --glsl \"100 es,120,150\" --hlsl 50 --msl 12 --qt6 -DCRT_RGB_SHIFT=$${rgb_shift} -DCRT_BLOOM=$${bloom_on} -DCRT_CURVATURE=$${curve_on} -DCRT_FRAME_SHININESS=$${shine_on} -o $${static_output} $$STATIC_SHADER
+                $${static_target}.commands = $$QSB_BIN --glsl \"100 es,120,150\" --hlsl 50 --msl 12 --qt6 -DCRT_RGB_SHIFT=$${rgb_shift} -DCRT_BLOOM=$${bloom_on} -DCRT_CURVATURE=$${curve_on} -DCRT_FRAME_SHININESS=$${shine_on} -o \"$${static_output}\" \"$$STATIC_SHADER\"
                 QMAKE_EXTRA_TARGETS += $${static_target}
                 VARIANT_OUTPUTS += $${static_output}
             }
@@ -140,4 +176,3 @@ for(rgb_shift, BINARY_FLAGS) {
     }
 }
 PRE_TARGETDEPS += $${VARIANT_OUTPUTS}
-

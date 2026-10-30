@@ -1,0 +1,9 @@
+# Companion app banner configuration (optional)
+# Copy this file to companion_app.pri and fill in your values.
+# The banner in Remote Access settings and About dialog will only
+# appear when companion_app.pri exists at build time.
+#
+#COMPANION_APP_NAME = "My Companion App"
+#COMPANION_APP_DESC = "Short description of the companion app."
+#COMPANION_APP_URL = "https://example.com"
+#COMPANION_APP_CAPTION = "Coming soon"

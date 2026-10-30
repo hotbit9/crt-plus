@@ -9,14 +9,17 @@ layout(std140, binding = 0) uniform ubuf {
     float screenCurvature;
     float rgbShift;
     float frameShininess;
-    float frameSize;
+    vec2 frameSize;          // per axis: utils.js frameSizePerAxis()
     float screen_brightness;
     float bloom;
+    float preserveAnsiColors;
 };
 
 layout(location = 0) out vec2 qt_TexCoord0;
+layout(location = 1) out float vNativeAnsi;
 
 void main() {
     qt_TexCoord0 = qt_MultiTexCoord0;
+    vNativeAnsi = preserveAnsiColors;
     gl_Position = qt_Matrix * qt_Vertex;
 }

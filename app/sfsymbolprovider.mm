@@ -31,11 +31,11 @@ SFSymbolProvider::SFSymbolProvider()
 
 QPixmap SFSymbolProvider::requestPixmap(const QString &id, QSize *size, const QSize &requestedSize)
 {
-    // Parse "symbolName?size=16"
+    // Parse "symbolName?size=16&dark=1&mono=1"
     QString symbolName = id;
     int pointSize = 16;
-
     bool dark = false;
+    bool mono = false;
 
     int queryIdx = id.indexOf('?');
     if (queryIdx != -1) {
@@ -45,9 +45,12 @@ QPixmap SFSymbolProvider::requestPixmap(const QString &id, QSize *size, const QS
             pointSize = query.queryItemValue("size").toInt();
         if (query.hasQueryItem("dark"))
             dark = query.queryItemValue("dark").toInt() != 0;
+        if (query.hasQueryItem("mono"))
+            mono = query.queryItemValue("mono").toInt() != 0;
     }
 
-    if (requestedSize.width() > 0)
+    // Only use requestedSize if no explicit size was given in the URL
+    if (queryIdx == -1 && requestedSize.width() > 0)
         pointSize = requestedSize.width();
 
     @autoreleasepool {
@@ -65,27 +68,53 @@ QPixmap SFSymbolProvider::requestPixmap(const QString &id, QSize *size, const QS
             dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
         [NSAppearance setCurrentAppearance:targetAppearance];
 
-        // Palette config: two-color palette for bell.badge.fill —
-        // red for the badge dot, theme-adapted gray for the bell body.
-        NSColor *bellColor = dark
-            ? [NSColor colorWithWhite:0.9 alpha:1.0]
-            : [NSColor colorWithWhite:0.45 alpha:1.0];
+        // Symbol rendering configuration
         NSImageSymbolConfiguration *config =
             [NSImageSymbolConfiguration configurationWithPointSize:pointSize
                                                             weight:NSFontWeightRegular
                                                              scale:NSImageSymbolScaleMedium];
-        config = [config configurationByApplyingConfiguration:
-            [NSImageSymbolConfiguration configurationWithPaletteColors:
-                @[[NSColor systemRedColor], bellColor]]];
+
+        // "mono" for hierarchical single-color, default is palette (bell badge)
+        if (mono) {
+            NSColor *monoColor = dark
+                ? [NSColor colorWithWhite:0.75 alpha:1.0]
+                : [NSColor colorWithWhite:0.35 alpha:1.0];
+            config = [config configurationByApplyingConfiguration:
+                [NSImageSymbolConfiguration configurationWithHierarchicalColor:monoColor]];
+        } else {
+            NSColor *bellColor = dark
+                ? [NSColor colorWithWhite:0.9 alpha:1.0]
+                : [NSColor colorWithWhite:0.45 alpha:1.0];
+            config = [config configurationByApplyingConfiguration:
+                [NSImageSymbolConfiguration configurationWithPaletteColors:
+                    @[[NSColor systemRedColor], bellColor]]];
+        }
         symbol = [symbol imageWithSymbolConfiguration:config];
 
-        // Render at 2x for Retina. CGBitmapContext gives us full control
-        // over coordinate flipping and color space on all display types.
         NSSize imgSize = symbol.size;
-        CGFloat scale = 2.0;  // Retina
-        int pw = (int)ceil(imgSize.width * scale);
-        int ph = (int)ceil(imgSize.height * scale);
-        if (pw <= 0 || ph <= 0) {
+        CGFloat scale = 2.0;  // Always render at 2x for Retina crispness
+
+        // Render at 2x, set devicePixelRatio so QML displays at logical size.
+        // Mono: scale glyph to fit pointSize height, tight canvas, then crop
+        // to content bounds (removes SF Symbol built-in alignment margins).
+        // Palette: use glyph's natural size (bell badge etc.).
+        int canvasW, canvasH;
+        CGFloat drawX = 0, drawY = 0;
+        CGFloat drawW = imgSize.width, drawH = imgSize.height;
+        if (mono) {
+            if (imgSize.height > pointSize) {
+                CGFloat fitScale = (CGFloat)pointSize / imgSize.height;
+                drawW = imgSize.width * fitScale;
+                drawH = pointSize;
+            }
+            canvasW = (int)ceil(drawW * scale);
+            canvasH = (int)ceil(drawH * scale);
+        } else {
+            canvasW = (int)ceil(imgSize.width * scale);
+            canvasH = (int)ceil(imgSize.height * scale);
+        }
+
+        if (canvasW <= 0 || canvasH <= 0) {
             [NSAppearance setCurrentAppearance:savedAppearance];
             if (size) *size = QSize(pointSize, pointSize);
             return QPixmap(pointSize, pointSize);
@@ -93,7 +122,7 @@ QPixmap SFSymbolProvider::requestPixmap(const QString &id, QSize *size, const QS
 
         // Draw into a CGBitmapContext (flipped for top-left origin)
         CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-        CGContextRef ctx = CGBitmapContextCreate(NULL, pw, ph, 8, pw * 4,
+        CGContextRef ctx = CGBitmapContextCreate(NULL, canvasW, canvasH, 8, canvasW * 4,
             cs, kCGImageAlphaPremultipliedLast);
         CGColorSpaceRelease(cs);
         if (!ctx) {
@@ -107,12 +136,11 @@ QPixmap SFSymbolProvider::requestPixmap(const QString &id, QSize *size, const QS
         [NSGraphicsContext saveGraphicsState];
         [NSGraphicsContext setCurrentContext:nsCtx];
 
-        // Scale transform for Retina (context is already flipped via graphicsContextWithCGContext:flipped:YES)
         NSAffineTransform *xform = [NSAffineTransform transform];
         [xform scaleXBy:scale yBy:scale];
         [xform concat];
 
-        [symbol drawInRect:NSMakeRect(0, 0, imgSize.width, imgSize.height)
+        [symbol drawInRect:NSMakeRect(drawX, drawY, drawW, drawH)
                   fromRect:NSZeroRect
                  operation:NSCompositingOperationSourceOver
                   fraction:1.0];
@@ -123,26 +151,46 @@ QPixmap SFSymbolProvider::requestPixmap(const QString &id, QSize *size, const QS
         CGImageRef cgImage = CGBitmapContextCreateImage(ctx);
         CGContextRelease(ctx);
 
-        QImage qImage(pw, ph, QImage::Format_RGBA8888_Premultiplied);
+        QImage qImage(canvasW, canvasH, QImage::Format_RGBA8888_Premultiplied);
         qImage.fill(Qt::transparent);
 
-        // Draw CGImage into QImage via a temporary CGContext backed by QImage data
         CGColorSpaceRef cs2 = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
         CGContextRef drawCtx = CGBitmapContextCreate(
-            qImage.bits(), pw, ph, 8, qImage.bytesPerLine(),
+            qImage.bits(), canvasW, canvasH, 8, qImage.bytesPerLine(),
             cs2, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrderDefault);
         CGColorSpaceRelease(cs2);
 
         if (drawCtx) {
-            CGContextDrawImage(drawCtx, CGRectMake(0, 0, pw, ph), cgImage);
+            CGContextDrawImage(drawCtx, CGRectMake(0, 0, canvasW, canvasH), cgImage);
             CGContextRelease(drawCtx);
         }
         CGImageRelease(cgImage);
 
+        // For mono mode, crop to content bounding box to remove
+        // SF Symbol's built-in alignment margins
+        if (mono) {
+            int minX = canvasW, minY = canvasH, maxX = 0, maxY = 0;
+            for (int y = 0; y < canvasH; ++y) {
+                const uchar *row = qImage.constScanLine(y);
+                for (int x = 0; x < canvasW; ++x) {
+                    if (row[x * 4 + 3] > 0) { // alpha > 0
+                        if (x < minX) minX = x;
+                        if (x > maxX) maxX = x;
+                        if (y < minY) minY = y;
+                        if (y > maxY) maxY = y;
+                    }
+                }
+            }
+            if (maxX >= minX && maxY >= minY) {
+                qImage = qImage.copy(minX, minY, maxX - minX + 1, maxY - minY + 1);
+            }
+        }
+
         QPixmap pixmap = QPixmap::fromImage(qImage);
         pixmap.setDevicePixelRatio(scale);
 
-        QSize logicalSize(qRound(imgSize.width), qRound(imgSize.height));
+        QSize logicalSize(qRound(qImage.width() / scale),
+                          qRound(qImage.height() / scale));
         if (size) *size = logicalSize;
         return pixmap;
     }

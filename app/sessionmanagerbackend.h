@@ -21,19 +21,404 @@
 #ifndef SESSIONMANAGERBACKEND_H
 #define SESSIONMANAGERBACKEND_H
 
+#include <QElapsedTimer>
+#include <QHash>
 #include <QObject>
+#include <QPointer>
+#include <QSet>
+#include <QStringList>
+#include <QTimer>
 #include <QVariantList>
+#include <QVariantMap>
+
+class QWindow;
 
 class SessionManagerBackend : public QObject {
     Q_OBJECT
+    /// Every tab handed over to an AI tool now, as target session id -> the
+    /// title of the tab it is handed to: the daemon's list, whole each time,
+    /// and empty while no daemon is connected.
+    Q_PROPERTY(QVariantMap handovers READ handovers NOTIFY handoversChanged)
+    /// Whether the daemon granted CAP2_PANES on the last connection: tab ids in
+    /// the session metadata, tab notes by tab id, panes opened for AI tools.
+    /// Kept through a disconnect, so the notes do not switch models while the
+    /// app reconnects.
+    Q_PROPERTY(bool panesSupported READ panesSupported NOTIFY panesSupportedChanged)
 public:
     explicit SessionManagerBackend(QObject *parent = nullptr);
 
+    QVariantMap handovers() const { return _handovers; }
+    bool panesSupported() const { return _panesSupported; }
+
+    /// Tab notes, kept by tab id. Usable while a daemon that granted
+    /// CAP2_PANES and notes is connected.
+    Q_INVOKABLE bool tabNotesAvailable() const;
+    /// The last value the daemon sent for this tab's note, empty and 0 until
+    /// one came.
+    Q_INVOKABLE QString tabNoteText(const QString &tabId) const;
+    Q_INVOKABLE uint tabNoteRevision(const QString &tabId) const;
+    /// Whether tabNoteText() is the tab's note as the daemon has it: it has
+    /// answered for that tab on this connection, and no adoption is under way
+    /// for it. Also true when there is nothing to wait for: no connection
+    /// with tab notes, or an id that cannot have one. An unknown note is not
+    /// an empty one; tabNoteChanged() says when it becomes known.
+    Q_INVOKABLE bool tabNoteKnown(const QString &tabId) const;
+    /// Ask for the tab's note; tabNoteChanged() follows when it differs.
+    Q_INVOKABLE void fetchTabNote(const QString &tabId);
+    /// Replace the tab's note. `expectedRevision` is the revision the draft is
+    /// based on. Returns the request id, answered by tabNoteAccepted() or
+    /// tabNoteRejected(), or 0 when nothing was sent.
+    Q_INVOKABLE uint writeTabNote(const QString &tabId, const QString &text, uint expectedRevision);
+    /// Remove the tab's note record, for a tab closed for good.
+    Q_INVOKABLE void deleteTabNote(const QString &tabId);
+    /// Give the tab the note of the first of `sources` (session ids, in order
+    /// of preference) that has one, unless the tab has a note record already
+    /// (NOTE_OP_TAB_ADOPT). Kept until the daemon has done it: sent again on
+    /// every connection until then, and waiting while the daemon has no tab
+    /// notes. Sent paced, and tried again a few times on the same connection
+    /// when the daemon is too busy for it; meanwhile a pane's note migration
+    /// from one of its sources waits for it.
+    Q_INVOKABLE void adoptTabNote(const QString &tabId, const QStringList &sources);
+    /// Whether an adoptTabNote() for this tab is still waiting for the daemon.
+    /// The notes of its sources must not be collected as orphans meanwhile.
+    Q_INVOKABLE bool tabNoteAdoptionPending(const QString &tabId) const { return _adoptions.contains(tabId); }
+    /// The sources of that waiting adoption, empty when none waits. Saved
+    /// with the tab, so that the next launch sends it again should this run
+    /// end before the daemon has done it.
+    Q_INVOKABLE QStringList tabNoteAdoptionSources(const QString &tabId) const { return _adoptions.value(tabId); }
+
+    /// The person's answer to a handoverAsked(). Nothing is sent for an ask
+    /// that has ended, or that came before the daemon connection last changed.
+    Q_INVOKABLE void answerHandover(uint askId, bool allow);
+    /// Take the tab running `sessionId` back from the AI tool it is handed to.
+    /// The handover list that follows says it is done.
+    Q_INVOKABLE void takeBackTab(const QString &sessionId);
+
     Q_INVOKABLE void queryDaemonSessions();
     Q_INVOKABLE void destroyDaemonSession(const QString &uuid);
+    Q_INVOKABLE void destroyOrphanSessions();
+    /// Ask the daemon to drop note records no live session or window can reach.
+    /// Only safe once a restore has settled -- see NOTE_OP_GC.
+    Q_INVOKABLE void collectOrphanNotes();
+    Q_INVOKABLE void sendProfileList(const QVariantList &profiles, int version);
+
+    /// The built-in auto-answer trigger phrases, as
+    /// [{ id, text, enabled, setApart }, ...] for QML, the id's prefix naming
+    /// the AI program each is for. Sourced from the detector's own tables
+    /// (AutoAnswerDetector), NOT a second hand-maintained copy -- a phrase the
+    /// matcher knows can therefore never be missing from settings, and the two
+    /// can never drift. Used to seed the settings list on first run and to
+    /// implement "Reset to defaults".
+    Q_INVOKABLE QVariantList autoAnswerDefaultPhrases() const;
+
+    /// Replace the live matcher's phrase set from the user's edited settings list
+    /// ([{ id, text, enabled, setApart }, ...]). The matcher's variant table is a
+    /// process-global static, so this is called ONCE per process -- at startup and
+    /// on each edit -- never per session. `enabled` is deliberately NOT applied
+    /// here: the matcher keeps knowing every phrase and each session filters by
+    /// its own enabled set (KSession::setAutoAnswerEnabledPhrases).
+    Q_INVOKABLE void setAutoAnswerPhrases(const QVariantList &phrases);
+
+    /// Serialize the phrase list and push it to the daemon for relay to remote
+    /// clients. Applies the SAME drop rules as setAutoAnswerPhrases (blank id or
+    /// blank text), so the list a remote displays can never contain a phrase the
+    /// local matcher does not actually know, and also leaves out a phrase whose
+    /// id an earlier one has.
+    Q_INVOKABLE void sendAutoAnswerPhrases(const QVariantList &phrases, int version);
+
+    /// Share "ask before closing with a note" with every client. A no-op against
+    /// a daemon without CAP_NOTE_PREFS.
+    Q_INVOKABLE void sendNotePrefs(bool confirmNoteDeletion);
+
+    /// What the person allows between tabs: AI tools answering questions in
+    /// other tabs (typing into them), a tool being told that a message is
+    /// waiting for it, CRT Plus answering a listed question by itself in a tab
+    /// an AI tool opened, AI tools typing instructions into other tabs, and AI
+    /// tools changing profiles and how panes look. A no-op against a daemon
+    /// without CAP_TAB_KEYS.
+    Q_INVOKABLE void sendTabPrefs(bool aiMayAnswerPrompts, bool aiNudges, bool aiAnswerAutomatically,
+                                  bool aiMaySendToTabs, bool aiMayCloseTabs, bool aiMayCloseAnyTab,
+                                  bool aiAllowOutsideTools, bool aiMayChangeProfiles);
+
+    /// The list of questions an AI tool may answer in another tab, as it ships:
+    /// rows of {id, question, answer, enabled}. One-time answers come ticked,
+    /// answers that are remembered unticked.
+    Q_INVOKABLE QVariantList tabAnswerDefaultRules() const;
+    /// Send the ticked rows of that list to the daemon, which hands them to the
+    /// helper that does the answering. A no-op against a daemon without
+    /// CAP_TAB_RULES.
+    Q_INVOKABLE void sendTabAnswerRules(const QVariantList &rules);
+    /// Send that list whole, every row ticked or not with its id, for paired
+    /// devices to show and to name a row by. A no-op against a daemon without
+    /// CAP_TAB_RULES.
+    Q_INVOKABLE void sendTabRuleList(const QVariantList &rules);
+
+    /// Answer a tab an AI tool asked for. `status` is a TabOpenStatus, and
+    /// `sessionId` is the new tab's daemon session, needed for TAB_OPEN_OK.
+    /// Saying nothing is allowed: the daemon then tells the caller the outcome
+    /// is unknown, which is the truth when the tab is open but has no session id
+    /// yet.
+    Q_INVOKABLE void answerTabOpen(uint requestId, int status, const QString &sessionId,
+                                   const QString &tabId = QString());
+    /// Answer a paneOpenRequested(): `sessionId` is the new pane's daemon
+    /// session and `tabId` its tab's id, both needed for TAB_OPEN_OK. Saying
+    /// nothing is allowed, as for a tab.
+    Q_INVOKABLE void answerPaneOpen(uint requestId, int status, const QString &sessionId,
+                                    const QString &tabId);
+    /// Answer a paneArrangeRequested() with one of the statuses below. Every
+    /// request is answered exactly once.
+    Q_INVOKABLE void answerPaneArrange(uint requestId, int status);
+    /// Answer a profileRequested() with one of the profile statuses below and
+    /// the text the AI tool reads: for an OK list, read or appearance a JSON
+    /// document, otherwise a sentence; for a refusal why. Every request is
+    /// answered exactly once.
+    Q_INVOKABLE void answerProfile(uint requestId, int status, const QString &text);
+    /// An AI tool's CLOSE_PANE of `sessionId` was not carried out, as it would
+    /// close the last tab of the last window: the tool hears so at once
+    /// instead of an unknown outcome. Nothing without CAP2_CONTROL_ORIGIN.
+    Q_INVOKABLE void refusePaneClose(const QString &sessionId);
+    /// A close of `sessionId` -- its pane (CLOSE_PANE), or with `wholeTab` its
+    /// tab (CLOSE_TAB) -- was not carried out, as that session is no longer in
+    /// the tab the daemon judged the close in (CAP2_APP_TAB_CHECK). Nothing
+    /// without CAP2_CONTROL_ORIGIN.
+    Q_INVOKABLE void refuseCloseTabChanged(const QString &sessionId, bool wholeTab);
+
+    /// What remote clients are shown. Each is sent only when it changed since
+    /// the last one sent on this connection, so call it on every change and
+    /// again on every daemonConnected(), and only to a daemon that granted its
+    /// bit. A field that names something -- a session id, a program, an ai id,
+    /// a row's id -- is never altered: one that does not fit the wire is not
+    /// carried, nor is what cannot go without it. A text field -- a folder, a
+    /// title -- is cleaned and cut to fit: a control character becomes a
+    /// space, a lone surrogate U+FFFD, and the cut falls between two
+    /// characters.
+    ///
+    /// The AI session the pane running `paneSessionId` holds, as the pane keeps
+    /// it -- {program, sessionId, folder, resumeCommand} -- or empty or null for
+    /// none. `running`: that AI runs in the pane's foreground now. `keptSinceMs`:
+    /// since when the app has kept it, in Unix ms, 0 when not known; anything
+    /// that is no time from 0 up goes as 0. One whose program or id does not
+    /// fit goes as none; with a resume command it is resumable. The command
+    /// itself is never sent.
+    Q_INVOKABLE void publishPaneAiSession(const QString &paneSessionId, const QVariant &aiSession,
+                                          bool running, double keptSinceMs = 0);
+    /// The question the pane running `paneSessionId` asks about a new AI
+    /// session, {old, new} each as above, or empty or null when it asks no
+    /// more. One whose old or new session does not fit goes as no question.
+    Q_INVOKABLE void publishPaneAiAsk(const QString &paneSessionId, const QVariant &change);
+    /// The Recently Closed list, newest first: rows of {closedId, kind ("tab",
+    /// "pane" or "window"), closedAt (Unix ms), count (the panes of a tab, the
+    /// tabs of a window), title, folder, program}. Left out: a row whose
+    /// closedId is no lowercase uuid or one an earlier row has, one of another
+    /// kind, and every row past the first CLOSED_TABS_MAX carried. A pane's
+    /// count is 1, any other's 1 to 65535; a program that does not fit goes
+    /// empty, and a closedAt that is no time from 0 up goes as 0.
+    Q_INVOKABLE void publishClosedTabs(const QVariantList &entries);
+    /// Answer a paneAiResumeRequested(), paneAiAnswerRequested(),
+    /// closedTabReopenRequested() or closedTabDeleteRequested() with one of the
+    /// remote action statuses below. Every request is answered exactly once;
+    /// another status goes as remoteActionUnknown().
+    Q_INVOKABLE void answerRemoteAction(uint requestId, int status);
+
+    /// The TabOpenStatus values QML answers with, so the QML never spells the
+    /// numbers itself.
+    Q_INVOKABLE int tabOpenOk() const;
+    Q_INVOKABLE int tabOpenRefused() const;
+    Q_INVOKABLE int tabOpenFailed() const;
+    /// A pane's only: the pane to split is no longer in the tab the daemon
+    /// judged the split in (CAP2_APP_TAB_CHECK).
+    Q_INVOKABLE int tabOpenTabChanged() const;
+    /// The PaneArrangeStatus values QML answers a rearrangement with: done
+    /// (its METAs sent first), no split to turn or to size, a pane not in the
+    /// tab meant, or refused (a pane in no tab, or the tree cannot change now).
+    Q_INVOKABLE int paneArrangeOk() const;
+    Q_INVOKABLE int paneArrangeNotSplit() const;
+    Q_INVOKABLE int paneArrangeTabChanged() const;
+    Q_INVOKABLE int paneArrangeRefused() const;
+    /// The ProfileStatus values QML answers a profile request with: done,
+    /// refused (nothing changed; the text says why), or the target's panes are
+    /// not the ones the daemon checked (nothing changed).
+    Q_INVOKABLE int profileOk() const;
+    Q_INVOKABLE int profileRefused() const;
+    Q_INVOKABLE int profileTabChanged() const;
+    /// The RemoteActionStatus values QML answers a remote client's request
+    /// with: done; no such pane, session, question or entry, or it changed;
+    /// not now (the app is busy, or the person is at it); that AI runs in the
+    /// pane already; the pane's shell is not at its prompt; tried and could
+    /// not; the outcome is not known.
+    Q_INVOKABLE int remoteActionOk() const;
+    Q_INVOKABLE int remoteActionGone() const;
+    Q_INVOKABLE int remoteActionBusy() const;
+    Q_INVOKABLE int remoteActionAiRunning() const;
+    Q_INVOKABLE int remoteActionNotAtPrompt() const;
+    Q_INVOKABLE int remoteActionFailed() const;
+    Q_INVOKABLE int remoteActionUnknown() const;
+
+    /// The person's login shell: $SHELL, or /bin/sh without one -- the same
+    /// choice Session::run() makes for an ordinary tab.
+    Q_INVOKABLE QString loginShell() const;
+
+    /// How long the daemon waits for this app to answer a tab request. The QML
+    /// gives up a little sooner, so the app has spoken before the daemon stops
+    /// listening -- one number, kept in the protocol header.
+    Q_INVOKABLE int tabOpenDeadlineMs() const;
 
 signals:
     void sessionsListed(const QVariantList &sessions);
+    void daemonReconnected();
+    /// Every successful handshake, the first one included.
+    void daemonConnected();
+    /// Another client changed the shared note preference.
+    void notePrefsReceived(bool confirmNoteDeletion);
+    /// A paired device asked to turn one of the switches sent by sendTabPrefs()
+    /// on or off. `setting` names the appSettings property it comes from;
+    /// `deviceName` may be empty. Answer by sending the switches again.
+    void tabPrefChangeRequested(const QString &setting, bool on, const QString &deviceName);
+    /// A paired device asked to tick or untick the row of the question list with
+    /// this id. `deviceName` may be empty. Answer by sending the whole list
+    /// again with sendTabRuleList().
+    void tabRuleChangeRequested(const QString &id, bool on, const QString &deviceName);
+    /// A paired device asked to turn the default of the trigger phrase with this
+    /// id on or off. `deviceName` may be empty. A change is answered by the
+    /// phrases sendAutoAnswerPhrases() sends after it, as after any change; a
+    /// request that changes nothing gets no answer.
+    void autoAnswerPhraseChangeRequested(const QString &id, bool on, const QString &deviceName);
+    /// An AI tool running in the tab `originSessionId` asked for a new tab in
+    /// that tab's window. `folder` and `command` may be empty, meaning whatever
+    /// a tab opened by hand would use; `title` names the tab, or is empty.
+    /// Answer with answerTabOpen().
+    void tabOpenRequested(uint requestId, const QString &originSessionId,
+                          const QString &folder, const QString &command,
+                          const QString &title);
+    /// An AI tool in one tab asks for another. `ask` holds askId, secondsLeft,
+    /// askerSession, targetSession, askerTitle, askerAi, targetTitle,
+    /// targetCommand, targetFolder and reason; the texts are the tabs' and the
+    /// AI's own words, to be drawn as plain text. Answer with answerHandover().
+    void handoverAsked(const QVariantMap &ask);
+    /// The ask is over: answered here or on a paired device, out of time,
+    /// cancelled -- or no longer answerable from here, the daemon connection
+    /// having gone. `outcome` is a TabHandoverOutcome. Whatever shows the ask
+    /// closes it.
+    void handoverDone(uint askId, int outcome);
+    /// These asks, made in one request, are shown as one; it comes before
+    /// their handoverAsked().
+    void handoverGrouped(uint groupId, const QVariantList &askIds);
+    void handoversChanged();
+    void panesSupportedChanged();
+    /// The kept value of this tab's note changed, or it became known.
+    void tabNoteChanged(const QString &tabId);
+    /// A connection came or went: what tabNoteKnown() says may have changed
+    /// for every tab.
+    void tabNotesReset();
+    void tabNoteAccepted(uint requestId, const QString &tabId);
+    /// `status` is a NoteStatus; `currentText` is the note's current value
+    /// where the daemon sent one (see note_status_has_value), already kept.
+    void tabNoteRejected(uint requestId, int status, const QString &currentText,
+                         const QString &tabId);
+    /// The connection went with these writeTabNote() requests unanswered.
+    void tabNoteWritesAbandoned(const QVariantList &requestIds);
+    /// An AI tool asked for a new pane beside the pane running `paneSessionId`,
+    /// below it or to its right. `folder` and `command` may be empty, meaning a
+    /// split's defaults; `name` names the pane, or is empty. `expectedTabId`:
+    /// the tab the daemon judged the split in, the pane to be split only while
+    /// it is in that tab; empty when there is nothing to check. Answer with
+    /// answerPaneOpen().
+    void paneOpenRequested(uint requestId, const QString &paneSessionId, bool below,
+                           const QString &folder, const QString &command, const QString &name,
+                           const QString &expectedTabId);
+    /// A remote client asked to split the pane running `paneSessionId`, the
+    /// new pane below it or to its right (MSG_PANE_SPLIT). Nothing answers.
+    void paneSplitRequested(const QString &paneSessionId, bool below);
+    /// A remote client asked to resume the AI session publishPaneAiSession()
+    /// showed it for the pane running `paneSessionId`: `where` is "here" (at
+    /// the pane's shell prompt), "tab" (a new tab), "right" or "down" (a new
+    /// pane beside it). `aiId` is the session's id as the client showed it;
+    /// the session resumed is the pane's own, and only while its id is that.
+    /// Answer with answerRemoteAction().
+    void paneAiResumeRequested(uint requestId, const QString &paneSessionId, const QString &where,
+                               const QString &aiId);
+    /// A remote client answered the question publishPaneAiAsk() showed it for
+    /// the pane running `paneSessionId`: `update` takes the new session, whose
+    /// id the client showed as `aiId`; otherwise the new AI is asked to quit.
+    /// Answer with answerRemoteAction().
+    void paneAiAnswerRequested(uint requestId, const QString &paneSessionId, bool update,
+                               const QString &aiId);
+    /// A remote client asked to reopen the row of publishClosedTabs() whose
+    /// closedId is `closedId`. Answer with answerRemoteAction().
+    void closedTabReopenRequested(uint requestId, const QString &closedId);
+    /// A remote client asked to remove for good the row of publishClosedTabs()
+    /// whose closedId is `closedId`. Answer with answerRemoteAction().
+    void closedTabDeleteRequested(uint requestId, const QString &closedId);
+    /// An AI tool asked, by `op`, to "swap" the panes running `paneSessionId`
+    /// and `otherSessionId`, to "rotate" the parent split of the pane running
+    /// `paneSessionId`, or to "size" a split around that pane: its side gets
+    /// `percent` % (5 to 95) of the split `axis` names -- "width" or "height"
+    /// for the nearest split above it with its panes side by side or stacked,
+    /// "" for its own parent split. `otherSessionId` is empty but for a swap,
+    /// `percent` 0 and `axis` empty but for a size. `expectedTabId`: the tab
+    /// the daemon has for that pane, or empty when it has none. Answer with
+    /// answerPaneArrange().
+    void paneArrangeRequested(uint requestId, const QString &op, const QString &paneSessionId,
+                              const QString &otherSessionId, const QString &expectedTabId, int percent,
+                              const QString &axis);
+    /// An AI tool asked about profiles or how panes look. `op`: "list",
+    /// "read", "appearance", "apply", "set", "create", "update", "rename",
+    /// "delete" or "default" (set the default profile). `scope`: "" (no
+    /// target), "pane", "tab" or "window". `tabId` and `paneId`: the target as
+    /// the tool named it, empty for none. `paneIds`: every pane the daemon
+    /// checked for that target; carry the op out only while the target
+    /// reaches exactly those, else answer profileTabChanged(). `name`: the
+    /// profile, or the new profile's name for a create; `other`: a rename's
+    /// new name, or the profile a create copies; `settings`: a JSON object for
+    /// a set, an update or a create. The op, the target and the fields it
+    /// takes, and their sizes, are already checked; names, keys and values are
+    /// not. Answer with answerProfile().
+    void profileRequested(uint requestId, const QString &op, const QString &scope, const QString &tabId,
+                          const QString &paneId, const QStringList &paneIds, const QString &name,
+                          const QString &other, const QString &settings);
+
+private:
+    void _forgetHandovers();
+    void _bounceDock(int msec);
+    void _onDaemonConnected();
+    void _abandonTabNoteWrites();
+    bool _keepTabNote(const QString &tabId, const QString &text, quint32 revision);
+    void _queueAdoption(const QString &tabId);
+    void _sendAdoptions();
+    void _adoptionAnswered(const QString &tabId, quint8 status);
+    void _endAdoptionHere(const QString &tabId);
+    void _forgetConnectionState();
+    void _holdAdoptionSources();
+    void _noteMigrated(const QString &from, const QString &to);
+    quint32 _nextTabNoteRequest();
+
+    QVariantMap _handovers;
+    QSet<uint> _asksShown;               // handed to QML, not over yet
+    QPointer<QWindow> _lastActiveWindow;
+
+    struct TabNote {
+        QString text;
+        quint32 revision = 0;
+    };
+    bool _panesSupported = false;
+    QHash<QString, TabNote> _tabNotes;           // tab id -> last value from the daemon
+    QHash<quint32, QString> _tabNoteWrites;      // request id -> tab id, unanswered
+    QSet<quint32> _tabNoteDeletes;               // unanswered deletes, whose answers are not kept
+    QHash<QString, QStringList> _adoptions;      // tab id -> sources, until the daemon did it
+    QHash<quint32, QString> _adoptRequests;      // request id -> tab id, this connection
+    quint32 _tabNoteRequestSerial = 0;
+    // This connection's part. The tabs whose adoption is under way here:
+    // waiting its turn, sent, or to be tried again (each tab's refusals so
+    // far). An adoption given up here is no longer under way, and waits for
+    // the next connection.
+    QSet<QString> _adoptingHere;
+    QStringList _adoptQueue;                     // tab ids, in turn
+    QList<qint64> _adoptSentAt;                  // _clock times of the sends of the last second
+    QHash<QString, int> _adoptRefusals;
+    QSet<QString> _tabNotesAnswered;             // tab ids the daemon has answered for
+    quint32 _connectionSerial = 0;               // a retry for an earlier connection does nothing
+    QTimer _adoptTimer;                          // the next turn of _adoptQueue
+    QElapsedTimer _clock;
 };
 
 #endif // SESSIONMANAGERBACKEND_H

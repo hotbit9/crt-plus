@@ -20,6 +20,7 @@
 import QtQuick 2.2
 
 import "menus"
+import "ProfileTools.js" as ProfileTools
 
 QtObject {
     id: appRoot
@@ -28,8 +29,391 @@ QtObject {
     property var activeTerminalWindow: null
     property var settingsOwnerWindow: null
     property var aboutOwnerWindow: null
+    property var remoteAccessBackendRef: remoteAccessBackend
     property real _launchTime: Date.now()
     property bool _isQuitting: false
+    property int _nextWindowId: 1
+
+    // The tabs, single panes of split tabs, and windows closed for good,
+    // newest last, for Reopen Closed Tab: each as TerminalTabs._closedTabRecord,
+    // _closedPaneRecord or _closedWindowRecord took it, by its `kind`, "tab",
+    // "pane" or "window". A window is one record, holding its tabs'. One stack
+    // for the app, whichever window it closed in. Kept in memory only, never
+    // on disk: it goes when the app quits. A quit, and the last window, close
+    // nothing for good: their sessions come back at the next launch. Each
+    // record has a `closedId` and a `closedAt` (rememberClosedTab), by which
+    // remote clients are shown it and name it (_publishClosedTabs), to reopen
+    // it or to remove it for good (deleteClosedTabById).
+    property var _closedTabs: []
+    readonly property int _closedTabsKept: 20
+    // Every change assigns a new array: sent once this turn's changes are done.
+    on_ClosedTabsChanged: Qt.callLater(_publishClosedTabs)
+
+    /// Push `record`, dropping the oldest beyond _closedTabsKept. A new array
+    /// each time, so that bindings on the stack see it change. A record kept
+    /// the first time is given its `closedId`, a uuid, and `closedAt`, the
+    /// time in Unix ms; one put back on the stack, and the copies
+    /// _retargetClosedPanes and _retargetClosedWindow make, keep theirs.
+    function rememberClosedTab(record) {
+        if (!record.closedId) record.closedId = _mintClosedId()
+        if (!record.closedAt) record.closedAt = Date.now()
+        var list = _closedTabs.concat([record])
+        _closedTabs = list.length > _closedTabsKept ? list.slice(list.length - _closedTabsKept) : list
+    }
+
+    /// A new record's closedId: a version 4 uuid, made as
+    /// TerminalTabs._mintWindowUuid makes a window's.
+    function _mintClosedId() {
+        return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, function(c) {
+            var r = Math.random() * 16 | 0
+            return (c === "x" ? r : (r & 0x3 | 0x8)).toString(16)
+        })
+    }
+
+    /// The leaf nodes of `node`, a closed tab's split tree, in order.
+    function _closedLeaves(node) {
+        if (!node) return []
+        if (node.type === "leaf") return [node]
+        return _closedLeaves(node.child1).concat(_closedLeaves(node.child2))
+    }
+
+    /// What remote clients are shown of `record`, a row of Recently Closed
+    /// (SessionManagerBackend.publishClosedTabs): its kind, closedId and
+    /// closedAt; how many panes a tab had, tabs a window, 1 for a pane; and
+    /// a title, folder and AI program: a pane's name, folder and AI, a tab's
+    /// title with its focused pane's folder and AI, a window's of the tab it
+    /// had in front, titled by the window's name when it has one.
+    function _closedTabSummary(record) {
+        var tab = record
+        var count = 1
+        if (record.kind === "window") {
+            var tabs = record.tabs || []
+            count = tabs.length
+            tab = tabs[record.currentIndex] || tabs[0] || ({})
+        }
+        var pane = record.leaf || ({})
+        var title = pane.paneName || ""
+        if (record.kind !== "pane") {
+            var leaves = _closedLeaves(tab.splitTree)
+            if (record.kind === "tab") count = leaves.length
+            pane = leaves.filter(function(leaf) { return leaf.isFocused })[0] || leaves[0] || ({})
+            title = (record.kind === "window" && record.customWindowTitle) || tab.customTitle || tab.title || ""
+        }
+        var ai = pane.aiSession || ({})
+        return { closedId: record.closedId, kind: record.kind, closedAt: record.closedAt, count: count,
+                 title: title, folder: pane.folder || "", program: ai.program || "" }
+    }
+
+    /// Show remote clients Recently Closed, newest first (_closedTabSummary):
+    /// an empty list when nothing is kept. The backend sends only a change.
+    function _publishClosedTabs() {
+        var rows = []
+        for (var i = _closedTabs.length - 1; i >= 0; i--)
+            rows.push(_closedTabSummary(_closedTabs[i]))
+        sessionManager.publishClosedTabs(rows)
+    }
+
+    /// The newest closed tab's record, or null when there is none.
+    function peekClosedTab() {
+        return _closedTabs.length > 0 ? _closedTabs[_closedTabs.length - 1] : null
+    }
+
+    /// Take `record` off the stack, the newest record when none is named, and
+    /// return it; null when it is not on the stack.
+    function popClosedTab(record) {
+        if (record === undefined) record = peekClosedTab()
+        var at = record ? _closedTabs.lastIndexOf(record) : -1
+        if (at < 0) return null
+        var list = _closedTabs.slice()
+        list.splice(at, 1)
+        _closedTabs = list
+        return record
+    }
+
+    /// Whether a closed tab, pane or window can be put back now: not while
+    /// any window is being rebuilt, or is adding or splitting a tab or pane
+    /// (canReopenTab), since building one there and then would append in the
+    /// middle of that; nor while a window is being put back.
+    function _canReopenNow() {
+        if (_reopeningWindow) return false
+        for (var i = 0; i < windows.length; i++)
+            if (!windows[i].canReopenTab()) return false
+        return true
+    }
+
+    /// Reopen Closed Tab: the newest closed tab, pane or window comes back,
+    /// in front (_reopenRecord). Not while one cannot (_canReopenNow): it
+    /// then stays on the stack for the next try.
+    function reopenClosedTab() {
+        var record = peekClosedTab()
+        if (!record || !_canReopenNow()) return
+        _reopenRecord(record, true)
+    }
+
+    /// The record on the stack whose closedId is `closedId`, or null.
+    function _closedTabById(closedId) {
+        for (var i = 0; closedId && i < _closedTabs.length; i++)
+            if (_closedTabs[i].closedId === closedId) return _closedTabs[i]
+        return null
+    }
+
+    /// A remote client's Remove of the record with id `closedId`, wherever it
+    /// is on the stack: it leaves the stack for good, with the notes and AI
+    /// sessions it holds, which nothing else keeps once it is closed, and
+    /// nothing can reopen it after. Calls answer(outcome) once: "gone" when no
+    /// record has that id -- a window being put back left the stack when that
+    /// began -- else "ok", once remote clients have been sent the list without
+    /// it, so that the answer never comes before the list it settles.
+    function deleteClosedTabById(closedId, answer) {
+        var record = _closedTabById(closedId)
+        if (!record) {
+            answer("gone")
+            return
+        }
+        popClosedTab(record)
+        _publishClosedTabs()
+        answer("ok")
+    }
+
+    /// A remote client's Reopen Closed Tab of the record with id `closedId`,
+    /// wherever it is on the stack: put back behind (_reopenRecord). Calls
+    /// answer(outcome) once: "gone" when no record has that id, "busy" when
+    /// nothing can be put back now (_canReopenNow), else a tab's or pane's
+    /// from _reopenRecord, and a window's from _reopenClosedWindow, once its
+    /// tabs are back rather than once it is made.
+    function reopenClosedTabById(closedId, answer) {
+        var record = _closedTabById(closedId)
+        if (!record) {
+            answer("gone")
+            return
+        }
+        if (!_canReopenNow()) {
+            answer("busy")
+            return
+        }
+        if (record.kind === "window")
+            _reopenClosedWindow(popClosedTab(record), false, answer)
+        else
+            answer(_reopenRecord(record, false))
+    }
+
+    /// Put back `record`, a record on the stack, taking it off the stack: a
+    /// pane in the window that has its tab now; a tab, or a pane whose tab is
+    /// gone, in the window it was in while that window is open, else in the
+    /// window in front; a window in a new one (_reopenClosedWindow). `inFront`:
+    /// brought to the front, as for the Mac's own Reopen Closed Tab; without
+    /// it, for a remote client, nothing is, and with no window in front the
+    /// newest window takes it. The caller asks _canReopenNow() first. Returns
+    /// "ok"; "busy" when it cannot be put back now -- no window to put it in,
+    /// or a pane _reopenClosedPane keeps for the next try -- and it stays on
+    /// the stack where it was; "failed" when nothing came back. A window is
+    /// "ok" once it is made: a remote client's does not come here, and is
+    /// answered once its tabs are back (reopenClosedTabById).
+    function _reopenRecord(record, inFront) {
+        if (record.kind === "window")
+            return _reopenClosedWindow(popClosedTab(record), inFront) ? "ok" : "failed"
+        var win = null
+        if (record.kind === "pane")
+            for (var j = 0; j < windows.length && !win; j++)
+                if (windows[j].hasTab(record.tabUuid)) win = windows[j]
+        win = win || findWindowById(record.windowId) || activeTerminalWindow
+        if (!inFront && (!win || windows.indexOf(win) === -1))
+            win = windows.length > 0 ? windows[windows.length - 1] : null
+        if (!win) return "busy"
+        var at = _closedTabs.indexOf(record)
+        var above = at >= 0 && at + 1 < _closedTabs.length ? _closedTabs[at + 1] : null
+        popClosedTab(record)
+        if (inFront && win !== activeTerminalWindow) _activateWindowAndFocus(win)
+        var tabId = win.reopenClosedTab(record, inFront)
+        // Put back as a new tab, with a new id: the panes closed from the
+        // tab it was go back into this one.
+        if (tabId && record.tabUuid && tabId !== record.tabUuid)
+            _retargetClosedPanes(record.tabUuid, tabId)
+        if (tabId) return "ok"
+        // A pane kept for the next try is pushed again, as the newest: back
+        // under the record that was above it.
+        var list = _closedTabs.slice()
+        var now = list.indexOf(record)
+        if (now === -1) return "failed"
+        var place = above ? list.indexOf(above) : -1
+        if (place !== -1 && place < now) {
+            list.splice(now, 1)
+            list.splice(place, 0, record)
+            _closedTabs = list
+        }
+        return "busy"
+    }
+
+    /// The closed panes of the tab with id `from` (kind "pane") now go back
+    /// to the tab with id `to`.
+    function _retargetClosedPanes(from, to) {
+        _closedTabs = _closedTabs.map(function(r) {
+            if (r.kind !== "pane" || r.tabUuid !== from) return r
+            var moved = Object.assign({}, r)
+            moved.tabUuid = to
+            return moved
+        })
+    }
+
+    /// The closed tabs and panes (kind "tab" or "pane") of the window with
+    /// id `from` now go back to the window with id `to`. A window's id is
+    /// never used again, so without this they would go to the window in
+    /// front.
+    function _retargetClosedWindow(from, to) {
+        _closedTabs = _closedTabs.map(function(r) {
+            if (r.kind === "window" || r.windowId !== from) return r
+            var moved = Object.assign({}, r)
+            moved.windowId = to
+            return moved
+        })
+    }
+
+    // A closed window being put back, until its last tab is built
+    // (_reopenNextWindowTab): { win, record, next, tabIds, freshTab, busy,
+    // answer }. `next` is the index of its next tab to put back, `tabIds` the
+    // new ids of those put back so far, in the record's order, "" for one
+    // that was not, `freshTab` the id of the tab the new window opened with,
+    // "" once it has gone, and `answer` the answer(outcome) of the remote
+    // client who asked for it, while it waits for one (_answerReopenedWindow);
+    // null once answered, and for the Mac's own Reopen Closed Tab.
+    property var _reopeningWindow: null
+
+    /// Put back a window closed for good, from its record
+    /// (TerminalTabs._closedWindowRecord): a new window, with its first tab's
+    /// profile and the window's name, whose tabs come back in it one at a
+    /// time, in order, each once the one before is built, in place of the tab
+    /// it opens with; then the tab that was in front, and its note. Each tab
+    /// is put back as Reopen Closed Tab puts back a tab, with a new id: the
+    /// closed panes of the tab it was go back into it. `inFront`: the new
+    /// window is brought to the front; without it, it opens behind
+    /// (_createWindow). Whether a window was made. `answer`, for a remote
+    /// client: called once with the outcome, "failed" when no window was
+    /// made, else when its tabs are back or its window closes first, or by
+    /// the app's deadline at the latest (_answerReopenedWindow). A throw
+    /// from here is answered by the caller (_carryOutRemoteAction).
+    function _reopenClosedWindow(record, inFront, answer) {
+        var tabs = record.tabs || []
+        if (tabs.length === 0) {
+            if (answer) answer("failed")
+            return false
+        }
+        // Set first: the new window's first shell starts in a nested event
+        // loop, in which Reopen Closed Tab can be asked again.
+        var state = { win: null, record: record, next: 0, tabIds: [], freshTab: "", busy: false,
+                      answer: answer || null }
+        _reopeningWindow = state
+        // From the request on, as the daemon's deadline runs from when it
+        // passed the request to the app.
+        if (state.answer) _reopenWindowDeadline.restart()
+        var win = null
+        try {
+            win = _createWindow(tabs[0].profileString || "", "", inFront)
+        } finally {
+            // No window: nothing to wait for, and nothing to hold Reopen
+            // Closed Tab back.
+            if (!win) {
+                _reopeningWindow = null
+                _reopenWindowDeadline.stop()
+            }
+        }
+        if (!win) {
+            _answerReopenedWindow(state, "failed")
+            return false
+        }
+        state.win = win
+        state.freshTab = win.tabIdAt(0)
+        // Named before its tabs come back, as a window restored at launch is
+        // (TerminalTabs.restoreTabs): each is built with the window's name.
+        win.setCustomWindowTitle(record.customWindowTitle || "")
+        _retargetClosedWindow(record.windowId, win.windowId)
+        _reopenWindowTimer.start()
+        return true
+    }
+
+    /// One step of _reopenClosedWindow, once its window has built what the
+    /// step before asked for (canReopenTab): the tab the window opened with
+    /// goes once another is there, so that the window keeps a tab; else the
+    /// next of its tabs comes back; else, all back, the tab that was in front
+    /// is selected and the window's note written. A window closed meanwhile
+    /// takes the tabs not yet back with it. Either end answers the remote
+    /// client who asked for it (_answerReopenedWindow).
+    function _reopenNextWindowTab() {
+        var s = _reopeningWindow
+        if (!s) {
+            _reopenWindowTimer.stop()
+            return
+        }
+        // Should a step wait in a nested event loop, this timer fires in it.
+        if (s.busy) return
+        var win = s.win
+        if (!win || windows.indexOf(win) === -1) {
+            _reopenWindowTimer.stop()
+            _reopeningWindow = null
+            _answerReopenedWindow(s, "failed")
+            return
+        }
+        if (!win.canReopenTab()) return
+        s.busy = true
+        try {
+            // One change to the window a step: each waits for the one before.
+            if (s.freshTab && s.next > 0 && win.dropFreshTab(s.freshTab)) {
+                s.freshTab = ""
+                return
+            }
+            var tabs = s.record.tabs
+            if (s.next < tabs.length) {
+                var tab = tabs[s.next++]
+                // In front in its own window, which is in front or not as
+                // it opened.
+                var tabId = win.reopenClosedTab(tab, true) || ""
+                s.tabIds.push(tabId)
+                if (tabId && tab.tabUuid && tabId !== tab.tabUuid)
+                    _retargetClosedPanes(tab.tabUuid, tabId)
+                return
+            }
+            _reopenWindowTimer.stop()
+            _reopeningWindow = null
+            var current = s.tabIds[s.record.currentIndex] || ""
+            try {
+                win.finishReopenedWindow(current, s.record.windowNoteKnown ? (s.record.windowNote || "") : "")
+            } finally {
+                _answerReopenedWindow(s, "failed")
+            }
+        } finally {
+            s.busy = false
+        }
+    }
+
+    /// Answer the remote client who asked for the window `s` puts back
+    /// (_reopeningWindow), unless none did or it is answered already: "ok"
+    /// when one of its tabs is back -- as a tab put back is "ok" once it is
+    /// there, before its panes are built -- else `otherwise`: "failed" once
+    /// it is over, "unknown" at the app's deadline (_reopenWindowDeadline).
+    function _answerReopenedWindow(s, otherwise) {
+        var answer = s.answer
+        if (!answer) return
+        s.answer = null
+        _reopenWindowDeadline.stop()
+        answer(s.tabIds.some(function(id) { return id !== "" }) ? "ok" : otherwise)
+    }
+
+    // Takes _reopenClosedWindow a step at a time while a window is put back.
+    property Timer _reopenWindowTimer: Timer {
+        interval: 50; repeat: true
+        onTriggered: appRoot._reopenNextWindowTab()
+    }
+
+    // The app's deadline for answering a remote client's reopen of a window
+    // (_answerReopenedWindow): a second inside the daemon's, as
+    // TerminalTabs._sessionWaitMs is, so that the answer reaches the daemon
+    // before it stops waiting and answers "unknown" itself. A big window can
+    // take longer to come back, and goes on coming back: one with a tab back
+    // by then is "ok", the rest of its tabs following; one with none yet is
+    // "unknown", as it may still come back.
+    property Timer _reopenWindowDeadline: Timer {
+        interval: Math.max(1000, sessionManager.tabOpenDeadlineMs() - 1000)
+        onTriggered: if (appRoot._reopeningWindow) appRoot._answerReopenedWindow(appRoot._reopeningWindow, "unknown")
+    }
 
     // On cold launch, replace the default tab with one at the requested folder.
     function _replaceFreshWindow(workDir) {
@@ -44,7 +428,12 @@ QtObject {
     property var _savedState: null
 
     property ApplicationSettings appSettings: ApplicationSettings {
-        onInitializedSettings: _tryRestore()
+        onInitializedSettings: {
+            _tryRestore()
+            // Not before: whether it was asked comes with the settings.
+            if (!appSettings.aiToolsSetupOffered)
+                _aiToolsSetupOfferTimer.start()
+        }
     }
 
     function _defaultProfile() {
@@ -59,6 +448,11 @@ QtObject {
 
     function _startFresh() {
         _savedState = null
+        // Destroy orphan daemon sessions left over from a previous launch
+        // (e.g. the app crashed before saving state, or state was cleared).
+        // Without this, remote clients would show phantom sessions alongside
+        // the newly created one.
+        sessionManager.destroyOrphanSessions()
         createWindow(_defaultProfile())
     }
 
@@ -74,6 +468,7 @@ QtObject {
         if (!stateJson) { _startFresh(); return }
 
         try { _savedState = JSON.parse(stateJson) } catch(e) { _startFresh(); return }
+        if (_savedState.windows) _savedState = _dropUnrestorableTabs(_savedState)
         if (!_savedState.windows || _savedState.windows.length === 0) { _startFresh(); return }
 
         if (appSettings.autoRestoreSessions) {
@@ -85,11 +480,41 @@ QtObject {
         }
     }
 
+    /// The saved layout without the tabs that cannot be rebuilt, and without the
+    /// windows that leaves empty.
+    ///
+    /// A tab saved with no split tree has no pane to restore: it came back as a
+    /// tab with no terminal, and one that could not even be closed. Only a broken
+    /// moment produces such a row (see captureState in TerminalTabs), but a
+    /// layout saved before that was guarded against can still hold some.
+    function _dropUnrestorableTabs(state) {
+        var kept = []
+        for (var w = 0; w < state.windows.length; w++) {
+            var win = state.windows[w]
+            var tabs = []
+            var active = 0
+            var saved = win.tabs || []
+            for (var t = 0; t < saved.length; t++) {
+                if (!saved[t].splitTree) continue
+                if (t === win.activeTabIndex) active = tabs.length
+                tabs.push(saved[t])
+            }
+            if (tabs.length === 0) continue
+            win.tabs = tabs
+            win.activeTabIndex = active
+            kept.push(win)
+        }
+        state.windows = kept
+        return state
+    }
+
     function _performRestore() {
         var state = _savedState; _savedState = null
         appSettings.storage.setSetting("_SESSION_STATE", "")
         for (var w = 0; w < state.windows.length; w++)
             _restoreWindow(state.windows[w])
+        // Whatever this layout did not bring back cannot come back later.
+        _collectOrphanNotesSoon()
     }
 
     function _restoreWindow(winState) {
@@ -97,6 +522,9 @@ QtObject {
             "defaultProfileString": winState.defaultProfileString || "",
             "_restoreMode": true
         })
+        // Before anything in it can try to start a shell; released by the
+        // window's restore once its attaches are done.
+        _holdShellCreation(win)
         if (winState.geometry) {
             win.x = winState.geometry.x; win.y = winState.geometry.y
             win.width = winState.geometry.width; win.height = winState.geometry.height
@@ -105,24 +533,159 @@ QtObject {
         win.badgeCountChanged.connect(_updateDockBadge)
         windows = windows.concat([win])
         win.visible = true
+        _activateWindowAndFocus(win)
         Qt.callLater(function() {
-            win.restoreTabs(winState.tabs, winState.activeTabIndex, winState.customWindowTitle)
+            win.restoreTabs(winState.tabs, winState.activeTabIndex, winState.customWindowTitle,
+                            winState.windowUuid || "", winState.windowFounderSession || "")
         })
     }
 
+    // ---- New shells during a restore ------------------------------------------
+    //
+    // Every CREATE makes the daemon destroy each session no client is attached to
+    // (purge_orphan_sessions_for_create in daemon/event_loop.cpp). A restore
+    // reattaches panes one at a time, window by window and tab by tab, so while it
+    // runs the sessions of the panes still to come are exactly such sessions. One
+    // pane starting a shell -- a tab saved without a session, or an attach that
+    // failed -- destroyed the live shells of every tab after it, and those tabs
+    // then failed to attach in turn and came back as new, empty shells.
+    //
+    // So during a restore a pane that needs a new shell waits until every
+    // restoring window has made its attach attempts; the waiting panes then start
+    // in the order they asked. Outside a restore nothing waits.
+    property int _shellCreationHolds: 0
+    property var _deferredShellStarts: []
+
+    function _holdShellCreation(win) {
+        if (!win || win._holdsShellCreation) return
+        win._holdsShellCreation = true
+        _shellCreationHolds++
+        _shellCreationWatchdog.restart()
+    }
+
+    /// A window's restore has attached everything it is going to, or the window
+    /// went away. Idempotent per window.
+    function releaseShellCreation(win) {
+        if (!win || !win._holdsShellCreation) return
+        win._holdsShellCreation = false
+        if (_shellCreationHolds > 0) _shellCreationHolds--
+        if (_shellCreationHolds === 0) {
+            _flushDeferredShellStarts()
+            _saveRestoredState()
+        }
+    }
+
+    // A pane that finds a new AI session in another folder than the one it
+    // keeps asks the person which to keep (PreprocessedTerminal.aiSessionChange).
+    // One question at a time, asked from here, whose object lives as long as
+    // the app: the alert runs a nested event loop, during which the pane, its
+    // tab or its window can close. _aiSessionChangeAsked is the pane being
+    // asked, null when none is; it reads null too once that pane has closed.
+    property var _aiSessionChangeAsked: null
+    property var _aiSessionChangeOffers: []
+
+    /// `pane` has a question. It is asked on a later turn, if the pane can
+    /// show it then (aiSessionChangeShowable); a pane offers it again at its
+    /// next poll, so one that cannot, or that waits behind another, is not
+    /// kept.
+    function offerAiSessionChange(pane) {
+        if (_aiSessionChangeAsked || _isQuitting) return
+        if (_aiSessionChangeOffers.indexOf(pane) === -1)
+            _aiSessionChangeOffers = _aiSessionChangeOffers.concat([pane])
+        Qt.callLater(_askAiSessionChange)
+    }
+
+    function _askAiSessionChange() {
+        var offers = _aiSessionChangeOffers
+        _aiSessionChangeOffers = []
+        if (_aiSessionChangeAsked || _isQuitting) return
+        for (var i = 0; i < offers.length; i++) {
+            var pane = offers[i]
+            if (!pane || !pane.aiSessionChangeShowable()) continue
+            var saved = pane.aiSessionChange.old
+            var found = pane.aiSessionChange["new"]
+            // Each folder last in its own string: one holding "%1" stays as it is.
+            var text = qsTr("Saved: %1 session %2").arg(saved.tool).arg(saved.sessionId)
+                     + "\n" + qsTr("in %1").arg(saved.folder)
+                     + "\n\n" + qsTr("New: %1 session %2").arg(found.tool).arg(found.sessionId)
+                     + "\n" + qsTr("in %1").arg(found.folder || qsTr("an unknown folder"))
+                     + "\n\n" + qsTr("Update saves the new session for this pane. Quit AI quits %1 and keeps the saved one.").arg(found.tool)
+            _aiSessionChangeAsked = pane
+            var answer = nativeAlert.ask(qsTr("Replace the saved AI session?"), text,
+                                         qsTr("Update"), qsTr("Quit AI"))
+            _aiSessionChangeAsked = null
+            if (answer >= 0 && pane)
+                pane.answerAiSessionChange(found.sessionId, answer === 1)
+            return
+        }
+    }
+
+    /// `pane`'s question has gone: answered, dropped, or its pane is closing.
+    /// An alert still asking it closes unanswered.
+    function aiSessionChangeGone(pane) {
+        if (pane && pane === _aiSessionChangeAsked)
+            nativeAlert.closeAsk()
+    }
+
+    /// The restore is done: every window has attached what it could and the
+    /// shells that waited have started. _performRestore() cleared the saved
+    /// layout before building, and the periodic save comes a minute later; an
+    /// app ending in between found nothing to restore, and the next launch
+    /// destroyed every session (_startFresh). Not while a window is still
+    /// being built, which only the watchdog lets happen: that window's own
+    /// release saves.
+    function _saveRestoredState() {
+        if (_isQuitting || windows.length === 0) return
+        for (var i = 0; i < windows.length; i++)
+            if (windows[i]._restoreMode) return
+        saveSessionState()
+    }
+
+    function startShellWhenAllowed(start) {
+        if (_shellCreationHolds > 0) {
+            _deferredShellStarts = _deferredShellStarts.concat([start])
+            return
+        }
+        start()
+    }
+
+    function _flushDeferredShellStarts() {
+        _shellCreationWatchdog.stop()
+        _shellCreationHolds = 0
+        var pending = _deferredShellStarts
+        _deferredShellStarts = []
+        if (_isQuitting) return      // nobody would ever see these shells
+        // Each start is a CREATE that waits in a nested event loop. A pane that
+        // asks meanwhile finds no hold left and starts at once.
+        for (var i = 0; i < pending.length; i++) {
+            try { pending[i]() } catch (e) {}
+        }
+    }
+
+    // Last resort, so a restore that never reports back cannot leave panes without
+    // a shell. Firing early costs only what every restore cost before.
+    property Timer _shellCreationWatchdog: Timer {
+        interval: 60000; repeat: false
+        onTriggered: appRoot._flushDeferredShellStarts()
+    }
+
     function _discardAndStartFresh() {
-        // Destroy orphan daemon sessions from the saved state
+        // Destroy orphan daemon sessions and clean up scrollback files
         if (_savedState && _savedState.windows) {
             for (var w = 0; w < _savedState.windows.length; w++) {
                 var tabs = _savedState.windows[w].tabs
                 if (!tabs) continue
                 for (var t = 0; t < tabs.length; t++) {
                     _destroySplitTreeSessions(tabs[t].splitTree)
+                    _cleanScrollbackForTree(tabs[t].splitTree)
                 }
             }
         }
         appSettings.storage.setSetting("_SESSION_STATE", "")
         _startFresh()
+        // Every record from that layout is unreachable now, and nothing is
+        // pending that could make it reachable again.
+        _collectOrphanNotesSoon()
     }
 
     function _destroySplitTreeSessions(tree) {
@@ -136,28 +699,143 @@ QtObject {
         }
     }
 
-    property TimeManager timeManager: TimeManager {
-        enableTimer: true
-    }
+    // enableTimer is NOT set here: TimeManager derives it from its active-pane
+    // refcount (panes register via acquire()/release() while they need
+    // continuous time). Hardwiring it true ran the CRT shader every frame
+    // forever, starving the GUI thread under CPU contention. See TimeManager.qml.
+    property TimeManager timeManager: TimeManager {}
 
     // Periodic save for crash protection
     property Timer _periodicSaveTimer: Timer {
         interval: 60000; repeat: true
         running: windows.length > 0
-        onTriggered: saveSessionState()
+        onTriggered: {
+            saveSessionState()
+            _collectOrphanNotes()
+        }
+    }
+
+    /// Drop note records nothing can reach any more, and the AI sessions kept
+    /// for panes (AiSessionLookup) that no pane took.
+    ///
+    /// Timing is the whole difficulty: a record whose session has not been
+    /// restored YET is indistinguishable from one whose session is gone for
+    /// good. So this runs only on the periodic tick -- a minute after launch at
+    /// the earliest -- and only once no restore is staged and no pane still owes
+    /// a note migration. Getting it wrong deletes notes that were coming back.
+    /// Returns true when it actually swept; false when it is still too early to
+    /// tell an orphan from a record whose session is on its way back.
+    function _collectOrphanNotes() {
+        if (_savedState) return false    // a restore is still staged
+        if (windows.length === 0) return false
+        // EVERY window must be fully settled -- built, with every pane holding a
+        // real session id and owing no migration. _savedState alone is not a
+        // barrier: _performRestore() nulls it before it builds anything, and the
+        // build then continues across nested event loops for as long as the
+        // attaches take. A single unaccounted pane means a record that is about
+        // to be migrated could be swept as an orphan first.
+        for (var i = 0; i < windows.length; i++)
+            if (!windows[i].notesSettled()) return false
+        sessionManager.collectOrphanNotes()
+        // A pane's AI session goes where its note goes
+        // (PreprocessedTerminal._takeSavedAiSession): by now every pane has
+        // taken its own.
+        aiSessions.forgetUnclaimedSessions()
+        return true
+    }
+
+    /// Collect as soon as the answer is certain, rather than on the next tick.
+    ///
+    /// Discarding a restore, and finishing one, are the two moments when an
+    /// unreachable record stops being ambiguous -- until then a record whose
+    /// session has not been restored YET looks exactly like one that is gone.
+    /// Waiting out the periodic minute keeps notes nobody can reach, which is
+    /// the opposite of what the store promises.
+    ///
+    /// It retries because a restore settles over several event loop turns: panes
+    /// take their session ids asynchronously, and _collectOrphanNotes() refuses
+    /// while any of them still owes a migration. The cap keeps this from
+    /// spinning on a window that never settles; the periodic tick remains the
+    /// backstop either way.
+    property Timer _collectNotesSoonTimer: Timer {
+        property int attempts: 0
+        interval: 2000
+        repeat: true
+        onTriggered: {
+            attempts++
+            if (appRoot._collectOrphanNotes() || attempts >= 15) {
+                stop()
+                attempts = 0
+            }
+        }
+    }
+
+    function _collectOrphanNotesSoon() {
+        _collectNotesSoonTimer.attempts = 0
+        _collectNotesSoonTimer.restart()
     }
 
     property Timer _daemonQueryTimeout: Timer {
         interval: 3000; repeat: false
         onTriggered: {
             if (!_savedState) return
-            console.warn("Daemon query timed out — restoring layout with fresh shells")
+            // The daemon never answered: restore the layout with fresh shells.
             _performRestore()
         }
     }
 
     property Connections _sessionManagerConn: Connections {
         target: sessionManager
+        function onTabOpenRequested(requestId, originSessionId, folder, command, title) {
+            appRoot.openTabForAgent(requestId, originSessionId, folder, command, title)
+        }
+        function onPaneOpenRequested(requestId, paneSessionId, below, folder, command, name, expectedTabId) {
+            appRoot.openPaneForAgent(requestId, paneSessionId, below, folder, command, name, expectedTabId)
+        }
+        function onPaneSplitRequested(paneSessionId, below) {
+            appRoot.splitPaneForRemote(paneSessionId, below)
+        }
+        // A remote client's Resume of a pane's AI session, its answer to a
+        // pane's question about a new one, and its Reopen Closed Tab and
+        // Remove of a Recently Closed record: each answered exactly once
+        // (_carryOutRemoteAction).
+        function onPaneAiResumeRequested(requestId, paneSessionId, where, aiId) {
+            appRoot._carryOutRemoteAction(requestId, function(answer) {
+                appRoot.resumeAiSessionForRemote(paneSessionId, where, aiId, answer)
+            })
+        }
+        function onPaneAiAnswerRequested(requestId, paneSessionId, update, aiId) {
+            appRoot._carryOutRemoteAction(requestId, function(answer) {
+                appRoot.answerAiSessionChangeForRemote(paneSessionId, update, aiId, answer)
+            })
+        }
+        function onClosedTabReopenRequested(requestId, closedId) {
+            appRoot._carryOutRemoteAction(requestId, function(answer) {
+                appRoot.reopenClosedTabById(closedId, answer)
+            })
+        }
+        function onClosedTabDeleteRequested(requestId, closedId) {
+            appRoot._carryOutRemoteAction(requestId, function(answer) {
+                appRoot.deleteClosedTabById(closedId, answer)
+            })
+        }
+        function onPaneArrangeRequested(requestId, op, paneSessionId, otherSessionId, expectedTabId, percent, axis) {
+            appRoot.arrangePanesForAgent(requestId, op, paneSessionId, otherSessionId, expectedTabId, percent, axis)
+        }
+        function onProfileRequested(requestId, op, scope, tabId, paneId, paneIds, name, other, settings) {
+            appRoot.answerProfileRequest(requestId, op, scope, tabId, paneId, paneIds, name, other, settings)
+        }
+        // The daemon resets each session's auto_answer_enabled to false on a
+        // fresh connection, so re-push the whole policy tree on reconnect.
+        function onDaemonReconnected() {
+            appRoot.refreshAllAutoAnswer()
+        }
+        // Every connection, the first one included, has heard nothing of
+        // Recently Closed. Each window's tabs publish their panes' AI
+        // sessions themselves (TerminalTabs).
+        function onDaemonConnected() {
+            appRoot._publishClosedTabs()
+        }
         function onSessionsListed(sessions) {
             _daemonQueryTimeout.stop()
             if (!_savedState) return
@@ -191,7 +869,7 @@ QtObject {
         sourceComponent: RestoreSessionDialog {
             onRestoreRequested: {
                 restoreDialogLoader.active = false
-                _performRestore()
+                _restoreAfterDialogTimer.start()
             }
             onDiscardRequested: {
                 restoreDialogLoader.active = false
@@ -200,13 +878,30 @@ QtObject {
             onAlwaysRestoreRequested: {
                 appSettings.autoRestoreSessions = true
                 restoreDialogLoader.active = false
-                _performRestore()
+                _restoreAfterDialogTimer.start()
             }
+        }
+    }
+
+    property Timer _restoreAfterDialogTimer: Timer {
+        interval: 50
+        repeat: false
+        onTriggered: {
+            if (!_savedState) return
+            _performRestore()
         }
     }
 
     property SettingsWindow settingsWindow: SettingsWindow {
         visible: false
+        remoteAccessBackend: appRoot.remoteAccessBackendRef
+    }
+
+    // An AI tool asking for one of the person's tabs: it shows itself when an
+    // ask comes, and is not modal (see HandoverDialog.qml).
+    property HandoverDialog handoverDialog: HandoverDialog {
+        backend: sessionManager
+        appQuitting: appRoot._isQuitting
     }
 
     property AboutDialog aboutDialog: AboutDialog {
@@ -225,6 +920,41 @@ QtObject {
             badgeHelper.updateBadge(total)
     }
 
+    // Re-push the effective auto-answer policy for every tab of every window.
+    // Fired on a global-setting change (each inherit tab re-resolves) and on
+    // daemon reconnect (the daemon resets every session to OFF, so a re-push is
+    // mandatory). This is a GLOBAL app setting — never routed via profileSettings.
+    function refreshAllAutoAnswer() {
+        for (var i = 0; i < windows.length; i++) {
+            if (windows[i])
+                windows[i].refreshAllAutoAnswer()
+        }
+    }
+
+    // Editing the trigger-phrase list is a GLOBAL action: re-seed every open
+    // session in every window, not just tabs opened afterwards.
+    function refreshAllAutoAnswerPhrases() {
+        for (var i = 0; i < windows.length; i++) {
+            if (windows[i])
+                windows[i].refreshAllAutoAnswerPhrases()
+        }
+    }
+
+    property Connections _autoAnswerSettingConn: Connections {
+        target: appSettings
+        function onAutoAnswerPermissionsChanged() {
+            appRoot.refreshAllAutoAnswer()
+        }
+        // Order against ApplicationSettings' own push into the matcher is NOT
+        // guaranteed (both hang off this one signal) and does not need to be: a
+        // session's enabled set is only a set of ids, and a phrase the matcher
+        // does not yet know simply cannot match. Whichever runs second, the next
+        // scan -- debounced by 400ms -- sees a consistent pair.
+        function onAutoAnswerPhrasesChanged() {
+            appRoot.refreshAllAutoAnswerPhrases()
+        }
+    }
+
     function getProfileList() {
         var result = []
         for (var i = 0; i < appSettings.profilesList.count; i++) {
@@ -235,7 +965,295 @@ QtObject {
         return result
     }
 
+    /// The window showing the tab with this daemon session id, or null.
+    function findWindowBySessionId(sessionId) {
+        for (var i = 0; i < windows.length; i++) {
+            if (windows[i].hasSession(sessionId))
+                return windows[i]
+        }
+        return null
+    }
+
+    /// Open the tab an AI tool asked for, and tell the daemon what came of it.
+    ///
+    /// The answer is sent when the new tab HAS a daemon session id, not when the
+    /// tab appears: the id is the whole point of the request, since it is how
+    /// the caller writes that tab's note. When no id arrives in time, nothing is
+    /// sent and the daemon tells the caller the outcome is unknown -- true, and
+    /// better than a failure for a tab that is sitting there open.
+    function openTabForAgent(requestId, originSessionId, folder, command, title) {
+        var target = findWindowBySessionId(originSessionId)
+        if (!target) {
+            // The tab that asked has closed, or belongs to no window of ours.
+            sessionManager.answerTabOpen(requestId, sessionManager.tabOpenRefused(), "")
+            return
+        }
+        var opening = target.openTabForAgent(folder, command, title, function(sessionId, gone, tabId) {
+            if (sessionId)
+                sessionManager.answerTabOpen(requestId, sessionManager.tabOpenOk(), sessionId, tabId || "")
+            else if (gone)
+                sessionManager.answerTabOpen(requestId, sessionManager.tabOpenFailed(), "")
+            // Otherwise say nothing: the tab is open, it simply has no name yet.
+        })
+        if (!opening)
+            sessionManager.answerTabOpen(requestId, sessionManager.tabOpenFailed(), "")
+    }
+
+    /// Open the pane an AI tool asked for beside the pane running
+    /// `paneSessionId`, and tell the daemon what came of it, as for a tab:
+    /// once the new pane has a session id, or nothing when none came in time.
+    /// `expectedTabId`: the tab the daemon judged the split in, checked when
+    /// the split is carried out (TerminalTabs.splitPaneForAgent), or empty.
+    function openPaneForAgent(requestId, paneSessionId, below, folder, command, name, expectedTabId) {
+        var target = findWindowBySessionId(paneSessionId)
+        if (!target) {
+            // That pane has closed, or belongs to no window of ours.
+            sessionManager.answerPaneOpen(requestId, sessionManager.tabOpenRefused(), "", "")
+            return
+        }
+        target.openPaneForAgent(paneSessionId, below, folder, command, name, function(outcome, sessionId, tabId) {
+            if (outcome === "ok")
+                sessionManager.answerPaneOpen(requestId, sessionManager.tabOpenOk(), sessionId, tabId)
+            else if (outcome === "refused")
+                sessionManager.answerPaneOpen(requestId, sessionManager.tabOpenRefused(), "", "")
+            else if (outcome === "failed")
+                sessionManager.answerPaneOpen(requestId, sessionManager.tabOpenFailed(), "", "")
+            else if (outcome === "tab changed")
+                sessionManager.answerPaneOpen(requestId, sessionManager.tabOpenTabChanged(), "", "")
+            // "unknown": say nothing; the pane is open, it simply has no name yet.
+        }, expectedTabId || "")
+    }
+
+    /// Split the pane running `paneSessionId` for a remote client
+    /// (MSG_PANE_SPLIT), the new pane below it or to its right. Nothing is
+    /// answered: the new pane shows in the remote client's next session list,
+    /// and a pane in no window of ours is simply not split.
+    function splitPaneForRemote(paneSessionId, below) {
+        var target = findWindowBySessionId(paneSessionId)
+        if (target)
+            target.splitPaneForRemote(paneSessionId, below)
+    }
+
+    /// The answer to the remote client's request `requestId`
+    /// (sessionManager.answerRemoteAction): a function of an outcome that
+    /// sends its status (_remoteActionStatus) the first time it is called,
+    /// and nothing after.
+    function _remoteActionAnswer(requestId) {
+        var answered = false
+        return function(outcome) {
+            if (answered) return
+            answered = true
+            sessionManager.answerRemoteAction(requestId, _remoteActionStatus(outcome))
+        }
+    }
+
+    /// The status a remote client is answered with for `outcome`, as the tabs
+    /// and Recently Closed give one; "unknown", or any other, is not known.
+    function _remoteActionStatus(outcome) {
+        return outcome === "ok" ? sessionManager.remoteActionOk()
+             : outcome === "gone" ? sessionManager.remoteActionGone()
+             : outcome === "busy" ? sessionManager.remoteActionBusy()
+             : outcome === "ai running" ? sessionManager.remoteActionAiRunning()
+             : outcome === "not at prompt" ? sessionManager.remoteActionNotAtPrompt()
+             : outcome === "failed" ? sessionManager.remoteActionFailed()
+             : sessionManager.remoteActionUnknown()
+    }
+
+    /// Carry out the remote client's request `requestId` by act(answer), with
+    /// answer(outcome) to answer it, once (_remoteActionAnswer). One whose
+    /// handling throws is answered "unknown" at once, rather than at the
+    /// daemon's deadline, and the error still reported.
+    function _carryOutRemoteAction(requestId, act) {
+        var answer = _remoteActionAnswer(requestId)
+        try {
+            act(answer)
+        } catch (e) {
+            answer("unknown")
+            throw e
+        }
+    }
+
+    /// A remote client's Resume of the AI session `aiId` of the pane running
+    /// `paneSessionId`, as `where` says, in that pane's window
+    /// (TerminalTabs.resumeAiSessionForRemote): answer(outcome) once, "gone"
+    /// when no window has that pane.
+    function resumeAiSessionForRemote(paneSessionId, where, aiId, answer) {
+        var target = findWindowBySessionId(paneSessionId)
+        if (!target) {
+            answer("gone")
+            return
+        }
+        target.resumeAiSessionForRemote(paneSessionId, where, aiId, answer)
+    }
+
+    /// A remote client's answer to the question of the pane running
+    /// `paneSessionId` about its new AI session `aiId`
+    /// (TerminalTabs.answerAiSessionChangeForRemote): "ok" when taken, then
+    /// the Mac's alert asking it closes (aiSessionChangeGone), else "gone".
+    function answerAiSessionChangeForRemote(paneSessionId, update, aiId, answer) {
+        var target = findWindowBySessionId(paneSessionId)
+        answer(target && target.answerAiSessionChangeForRemote(paneSessionId, update, aiId) ? "ok" : "gone")
+    }
+
+    /// Swap two panes of a tab, turn a pane's split, or move a divider, for an
+    /// AI tool (PROTOCOL.md section 13), and answer the daemon exactly once. A
+    /// pane in no window is refused, and two panes in two windows are in two
+    /// tabs; the window checks the rest as it carries it out
+    /// (TerminalTabs.arrangePanesForAgent). Every pane of the tab has sent its
+    /// META, on the same socket, before the answer goes.
+    function arrangePanesForAgent(requestId, op, paneSessionId, otherSessionId, expectedTabId, percent, axis) {
+        var target = findWindowBySessionId(paneSessionId)
+        var other = op === "swap" ? findWindowBySessionId(otherSessionId) : target
+        var outcome = (!target || !other) ? "refused"
+                    : (other !== target) ? "tab changed"
+                    : target.arrangePanesForAgent(op, paneSessionId, otherSessionId, expectedTabId || "",
+                                                  percent, axis || "")
+        var status = outcome === "ok" ? sessionManager.paneArrangeOk()
+                   : outcome === "not split" ? sessionManager.paneArrangeNotSplit()
+                   : outcome === "tab changed" ? sessionManager.paneArrangeTabChanged()
+                   : sessionManager.paneArrangeRefused()
+        sessionManager.answerPaneArrange(requestId, status)
+    }
+
+    /// An AI tool's profile request (MSG_PROFILE_REQ), once the daemon has
+    /// checked the switch and that the target is the tool's: carried out by
+    /// ProfileTools.carryOut and answered exactly once.
+    function answerProfileRequest(requestId, op, scope, tabId, paneId, paneIds, name, other, settings) {
+        var ids = []
+        for (var i = 0; i < (paneIds ? paneIds.length : 0); i++) ids.push(String(paneIds[i]))
+        var req = { scope: scope || "", tabId: tabId || "", paneId: paneId || "", paneIds: ids,
+                    name: name || "", other: other || "", settings: settings || "" }
+        var r
+        try {
+            r = ProfileTools.carryOut(op, req, _profileEnv())
+        } catch (e) {
+            r = { status: "refused", text: "CRT Plus could not carry that out" }
+        }
+        var status = r.status === "ok" ? sessionManager.profileOk()
+                   : r.status === "tab changed" ? sessionManager.profileTabChanged()
+                   : sessionManager.profileRefused()
+        sessionManager.answerProfile(requestId, status, r.text)
+    }
+
+    /// What ProfileTools.carryOut reads and changes: the profile list and the
+    /// Settings functions the Profiles tab uses, and the panes a target reaches.
+    function _profileEnv() {
+        return {
+            profiles: function() {
+                var rows = []
+                for (var i = 0; i < appSettings.profilesList.count; i++) {
+                    var row = appSettings.profilesList.get(i)
+                    rows.push({ text: row.text, obj_string: row.obj_string, builtin: row.builtin })
+                }
+                return rows
+            },
+            defaultName: appSettings.defaultProfileName,
+            mayChange: appSettings.aiMayChangeProfiles,
+            switchLabel: appSettings.aiSwitchLabel("aiMayChangeProfiles"),
+            target: function(tabId, paneId, scope, paneIds) {
+                var t = _profileTarget(tabId, paneId, scope, paneIds)
+                if (t.status) return t
+                var looks = [], indices = []
+                for (var i = 0; i < t.panes.length; i++) {
+                    looks.push(t.panes[i].leaf.paneProfileSettings.composeProfileObject())
+                    indices.push(t.panes[i].leaf.paneProfileSettings.currentProfileIndex)
+                }
+                return { count: t.panes.length, looks: looks, indices: indices,
+                         shownLook: t.shown.paneProfileSettings.composeProfileObject(),
+                         shownIndex: t.shown.paneProfileSettings.currentProfileIndex,
+                         apply: function(newLooks, newIndices) { t.window.setPaneLooks(t.panes, newLooks, newIndices) } }
+            },
+            fonts: function() { return _listedFonts() },
+            stringify: function(object) { return appSettings.stringify(object) },
+            append: function(profileName, text) {
+                appSettings.appendCustomProfile(profileName, text)
+                appSettings.storeCustomProfiles()
+            },
+            update: function(index, text) { appSettings.updateProfileString(index, text) },
+            rename: function(index, newName) { appSettings.renameProfile(index, newName) },
+            remove: function(index) { return appSettings.removeCustomProfile(index) },
+            setDefault: function(index) { appSettings.setDefaultProfile(index) }
+        }
+    }
+
+    /// The panes a profile request's target reaches, in the window holding
+    /// tab `tabId` (TerminalTabs.profileTarget), with that window; or the
+    /// answer when there are none to reach.
+    function _profileTarget(tabId, paneId, scope, paneIds) {
+        for (var w = 0; w < windows.length; w++) {
+            if (!windows[w].holdsTab(tabId)) continue
+            var target = windows[w].profileTarget(tabId, paneId, scope, paneIds)
+            if (target.outcome === "ok") {
+                target.window = windows[w]
+                return target
+            }
+            return target.outcome === "tab changed"
+                ? { status: "tab changed", text: "that tab's panes changed since the request was checked; nothing changed" }
+                : { status: "refused", text: "CRT Plus is rebuilding that window; nothing changed, ask again shortly" }
+        }
+        return { status: "tab changed", text: "that tab is gone; nothing changed" }
+    }
+
+    /// The fonts CRT Plus lists, for ProfileTools.mergeLook.
+    function _listedFonts() {
+        var model = appSettings.fontManager.fontList
+        var fonts = []
+        for (var i = 0; i < model.count; i++) {
+            var font = model.get(i)
+            fonts.push({ name: font.name, isSystemFont: font.isSystemFont, lowResolutionFont: font.lowResolutionFont })
+        }
+        return fonts
+    }
+
+    /// Every stored profile index, per window (TerminalTabs.profileHolders).
+    function profileHolders() {
+        var holders = []
+        for (var i = 0; i < windows.length; i++) holders.push(windows[i].profileHolders())
+        return holders
+    }
+
+    /// After profile row `removed` is deleted (ApplicationSettings.removeCustomProfile).
+    function remapProfileIndices(removed) {
+        for (var i = 0; i < windows.length; i++) windows[i].remapProfileIndices(removed)
+    }
+
+    /// Whether tabs are still to be rebuilt from a saved layout, which names
+    /// each tab's profile by row (ApplicationSettings.profileRemovalProblem):
+    /// a restore staged, its dialog up, or a window still rebuilding tabs.
+    function restoreWaiting() {
+        if (_savedState || restoreDialogLoader.active) return true
+        for (var i = 0; i < windows.length; i++)
+            if (windows[i]._restoreMode) return true
+        return false
+    }
+
+    function findWindowById(windowId) {
+        for (var i = 0; i < windows.length; i++) {
+            if (windows[i].windowId === windowId)
+                return windows[i]
+        }
+        return null
+    }
+
+    function _activateWindowAndFocus(win) {
+        if (!win) return
+        win.raise()
+        win.requestActivate()
+        Qt.callLater(function() {
+            if (win.visible)
+                win.focusActivePaneLater()
+        })
+    }
+
     function createWindow(profileString, workDir) {
+        return _createWindow(profileString, workDir, true)
+    }
+
+    /// A new window, brought to the front when `inFront`. Without it -- a
+    /// window a remote client put back -- the window that has the keyboard
+    /// gets it back once the new one is shown, and with the app in the
+    /// background nothing is activated, which would bring the app forward.
+    function _createWindow(profileString, workDir, inFront) {
         var props = {}
         if (profileString && profileString !== "")
             props.defaultProfileString = profileString
@@ -250,9 +1268,91 @@ QtObject {
             win.y = lastWin.y + 30
         }
 
+        // Looked for once the new window is built: its first shell starts in
+        // a nested event loop, while the person can move to another window.
+        var keyWindow = null
+        for (var i = 0; !inFront && i < windows.length && !keyWindow; i++)
+            if (windows[i].active) keyWindow = windows[i]
         win.badgeCountChanged.connect(_updateDockBadge)
         windows = windows.concat([win])
         win.visible = true
+        if (inFront)
+            _activateWindowAndFocus(win)
+        else if (keyWindow && windows.indexOf(keyWindow) !== -1 && Qt.application.state === Qt.ApplicationActive)
+            _activateWindowAndFocus(keyWindow)
+        return win
+    }
+
+    function createTabInWindow(windowId, workDir) {
+        var target = findWindowById(windowId)
+        if (!target)
+            return
+        target.addTabWithWorkDir(workDir || "")
+    }
+
+    function closeTabInWindow(windowId, tabIndex) {
+        var target = findWindowById(windowId)
+        if (!target)
+            return
+        // Remote: the client that asked has already confirmed with the user.
+        target.closeTab(tabIndex, true)
+    }
+
+    // Move ONE pane into its own tab, addressed by its daemon session id.
+    function detachPaneInWindow(windowId, sessionId) {
+        var target = findWindowById(windowId)
+        if (!target)
+            return
+        target.detachPaneBySessionId(sessionId)
+    }
+
+    // Close ONE pane, addressed by its daemon session id. `fromDevice`: a
+    // person asked on a paired device, not an AI tool. `expectedTabId`: the tab
+    // the daemon judged the close in, or empty (see tabChangedFor).
+    function closePaneInWindow(windowId, sessionId, fromDevice, expectedTabId) {
+        if (tabChangedFor(expectedTabId, sessionId)) {
+            sessionManager.refuseCloseTabChanged(sessionId, false)
+            return
+        }
+        var target = findWindowById(windowId)
+        if (!target)
+            return
+        target.closePaneBySessionId(sessionId, fromDevice === true)
+    }
+
+    // The whole tab that holds `sessionId`, however many panes it has.
+    function closeTabOfSession(windowId, sessionId, expectedTabId) {
+        if (tabChangedFor(expectedTabId, sessionId)) {
+            sessionManager.refuseCloseTabChanged(sessionId, true)
+            return
+        }
+        var target = findWindowById(windowId)
+        if (!target)
+            return
+        target.closeTabBySessionId(sessionId)
+    }
+
+    /// Whether a close the daemon judged in the tab `expectedTabId`
+    /// (CAP2_APP_TAB_CHECK) would now land elsewhere: `sessionId` runs in a
+    /// pane of another tab, in any window. Checked before anything of the
+    /// app's own refuses the close, so such a close is never answered
+    /// LAST_WINDOW. False with no tab to check (empty), and for a session in no
+    /// tab at all: that close comes to what it always did.
+    function tabChangedFor(expectedTabId, sessionId) {
+        if (!expectedTabId || !sessionId) return false
+        for (var i = 0; i < windows.length; i++) {
+            var held = windows[i].tabIdOfSession(sessionId)
+            if (held !== null) return held !== expectedTabId
+        }
+        return false
+    }
+
+    function closeWindowById(windowId) {
+        var target = findWindowById(windowId)
+        if (!target)
+            return
+        // Remote: confirmed on the client, so onClosing must not prompt here.
+        target.closeFromRemote()
     }
 
     // Split the focused pane in the active window.
@@ -294,6 +1394,131 @@ QtObject {
         }
     }
 
+    // ---- Setting up AI tools --------------------------------------------------
+
+    // The window a setup tab, or one changing Claude Code's rule for the tools,
+    // is opening in, until that tab has a session id or is gone
+    // (_openAIToolsTab); null when none is, and once that window has closed.
+    property var _aiToolsSetupWindow: null
+
+    /// The command that sets the AI tools up, as Settings > AI shows it and
+    /// openAIToolsSetup runs it: with Claude Code's rule for the CRT Plus
+    /// tools, or taking it out, as appSettings.aiClaudeToolsAllowed says.
+    function aiToolsSetupCommand() {
+        return "crt-note install-mcp" + (appSettings.aiClaudeToolsAllowed ? "" : " --no-allow-tools")
+    }
+
+    /// Set up the AI tools: a tab titled "AI Tools Setup" running
+    /// aiToolsSetupCommand(), in front, in `win` or, with none named, in the
+    /// terminal window the person was last in -- a new window when there is
+    /// none -- and that window brought forward, over Settings as well. A tab,
+    /// not a process of the app's own: the command looks for the tools on PATH,
+    /// and an app opened from the Finder has a bare one, while a tab runs it
+    /// through the person's login shell (TerminalTabs.shellPropsForCommand),
+    /// which also leaves what it reported on screen above a prompt. Asked again
+    /// while the tab asked for before is still being opened -- a double click
+    /// -- it opens nothing: the two would run together, writing the same tools'
+    /// settings files at once.
+    function openAIToolsSetup(win) {
+        if (_isQuitting || _aiToolsTabOpening()) return
+        if (!_openAIToolsTab(win, aiToolsSetupCommand(), qsTr("AI Tools Setup")))
+            nativeAlert.message(qsTr("AI tools not set up"),
+                                qsTr("A tab cannot be opened while panes are being rearranged. Try again in a moment."))
+    }
+
+    /// Put Claude Code's rule for the CRT Plus tools in, or take it out, as its
+    /// switch in Settings > AI now stands: a tab titled "Claude Code
+    /// Permissions" running `crt-note allow-tools on` or `off`, which changes
+    /// that rule alone. A tab for the reasons openAIToolsSetup gives: its login
+    /// shell has the CLAUDE_CONFIG_DIR the setup had, so the rule lands in the
+    /// settings the hooks are in, and what it did stays on screen. Called on a
+    /// click of the switch; the tab opens a moment after the last click, going
+    /// by where the switch ended up, so two clicks open one tab, and never
+    /// while another such tab is still opening.
+    function applyClaudeToolsPermission() {
+        if (!_isQuitting) _claudeToolsPermissionTimer.restart()
+    }
+
+    property Timer _claudeToolsPermissionTimer: Timer {
+        interval: 500
+        onTriggered: {
+            if (appRoot._isQuitting) return
+            if (appRoot._aiToolsTabOpening()) {
+                restart()
+                return
+            }
+            var allowed = appSettings.aiClaudeToolsAllowed
+            if (!appRoot._openAIToolsTab(null, "crt-note allow-tools " + (allowed ? "on" : "off"),
+                                         qsTr("Claude Code Permissions"))) {
+                // Nothing was changed, so the switch goes back to say so.
+                appSettings.aiClaudeToolsAllowed = !allowed
+                nativeAlert.message(qsTr("Claude Code's settings not changed"),
+                                    qsTr("A tab cannot be opened while panes are being rearranged. Try again in a moment."))
+            }
+        }
+    }
+
+    /// Whether a tab of _openAIToolsTab is still being opened.
+    function _aiToolsTabOpening() {
+        return !!_aiToolsSetupWindow && windows.indexOf(_aiToolsSetupWindow) !== -1
+    }
+
+    /// Open a tab titled `title` running `command` in front, where and as
+    /// openAIToolsSetup describes. False when that window could not open one,
+    /// and nothing was opened.
+    function _openAIToolsTab(win, command, title) {
+        if (!win || windows.indexOf(win) === -1) win = activeTerminalWindow
+        if (!win || windows.indexOf(win) === -1) win = windows.length > 0 ? windows[windows.length - 1] : null
+        if (!win) win = createWindow()
+        _activateWindowAndFocus(win)
+        _aiToolsSetupWindow = win
+        var opening = win.openTabForAgent("", command, title, function() {
+            if (appRoot._aiToolsSetupWindow === win) appRoot._aiToolsSetupWindow = null
+        }, true)
+        if (!opening) _aiToolsSetupWindow = null
+        return opening
+    }
+
+    /// Ask whether to set the AI tools up now (openAIToolsSetup), once: never
+    /// again, whichever the answer (aiToolsSetupOffered). Looked for by
+    /// _aiToolsSetupOfferTimer from when the settings are loaded, and asked
+    /// only once the app has started: a terminal window to open the tab in, no
+    /// restore staged or asked about and no window being rebuilt
+    /// (restoreWaiting), none adding a tab or being put back (_canReopenNow),
+    /// the app in front and no other question up -- an AI tool's ask for a
+    /// tab, or an alert, which ask() does not show over. Until then it looks
+    /// again; an app quit before that asks at its next launch.
+    function _offerAIToolsSetup() {
+        if (appSettings.aiToolsSetupOffered || _isQuitting) {
+            _aiToolsSetupOfferTimer.stop()
+            return
+        }
+        if (windows.length === 0 || restoreWaiting() || !_canReopenNow()
+                || Qt.application.state !== Qt.ApplicationActive || handoverDialog.visible)
+            return
+        // Stopped while the question is up: the alert runs a nested event
+        // loop, and this timer would fire in it.
+        _aiToolsSetupOfferTimer.stop()
+        var answer = nativeAlert.ask(qsTr("Set up AI tools?"),
+                                     qsTr("Claude Code, Codex, Copilot CLI, Gemini CLI and Antigravity CLI running in a CRT Plus tab can read and write the notes of their tab and window, and open other tabs to run tasks in.")
+                                     + "\n\n" + qsTr("Set Up Now opens a tab that sets up the ones it finds on this Mac. To do it later, click Set Up AI Tools in Settings > AI."),
+                                     qsTr("Set Up Now"), qsTr("Not Now"))
+        if (answer < 0) {
+            // Not shown, as another alert was up, or closed unanswered: asked
+            // again later.
+            if (!_isQuitting) _aiToolsSetupOfferTimer.start()
+            return
+        }
+        appSettings.aiToolsSetupOffered = true
+        if (answer === 1) openAIToolsSetup()
+    }
+
+    // Started once the settings are loaded, unless it was asked before.
+    property Timer _aiToolsSetupOfferTimer: Timer {
+        interval: 1500; repeat: true
+        onTriggered: appRoot._offerAIToolsSetup()
+    }
+
     function activeWindowHasTabs() {
         if (!activeTerminalWindow) return false
         return activeTerminalWindow.tabCount > 1
@@ -314,40 +1539,64 @@ QtObject {
     // Called by C++ aboutToQuit signal and by closeWindow() for last window.
     // Does NOT set _isQuitting — that's done by markQuitting().
     function saveSessionState() {
+        // Persist settings here too — not just session state. This is the path
+        // the C++ aboutToQuit fallback reaches (main.cpp), which fires on exits
+        // that never post QEvent::Quit (installer stop, SIGTERM). Session state
+        // survived those because of this fallback; settings did not, since
+        // storeSettings() only ran via markQuitting()/close(). Kept before the
+        // no-window early return so settings always flush.
+        appSettings.storeSettings()
         if (windows.length === 0) return
-        // Skip saving if no window has meaningful content (multiple tabs,
-        // splits, or was restored from a previous session).
-        var worthSaving = false
-        for (var i = 0; i < windows.length; i++) {
-            if (windows[i].isWorthSaving()) { worthSaving = true; break }
-        }
-        if (!worthSaving) {
-            appSettings.storage.setSetting("_SESSION_STATE", "")
-            return
-        }
         var state = captureAllState()
         appSettings.storage.setSetting("_SESSION_STATE", JSON.stringify(state))
+        _saveAllScrollback()
+    }
+
+    function _saveAllScrollback() {
+        var dir = scrollbackHelper.scrollbackDir()
+        for (var w = 0; w < windows.length; w++) {
+            windows[w].saveAllScrollback(dir)
+        }
+    }
+
+    function _cleanScrollbackForTree(tree) {
+        if (!tree) return
+        if (tree.type === "leaf") {
+            if (tree.sessionId && tree.sessionId !== "")
+                scrollbackHelper.removeFile(scrollbackHelper.scrollbackDir() + "/" + tree.sessionId + ".enc")
+        } else {
+            _cleanScrollbackForTree(tree.child1)
+            _cleanScrollbackForTree(tree.child2)
+        }
     }
 
     // Called from C++ AppEventFilter on QEvent::Quit.
     function markQuitting() {
         _isQuitting = true
-        saveSessionState()
+        saveSessionState()          // also persists settings (storeSettings)
+        appSettings.storeCustomProfiles()
+    }
+
+    /// True when closing `window` will DESTROY its sessions -- and so its notes.
+    ///
+    /// Two cases deliberately preserve everything and must never prompt or
+    /// delete: a quit, and the LAST window (whose sessions are kept so the next
+    /// launch can restore them).
+    function windowCloseDestroysSessions(window) {
+        return !_isQuitting && windows.length > 1 && windows.indexOf(window) !== -1
     }
 
     function closeWindow(window) {
         var idx = windows.indexOf(window)
         if (idx === -1) return
 
-        if (!_isQuitting) {
-            if (windows.length === 1) {
-                // Last window: save state and let sessions survive (DETACH via
-                // destructor). On relaunch, sessions will be reattached with
-                // scrollback, or start fresh if daemon timed them out.
-                saveSessionState()
-            } else {
-                window.destroyAllSessions()
-            }
+        if (windowCloseDestroysSessions(window)) {
+            window.destroyAllSessions()
+        } else if (!_isQuitting) {
+            // Last window: save state and let sessions survive (DETACH via
+            // destructor). On relaunch, sessions will be reattached with
+            // scrollback, or start fresh if daemon timed them out.
+            saveSessionState()
         }
 
         window.badgeCountChanged.disconnect(_updateDockBadge)
@@ -356,17 +1605,20 @@ QtObject {
         newList.splice(idx, 1)
         windows = newList
 
-        window.destroy()
-
         _updateDockBadge()
+
+        window.visible = false
+        var doomedWindow = window
+        Qt.callLater(function() {
+            doomedWindow.destroy()
+        })
 
         if (windows.length === 0) {
             appSettings.close()
         } else {
             // Activate a surviving window so macOS picks up its menu bar
             var survivor = windows[Math.min(idx, windows.length - 1)]
-            survivor.raise()
-            survivor.requestActivate()
+            _activateWindowAndFocus(survivor)
         }
     }
 }

@@ -141,8 +141,11 @@ ApplicationWindow {
                 textFormat: Text.RichText
                 onLinkActivated: function(link) { Qt.openUrlExternally(link) }
                 text: appSettings.version + " (" + appBuild + ")" + "<br><br>"
-                          + qsTr("By: ") + "Alex Fabri<br>" + qsTr(
-                          "Website: ") + "<a href=\"https://crtplus.fromhelloworld.com\">crtplus.fromhelloworld.com</a><br><br>"
+                          + "<table cellspacing=\"0\" cellpadding=\"1\">"
+                          + "<tr><td align=\"right\">" + qsTr("By:") + "&nbsp;</td><td>fromhelloworld ( Alex Fabri )</td></tr>"
+                          + "<tr><td align=\"right\">" + qsTr("Website:") + "&nbsp;</td><td><a href=\"https://crtplus.fromhelloworld.com\">crtplus.fromhelloworld.com</a></td></tr>"
+                          + (companionAppName !== "" ? "<tr><td align=\"right\">" + qsTr("App Store:") + "&nbsp;</td><td><a href=\"" + companionAppUrl + "\">" + companionAppName + "</a></td></tr>" : "")
+                          + "</table><br><br><br>"
                           + qsTr("Based on cool-retro-term by ") + "Filippo Scognamiglio"
             }
         }

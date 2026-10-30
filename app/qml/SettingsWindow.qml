@@ -42,13 +42,18 @@ ApplicationWindow {
     }
 
     property int currentTab: 0
+    property var remoteAccessBackend: null
+
+    // The "AI" entry of tabModel, and its page in the StackLayout below.
+    readonly property int aiTab: 4
 
     readonly property var tabModel: [
         { icon: "\u2261", label: qsTr("Profiles") },
         { icon: "\u25D0", label: qsTr("Appearance") },
         { icon: "\u2738", label: qsTr("Effects") },
         { icon: ">_",     label: qsTr("Terminal") },
-        { icon: "\u2726", label: qsTr("AI") }
+        { icon: "\u2726", label: qsTr("AI") },
+        { icon: "\u21C4", label: qsTr("Remote") }
     ]
 
     Column {
@@ -163,6 +168,15 @@ ApplicationWindow {
                         fill: parent
                         margins: 20
                     }
+                }
+            }
+            Item {
+                SettingsRemoteAccessTab {
+                    anchors {
+                        fill: parent
+                        margins: 20
+                    }
+                    remoteAccessBackend: settings_window.remoteAccessBackend
                 }
             }
         }

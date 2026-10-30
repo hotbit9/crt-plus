@@ -1,11 +1,11 @@
 /*******************************************************************************
 * Copyright (c) 2026 "Alex Fabri"
 * https://crtplus.fromhelloworld.com
-* https://github.com/hotbit9/cool-retro-term
+* https://github.com/hotbit9/crt-plus
 *
-* This file is part of cool-retro-term.
+* This file is part of CRT Plus.
 *
-* cool-retro-term is free software: you can redistribute it and/or modify
+* CRT Plus is free software: you can redistribute it and/or modify
 * it under the terms of the GNU General Public License as published by
 * the Free Software Foundation, either version 3 of the License, or
 * (at your option) any later version.
@@ -22,6 +22,7 @@
 #define DAEMONLAUNCHER_H
 
 #include <QString>
+#include <QStringList>
 
 class DaemonLauncher {
 public:
@@ -32,10 +33,16 @@ public:
     static QString daemonBinaryPath();
 
     // Launch daemon via posix_spawn (detached, setsid)
-    static bool launchDaemon();
+    static bool launchDaemon(const QStringList &extraArgs = QStringList());
 
     // Ensure daemon is running: check, launch if needed, wait up to 2s
     static bool ensureDaemonRunning();
+
+    // Stop the running daemon (SIGTERM + wait)
+    static void stopDaemon();
+
+    // Restart daemon with new arguments (stop + launch + wait)
+    static bool restartDaemon(const QStringList &extraArgs = QStringList());
 
 private:
     static QString socketPath();

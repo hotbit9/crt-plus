@@ -119,9 +119,24 @@ Want full-color output without the retro phosphor look? Switch to the **256 Colo
 |:-:|:-:|
 | <img src="screenshots/CRT-Plus-Claude.png" width="100%"> | <img src="screenshots/CRT-Plus-Gemini.png" width="100%"> |
 
+### Notes for Tabs & Windows
+
+Attach a note to a tab or to a window — what the task is, where it stands, links to tickets and pull requests. Notes are kept by the session daemon, so they survive app restarts, and they show on paired devices.
+- **Open**: **Shell > Tab Note…** (Cmd+Shift+N) or **Shell > Window Note…**, or right-click a tab
+- **Closing saves**: the editor has no Save button — closing it, Escape included, commits the text
+- **Plain text**, up to 4 KB; Markdown links are supported
+- **AI tools**: Claude Code, Codex, Copilot CLI and Gemini CLI running in a tab can read and write that tab's note — and open another tab, with its own note, to run a task in — through the bundled `crt-note` MCP server
+- **Setup**: run `crt-note install-mcp` once in a CRT Plus tab — the note editor's **?** button and **Settings > AI** also show the command
+- **From the shell**: `crt-note get`, `crt-note set "text"`, `crt-note append "https://…"`
+
 ## Building
 
 ### macOS
+
+Requires **Apple Silicon**. CRT Plus ships as an arm64-only binary: it is built
+against Homebrew's Qt 6, which is itself arm64-only, so there is no Intel or
+universal build.
+
 ```bash
 brew install qt6
 git clone --recursive https://github.com/hotbit9/crt-plus.git
@@ -131,3 +146,16 @@ qmake6 && make
 
 ## Credits
 Based on [cool-retro-term](https://github.com/Swordfish90/cool-retro-term) by Filippo Scognamiglio.
+
+## License
+
+CRT Plus is free software, licensed under the **GNU General Public License,
+version 3 or later** — see [LICENSE](LICENSE) (full text also in `gpl-3.0.txt`).
+
+- The application (`app/`) and the session daemon (`daemon/`) are GPL v3 or later.
+  `app/` derives from cool-retro-term, © 2013-2021 Filippo Scognamiglio, GPL v3.
+- The bundled `qmltermwidget` submodule is **GPL v2 or later** (`gpl-2.0.txt`),
+  itself derived from KDE's Konsole. It is combined here under its "or any later
+  version" clause, which makes the distributed binary as a whole GPL v3.
+
+Copyright © 2025-2026 Alex Fabri.

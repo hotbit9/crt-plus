@@ -109,6 +109,16 @@ Flickable {
                 onValueChanged: appSettings._frameSize = value
                 Binding on value { value: appSettings._frameSize }
             }
+            Label {
+                text: qsTr("Top/bottom")
+            }
+            SimpleSlider {
+                minimumValue: 0.05
+                stepSize: 0.01
+                enabled: appSettings._frameSize > 0
+                onValueChanged: appSettings._frameTopBottom = value
+                Binding on value { value: appSettings._frameTopBottom }
+            }
             StyledCheckBox {
                 text: qsTr("Solid color")
                 Layout.columnSpan: 2
