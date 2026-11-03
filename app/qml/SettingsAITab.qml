@@ -371,7 +371,7 @@ StackView {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 opacity: 0.6
-                text: qsTr("When ON, an AI tool in one tab can give the AI tool in another tab a further instruction, by typing one line there and pressing Enter exactly as you would — you see the line in that tab. CRT Plus types it only where an AI tool is running, never while a question is on the screen, never while you are typing there, and never at a shell prompt, unless you hand that tab over when an AI tool asks for it. Leave OFF unless you want one AI to direct others; with it off, tools can still leave each other messages, which carry no authority.")
+                text: qsTr("When ON, an AI tool in one tab can give the AI tool in another tab a further instruction, by typing one line there and pressing Enter exactly as you would — you see the line in that tab. CRT Plus types it only where an AI tool is running, never while a question is on the screen, never while you are typing there, and never at a shell prompt, except in a tab an AI tool opened (until you take it back) or a tab you hand over when an AI tool asks for it. Leave OFF unless you want one AI to direct others; with it off, tools can still leave each other messages, which carry no authority.")
             }
 
             SectionHeader {
@@ -442,6 +442,42 @@ StackView {
                 wrapMode: Text.WordWrap
                 opacity: 0.6
                 text: qsTr("AI tools in different tabs can leave each other messages. When ON, CRT Plus tells the tool a message is waiting by typing one line into its tab — always the same line, never the message itself. It waits while you are typing there or a question is on the screen, and only types into a tab where an AI tool is running. When OFF, a message waits until the tool looks for it.")
+            }
+
+            StyledCheckBox {
+                text: qsTr("Tell the AI when a tab it opened goes quiet")
+                Layout.fillWidth: true
+                onCheckedChanged: appSettings.aiQuietNotice = checked
+                Binding on checked { value: appSettings.aiQuietNotice }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                enabled: appSettings.aiQuietNotice
+                opacity: enabled ? 1.0 : 0.5
+                Label {
+                    text: qsTr("Wait")
+                }
+                StyledSlider {
+                    Layout.fillWidth: true
+                    id: quietWaitChanger
+                    onValueChanged: appSettings.aiQuietNoticeSeconds = Math.round(value)
+                    Binding on value { value: appSettings.aiQuietNoticeSeconds }
+                    stepSize: 15
+                    snapMode: Slider.SnapAlways
+                    from: 15
+                    to: 600
+                }
+                SizedLabel {
+                    text: qsTr("%1 s").arg(Math.round(quietWaitChanger.value))
+                }
+            }
+
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                opacity: 0.6
+                text: qsTr("When ON, an AI tool that gave a task to a tab or pane it opened, or one you handed over to it, gets a message from CRT Plus once that tab has printed nothing for this long and the tool has not looked at it since. One message each time it goes quiet, and none while the tab is asking for your attention.")
             }
 
             // The same words as the note editor's help button.

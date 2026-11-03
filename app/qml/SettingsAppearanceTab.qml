@@ -94,6 +94,61 @@ Flickable {
                 color: appSettings._frameColor
             }
         }
+        // The pane header's title: the Font color until one is picked here.
+        RowLayout {
+            Layout.fillWidth: true
+            ColorButton {
+                readonly property bool followsFont: appSettings.paneHeaderTitleColor === ""
+                name: qsTr("Pane header title")
+                height: 50
+                Layout.fillWidth: true
+                onColorSelected: function(picked) { appSettings.paneHeaderTitleColor = picked.toString() }
+                color: followsFont ? appSettings._fontColor : appSettings.paneHeaderTitleColor
+                valueText: followsFont ? qsTr("Same as Font") : ""
+            }
+            Button {
+                text: qsTr("Same as Font")
+                enabled: appSettings.paneHeaderTitleColor !== ""
+                onClicked: appSettings.paneHeaderTitleColor = ""
+            }
+        }
+        // The space before the pane header's title while the frame is on: Auto
+        // (-1, the slider at 0) until the slider is moved.
+        RowLayout {
+            Layout.fillWidth: true
+            enabled: appSettings._frameSize > 0
+            opacity: enabled ? 1.0 : 0.5
+            Label {
+                text: qsTr("Pane header title space")
+            }
+            StyledSlider {
+                id: titleSpaceSlider
+                readonly property int shown: Math.max(from, Math.min(to, appSettings.paneHeaderTitleSpace))
+                Layout.fillWidth: true
+                from: 0
+                to: 80
+                stepSize: 1
+                snapMode: Slider.SnapAlways
+                // Only a value that differs from what the profile shows is the
+                // person's: the profile's own value, or Auto showing as 0, coming
+                // in through the Binding is never written back.
+                onValueChanged: {
+                    var picked = Math.round(value)
+                    if (picked !== shown)
+                        appSettings.paneHeaderTitleSpace = picked
+                }
+                Binding on value { value: titleSpaceSlider.shown }
+            }
+            SizedLabel {
+                text: appSettings.paneHeaderTitleSpace >= 0
+                      ? qsTr("%1 px").arg(appSettings.paneHeaderTitleSpace) : qsTr("Auto")
+            }
+            Button {
+                text: qsTr("Auto")
+                enabled: appSettings.paneHeaderTitleSpace >= 0
+                onClicked: appSettings.paneHeaderTitleSpace = -1
+            }
+        }
 
         // FRAME ////////////////////////////////////////////////////////////////
         SectionHeader {

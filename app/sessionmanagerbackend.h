@@ -134,11 +134,12 @@ public:
     /// other tabs (typing into them), a tool being told that a message is
     /// waiting for it, CRT Plus answering a listed question by itself in a tab
     /// an AI tool opened, AI tools typing instructions into other tabs, and AI
-    /// tools changing profiles and how panes look. A no-op against a daemon
-    /// without CAP_TAB_KEYS.
+    /// tools changing profiles and how panes look; and how long a tab an AI tool
+    /// gave work stays quiet before that tool is told, in seconds (0: never). A
+    /// no-op against a daemon without CAP_TAB_KEYS.
     Q_INVOKABLE void sendTabPrefs(bool aiMayAnswerPrompts, bool aiNudges, bool aiAnswerAutomatically,
                                   bool aiMaySendToTabs, bool aiMayCloseTabs, bool aiMayCloseAnyTab,
-                                  bool aiAllowOutsideTools, bool aiMayChangeProfiles);
+                                  bool aiAllowOutsideTools, bool aiMayChangeProfiles, int quietNoticeSeconds);
 
     /// The list of questions an AI tool may answer in another tab, as it ships:
     /// rows of {id, question, answer, enabled}. One-time answers come ticked,

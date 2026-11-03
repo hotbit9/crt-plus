@@ -55,6 +55,8 @@ var KEYS = {
     "windowOpacity": { type: "number", min: 0.3, max: 1 },
     "rasterization": { type: "integer", min: 0, max: 4 },
     "cursorShape": { type: "integer", min: 0, max: 2 },
+    // Pixels before the pane header's title while the frame is on; -1 is Auto.
+    "paneHeaderTitleSpace": { type: "integer", min: 0, max: 80, autoValue: -1 },
     "fontSource": { type: "integer", min: 0, max: 1 },
     "preserveAnsiColors": { type: "boolean" },
     "highImpedance": { type: "boolean" },
@@ -64,6 +66,8 @@ var KEYS = {
     "backgroundColor": { type: "color" },
     "fontColor": { type: "color" },
     "frameColor": { type: "color" },
+    // "" makes the pane header's title follow the font color again.
+    "paneHeaderTitleColor": { type: "color", fontColorWhenEmpty: true },
     "fontName": { type: "font" },
     "terminalColorScheme": { type: "scheme" },
     "cursorCharacter": { type: "cursor" }
@@ -82,6 +86,7 @@ var NO_RASTERIZATION = 0
 // not hold them. It leaves every other key as the pane has it.
 var LOAD_DEFAULTS = { "terminalColorScheme": "cool-retro-term", "preserveAnsiColors": false,
                       "frameTopBottom": 1.0, "solidFrameColor": false, "flatFrame": false,
+                      "paneHeaderTitleColor": "", "paneHeaderTitleSpace": -1,
                       "cursorShape": 0, "cursorCharacter": "" }
 
 // A surrogate without its other half counts as the 3 bytes of U+FFFD.
@@ -135,12 +140,18 @@ function _checkValue(key, value) {
             return key + " must be a number"
         if (rule.type === "integer" && Math.floor(value) !== value)
             return key + " must be a whole number"
+        if (rule.autoValue !== undefined && value === rule.autoValue)
+            return ""
         if (value < rule.min || value > rule.max)
             return key + " must be from " + rule.min + " to " + rule.max
+                   + (rule.autoValue !== undefined ? ", or " + rule.autoValue + " for Auto" : "")
         return ""
     case "boolean":
         return typeof value === "boolean" ? "" : key + " must be true or false"
     case "color":
+        if (rule.fontColorWhenEmpty)
+            return typeof value === "string" && (value === "" || /^#[0-9a-fA-F]{6}$/.test(value))
+                   ? "" : key + " must be a color written \"#rrggbb\", or \"\" for the font color"
         return typeof value === "string" && /^#[0-9a-fA-F]{6}$/.test(value)
                ? "" : key + " must be a color written \"#rrggbb\""
     case "font":

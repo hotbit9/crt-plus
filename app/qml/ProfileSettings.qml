@@ -32,6 +32,11 @@ QtObject {
     property string _backgroundColor: "#000000"
     property string _fontColor: "#ff8100"
     property string _frameColor: "#ffffff"
+    // The pane header's title colour, "#rrggbb"; empty to follow the Font color.
+    property string paneHeaderTitleColor: ""
+    // The space before the pane header's title, in pixels, 0 to 80, used while
+    // the frame is on; -1 for Auto (SplitPane's _paneHeaderInset).
+    property int paneHeaderTitleSpace: -1
     property string terminalColorScheme: "cool-retro-term"
     property bool preserveAnsiColors: false
     property real flickering: 0.1
@@ -165,6 +170,8 @@ QtObject {
             "frameShininess": _frameShininess,
             "solidFrameColor": solidFrameColor,
             "flatFrame": flatFrame,
+            "paneHeaderTitleColor": paneHeaderTitleColor,
+            "paneHeaderTitleSpace": paneHeaderTitleSpace,
             "fontScaling": fontScaling,
             "useCustomCommand": useCustomCommand,
             "customCommand": customCommand,
@@ -218,6 +225,8 @@ QtObject {
         _frameShininess = s.frameShininess !== undefined ? s.frameShininess : _frameShininess
         solidFrameColor = s.solidFrameColor !== undefined ? s.solidFrameColor : false
         flatFrame = s.flatFrame !== undefined ? s.flatFrame : false
+        paneHeaderTitleColor = s.paneHeaderTitleColor !== undefined ? s.paneHeaderTitleColor : ""
+        paneHeaderTitleSpace = s.paneHeaderTitleSpace !== undefined ? s.paneHeaderTitleSpace : -1
         blinkingCursor = s.blinkingCursor !== undefined ? s.blinkingCursor : blinkingCursor
         cursorShape = s.cursorShape !== undefined ? s.cursorShape : 0
         cursorCharacter = s.cursorCharacter !== undefined ? s.cursorCharacter : ""
@@ -265,6 +274,8 @@ QtObject {
         _frameShininess = appSettings._frameShininess
         solidFrameColor = appSettings.solidFrameColor
         flatFrame = appSettings.flatFrame
+        paneHeaderTitleColor = appSettings.paneHeaderTitleColor
+        paneHeaderTitleSpace = appSettings.paneHeaderTitleSpace
         blinkingCursor = appSettings.blinkingCursor
         cursorShape = appSettings.cursorShape
         cursorCharacter = appSettings.cursorCharacter
@@ -317,6 +328,8 @@ QtObject {
         appSettings._frameShininess = _frameShininess
         appSettings.solidFrameColor = solidFrameColor
         appSettings.flatFrame = flatFrame
+        appSettings.paneHeaderTitleColor = paneHeaderTitleColor
+        appSettings.paneHeaderTitleSpace = paneHeaderTitleSpace
         appSettings.blinkingCursor = blinkingCursor
         appSettings.cursorShape = cursorShape
         appSettings.cursorCharacter = cursorCharacter

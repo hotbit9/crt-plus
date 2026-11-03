@@ -27,6 +27,9 @@ Item {
     signal colorSelected(color color)
     property color color
     property string name
+    // Shown in place of the hex value when set, as for a colour that follows
+    // another one.
+    property string valueText: ""
 
     ColorDialog {
         id: colorDialog
@@ -71,7 +74,8 @@ Item {
                     opacity: 0.7
                 }
                 Text {
-                    text: rootItem.color.toString().toUpperCase()
+                    text: rootItem.valueText !== "" ? rootItem.valueText
+                                                    : rootItem.color.toString().toUpperCase()
                     font.pixelSize: 12
                     font.bold: true
                     color: palette.text

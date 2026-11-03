@@ -95,13 +95,25 @@ Item {
     // frame stays as thick at the top as at the bottom; only a border thinner
     // than the header makes room for the rest. Worked out from the pane's own
     // size, which the terminal's depends on.
-    readonly property real _frameTopBorder: {
+    readonly property real _frameSideBorder: {
         var ps = paneProfileSettings || terminalWindow.profileSettings
         if (!ps || !(ps.frameSize > 0)) return 0
         return Utils.frameSideBorder(ps.frameSize, terminalWindow.normalizedWindowScale, width, height)
-               * ps._frameTopBottom
+    }
+    readonly property real _frameTopBorder: {
+        var ps = paneProfileSettings || terminalWindow.profileSettings
+        return ps ? _frameSideBorder * ps._frameTopBottom : 0
     }
     readonly property bool _paneHeaderOnFrame: _frameTopBorder >= _paneHeaderBarHeight
+    // On the frame, the title and the glyphs start where the side borders end,
+    // in line with the screen, clear of the corners where the borders meet.
+    readonly property real _paneHeaderInset: _paneHeaderOnFrame ? Math.max(8, _frameSideBorder) : 8
+    // The space before the title alone: the profile's own (0 or more) while the
+    // frame is on, else _paneHeaderInset.
+    readonly property real _paneHeaderTitleInset: {
+        var ps = paneProfileSettings || terminalWindow.profileSettings
+        return ps && ps.frameSize > 0 && ps.paneHeaderTitleSpace >= 0 ? ps.paneHeaderTitleSpace : _paneHeaderInset
+    }
     // The room the header takes above the terminal: none while it is hidden or
     // fits on the frame.
     readonly property int paneHeaderHeight: paneHeaderVisible && paneHeaderShown && !_paneHeaderOnFrame
@@ -1321,8 +1333,9 @@ Item {
     // then, on the right, a sparkles glyph while the pane is handed over to an AI
     // tool, a red dot while it asks for attention, a badge while it holds a note,
     // and a close glyph. It is drawn as part of the pane's frame, in the colour of
-    // the frame's top edge, with the title in the screen's text colour, dimmed
-    // while another pane has the focus. Clicking focuses the pane,
+    // the frame's top edge, with the title in the profile's pane header title
+    // colour, or without one in the screen's text colour, dimmed while another
+    // pane has the focus. Clicking focuses the pane,
     // double-clicking renames it, the note badge opens its note as the tab
     // strip's note glyph does, and the close glyph closes the pane.
     Rectangle {
@@ -1337,6 +1350,9 @@ Item {
         readonly property color textColor: darkBackground
             ? (_luma(fg) >= 0.45 ? fg : "white")
             : "#1c1c1e"
+        // The title: the profile's pane header title colour as chosen, or,
+        // while it has none (empty), the text colour above.
+        readonly property color titleColor: ps && ps.paneHeaderTitleColor ? ps.paneHeaderTitleColor : textColor
         function _luma(c) { return c.r * 0.299 + c.g * 0.587 + c.b * 0.114 }
         // The AI tool this pane is handed over to, as the tab strip's marker
         // takes it: [{ session, ownerTitle }], empty when it is not handed over.
@@ -1368,7 +1384,7 @@ Item {
             id: paneHeaderLabel
             anchors.left: parent.left
             anchors.right: paneHeaderGlyphs.left
-            anchors.leftMargin: 8
+            anchors.leftMargin: splitPaneRoot._paneHeaderTitleInset
             anchors.rightMargin: 8
             anchors.verticalCenter: parent.verticalCenter
             textFormat: Text.PlainText
@@ -1376,14 +1392,14 @@ Item {
             elide: Text.ElideRight
             font.family: "Menlo"
             font.pixelSize: 11
-            color: paneHeader.textColor
+            color: paneHeader.titleColor
             opacity: splitPaneRoot.isFocused || paneHeaderMouse.containsMouse ? 1.0 : 0.6
         }
 
         Row {
             id: paneHeaderGlyphs
             anchors.right: parent.right
-            anchors.rightMargin: 8
+            anchors.rightMargin: splitPaneRoot._paneHeaderInset
             anchors.verticalCenter: parent.verticalCenter
             spacing: 6
 

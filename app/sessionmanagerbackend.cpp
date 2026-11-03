@@ -536,8 +536,9 @@ void SessionManagerBackend::sendNotePrefs(bool confirmNoteDeletion)
 
 void SessionManagerBackend::sendTabPrefs(bool aiMayAnswerPrompts, bool aiNudges, bool aiAnswerAutomatically,
                                          bool aiMaySendToTabs, bool aiMayCloseTabs, bool aiMayCloseAnyTab,
-                                         bool aiAllowOutsideTools, bool aiMayChangeProfiles)
+                                         bool aiAllowOutsideTools, bool aiMayChangeProfiles, int quietNoticeSeconds)
 {
+    const quint16 quiet = static_cast<quint16>(qBound(0, quietNoticeSeconds, int(TAB_QUIET_NOTICE_MAX_SECS)));
     DaemonClient::instance()->sendTabPrefs((aiMayAnswerPrompts ? TAB_PREF_AI_MAY_TYPE : 0) |
                                            (aiNudges ? TAB_PREF_NUDGE : 0) |
                                            (aiAnswerAutomatically ? TAB_PREF_AUTO_ANSWER : 0) |
@@ -548,7 +549,8 @@ void SessionManagerBackend::sendTabPrefs(bool aiMayAnswerPrompts, bool aiNudges,
                                            // it, and a paired device shows the saved value.
                                            (aiMayCloseAnyTab ? TAB_PREF_AI_MAY_CLOSE_ANY : 0) |
                                            (aiAllowOutsideTools ? TAB_PREF_OUTSIDE_TOOLS : 0) |
-                                           (aiMayChangeProfiles ? TAB_PREF_AI_PROFILES : 0));
+                                           (aiMayChangeProfiles ? TAB_PREF_AI_PROFILES : 0),
+                                           quiet);
 }
 
 QVariantList SessionManagerBackend::tabAnswerDefaultRules() const

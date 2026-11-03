@@ -72,7 +72,8 @@ QtObject {
     // person would (send_to_tab), and ask for a tab to be handed over to it.
     // Off until the person turns it on. The daemon types only into a tab with
     // an AI tool in the foreground, never into a question, and never at a shell
-    // prompt, unless the person handed that tab over when an AI tool asked for it.
+    // prompt, except in a tab an AI tool opened (until the person takes it back)
+    // or a tab the person hands over when an AI tool asks for it.
     property bool aiMaySendToTabs: false
     // Whether an AI tool may close tabs at all, and whether it may reach past the
     // tabs it owns. Both off: a tab is the person's. What a tool owns is the
@@ -96,7 +97,8 @@ QtObject {
     onAiMaySendToTabsChanged: _sendTabPrefs()
     function _sendTabPrefs() {
         sessionManager.sendTabPrefs(aiMayAnswerPrompts, aiNudges, aiAnswerAutomatically, aiMaySendToTabs,
-                                    aiMayCloseTabs, aiMayCloseAnyTab, aiAllowOutsideTools, aiMayChangeProfiles)
+                                    aiMayCloseTabs, aiMayCloseAnyTab, aiAllowOutsideTools, aiMayChangeProfiles,
+                                    aiQuietNotice ? aiQuietNoticeSeconds : 0)
     }
     onAiMayAnswerPromptsChanged: _sendTabPrefs()
     // Whether an AI tool is told that another tab has sent it a message, by one
@@ -104,6 +106,15 @@ QtObject {
     // message, and without it a message waits until the tool happens to look.
     property bool aiNudges: true
     onAiNudgesChanged: _sendTabPrefs()
+    // Whether an AI tool is told when a tab or pane it gave work -- one it opened,
+    // or one handed over to it -- has printed nothing for aiQuietNoticeSeconds and
+    // it has not looked there since: one message from CRT Plus each time it goes
+    // quiet. On by default, after a minute: without it an AI that stopped to wait
+    // never hears that its worker stopped too.
+    property bool aiQuietNotice: true
+    property int aiQuietNoticeSeconds: 60
+    onAiQuietNoticeChanged: _sendTabPrefs()
+    onAiQuietNoticeSecondsChanged: _sendTabPrefs()
     // Whether CRT Plus has asked at a launch to set the AI tools up (main.qml
     // _offerAIToolsSetup). Set whichever way the person answered, so it is
     // asked once; the button in Settings > AI stays for later.
@@ -308,6 +319,11 @@ QtObject {
     property string _backgroundColor: "#000000"
     property string _fontColor: "#ff8100"
     property string _frameColor: "#ffffff"
+    // The pane header's title colour, "#rrggbb"; empty to follow the Font color.
+    property string paneHeaderTitleColor: ""
+    // The space before the pane header's title, in pixels, 0 to 80, used while
+    // the frame is on; -1 for Auto (SplitPane's _paneHeaderInset).
+    property int paneHeaderTitleSpace: -1
     property string terminalColorScheme: "cool-retro-term"
     property bool preserveAnsiColors: false
     property string saturatedColor: Utils.mix(Utils.strToColor(_fontColor), Utils.strToColor("#FFFFFF"), (saturationColor * 0.5))
@@ -459,6 +475,8 @@ QtObject {
             "autoAnswerPermissions": autoAnswerPermissions,
             "aiMayAnswerPrompts": aiMayAnswerPrompts,
             "aiNudges": aiNudges,
+            "aiQuietNotice": aiQuietNotice,
+            "aiQuietNoticeSeconds": aiQuietNoticeSeconds,
             "aiToolsSetupOffered": aiToolsSetupOffered,
             "aiClaudeToolsAllowed": aiClaudeToolsAllowed,
             "aiAnswerRules": aiAnswerRules,
@@ -515,6 +533,8 @@ QtObject {
             "frameShininess": _frameShininess,
             "solidFrameColor": solidFrameColor,
             "flatFrame": flatFrame,
+            "paneHeaderTitleColor": paneHeaderTitleColor,
+            "paneHeaderTitleSpace": paneHeaderTitleSpace,
             "fontScaling": fontScaling,
             "useCustomCommand": useCustomCommand,
             "customCommand": customCommand,
@@ -619,6 +639,9 @@ QtObject {
         autoAnswerPermissions = settings.autoAnswerPermissions !== undefined ? settings.autoAnswerPermissions : autoAnswerPermissions
         aiMayAnswerPrompts = settings.aiMayAnswerPrompts !== undefined ? settings.aiMayAnswerPrompts : aiMayAnswerPrompts
         aiNudges = settings.aiNudges !== undefined ? settings.aiNudges : aiNudges
+        aiQuietNotice = settings.aiQuietNotice !== undefined ? settings.aiQuietNotice : aiQuietNotice
+        aiQuietNoticeSeconds = settings.aiQuietNoticeSeconds !== undefined
+                ? Math.max(15, Math.min(600, Math.round(settings.aiQuietNoticeSeconds))) : aiQuietNoticeSeconds
         aiToolsSetupOffered = settings.aiToolsSetupOffered !== undefined ? settings.aiToolsSetupOffered : aiToolsSetupOffered
         aiClaudeToolsAllowed = settings.aiClaudeToolsAllowed !== undefined ? settings.aiClaudeToolsAllowed : aiClaudeToolsAllowed
         aiAnswerRules = _mergeAiAnswerRules(settings.aiAnswerRules, settings.aiAnswerRulesOffered)
@@ -692,6 +715,8 @@ QtObject {
         _frameShininess = settings.frameShininess !== undefined ? settings.frameShininess : _frameShininess
         solidFrameColor = settings.solidFrameColor !== undefined ? settings.solidFrameColor : false
         flatFrame = settings.flatFrame !== undefined ? settings.flatFrame : false
+        paneHeaderTitleColor = settings.paneHeaderTitleColor !== undefined ? settings.paneHeaderTitleColor : ""
+        paneHeaderTitleSpace = settings.paneHeaderTitleSpace !== undefined ? settings.paneHeaderTitleSpace : -1
 
         blinkingCursor = settings.blinkingCursor !== undefined ? settings.blinkingCursor : blinkingCursor
         cursorShape = settings.cursorShape !== undefined ? settings.cursorShape : 0
@@ -1815,8 +1840,8 @@ QtObject {
             "screenCurvature", "glowingLine", "burnIn", "bloom", "jitter",
             "rgbShift", "brightness", "contrast", "highImpedance", "ambientLight",
             "windowOpacity", "_margin", "_frameSize", "_frameTopBottom", "_screenRadius",
-            "_frameShininess", "solidFrameColor", "flatFrame", "blinkingCursor",
-            "cursorShape", "cursorCharacter",
+            "_frameShininess", "solidFrameColor", "flatFrame", "paneHeaderTitleColor", "paneHeaderTitleSpace",
+            "blinkingCursor", "cursorShape", "cursorCharacter",
             "useCustomCommand", "customCommand",
             "editorCommand", "remoteEditorCommand", "promptCharacters"
         ]
@@ -1842,7 +1867,7 @@ QtObject {
         var settingsProps = [
             "effectsFrameSkip", "windowScaling", "showTerminalSize", "showMenubar",
             "bloomQuality", "burnInQuality", "autoRestoreSessions", "attentionChars",
-            "confirmNoteDeletion", "aiMayAnswerPrompts", "aiNudges", "aiToolsSetupOffered", "aiClaudeToolsAllowed", "aiAnswerRules",
+            "confirmNoteDeletion", "aiMayAnswerPrompts", "aiNudges", "aiQuietNotice", "aiQuietNoticeSeconds", "aiToolsSetupOffered", "aiClaudeToolsAllowed", "aiAnswerRules",
             "aiAnswerAutomatically", "aiMaySendToTabs", "aiMayCloseTabs", "aiMayCloseAnyTab", "aiAllowOutsideTools",
             "aiMayChangeProfiles", "autoAnswerPermissions", "scrollSpeed", "unfocusedPaneDim", "paneHeadersShown",
             "autoAnswerPhrases"
