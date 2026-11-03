@@ -1216,11 +1216,13 @@ Item{
                 var isFile = false, isFolder = false, isLink = false
                 if (!hasSelection) {
                     if (!isRemote) {
-                        var rpath = kterminal.resolveFilePathAt(rcoord.x, rcoord.y)
-                        if (rpath !== "") {
-                            var displayText = kterminal.extractPathTextAt(rcoord.x, rcoord.y)
-                            openTarget = displayText !== "" ? displayText : rpath
-                            if (rpath.endsWith("/"))
+                        // The longest text under the pointer that names an existing
+                        // file or folder, spaces and a leading ~ included. Its text,
+                        // not the word under the pointer, is what Copy and Open use.
+                        var rinfo = kterminal.resolveFilePathInfoAt(rcoord.x, rcoord.y)
+                        if (rinfo.path) {
+                            openTarget = rinfo.text
+                            if (rinfo.isDir)
                                 isFolder = true
                             else
                                 isFile = true
@@ -1281,7 +1283,9 @@ Item{
                     if (hotType > 0) {
                         if (_isRemoteSession() && hotType === 3 /* FilePath */) {
                             _openRemoteFile(coord.x, coord.y)
-                        } else {
+                        } else if (hotType !== 3 /* FilePath */ || !kterminal.resolveAndOpenFileAt(coord.x, coord.y)) {
+                            // A path is opened as checked on disk first: the
+                            // pattern match stops at a space
                             kterminal.activateHotSpotAt(coord.x, coord.y, "click-action")
                         }
                         return
@@ -1649,8 +1653,36 @@ Item{
         return fg === "ssh" || fg === "mosh" || fg === "telnet" || fg === "rlogin"
     }
 
+    // Single-quoted for a shell, except a leading ~ or ~/, which stays outside
+    // the quotes so that the shell it is sent to still expands it: ~/'a b'
     function _shellQuotePath(path) {
+        if (path === "~" || path === "~/")
+            return path
+        if (path.startsWith("~/"))
+            return "~/'" + path.substring(2).replace(/'/g, "'\\''") + "'"
         return "'" + path.replace(/'/g, "'\\''") + "'"
+    }
+
+    // ~ and ~/... as the home folder on this Mac
+    function _expandHome(path) {
+        if (path === "~")
+            return homeDir
+        if (path.startsWith("~/"))
+            return homeDir + path.substring(1)
+        return path
+    }
+
+    // A path on this Mac made absolute: ~ is the home folder, and a relative
+    // path is in this tab's folder
+    function _localAbsPath(path) {
+        path = _expandHome(path)
+        return path.startsWith("/") ? path : terminalContainer.currentDir + "/" + path
+    }
+
+    // file:// URL of an absolute path, each part percent-encoded, so spaces,
+    // #, ? and % reach Finder intact
+    function _localFileUrl(absPath) {
+        return "file://" + absPath.split("/").map(encodeURIComponent).join("/")
     }
 
     function _looksLikeDirectory(path) {
@@ -1745,26 +1777,26 @@ Item{
     }
 
     function _getFileInfo(x, y, pathText) {
+        var remote = _isRemoteSession()
+        if (!remote) {
+            // Checked on disk first: the pattern match below stops at a space
+            var rinfo = kterminal.resolveFilePathInfoAt(x, y)
+            if (rinfo.path)
+                return { path: rinfo.path, line: String(rinfo.line) }
+        }
         var ht = kterminal.hotSpotTypeAt(x, y)
         if (ht === 3) {
             var info = kterminal.hotSpotFilePathAt(x, y)
             if (info !== "") {
                 var parts = info.split(":")
-                return { path: parts[0], line: parts[1] || "1" }
-            }
-        }
-        if (!_isRemoteSession()) {
-            var resolved = kterminal.resolveFilePathAt(x, y)
-            if (resolved !== "") {
-                var rparts = resolved.split(":")
-                return { path: rparts[0], line: rparts[1] || "1" }
+                return { path: remote ? parts[0] : _expandHome(parts[0]), line: parts[1] || "1" }
             }
         }
         if (pathText && pathText !== "") {
             var cleaned = _cleanPathText(pathText)
             var suffixMatch = cleaned.match(/^(.+?):(\d+)(?::(\d+))?$/)
-            if (suffixMatch) return { path: suffixMatch[1], line: suffixMatch[2] }
-            return { path: cleaned, line: "1" }
+            if (suffixMatch) return { path: remote ? suffixMatch[1] : _expandHome(suffixMatch[1]), line: suffixMatch[2] }
+            return { path: remote ? cleaned : _expandHome(cleaned), line: "1" }
         }
         return null
     }
@@ -1776,8 +1808,9 @@ Item{
             var editor = profileSettings.remoteEditorCommand || "vim"
             ksession.sendText(editor + " +" + fi.line + " " + _shellQuotePath(fi.path) + "\n")
         } else {
-            if (!kterminal.activateHotSpotAt(x, y, "click-action"))
-                kterminal.resolveAndOpenFileAt(x, y)
+            // The path checked on disk first: the pattern match stops at a space
+            if (!kterminal.resolveAndOpenFileAt(x, y))
+                kterminal.activateHotSpotAt(x, y, "click-action")
         }
     }
 
@@ -1804,8 +1837,7 @@ Item{
         if (_isRemoteSession()) {
             ksession.sendText("cd " + _shellQuotePath(folderPath) + "\n")
         } else {
-            var absPath = folderPath.startsWith("/") ? folderPath : terminalContainer.currentDir + "/" + folderPath
-            Qt.openUrlExternally("file://" + absPath)
+            Qt.openUrlExternally(_localFileUrl(_localAbsPath(folderPath)))
         }
     }
 
@@ -1829,8 +1861,7 @@ Item{
             }
             ksession.sendText("cd " + _shellQuotePath(folderPath) + "\n")
         } else {
-            var absPath = folderPath.startsWith("/") ? folderPath : terminalContainer.currentDir + "/" + folderPath
-            openInSplitRequested({ initialWorkDir: absPath, splitOrientation: splitDir })
+            openInSplitRequested({ initialWorkDir: _localAbsPath(folderPath), splitOrientation: splitDir })
         }
     }
 
