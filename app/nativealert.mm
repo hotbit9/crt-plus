@@ -912,7 +912,31 @@ QString NativeAlert::promptNote(const QString &title, const QString &label,
         // The text area is what the user came here for, so it starts focused.
         [win makeFirstResponder:tv];
         [win makeKeyAndOrderFront:nil];
-        [NSApp runModalForWindow:win];
+        // Modal as runModalForWindow: is, but each event is seen before the
+        // session handles it. A click in another CRT Plus window, such as the
+        // terminal behind, closes the editor as Close does, which saves; the
+        // session drops the click itself, so it goes no further, and an event
+        // monitor never sees it. A click in another app leaves the editor open,
+        // so a link can be copied from there. The help alert runs its own modal
+        // loop, so a click in it never reaches this one.
+        NSModalSession session = [NSApp beginModalSessionForWindow:win];
+        while ([NSApp runModalSession:session] == NSModalResponseContinue) {
+            NSEvent *next = [NSApp nextEventMatchingMask:NSEventMaskAny
+                                               untilDate:[NSDate dateWithTimeIntervalSinceNow:0.25]
+                                                  inMode:NSModalPanelRunLoopMode
+                                                 dequeue:NO];
+            // A mouse button pressed in another window comes only as this, with
+            // no window (subtype 7, the mouse buttons): the window under the
+            // pointer says where it was pressed.
+            if (!next || next.type != NSEventTypeSystemDefined || next.subtype != 7) continue;
+            NSWindow *clicked = [NSApp windowWithWindowNumber:
+                [NSWindow windowNumberAtPoint:[NSEvent mouseLocation] belowWindowWithWindowNumber:0]];
+            if (!clicked || clicked == win || clicked.parentWindow == win ||
+                [clicked isKindOfClass:[NSPanel class]])
+                continue;
+            [win performClose:nil];
+        }
+        [NSApp endModalSession:session];
 
         // Closing commits. There is no discard path by design.
         noteText = QString::fromNSString(tv.string);
