@@ -163,6 +163,17 @@ Item {
 
     property int paneBadgeCount: 0
 
+    // A pane handed over to an AI tool shows no badge: its attention goes to
+    // that tool, which hears of it through the flag _publishAttention still
+    // sends. The badge shows again if the person takes the pane back unread.
+    readonly property bool handedOverToAI: {
+        var id = terminal ? terminal.sessionId : ""
+        var h = sessionManager.handovers
+        return !!(id && h && h[id] !== undefined)
+    }
+    readonly property int shownBadgeCount: handedOverToAI ? 0 : paneBadgeCount
+    onHandedOverToAIChanged: if (paneBadgeCount > 0 && _alive) _rootPane().badgeCountChanged()
+
     // M4: the ONE place the badge reaches the wire. paneBadgeCount is a plain
     // property, so this fires for every raise AND every clear -- bell, activity,
     // the auto-answer idle timer, focus, window activate, tab select, and the
@@ -982,7 +993,7 @@ Item {
         var leaves = allLeaves()
         var total = 0
         for (var i = 0; i < leaves.length; i++)
-            total += leaves[i].paneBadgeCount
+            total += leaves[i].shownBadgeCount
         return total
     }
 
@@ -1419,7 +1430,7 @@ Item {
 
             // Asks for attention: a dot, as the header is too low for the bell.
             Rectangle {
-                visible: splitPaneRoot.paneBadgeCount > 0
+                visible: splitPaneRoot.shownBadgeCount > 0
                 width: 7
                 height: 7
                 radius: 3.5
