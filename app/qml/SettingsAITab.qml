@@ -477,7 +477,7 @@ StackView {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 opacity: 0.6
-                text: qsTr("When ON, an AI tool that gave a task to a tab or pane it opened, or one you handed over to it, gets a message from CRT Plus once that tab has printed nothing for this long and the tool has not looked at it since. One message each time it goes quiet, and none while the tab is asking for your attention.")
+                text: qsTr("When ON, an AI tool that gave a task to a tab or pane it opened, or one you handed over to it, gets a message from CRT Plus once that tab has printed nothing for this long and the tool has not looked at it since. One message each time it goes quiet, none while its screen still shows what it showed at the last message, and none while the tab is asking for your attention.")
             }
 
             // The same words as the note editor's help button.
