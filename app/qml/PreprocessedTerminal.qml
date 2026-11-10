@@ -174,7 +174,12 @@ Item{
     // Set once the pane's session has ended: nothing is kept for it after.
     property bool _aiSessionEnded: false
     onAiSessionChanged: _keepAiSession()
-    onAiRunningChanged: _publishAiSession()
+    // While an AI tool runs, a repaint of its output that scrolls lines into
+    // history a second time is left out of history (Screen.cpp).
+    onAiRunningChanged: {
+        ksession.setSkipRepaintedHistory(aiRunning)
+        _publishAiSession()
+    }
     // Whether anything has been typed into this pane on this Mac since it was
     // built: a key, a paste, a scroll sent as arrow keys (termKeyPressed), or
     // a drop. Never cleared. A pane Reopen Closed Tab puts back resumes its AI
