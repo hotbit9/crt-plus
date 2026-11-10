@@ -46,6 +46,7 @@
 #endif
 #include "sfsymbolprovider.h"
 #include "nativealert.h"
+#include "translationpopover.h"
 #include "aisessionlookup.h"
 
 #include <QSocketNotifier>
@@ -296,6 +297,9 @@ int main(int argc, char *argv[])
 
     NativeAlert nativeAlert;
     engine.rootContext()->setContextProperty("nativeAlert", &nativeAlert);
+
+    TranslationPopover translationPopover;
+    engine.rootContext()->setContextProperty("translationPopover", &translationPopover);
 
     AiSessionLookup aiSessions;
     engine.rootContext()->setContextProperty("aiSessions", &aiSessions);

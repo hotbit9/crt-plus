@@ -48,6 +48,33 @@ SOURCES += main.cpp \
 HEADERS += macutils.h badgehelper.h sfsymbolprovider.h nativealert.h hangwatchdog.h
 OBJECTIVE_SOURCES += macutils.mm sfsymbolprovider.mm nativealert.mm
 LIBS += -framework AppKit -framework Security
+
+# Swift: the system translation popover. swiftc compiles each file to one
+# object for the app's architecture, SDK and minimum macOS, linked with the rest.
+HEADERS += translationpopover.h
+SOURCES += translationpopover.cpp
+SWIFT_SOURCES = translationpopover.swift
+SWIFT_ARCH = $$QMAKE_APPLE_DEVICE_ARCHS
+isEmpty(SWIFT_ARCH): SWIFT_ARCH = $$QT_ARCHS
+!count(SWIFT_ARCH, 1): error("The Swift step builds one architecture, not: $$SWIFT_ARCH")
+swift.input = SWIFT_SOURCES
+swift.output = ${QMAKE_FILE_BASE}_swift.o
+swift.commands = /usr/bin/xcrun --sdk $$QMAKE_MAC_SDK swiftc -parse-as-library -swift-version 6 -O \
+    -target $${SWIFT_ARCH}-apple-macos$${QMAKE_MACOSX_DEPLOYMENT_TARGET} \
+    -sdk $$shell_quote($$QMAKE_MAC_SDK_PATH) -module-name ${QMAKE_FILE_BASE} \
+    -emit-object ${QMAKE_FILE_IN} -o ${QMAKE_FILE_OUT}
+swift.variable_out = OBJECTS
+swift.name = swiftc ${QMAKE_FILE_IN}
+QMAKE_EXTRA_COMPILERS += swift
+# The object names the Swift libraries it needs; they are found where swiftc's
+# own link looks (the SDK, and the toolchain for back-deployment shims) and
+# load from /usr/lib/swift. Translation exists from macOS 14.4 only, so it is
+# linked weak: on 14.0-14.3 the app starts, and the popover reports unavailable.
+SWIFTC_PATH = $$system(/usr/bin/xcrun --sdk $$QMAKE_MAC_SDK --find swiftc)
+SWIFT_TOOLCHAIN_LIB = $$dirname(SWIFTC_PATH)/../lib/swift/macosx
+LIBS += -L$$shell_quote($$QMAKE_MAC_SDK_PATH/usr/lib/swift) -L$$shell_quote($$SWIFT_TOOLCHAIN_LIB)
+LIBS += -weak_framework Translation -weak_framework _Translation_SwiftUI
+QMAKE_RPATHDIR += /usr/lib/swift
 PLIST = $$DESTDIR/crt-plus.app/Contents/Info.plist
 # Sparkle update framework (optional — only if third_party/Sparkle is present)
 SPARKLE_DIR = $$PWD/../third_party/Sparkle

@@ -50,7 +50,15 @@ Menu {
         running: contextmenu.visible
         onTriggered: contextmenu.optionHeld = fileIO.isOptionPressed()
     }
-    onClosed: optionHeld = false
+    // Set by the Translate item, shown and cleared once the menu has closed.
+    property string _textToTranslate: ""
+    onClosed: {
+        optionHeld = false
+        if (_textToTranslate !== "") {
+            translationPopover.show(_textToTranslate, contextmenu.parent, contextmenu.x, contextmenu.y)
+            _textToTranslate = ""
+        }
+    }
     onAboutToShow: {
         hasClipboardText = fileIO.clipboardHasText()
         hasSelection = kterminal.hasSelection()
@@ -169,6 +177,15 @@ Menu {
             else
                 kterminal.copyTextToClipboard(contextmenu.openFilePath)
         }
+    }
+    // The system translation popover for the selection (macOS 14.4 and later).
+    // The text is taken when the item is chosen; the popover opens once the menu
+    // has closed, pointing at where the menu was opened.
+    MenuItem {
+        text: qsTr("Translate")
+        visible: contextmenu.hasSelection && translationPopover.available
+        height: visible ? implicitHeight : 0
+        onTriggered: contextmenu._textToTranslate = kterminal.selectedText()
     }
     MenuItem {
         text: qsTr("Paste")
