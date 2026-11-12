@@ -1,0 +1,251 @@
+/*******************************************************************************
+* Copyright (c) 2026 "Alex Fabri"
+* https://crtplus.fromhelloworld.com
+* https://github.com/hotbit9
+*
+* This file is part of CRT Plus.
+*
+* CRT Plus is free software: you can redistribute it and/or modify
+* it under the terms of the GNU General Public License as published by
+* the Free Software Foundation, either version 3 of the License, or
+* (at your option) any later version.
+*
+* This program is distributed in the hope that it will be useful,
+* but WITHOUT ANY WARRANTY; without even the implied warranty of
+* MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+* GNU General Public License for more details.
+*
+* You should have received a copy of the GNU General Public License
+* along with this program.  If not, see <http://www.gnu.org/licenses/>.
+*******************************************************************************/
+import QtQuick
+import QtQuick.Controls
+
+import "Components"
+
+// A terminal window's title bar. The window's content runs under the native
+// title bar, which then draws only the traffic lights (TerminalWindow's
+// flags): this band draws the title and the buttons, and moves and zooms the
+// window as the native title bar would.
+//
+// In full screen the title bar has no height, and the band and its buttons
+// are hidden with it. The tab sidebar's top bar shows the buttons there
+// (TabSidebar).
+Rectangle {
+    id: titleBar
+
+    readonly property bool _isDark: terminalTabs.isDark
+    // Where the buttons start: the traffic lights end at 69 on macOS 26.
+    readonly property real _rowStart: 81
+
+    // How much of the tab sidebar shows, while it is in or sliding.
+    readonly property real _sidebarWidth: terminalTabs.sidebarVisibleWidth
+
+    visible: height > 0
+    color: palette.window
+
+    // AppKit gives a press on the empty title bar to the window's view, which
+    // neither moves nor zooms the window by itself.
+    MouseArea {
+        anchors.fill: parent
+        property point _pressedAt
+        property bool _moving: false
+        onPressed: function(mouse) {
+            _pressedAt = Qt.point(mouse.x, mouse.y)
+            _moving = false
+        }
+        onPositionChanged: function(mouse) {
+            if (_moving || !pressed) return
+            if (Math.abs(mouse.x - _pressedAt.x) + Math.abs(mouse.y - _pressedAt.y) <= 3) return
+            _moving = true
+            // Here and now, not on a later turn: AppKit moves the window only
+            // while the mouse event that led here is the one it is handling.
+            terminalWindow.startSystemMove()
+        }
+        onDoubleClicked: windowChrome.titleBarDoubleClicked(terminalWindow)
+    }
+
+    // Centred like the native title, over the part of the bar right of the
+    // sidebar, and kept clear of the buttons on both sides so that it stays
+    // centred there. Without a sidebar, that is the whole bar.
+    Text {
+        readonly property real _centre: (titleBar._sidebarWidth + titleBar.width) / 2
+        readonly property real _left: Math.max(sidebarButton.x + sidebarButton.width,
+                                               titleBar._sidebarWidth) + 8
+        readonly property real _right: trailingButtons.x - 8
+        anchors.verticalCenter: parent.verticalCenter
+        width: Math.min(implicitWidth, Math.max(0, 2 * Math.min(_centre - _left, _right - _centre)))
+        x: _centre - width / 2
+        text: terminalWindow.title
+        textFormat: Text.PlainText
+        elide: Text.ElideRight
+        font.pixelSize: 13
+        font.weight: Font.DemiBold
+        color: titleBar._isDark ? "#F0F0F0" : "#1C1C1E"
+        opacity: terminalWindow.active ? 1.0 : 0.5
+    }
+
+    // A 28 x 28 button showing an SF Symbol. `text` is its tooltip, and its
+    // name for VoiceOver. `shortcutKeys`, an Action's shortcut as written
+    // there ("Meta+Shift+D"), follows the text in the tooltip as the menus
+    // show it: "(⇧⌘D)".
+    component BarButton: ToolButton {
+        id: barButton
+        property string symbol: ""
+        property bool dark: false
+        property real glyphOpacity: 1.0
+        property string shortcutKeys: ""
+        // Modifiers in the order macOS writes them, ⌃⌥⇧⌘. The app keeps Ctrl
+        // and Meta apart (AA_MacDontSwapCtrlAndMeta): Meta is ⌘, Ctrl is ⌃.
+        readonly property string _shortcutText: {
+            var keys = barButton.shortcutKeys
+            if (keys === "") return ""
+            var key = keys.endsWith("++") ? "+" : keys.substring(keys.lastIndexOf("+") + 1)
+            var mods = keys.substring(0, keys.length - key.length).split("+")
+            return (mods.indexOf("Ctrl") >= 0 ? "\u2303" : "")
+                 + (mods.indexOf("Alt") >= 0 ? "\u2325" : "")
+                 + (mods.indexOf("Shift") >= 0 ? "\u21E7" : "")
+                 + (mods.indexOf("Meta") >= 0 ? "\u2318" : "")
+                 + key
+        }
+        readonly property string _tipText: _shortcutText === "" ? text
+                                         : text + " (" + _shortcutText + ")"
+        width: 28
+        height: 28
+        padding: 0
+        focusPolicy: Qt.NoFocus
+        background: Rectangle {
+            radius: 6
+            color: barButton.pressed ? (barButton.dark ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(0, 0, 0, 0.12))
+                 : barButton.hovered ? (barButton.dark ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(0, 0, 0, 0.06))
+                 : "transparent"
+        }
+        contentItem: Item {
+            Image {
+                anchors.centerIn: parent
+                source: "image://sfsymbol/" + barButton.symbol + "?size=15&mono=1&dark="
+                        + (barButton.dark ? "1" : "0")
+                sourceSize: Qt.size(36, 30)
+                width: 18
+                height: 15
+                fillMode: Image.PreserveAspectFit
+                // Greyed while the button is disabled.
+                opacity: barButton.enabled ? barButton.glyphOpacity : 0.35
+            }
+        }
+        StyledToolTip {
+            visible: barButton.hovered && !barButton.pressed && barButton.text !== ""
+            delay: 700
+            text: barButton._tipText
+            dark: barButton.dark
+        }
+    }
+
+    // Shows or hides the tab sidebar, as View > Show Sidebar (Hide Sidebar)
+    // does: it triggers that action, and its tooltip has the action's text
+    // and shortcut. The tab sidebar's top bar has it too, in full screen.
+    component SidebarButton: BarButton {
+        symbol: "sidebar.left"
+        text: sidebarAction.text
+        shortcutKeys: String(sidebarAction.shortcut)
+        onClicked: sidebarAction.trigger()
+    }
+
+    SidebarButton {
+        id: sidebarButton
+        x: titleBar._rowStart
+        anchors.verticalCenter: parent.verticalCenter
+        dark: titleBar._isDark
+    }
+
+    // The bell, with `count` over its top right. The tab sidebar shows one
+    // too, in full screen.
+    component BellButton: BarButton {
+        id: bell
+        property int count: 0
+        symbol: "bell"
+        glyphOpacity: count > 0 ? 1.0 : 0.6
+        text: qsTr("Next Tab Asking for Attention")
+
+        // Over the bell's top right.
+        Rectangle {
+            visible: bell.count > 0
+            z: 1
+            x: 15
+            y: 3
+            height: 12
+            width: Math.max(height, countText.implicitWidth + 6)
+            radius: height / 2
+            color: bell.dark ? "#F2555A" : "#E5484D"
+            Text {
+                id: countText
+                anchors.centerIn: parent
+                text: bell.count > 99 ? "99+" : String(bell.count)
+                color: "white"
+                font.pixelSize: 9
+                font.weight: Font.DemiBold
+            }
+        }
+    }
+
+    // Split the focused pane: beside it (Pane > Split Right) or under it
+    // (Pane > Split Down). The tab sidebar shows them too, in full screen.
+    // The buttons trigger the menus' actions, and are greyed when those are.
+    component SplitButtons: Row {
+        id: splitRow
+        property bool dark: false
+        spacing: 4
+        BarButton {
+            symbol: "rectangle.split.2x1"
+            dark: splitRow.dark
+            text: splitHorizontalAction.text
+            shortcutKeys: String(splitHorizontalAction.shortcut)
+            enabled: splitHorizontalAction.enabled
+            onClicked: splitHorizontalAction.trigger()
+        }
+        BarButton {
+            symbol: "rectangle.split.1x2"
+            dark: splitRow.dark
+            text: splitVerticalAction.text
+            shortcutKeys: String(splitVerticalAction.shortcut)
+            enabled: splitVerticalAction.enabled
+            onClicked: splitVerticalAction.trigger()
+        }
+    }
+
+    // The buttons at the bar's right end: the bell, with the window's unread
+    // count, which selects the next tab that shows a badge; the split
+    // buttons; and the +, as Shell > New Tab. The tab sidebar's top bar has
+    // them too, in full screen. `tabs` is the window's TerminalTabs.
+    // The + shows no shortcut: New Tab's is a standard key, which
+    // String(shortcut) gives as a number.
+    component TrailingButtons: Row {
+        id: trailing
+        property QtObject tabs: null
+        property bool dark: false
+        spacing: 4
+        BellButton {
+            count: terminalWindow.badgeCount
+            dark: trailing.dark
+            onClicked: trailing.tabs.selectNextBadgedTab()
+        }
+        SplitButtons {
+            dark: trailing.dark
+        }
+        BarButton {
+            symbol: "plus"
+            dark: trailing.dark
+            text: newTabAction.text
+            onClicked: newTabAction.trigger()
+        }
+    }
+
+    TrailingButtons {
+        id: trailingButtons
+        anchors.right: parent.right
+        anchors.rightMargin: 10
+        anchors.verticalCenter: parent.verticalCenter
+        tabs: terminalTabs
+        dark: titleBar._isDark
+    }
+}

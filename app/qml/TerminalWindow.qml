@@ -22,17 +22,27 @@ import QtQuick.Window 2.1
 import QtQuick.Controls 2.3
 
 import "menus"
+import "utils.js" as Utils
 
 ApplicationWindow {
     id: terminalWindow
 
+    // The content runs under the title bar, which draws only the traffic
+    // lights: TitleBar draws the rest. The window's height counts the title
+    // bar, so the terminal keeps the 768 it had below it.
+    flags: Qt.Window | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint
+
     width: 1024
-    height: 768
+    height: 768 + windowChrome.titleBarHeight()
 
     minimumWidth: 320
     minimumHeight: 240
 
     visible: false
+
+    // The title bar's height, 0 in full screen: ApplicationWindow moves its
+    // contentItem down by the window's safe area, which is the title bar.
+    readonly property real titleBarHeight: contentItem.y
 
     property string defaultProfileString: ""
     property string initialWorkDir: ""
@@ -216,12 +226,27 @@ ApplicationWindow {
         return terminalTabs.isWorthSaving()
     }
 
+    // A saved window's geometry is the area below its title bar, as it was
+    // before the content ran under the title bar: a layout saved by either
+    // version restores to the same window.
     function captureWindowState() {
         var state = terminalTabs.captureState()
-        state.geometry = {"x": x, "y": y, "width": width, "height": height}
+        state.geometry = {"x": x, "y": y + titleBarHeight,
+                          "width": width, "height": height - titleBarHeight}
         state.fullscreen = fullscreen
+        state.sidebarShown = sidebarShown
+        state.sidebarWidth = sidebarWidth
         state.defaultProfileString = defaultProfileString
         return state
+    }
+
+    /// The geometry captureWindowState() saved, for a window not shown yet.
+    function restoreGeometry(geometry) {
+        var bar = windowChrome.titleBarHeight()
+        x = geometry.x
+        y = geometry.y - bar
+        width = geometry.width
+        height = geometry.height + bar
     }
 
     function restoreTabs(tabs, activeTabIndex, windowTitle, windowUuid, founder) {
@@ -265,6 +290,23 @@ ApplicationWindow {
     property bool fullscreen: false
     onFullscreenChanged: visibility = (fullscreen ? Window.FullScreen : Window.Windowed)
 
+    // Whether this window shows its tab sidebar. It starts as
+    // appSettings.sidebarShown, which follows the last one shown or hidden.
+    property bool sidebarShown: false
+    // Its width, set by dragging its edge (TabSidebar). It starts as
+    // appSettings.sidebarWidth, which follows the last one set.
+    property real sidebarWidth: appSettings.defaultSidebarWidth
+    // True only while toggleSidebar() changes sidebarShown: the sidebar then
+    // slides in or out (TerminalTabs). Set any other way, as a restore sets
+    // it, the sidebar shows or hides at once.
+    property bool _sidebarSlides: false
+    function toggleSidebar() {
+        _sidebarSlides = true
+        sidebarShown = !sidebarShown
+        _sidebarSlides = false
+        appSettings.sidebarShown = sidebarShown
+    }
+
     menuBar: WindowMenu { }
 
     // Guard against Qt6 shortcut bug: Meta+Shift+D triggers both Meta+Shift+D
@@ -284,9 +326,69 @@ ApplicationWindow {
         }
     }
 
-    property real normalizedWindowScale: 1024 / ((0.5 * width + 0.5 * height))
+    // From the area below the title bar, the whole window before the content
+    // ran under it, so the frame and curvature keep their size.
+    property real normalizedWindowScale: 1024 / ((0.5 * width + 0.5 * (height - titleBarHeight)))
 
-    color: "black"
+    // Transparent, so that what WindowChrome.setBackdrop() puts behind the
+    // content shows where the content lets it: black, the colour this was,
+    // and the blurred desktop under the tab sidebar's tint and under a
+    // see-through terminal (_blurRect).
+    color: "transparent"
+
+    // Settings > Terminal > Translucent when inactive: while another app is
+    // the active one, every window draws its terminal's background at
+    // Terminal Opacity (ShaderTerminal), over the desktop, blurred; the text,
+    // the title bar, the tab strip and the pane headers stay as they are. For the app, not for each
+    // window: going from one of its windows to another leaves them opaque.
+    readonly property bool _appActive: Qt.application.state === Qt.ApplicationActive
+    readonly property bool _translucentNow: appSettings.translucentWhenInactive
+        && appSettings.inactiveTerminalOpacity < 1 && !_appActive
+    // 0 opaque, 1 see-through, eased between the two. The window's dim and
+    // the dim of unfocused panes (SplitPane) fade out as it goes to 1.
+    property real translucency: _translucentNow ? 1 : 0
+    Behavior on translucency { NumberAnimation { duration: 180; easing.type: Easing.InOutQuad } }
+    // How opaque the terminal's background is drawn: 1 while the app is active.
+    readonly property real terminalOpacity: 1 - translucency * (1 - Math.max(appSettings.minimumInactiveTerminalOpacity, appSettings.inactiveTerminalOpacity))
+    readonly property bool _terminalSeeThrough: terminalOpacity < 1
+
+    // Where the blurred desktop goes, in points from the window's top left:
+    // all of the window below the title bar while the terminal is see-through;
+    // else the tab sidebar's panel, the part in view under the tab strip or
+    // the sidebar's own bar (TerminalTabs.sidebarPanelTop), while Settings >
+    // Sidebar > Sidebar Opacity is under 100%; else nowhere.
+    readonly property real _panelTop: titleBarHeight + terminalTabs.sidebarPanelTop
+    readonly property rect _blurRect: _terminalSeeThrough
+        ? Qt.rect(0, titleBarHeight, width, height - titleBarHeight)
+        : terminalTabs.sidebarVisibleWidth > 0 && appSettings.sidebarOpacity < 1
+        ? Qt.rect(0, _panelTop, terminalTabs.sidebarVisibleWidth, Math.max(0, height - _panelTop))
+        : Qt.rect(0, 0, 0, 0)
+    // The blur's look, dark or light: under a see-through terminal that of
+    // the terminal's background, by the tab sidebar's rule, so that a dark
+    // screen shows the desktop through dark glass and a light one through
+    // light glass; else the tab sidebar's.
+    function _backdropIsDark() {
+        if (!_terminalSeeThrough)
+            return terminalTabs.sidebarIsDark
+        return Utils.isDark(profileSettings.backgroundColor)
+    }
+    function _updateBackdrop() {
+        // Gone while the app quits.
+        if (windowChrome)
+            windowChrome.setBackdrop(terminalWindow, _blurRect, _backdropIsDark(), _terminalSeeThrough)
+    }
+    on_BlurRectChanged: _updateBackdrop()
+    Connections {
+        target: terminalTabs
+        function onSidebarIsDarkChanged() { terminalWindow._updateBackdrop() }
+    }
+    Connections {
+        target: profileSettings
+        function onBackgroundColorChanged() {
+            if (terminalWindow._terminalSeeThrough)
+                terminalWindow._updateBackdrop()
+        }
+    }
 
     title: (badgeCount > 0 ? "\u25CF " : "") + terminalTabs.currentTitle + (terminalTabs.currentRemoteControlled && terminalTabs.count === 1 ? " — Shared \u26AF" : "")
 
@@ -334,6 +436,11 @@ ApplicationWindow {
     }
 
     Component.onCompleted: {
+        windowChrome.hideTitle(terminalWindow)
+        // Black behind the content from the start: the window is transparent.
+        _updateBackdrop()
+        sidebarShown = appSettings.sidebarShown
+        sidebarWidth = appSettings.sidebarWidth
         terminalTabs.windowId = appRoot._nextWindowId++
         var scheduleSync = function() { _appSettingsSyncTimer.restart() }
         var props = [
@@ -413,6 +520,12 @@ ApplicationWindow {
         id: pasteAction
         text: qsTr("Paste")
         shortcut: StandardKey.Paste
+    }
+    Action {
+        id: sidebarAction
+        text: sidebarShown ? qsTr("Hide Sidebar") : qsTr("Show Sidebar")
+        shortcut: "Ctrl+Meta+S"
+        onTriggered: toggleSidebar()
     }
     Action {
         id: zoomIn
@@ -627,7 +740,13 @@ ApplicationWindow {
             if (wins.length < 2) return
             var idx = wins.indexOf(terminalWindow)
             var next = wins[(idx + 1) % wins.length]
-            next.show()
+            // Not show(): on macOS it is showNormal(), which takes a zoomed
+            // window back to its normal size and a full screen one out of
+            // full screen. Only a hidden or minimized window is brought back.
+            if (!next.visible)
+                next.show()
+            else if (next.visibility === Window.Minimized)
+                next.visibility = Window.Windowed
             next.raise()
             next.requestActivate()
         }
@@ -638,12 +757,23 @@ ApplicationWindow {
         height: (parent.height + Math.abs(y))
         defaultProfileString: terminalWindow.defaultProfileString
     }
-    // Dim terminal when window loses focus (lighter than split pane dimming).
-    // enabled:false ensures clicks pass through to activate AND reach the terminal.
+    // In the window's root item: the contentItem starts below the title bar.
+    TitleBar {
+        id: titleBar
+        parent: terminalWindow.contentItem.parent
+        width: parent ? parent.width : 0
+        height: terminalWindow.titleBarHeight
+    }
+    // Dim the window's content below the title bar (the terminal, the tab
+    // strip and the tab sidebar) when the window loses focus (lighter than
+    // split pane dimming). enabled:false ensures clicks pass through to
+    // activate AND reach the terminal.
+    // Gone while the terminal is see-through, as the app is not active: over
+    // the blur it would darken the desktop showing through too.
     Rectangle {
         anchors.fill: terminalTabs
         color: "black"
-        opacity: 0.35
+        opacity: 0.35 * (1 - terminalWindow.translucency)
         z: 100
         visible: !terminalWindow.active
                  && !(settingsWindow.active && appRoot.settingsOwnerWindow === terminalWindow)

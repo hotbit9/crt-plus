@@ -87,8 +87,11 @@ Item {
     MouseArea {
         id: mouseArea
         anchors.fill: parent
-        hoverEnabled: true
-        cursorShape: Qt.PointingHandCursor
+        // Disabled, it takes no click, and shows no hover or hand either.
+        // Hover still reaches a MouseArea inside a disabled item (measured),
+        // so hoverEnabled and the cursor follow `enabled` here themselves.
+        hoverEnabled: rootItem.enabled
+        cursorShape: rootItem.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
         onClicked: colorDialog.open()
     }
 }

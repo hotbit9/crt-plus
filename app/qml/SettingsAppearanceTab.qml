@@ -154,44 +154,16 @@ Flickable {
         SectionHeader {
             text: qsTr("Frame")
         }
-        GridLayout {
+        FrameControls {
             Layout.fillWidth: true
-            columns: 2
-            Label {
-                text: qsTr("Size")
-            }
-            SimpleSlider {
-                onValueChanged: appSettings._frameSize = value
-                Binding on value { value: appSettings._frameSize }
-            }
-            Label {
-                text: qsTr("Top/bottom")
-            }
-            SimpleSlider {
-                minimumValue: 0.05
-                stepSize: 0.01
-                enabled: appSettings._frameSize > 0
-                onValueChanged: appSettings._frameTopBottom = value
-                Binding on value { value: appSettings._frameTopBottom }
-            }
-            StyledCheckBox {
-                text: qsTr("Solid color")
-                Layout.columnSpan: 2
-                onCheckedChanged: {
-                    appSettings.solidFrameColor = checked
-                    if (!checked)
-                        appSettings.flatFrame = false
-                }
-                Binding on checked { value: appSettings.solidFrameColor }
-            }
-            StyledCheckBox {
-                text: qsTr("Flat")
-                Layout.columnSpan: 2
-                Layout.leftMargin: 24
-                onCheckedChanged: appSettings.flatFrame = checked
-                Binding on checked { value: appSettings.flatFrame }
-                enabled: appSettings.solidFrameColor
-            }
+            frameSize: appSettings._frameSize
+            onNewFrameSize: function(value) { appSettings._frameSize = value }
+            topBottom: appSettings._frameTopBottom
+            onNewTopBottom: function(value) { appSettings._frameTopBottom = value }
+            solid: appSettings.solidFrameColor
+            onNewSolid: function(value) { appSettings.solidFrameColor = value }
+            flat: appSettings.flatFrame
+            onNewFlat: function(value) { appSettings.flatFrame = value }
         }
 
         Item { height: 20 }

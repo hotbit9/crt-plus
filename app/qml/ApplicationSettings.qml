@@ -40,6 +40,24 @@ QtObject {
     readonly property real minBurnInFadeTime: 0.16
     readonly property real maxBurnInFadeTime: 1.6
 
+    // The width a window's tab sidebar starts with, and goes back to on a
+    // double click on its edge (TerminalWindow, TabSidebar).
+    readonly property real defaultSidebarWidth: 240
+    // The tab sidebar's colours as they start, and as TabSidebar draws one
+    // that is empty.
+    readonly property var defaultSidebarColors: ({
+        "sidebarColor": "#000000",
+        "sidebarCardColor": "#1c1c1e",
+        "sidebarCardBorderColor": "#3a3a3c",
+        "sidebarCardSelectedBorderColor": "#d1d1d6",
+        "sidebarCardTitleColor": "#f2f2f7",
+        "sidebarCardTextColor": "#aeaeb2",
+        "sidebarFrameColor": "#ffffff"
+    })
+    // The least Settings > Terminal > Terminal Opacity goes to: its slider
+    // stops there, and a lower value saved is drawn at it (TerminalWindow).
+    readonly property real minimumInactiveTerminalOpacity: 0.1
+
     // GENERAL SETTINGS ///////////////////////////////////////////////////////
     property bool autoRestoreSessions: false
     // Closing a tab or window DELETES any note on it, so by default the app asks
@@ -266,6 +284,50 @@ QtObject {
     // keeps its own (SplitPane.paneHeaderShown). A hidden one shows while the
     // pointer is over its pane.
     property bool paneHeadersShown: true
+    // Whether a new window shows its tab sidebar: as the last window whose
+    // sidebar was shown or hidden left it. Each window then keeps its own
+    // (TerminalWindow.sidebarShown).
+    property bool sidebarShown: false
+    // The width a new window's tab sidebar starts with: the last one set by
+    // dragging a sidebar's edge (TerminalWindow.sidebarWidth).
+    property real sidebarWidth: defaultSidebarWidth
+    // Whether the tab strip stays while a window's tab sidebar shows. Off, it
+    // goes as the sidebar comes in, which lists the tabs (TerminalTabs).
+    property bool tabBarWithSidebar: true
+    // The tab sidebar's colour, and how much of the desktop behind the window
+    // it covers: below 1 the desktop shows through it, blurred (TabSidebar,
+    // TerminalWindow).
+    property string sidebarColor: defaultSidebarColors.sidebarColor
+    property real sidebarOpacity: 0.55
+    // The tab sidebar's cards: each in its own profile's colours, or, off,
+    // all in these (TabSidebar's CardTheme).
+    property bool sidebarUseProfileColors: true
+    property string sidebarCardColor: defaultSidebarColors.sidebarCardColor
+    property string sidebarCardBorderColor: defaultSidebarColors.sidebarCardBorderColor
+    property string sidebarCardSelectedBorderColor: defaultSidebarColors.sidebarCardSelectedBorderColor
+    property string sidebarCardTitleColor: defaultSidebarColors.sidebarCardTitleColor
+    property string sidebarCardTextColor: defaultSidebarColors.sidebarCardTextColor
+    // How far the selected card's fill goes from its card colour toward its
+    // title colour, with either colour source; a card under the mouse goes
+    // half as far (TabSidebar's CardTheme).
+    property real sidebarSelectionStrength: 0.16
+    // An icon beside each card's title: its session's terminal, in its
+    // profile's colours (TabSidebar's CardIcon).
+    property bool sidebarShowSessionIcons: true
+    // A frame round the tab sidebar, like a profile's round its terminal
+    // (Size, Top/bottom, colour, Shininess, Solid color, Flat): off at size 0
+    // (TabSidebar).
+    property real sidebarFrameSize: 0
+    property real sidebarFrameTopBottom: 1.0
+    property string sidebarFrameColor: defaultSidebarColors.sidebarFrameColor
+    property real sidebarFrameShininess: 0.2
+    property bool sidebarFrameSolid: false
+    property bool sidebarFrameFlat: false
+    // While another app is the active one, every window draws its terminal's
+    // background, frame and margin at inactiveTerminalOpacity, over the
+    // desktop, blurred; the text as it is (TerminalWindow, ShaderTerminal).
+    property bool translucentWhenInactive: true
+    property real inactiveTerminalOpacity: 0.7
 
     readonly property string defaultAttentionChars: "\u2733\u25C7\u270B"  // ✳ ◇ ✋
     property string attentionChars: defaultAttentionChars
@@ -490,6 +552,27 @@ QtObject {
             "scrollSpeed": scrollSpeed,
             "unfocusedPaneDim": unfocusedPaneDim,
             "paneHeadersShown": paneHeadersShown,
+            "sidebarShown": sidebarShown,
+            "sidebarWidth": sidebarWidth,
+            "tabBarWithSidebar": tabBarWithSidebar,
+            "sidebarColor": sidebarColor,
+            "sidebarOpacity": sidebarOpacity,
+            "sidebarUseProfileColors": sidebarUseProfileColors,
+            "sidebarCardColor": sidebarCardColor,
+            "sidebarCardBorderColor": sidebarCardBorderColor,
+            "sidebarCardSelectedBorderColor": sidebarCardSelectedBorderColor,
+            "sidebarSelectionStrength": sidebarSelectionStrength,
+            "sidebarCardTitleColor": sidebarCardTitleColor,
+            "sidebarCardTextColor": sidebarCardTextColor,
+            "sidebarShowSessionIcons": sidebarShowSessionIcons,
+            "sidebarFrameSize": sidebarFrameSize,
+            "sidebarFrameTopBottom": sidebarFrameTopBottom,
+            "sidebarFrameColor": sidebarFrameColor,
+            "sidebarFrameShininess": sidebarFrameShininess,
+            "sidebarFrameSolid": sidebarFrameSolid,
+            "sidebarFrameFlat": sidebarFrameFlat,
+            "translucentWhenInactive": translucentWhenInactive,
+            "inactiveTerminalOpacity": inactiveTerminalOpacity,
             "autoAnswerPhrases": autoAnswerPhrases
         }
         return stringify(settings)
@@ -641,7 +724,7 @@ QtObject {
         aiNudges = settings.aiNudges !== undefined ? settings.aiNudges : aiNudges
         aiQuietNotice = settings.aiQuietNotice !== undefined ? settings.aiQuietNotice : aiQuietNotice
         aiQuietNoticeSeconds = settings.aiQuietNoticeSeconds !== undefined
-                ? Math.max(15, Math.min(600, Math.round(settings.aiQuietNoticeSeconds))) : aiQuietNoticeSeconds
+                ? Utils.clamp(Math.round(settings.aiQuietNoticeSeconds), 15, 600) : aiQuietNoticeSeconds
         aiToolsSetupOffered = settings.aiToolsSetupOffered !== undefined ? settings.aiToolsSetupOffered : aiToolsSetupOffered
         aiClaudeToolsAllowed = settings.aiClaudeToolsAllowed !== undefined ? settings.aiClaudeToolsAllowed : aiClaudeToolsAllowed
         aiAnswerRules = _mergeAiAnswerRules(settings.aiAnswerRules, settings.aiAnswerRulesOffered)
@@ -655,6 +738,27 @@ QtObject {
         scrollSpeed = settings.scrollSpeed !== undefined ? settings.scrollSpeed : scrollSpeed
         unfocusedPaneDim = settings.unfocusedPaneDim !== undefined ? settings.unfocusedPaneDim : unfocusedPaneDim
         paneHeadersShown = settings.paneHeadersShown !== undefined ? settings.paneHeadersShown : paneHeadersShown
+        sidebarShown = settings.sidebarShown !== undefined ? settings.sidebarShown : sidebarShown
+        sidebarWidth = settings.sidebarWidth !== undefined ? settings.sidebarWidth : sidebarWidth
+        tabBarWithSidebar = settings.tabBarWithSidebar !== undefined ? settings.tabBarWithSidebar : tabBarWithSidebar
+        sidebarColor = settings.sidebarColor !== undefined ? settings.sidebarColor : sidebarColor
+        sidebarOpacity = settings.sidebarOpacity !== undefined ? settings.sidebarOpacity : sidebarOpacity
+        sidebarUseProfileColors = settings.sidebarUseProfileColors !== undefined ? settings.sidebarUseProfileColors : sidebarUseProfileColors
+        sidebarCardColor = settings.sidebarCardColor !== undefined ? settings.sidebarCardColor : sidebarCardColor
+        sidebarCardBorderColor = settings.sidebarCardBorderColor !== undefined ? settings.sidebarCardBorderColor : sidebarCardBorderColor
+        sidebarCardSelectedBorderColor = settings.sidebarCardSelectedBorderColor !== undefined ? settings.sidebarCardSelectedBorderColor : sidebarCardSelectedBorderColor
+        sidebarSelectionStrength = settings.sidebarSelectionStrength !== undefined ? settings.sidebarSelectionStrength : sidebarSelectionStrength
+        sidebarCardTitleColor = settings.sidebarCardTitleColor !== undefined ? settings.sidebarCardTitleColor : sidebarCardTitleColor
+        sidebarCardTextColor = settings.sidebarCardTextColor !== undefined ? settings.sidebarCardTextColor : sidebarCardTextColor
+        sidebarShowSessionIcons = settings.sidebarShowSessionIcons !== undefined ? settings.sidebarShowSessionIcons : sidebarShowSessionIcons
+        sidebarFrameSize = settings.sidebarFrameSize !== undefined ? settings.sidebarFrameSize : sidebarFrameSize
+        sidebarFrameTopBottom = settings.sidebarFrameTopBottom !== undefined ? settings.sidebarFrameTopBottom : sidebarFrameTopBottom
+        sidebarFrameColor = settings.sidebarFrameColor !== undefined ? settings.sidebarFrameColor : sidebarFrameColor
+        sidebarFrameShininess = settings.sidebarFrameShininess !== undefined ? settings.sidebarFrameShininess : sidebarFrameShininess
+        sidebarFrameSolid = settings.sidebarFrameSolid !== undefined ? settings.sidebarFrameSolid : sidebarFrameSolid
+        sidebarFrameFlat = settings.sidebarFrameFlat !== undefined ? settings.sidebarFrameFlat : sidebarFrameFlat
+        translucentWhenInactive = settings.translucentWhenInactive !== undefined ? settings.translucentWhenInactive : translucentWhenInactive
+        inactiveTerminalOpacity = settings.inactiveTerminalOpacity !== undefined ? settings.inactiveTerminalOpacity : inactiveTerminalOpacity
 
         // Merge rather than overwrite. A stored list would otherwise win forever,
         // so a trigger phrase shipped in a later release would silently never
@@ -1870,6 +1974,11 @@ QtObject {
             "confirmNoteDeletion", "aiMayAnswerPrompts", "aiNudges", "aiQuietNotice", "aiQuietNoticeSeconds", "aiToolsSetupOffered", "aiClaudeToolsAllowed", "aiAnswerRules",
             "aiAnswerAutomatically", "aiMaySendToTabs", "aiMayCloseTabs", "aiMayCloseAnyTab", "aiAllowOutsideTools",
             "aiMayChangeProfiles", "autoAnswerPermissions", "scrollSpeed", "unfocusedPaneDim", "paneHeadersShown",
+            "sidebarShown", "sidebarWidth", "tabBarWithSidebar", "sidebarColor", "sidebarOpacity",
+            "sidebarUseProfileColors", "sidebarCardColor", "sidebarCardBorderColor",
+            "sidebarCardSelectedBorderColor", "sidebarCardTitleColor", "sidebarCardTextColor", "sidebarSelectionStrength", "sidebarShowSessionIcons",
+            "sidebarFrameSize", "sidebarFrameTopBottom", "sidebarFrameColor", "sidebarFrameShininess",
+            "sidebarFrameSolid", "sidebarFrameFlat", "translucentWhenInactive", "inactiveTerminalOpacity",
             "autoAnswerPhrases"
         ]
         for (var sp = 0; sp < settingsProps.length; sp++) {

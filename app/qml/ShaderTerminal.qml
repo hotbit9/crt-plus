@@ -121,6 +121,10 @@ Item {
         property real frameShininess: profileSettings.frameShininess
         property real bloom: parent.bloomSource ? profileSettings.effectiveBloom * 2.5 : 0
         property real preserveAnsiColors: profileSettings.preserveAnsiColors ? 1.0 : 0.0
+        // How opaque the screen's background is drawn, the text staying as it
+        // is: below 1 while the app is not the active one
+        // (TerminalWindow.terminalOpacity).
+        property real screenOpacity: terminalWindow.terminalOpacity
 
         anchors.fill: parent
         blending: false

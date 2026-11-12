@@ -44,15 +44,19 @@ ApplicationWindow {
     property int currentTab: 0
     property var remoteAccessBackend: null
 
-    // The "AI" entry of tabModel, and its page in the StackLayout below.
-    readonly property int aiTab: 4
+    // The "AI" entry of tabModel, and its page in the StackLayout below, which
+    // has the pages in tabModel's order.
+    readonly property int aiTab: tabModel.findIndex(function(tab) { return tab.key === "ai" })
 
+    // Each tab's icon: a character, or an SF Symbol (`symbol`). A tab that
+    // code opens has a `key` to find it by.
     readonly property var tabModel: [
         { icon: "\u2261", label: qsTr("Profiles") },
         { icon: "\u25D0", label: qsTr("Appearance") },
         { icon: "\u2738", label: qsTr("Effects") },
         { icon: ">_",     label: qsTr("Terminal") },
-        { icon: "\u2726", label: qsTr("AI") },
+        { icon: "",       symbol: "sidebar.left", label: qsTr("Sidebar") },
+        { icon: "\u2726", label: qsTr("AI"), key: "ai" },
         { icon: "\u21C4", label: qsTr("Remote") }
     ]
 
@@ -88,12 +92,35 @@ ApplicationWindow {
                             anchors.centerIn: parent
                             spacing: 2
 
+                            // The glyph's line, as high for a symbol, so that
+                            // every tab's name sits at the same height; as
+                            // wide as the symbol, as the Column leaves out an
+                            // item with no width, and does not draw it or
+                            // what is in it.
                             Label {
+                                id: glyph
                                 anchors.horizontalCenter: parent.horizontalCenter
+                                width: modelData.symbol ? symbolImage.width : implicitWidth
                                 text: modelData.icon
                                 font.pixelSize: 20
                                 font.bold: true
                                 color: index === currentTab ? palette.highlightedText : palette.text
+                                // In the glyph's colour (the provider's
+                                // `color`, its hex digits without the #), at
+                                // half the provider's 2x pixels.
+                                Image {
+                                    id: symbolImage
+                                    anchors.centerIn: parent
+                                    visible: !!modelData.symbol
+                                    source: modelData.symbol
+                                        ? "image://sfsymbol/" + modelData.symbol + "?size=18&mono=1&color="
+                                          + String(glyph.color).substring(1)
+                                        : ""
+                                    sourceSize: Qt.size(40, 32)
+                                    width: 20
+                                    height: 16
+                                    fillMode: Image.PreserveAspectFit
+                                }
                             }
                             Label {
                                 anchors.horizontalCenter: parent.horizontalCenter
@@ -156,6 +183,14 @@ ApplicationWindow {
             }
             Item {
                 SettingsTerminalTab {
+                    anchors {
+                        fill: parent
+                        margins: 20
+                    }
+                }
+            }
+            Item {
+                SettingsSidebarTab {
                     anchors {
                         fill: parent
                         margins: 20

@@ -46,6 +46,7 @@
 #endif
 #include "sfsymbolprovider.h"
 #include "nativealert.h"
+#include "windowchrome.h"
 #include "translationpopover.h"
 #include "aisessionlookup.h"
 
@@ -297,6 +298,9 @@ int main(int argc, char *argv[])
 
     NativeAlert nativeAlert;
     engine.rootContext()->setContextProperty("nativeAlert", &nativeAlert);
+
+    WindowChrome windowChrome;
+    engine.rootContext()->setContextProperty("windowChrome", &windowChrome);
 
     TranslationPopover translationPopover;
     engine.rootContext()->setContextProperty("translationPopover", &translationPopover);

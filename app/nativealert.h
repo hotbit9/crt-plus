@@ -39,8 +39,9 @@ public:
     ///
     /// Pasting a URL over a selection replaces the selection with a Markdown
     /// link, which is the one piece of rich text notes support.
-    /// `sizeKey` names the remembered window size. The caller passes the note
-    /// kind, so tab notes and window notes each keep one size.
+    /// `sizeKey` names the remembered window size and position. The caller
+    /// passes the note kind, so tab notes and window notes each keep one size
+    /// and one position.
     /// `title` names what the note belongs to (the tab, panel or window) and
     /// `kind` says which sort of note it is ("Tab Note"), shown beneath it.
     /// `label` is the hint shown at the bottom, beside Close.

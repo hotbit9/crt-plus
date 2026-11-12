@@ -23,6 +23,7 @@ import QtQuick.Layouts
 import QtQml.Models
 import "ProfileTools.js" as ProfileTools
 import "utils.js" as Utils
+import "Components"
 
 Item {
     id: tabsRoot
@@ -46,8 +47,35 @@ Item {
     // How far down the terminal starts: the tab row shows only with two tabs or
     // more. For what the window lays over the top of its terminal.
     readonly property real tabRowHeight: tabRow.visible ? tabRow.height : 0
+    // In a window the tab strip runs across the top, over the tab sidebar's
+    // column too, and the sidebar starts under it while it shows beside the
+    // sidebar, at the top as the tabs do while it does not. In full screen,
+    // where the title bar and its buttons are gone, the sidebar has a bar of
+    // its own as high as the strip, with those buttons on it (TabSidebar),
+    // and the strip starts right of it, beside the sidebar as the tabs are.
+    readonly property bool _sidebarHasBar: terminalWindow.titleBarHeight <= 0
+    readonly property real sidebarBarHeight: _sidebarHasBar ? tabRow.Layout.preferredHeight : 0
+    // Where the sidebar's panel starts, from the top of the tabs: the blur
+    // under it starts there too (TerminalWindow).
+    readonly property real sidebarPanelTop: _sidebarHasBar || (tabsModel.count > 1 && !_stripGoesForSidebar)
+        ? tabRow.Layout.preferredHeight : 0
     property size terminalSize: Qt.size(0, 0)
     property int totalBadgeCount: 0
+
+    // How much of the tab sidebar (TabSidebar) is in view, while it shows or
+    // slides: the title bar centres the title right of it, and the blur under
+    // it is as wide (TerminalWindow).
+    readonly property real sidebarVisibleWidth: sidebarLoader.item ? sidebarLoader.width + sidebarLoader.x : 0
+    // Whether its colour is a dark one: the blur under it (TerminalWindow) is
+    // in macOS's dark material then.
+    readonly property bool sidebarIsDark: sidebarLoader.item ? sidebarLoader.item.isDark : true
+    // The tab strip goes while the sidebar shows (Settings: Show Tab Bar with
+    // Sidebar off): up out of view as the sidebar slides in, back down as it
+    // slides out.
+    readonly property bool _stripGoesForSidebar: tabsModel.count > 1 && !appSettings.tabBarWithSidebar
+    // The split tabs whose panes the sidebar lists, by tab id, set to true.
+    // Here rather than in the sidebar so that hiding it keeps them; never saved.
+    property var sidebarExpandedTabs: ({})
 
     // True while the code is repairing tab selection after a structural change
     // (closing a tab, detaching a pane). A selection the user did not make must
@@ -67,6 +95,113 @@ Item {
 
     function currentRootSplitPane() {
         return tabRepeater.itemAt(tabBar.currentIndex)
+    }
+
+    /// The bell, on the title bar and on the sidebar's bar (TabSidebar):
+    /// selects the next tab, after the current one, that shows a badge, and in
+    /// a split tab the pane that asks when it is not the focused one. Selecting
+    /// it clears the badge, as a click on the tab does. Nothing happens when no
+    /// tab shows one.
+    function selectNextBadgedTab() {
+        var c = tabsModel.count
+        for (var step = 1; step <= c; step++) {
+            var i = (currentIndex + step) % c
+            if (tabsModel.get(i).badgeCount <= 0) continue
+            // Picked before the switch, which clears the focused pane's badge:
+            // none when that pane is one that asks.
+            var root = tabRepeater.itemAt(i)
+            var leaves = root ? root.allLeaves() : []
+            var target = null
+            for (var k = 0; k < leaves.length; k++) {
+                if (leaves[k].shownBadgeCount === 0) continue
+                if (leaves[k].isFocused) { target = null; break }
+                if (!target) target = leaves[k]
+            }
+            currentIndex = i
+            if (target) root.focusPane(target, true, true)
+            return
+        }
+    }
+
+    /// A tab chosen in the sidebar or the tab strip: the tabs' area
+    /// cross-fades from the tab shown to it. The tab shown is drawn once into
+    /// a picture over the tabs (tabFade), the switch is made under the
+    /// picture once it is drawn, and the picture fades out and goes. `then`
+    /// runs once the tab is selected.
+    /// A tab chosen while the picture is being drawn takes the place of the
+    /// one waiting; one chosen while it fades is selected at once, under it.
+    /// The tab waiting closed meanwhile, or another tab chosen meanwhile
+    /// without a fade (Next Tab, a new tab, a paired device): the picture
+    /// goes once drawn, and the tab shown stays.
+    property Item _fadeTo: null
+    property var _fadeThen: null
+    // The tab shown when the one waiting was chosen.
+    property Item _fadeFrom: null
+    property real _fadeLeft: 1
+    function selectTabFaded(index, then) {
+        var target = tabRepeater.itemAt(index)
+        // The picture up, not fading yet: the switch waits for it.
+        var drawing = tabFade.active && !tabFadeOut.running
+        if (target && index !== currentIndex && (drawing || !tabFade.active)) {
+            _fadeTo = target
+            _fadeThen = then || null
+            _fadeFrom = tabRepeater.itemAt(currentIndex)
+            if (!drawing) {
+                _fadeLeft = 1
+                tabFade.active = true
+                tabFadeDrawTimer.restart()
+            }
+            return
+        }
+        // Back to the tab shown before its picture is drawn: nothing to fade.
+        if (drawing) {
+            _fadeTo = null
+            _fadeThen = null
+            _fadeFrom = null
+            tabFadeDrawTimer.stop()
+            tabFade.active = false
+        }
+        currentIndex = index
+        if (then) then()
+    }
+    // The picture drawn (or, `drawn` false, not in time: no fade).
+    function _fadeSwitch(drawn) {
+        tabFadeDrawTimer.stop()
+        var target = _fadeTo, then = _fadeThen, from = _fadeFrom
+        _fadeTo = null
+        _fadeThen = null
+        _fadeFrom = null
+        if (!drawn) tabFade.active = false
+        var index = -1, fromOpen = false
+        for (var i = 0; i < tabRepeater.count; i++) {
+            if (tabRepeater.itemAt(i) === target) index = i
+            if (tabRepeater.itemAt(i) === from) fromOpen = true
+        }
+        // Gone meanwhile; or another tab chosen meanwhile, as the tab shown
+        // then is still open and no longer shown. (One shown in place of a
+        // tab that closed was chosen by nobody.)
+        var shown = tabRepeater.itemAt(currentIndex)
+        if (index < 0 || (fromOpen && shown !== from && shown !== target)) {
+            tabFade.active = false
+            return
+        }
+        currentIndex = index
+        if (drawn) tabFadeOut.restart()
+        if (then) then()
+    }
+    Timer {
+        id: tabFadeDrawTimer
+        interval: 100
+        onTriggered: tabsRoot._fadeSwitch(false)
+    }
+    NumberAnimation {
+        id: tabFadeOut
+        target: tabsRoot
+        property: "_fadeLeft"
+        from: 1; to: 0
+        duration: Utils.tabFadeDuration
+        easing.type: Easing.InOutQuad
+        onFinished: tabFade.active = false
     }
 
     // Per-tab profile support
@@ -108,20 +243,21 @@ Item {
     property real _dragTabWidth: 0
     property string _dragTabTitle: ""
 
-    // Dark mode: use ITU-R BT.601 luminance of the window background
-    readonly property bool _isDark: (palette.window.r * 0.299 + palette.window.g * 0.587 + palette.window.b * 0.114) < 0.5
+    // Dark mode: by the luma of the window background. The title bar and the
+    // tab sidebar's top bar follow it too.
+    readonly property bool isDark: Utils.isDark(palette.window)
 
     // Tab bar theme (macOS Terminal style)
-    readonly property color _tabContainerColor: _isDark ? "#494C48" : "#E5E5E5"
-    readonly property color _tabActiveColor:    _isDark ? "#616460" : "#FFFFFF"
-    readonly property color _tabHoverColor:     _isDark ? "#525551" : "#DBDBDB"
-    readonly property color _tabTextColor:      _isDark ? "#E0E0E0" : "#333333"
-    readonly property color _tabCloseColor:     _isDark ? "#AAAAAA" : "#666666"
-    readonly property color _tabSeparatorColor: _isDark ? "#3A3C38" : "#D0D0D0"
-    readonly property color _addBtnColor:       _isDark ? "#1A1C19" : "#E5E5E5"
-    readonly property color _addBtnHoverColor:  _isDark ? "#2A2C28" : "#DBDBDB"
-    readonly property color _addBtnShadowColor: _isDark ? "#101210" : "#D5D5D5"
-    readonly property color _addBtnTextColor:   _isDark ? "#AAAAAA" : "#555555"
+    readonly property color _tabContainerColor: isDark ? "#494C48" : "#E5E5E5"
+    readonly property color _tabActiveColor:    isDark ? "#616460" : "#FFFFFF"
+    readonly property color _tabHoverColor:     isDark ? "#525551" : "#DBDBDB"
+    readonly property color _tabTextColor:      isDark ? "#E0E0E0" : "#333333"
+    readonly property color _tabCloseColor:     isDark ? "#AAAAAA" : "#666666"
+    readonly property color _tabSeparatorColor: isDark ? "#3A3C38" : "#D0D0D0"
+    readonly property color _addBtnColor:       isDark ? "#1A1C19" : "#E5E5E5"
+    readonly property color _addBtnHoverColor:  isDark ? "#2A2C28" : "#DBDBDB"
+    readonly property color _addBtnShadowColor: isDark ? "#101210" : "#D5D5D5"
+    readonly property color _addBtnTextColor:   isDark ? "#AAAAAA" : "#555555"
 
     property string _homeDir: typeof homeDir !== "undefined" ? homeDir : ""
 
@@ -263,8 +399,8 @@ Item {
         broadcastAllTabMetadata()
     }
 
-    // Apply a tab reorder requested by a remote client (drag-reorder on the
-    // phone). `from` is the tab's current index, `to` the requested one.
+    // Apply a tab reorder requested by a remote client (a tab dragged on a
+    // paired device). `from` is the tab's current index, `to` the requested one.
     //
     // Reuses the same primitives as the local drag: tabsModel.move() then
     // broadcastAllTabMetadata(), which re-stamps tabIndex on every leaf of every
@@ -479,7 +615,7 @@ Item {
             if (!_pendingDetach) return
             var d = _pendingDetach
             // By its tab id: a tab before it can have closed since the detach.
-            var index = _rowForTabUuid(d.tabId)
+            var index = rowForTabUuid(d.tabId)
             var pane = index >= 0 ? tabRepeater.itemAt(index) : null
             if (!pane) {
                 _pendingDetach = null
@@ -538,7 +674,7 @@ Item {
             // then disarms itself -- leaving the detached view locked narrow
             // instead of filling the window.
             Qt.callLater(function() {
-                var row = _rowForTabUuid(d.tabId)
+                var row = rowForTabUuid(d.tabId)
                 var p2 = row >= 0 ? tabRepeater.itemAt(row) : null
                 if (!p2) return
                 var ls = p2.allLeaves()
@@ -566,7 +702,7 @@ Item {
     /// passed so that a binding calling this is read again once the tab's panes
     /// exist; the panes, their terminals and session ids are read here, so the
     /// binding follows those as well.
-    function _handedOverPanes(index, handovers, paneCount) {
+    function handedOverPanes(index, handovers, paneCount) {
         var out = []
         if (!handovers || index < 0 || index >= paneCount) return out
         var rootPane = tabRepeater.itemAt(index)
@@ -588,6 +724,20 @@ Item {
         return (owner !== "" ? "Handed over to \"" + owner + "\"."
                              : "Handed over to an AI tool in another tab.")
                + " Right-click the tab to take it back."
+    }
+
+    /// The tab's context menu, for the tab at `index`: the tab strip's and the
+    /// sidebar's.
+    function popupTabContextMenu(index) {
+        if (index < 0 || index >= tabsModel.count) return
+        tabContextMenu.tabIndex = index
+        tabContextMenu.hasCustomTitle = (tabsModel.get(index).customTitle !== "")
+        // By session, as they are now: the menu can stay open while tabs move.
+        tabContextMenu.handedOverSessions = handedOverPanes(index, sessionManager.handovers, tabRepeater.count).map(
+            function(pane) { return pane.session })
+        var menuRoot = tabRepeater.itemAt(index)
+        tabContextMenu.splitTab = !!menuRoot && menuRoot.allLeaves().length > 1
+        tabContextMenu.popup()
     }
 
     /// Take these panes back from the AI tools they are handed to. The daemon's
@@ -1264,7 +1414,7 @@ Item {
     function _reopenClosedPane(record, inFront) {
         var node = record.leaf
         if (!node) return ""
-        var row = _rowForTabUuid(record.tabUuid)
+        var row = rowForTabUuid(record.tabUuid)
         var rootPane = row >= 0 ? tabRepeater.itemAt(row) : null
         if (!rootPane) return reopenClosedTab(_paneTabRecord(record), inFront)
         var target = _leafOfTerminal(_terminalForSession(record.sibling))
@@ -1387,7 +1537,7 @@ Item {
 
     /// Whether this window has the tab with this tab id.
     function hasTab(tabId) {
-        return _rowForTabUuid(tabId) >= 0
+        return rowForTabUuid(tabId) >= 0
     }
 
     /// The id of the tab at `index`, "" when there is none.
@@ -1401,11 +1551,11 @@ Item {
     /// Tab. Never this window's only tab, whose close would close the window:
     /// false then, true once it is gone. The caller asks canReopenTab() first.
     function dropFreshTab(tabId) {
-        var index = _rowForTabUuid(tabId)
+        var index = rowForTabUuid(tabId)
         if (index < 0) return true
         if (tabsModel.count <= 1) return false
         closeTab(index, true, true)
-        return _rowForTabUuid(tabId) < 0
+        return rowForTabUuid(tabId) < 0
     }
 
     // A closed tab being put back, until its panes are built (_reopenTimer):
@@ -1469,7 +1619,7 @@ Item {
                 // own row when the new tab is selected.
                 _dragActive = true
                 tabsModel.move(last, at, 1)
-                var row = _rowForTabUuid(shown)
+                var row = rowForTabUuid(shown)
                 if (row >= 0) {
                     tabBar.currentIndex = row
                     _previousIndex = row
@@ -1493,7 +1643,7 @@ Item {
         onTriggered: {
             var r = tabsRoot._pendingReopen
             if (!r) return
-            var row = _rowForTabUuid(r.tabId)
+            var row = rowForTabUuid(r.tabId)
             var pane = row >= 0 ? tabRepeater.itemAt(row) : null
             try {
                 if (pane) {
@@ -1520,7 +1670,7 @@ Item {
                 terminalWindow._restoreMode = false
             }
             // Found again: the tabs could change while the panes were built.
-            row = _rowForTabUuid(r.tabId)
+            row = rowForTabUuid(r.tabId)
             pane = row >= 0 ? tabRepeater.itemAt(row) : null
             if (pane) {
                 broadcastAllTabMetadata()
@@ -1582,7 +1732,7 @@ Item {
     /// in front, as a tab the person selects, and `note`, "" for none, saved
     /// as the window's note.
     function finishReopenedWindow(tabId, note) {
-        var row = _rowForTabUuid(tabId)
+        var row = rowForTabUuid(tabId)
         if (row >= 0 && row !== tabBar.currentIndex) tabBar.currentIndex = row
         _focusActiveTabTimer.start()
         if (note) _saveWindowNoteOnceStarted(_noteTerminal(currentIndex), note)
@@ -1709,7 +1859,7 @@ Item {
     /// that has gone has nothing more to say.
     function _noteStillUnknown(note) {
         if (note.scope === "t") {
-            var row = _rowForTabUuid(note.id)
+            var row = rowForTabUuid(note.id)
             return row >= 0 && _tabNoteUnknownAt(row)
         }
         var t = note.terminal
@@ -2541,7 +2691,7 @@ Item {
     /// The row of tab `tabId` as TAB_LIST shows it: a tab id, or for a tab
     /// without one the session id of its pane. -1 when it is not here.
     function _rowForListedTab(tabId) {
-        var row = _rowForTabUuid(tabId)
+        var row = rowForTabUuid(tabId)
         return row >= 0 ? row : _tabIndexForSession(tabId)
     }
 
@@ -2733,7 +2883,7 @@ Item {
     }
 
     /// The row of the tab with this tab id, or -1 once it is gone.
-    function _rowForTabUuid(tabId) {
+    function rowForTabUuid(tabId) {
         if (!tabId) return -1
         for (var i = 0; i < tabsModel.count; i++)
             if (tabsModel.get(i).tabUuid === tabId) return i
@@ -2742,7 +2892,7 @@ Item {
 
     /// Refresh the glyph of the tab a note belongs to.
     function _refreshNoteBadgeOf(id, scope) {
-        var idx = scope === "t" ? _rowForTabUuid(id) : _tabIndexForSession(id)
+        var idx = scope === "t" ? rowForTabUuid(id) : _tabIndexForSession(id)
         if (idx >= 0) _refreshNoteBadgeAt(idx)
     }
 
@@ -2961,7 +3111,7 @@ Item {
 
     /// Whether what the note belongs to is still here: its tab, or its pane.
     function _noteOwnerExists(id, scope) {
-        return scope === "t" ? _rowForTabUuid(id) >= 0 : !!_terminalForSession(id)
+        return scope === "t" ? rowForTabUuid(id) >= 0 : !!_terminalForSession(id)
     }
 
     /// Send the write; its request id, or 0 when nothing was sent.
@@ -2998,7 +3148,7 @@ Item {
         if (scope === "w") return currentTitle
         var entry
         if (scope === "t") {
-            var row = _rowForTabUuid(id)
+            var row = rowForTabUuid(id)
             if (row < 0) return ""
             entry = tabsModel.get(row)
             return displayTitle(entry.customTitle, entry.title, entry.currentDir,
@@ -3026,7 +3176,7 @@ Item {
     function _noteAiTerminal(id, scope) {
         if (scope === "w") return null
         if (scope === "t") {
-            var row = _rowForTabUuid(id)
+            var row = rowForTabUuid(id)
             return row >= 0 ? _noteTerminal(row) : null
         }
         return _terminalForSession(id)
@@ -3546,9 +3696,113 @@ Item {
             terminalWindow.focusActivePaneLater()
     }
 
+    // The tab sidebar (TabSidebar.qml), on the left while the window shows it.
+    // The tabs sit to its right, and the tab strip over it (sidebarPanelTop);
+    // the strip hides when Settings say so (_stripGoesForSidebar), as the
+    // sidebar lists the tabs. None of the sidebar exists while it is hidden.
+    //
+    // Show Sidebar and Hide Sidebar slide it in from the left edge or out
+    // (TerminalWindow.toggleSidebar); a window opened or restored with it
+    // shown has it at once.
+    SidebarSlide {
+        id: sidebarSlide
+        Component.onCompleted: follow(terminalWindow.sidebarShown, false)
+    }
+    Connections {
+        target: terminalWindow
+        function onSidebarShownChanged() {
+            sidebarSlide.follow(terminalWindow.sidebarShown, terminalWindow._sidebarSlides)
+        }
+    }
+    Loader {
+        id: sidebarLoader
+        // In whole pixels while it slides, and the tabs with it.
+        x: sidebarSlide.reveal >= 1 ? 0 : Math.round(-width * (1 - sidebarSlide.reveal))
+        z: 1
+        anchors.top: parent.top
+        anchors.topMargin: tabsRoot.sidebarPanelTop - tabsRoot.sidebarBarHeight
+        anchors.bottom: parent.bottom
+        width: item ? item.implicitWidth : 0
+        active: terminalWindow.sidebarShown || sidebarSlide.reveal > 0
+        sourceComponent: Component {
+            TabSidebar {
+                tabs: tabsRoot
+                panes: tabRepeater
+            }
+        }
+    }
+
+    // A child of the window's tabs rather than of the strip: the sidebar opens
+    // it too, while the strip is hidden.
+    Menu {
+        id: tabContextMenu
+        property int tabIndex: -1
+        property bool hasCustomTitle: false
+        property var handedOverSessions: []
+        property bool splitTab: false
+        MenuItem {
+            text: qsTr("Close Tab")
+            onTriggered: tabsRoot.closeTab(tabContextMenu.tabIndex)
+        }
+        MenuSeparator { }
+        MenuItem {
+            text: qsTr("Rename Tab…")
+            onTriggered: tabsRoot.openRenameDialog(tabContextMenu.tabIndex)
+        }
+        MenuItem {
+            text: qsTr("Reset Tab Name")
+            visible: tabContextMenu.hasCustomTitle
+            height: visible ? implicitHeight : 0
+            onTriggered: tabsRoot.resetCustomTitle(tabContextMenu.tabIndex)
+        }
+        MenuSeparator { }
+        MenuItem {
+            text: qsTr("Tab Note…")
+            onTriggered: tabsRoot.openNoteDialog(tabContextMenu.tabIndex, false)
+        }
+        MenuItem {
+            text: qsTr("Dim Unfocused Panes…")
+            enabled: tabContextMenu.splitTab
+            onTriggered: tabsRoot.openPaneDimPopup(tabContextMenu.tabIndex)
+        }
+        MenuItem {
+            text: qsTr("Take Back from AI")
+            visible: tabContextMenu.handedOverSessions.length > 0
+            height: visible ? implicitHeight : 0
+            onTriggered: tabsRoot.takeBackFromAI(tabContextMenu.handedOverSessions)
+        }
+        MenuSeparator { }
+        MenuItem {
+            text: qsTr("Rename Window…")
+            onTriggered: tabsRoot.openRenameWindowDialog()
+        }
+        MenuItem {
+            text: qsTr("Reset Window Name")
+            visible: tabsRoot.customWindowTitle !== ""
+            height: visible ? implicitHeight : 0
+            onTriggered: tabsRoot.resetWindowTitle()
+        }
+        MenuItem {
+            text: qsTr("Window Note…")
+            onTriggered: tabsRoot.openNoteDialog(tabContextMenu.tabIndex, true)
+        }
+        MenuSeparator { }
+    }
+
+    // The tabs beside the sidebar: laid out right of it once it is
+    // (SidebarSlide.laidOut), moved beside it while it slides, not laid out
+    // again. The strip with them in full screen only.
+    readonly property real _besideSidebarMargin: sidebarSlide.laidOut ? sidebarLoader.width : 0
+    readonly property real _besideSidebarShift: sidebarSlide.laidOut ? 0 : sidebarVisibleWidth
+
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
+        // The strip going up or coming down with the sidebar: moved, not
+        // laid out again.
+        transform: Translate {
+            y: sidebarSlide.laidOut || !tabsRoot._stripGoesForSidebar ? 0 : -Math.round(tabRow.Layout.preferredHeight * sidebarSlide.reveal)
+        }
 
         // Tab bar area (macOS Terminal style).
         // Structure: tabRow > rowLayout > [tabContainer > TabBar, addTabButton]
@@ -3559,8 +3813,10 @@ Item {
             id: tabRow
             color: palette.window
             Layout.fillWidth: true
+            Layout.leftMargin: tabsRoot._sidebarHasBar ? tabsRoot._besideSidebarMargin : 0
+            transform: Translate { x: tabsRoot._sidebarHasBar ? tabsRoot._besideSidebarShift : 0 }
             Layout.preferredHeight: rowLayout.implicitHeight + 6
-            visible: tabsModel.count > 1
+            visible: tabsModel.count > 1 && !(tabsRoot._stripGoesForSidebar && sidebarSlide.laidOut)
 
             RowLayout {
                 id: rowLayout
@@ -3643,7 +3899,7 @@ Item {
                             id: tabButton
                             // This tab's panes handed over to an AI tool.
                             readonly property var handedOver:
-                                tabsRoot._handedOverPanes(index, sessionManager.handovers, tabRepeater.count)
+                                tabsRoot.handedOverPanes(index, sessionManager.handovers, tabRepeater.count)
                             // Source tab is invisible during drag; neighbors see it shift away
                             opacity: (tabsRoot._dragActive && tabsRoot._dragSourceIndex === index) ? 0.0 : 1.0
                             Behavior on opacity {
@@ -3726,7 +3982,7 @@ Item {
                                 // Remote control indicator (SF Symbol binoculars)
                                 Image {
                                     visible: model.remoteControlled
-                                    source: visible ? "image://sfsymbol/binoculars.fill?size=14&mono=1&dark=" + (_isDark ? "1" : "0") : ""
+                                    source: visible ? "image://sfsymbol/binoculars.fill?size=14&mono=1&dark=" + (tabsRoot.isDark ? "1" : "0") : ""
                                     sourceSize: Qt.size(28, 28)
                                     Layout.preferredWidth: 14
                                     Layout.preferredHeight: 14
@@ -3741,7 +3997,7 @@ Item {
                                 Image {
                                     id: handoverGlyph
                                     visible: tabButton.handedOver.length > 0
-                                    source: visible ? "image://sfsymbol/sparkles?size=14&mono=1&dark=" + (_isDark ? "1" : "0") : ""
+                                    source: visible ? "image://sfsymbol/sparkles?size=14&mono=1&dark=" + (tabsRoot.isDark ? "1" : "0") : ""
                                     sourceSize: Qt.size(28, 28)
                                     Layout.preferredWidth: 14
                                     Layout.preferredHeight: 14
@@ -3760,7 +4016,7 @@ Item {
                                     // without opening anything.
                                     source: visible ? "image://sfsymbol/"
                                             + (model.noteUnsaved ? "note.text.badge.plus" : "note.text")
-                                            + "?size=14&mono=1&dark=" + (_isDark ? "1" : "0") : ""
+                                            + "?size=14&mono=1&dark=" + (tabsRoot.isDark ? "1" : "0") : ""
                                     sourceSize: Qt.size(28, 28)
                                     Layout.preferredWidth: 14
                                     Layout.preferredHeight: 14
@@ -3777,7 +4033,7 @@ Item {
                                 // Bell badge indicator (right side, SF Symbol)
                                 Image {
                                     visible: model.badgeCount > 0
-                                    source: visible ? "image://sfsymbol/bell.badge.fill?size=14&dark=" + (_isDark ? "1" : "0") : ""
+                                    source: visible ? "image://sfsymbol/bell.badge.fill?size=14&dark=" + (tabsRoot.isDark ? "1" : "0") : ""
                                     sourceSize: Qt.size(28, 28)
                                     Layout.preferredWidth: 14
                                     Layout.preferredHeight: 14
@@ -3835,36 +4091,20 @@ Item {
 
                                 // The handed-over marker's tooltip. The owner's
                                 // title is a tab's own text, drawn as plain text.
-                                ToolTip {
+                                StyledToolTip {
                                     visible: tabDragArea.overHandoverGlyph && !tabsRoot._dragActive
                                     delay: 500
-                                    contentItem: Text {
-                                        textFormat: Text.PlainText
-                                        text: tabsRoot.handoverTooltip(tabButton.handedOver)
-                                        color: tabsRoot._isDark ? "#E0E0E0" : "#333333"
-                                    }
-                                    background: Rectangle {
-                                        color: tabsRoot._isDark ? "#3A3C38" : "#F5F5F5"
-                                        border.color: tabsRoot._isDark ? "#505350" : "#CCCCCC"
-                                        radius: 4
-                                    }
+                                    text: tabsRoot.handoverTooltip(tabButton.handedOver)
+                                    dark: tabsRoot.isDark
                                 }
 
                                 // Full tab title tooltip on hover
-                                ToolTip {
+                                StyledToolTip {
                                     visible: tabDragArea.containsMouse && !tabDragArea.overHandoverGlyph
                                              && !tabsRoot._dragActive
                                     delay: 2000
-                                    contentItem: Text {
-                                        textFormat: Text.PlainText
-                                        text: tabTitleLabel.text
-                                        color: tabsRoot._isDark ? "#E0E0E0" : "#333333"
-                                    }
-                                    background: Rectangle {
-                                        color: tabsRoot._isDark ? "#3A3C38" : "#F5F5F5"
-                                        border.color: tabsRoot._isDark ? "#505350" : "#CCCCCC"
-                                        radius: 4
-                                    }
+                                    text: tabTitleLabel.text
+                                    dark: tabsRoot.isDark
                                 }
                                 cursorShape: tabsRoot._dragActive && tabsRoot._dragSourceIndex === index
                                              ? Qt.ClosedHandCursor
@@ -3911,21 +4151,15 @@ Item {
                                     } else if (_isOverCloseBtn(mouse.x, mouse.y)) {
                                         tabsRoot.closeTab(index)
                                     } else {
-                                        tabBar.currentIndex = index
+                                        // Cross-fades, as from the sidebar;
+                                        // the keyboard's switches are instant.
+                                        tabsRoot.selectTabFaded(index)
                                     }
                                 }
 
                                 onClicked: function(mouse) {
                                     if (mouse.button === Qt.RightButton) {
-                                        tabContextMenu.tabIndex = index
-                                        tabContextMenu.hasCustomTitle = (model.customTitle !== "")
-                                        // By session, as they are now: the menu can
-                                        // stay open while tabs move.
-                                        tabContextMenu.handedOverSessions = tabButton.handedOver.map(
-                                            function(pane) { return pane.session })
-                                        var menuRoot = tabRepeater.itemAt(index)
-                                        tabContextMenu.splitTab = !!menuRoot && menuRoot.allLeaves().length > 1
-                                        tabContextMenu.popup()
+                                        tabsRoot.popupTabContextMenu(index)
                                         return
                                     }
                                     if (overNoteGlyph) {
@@ -3934,61 +4168,6 @@ Item {
                                 }
                             }
                         }
-                    }
-
-                    Menu {
-                        id: tabContextMenu
-                        property int tabIndex: -1
-                        property bool hasCustomTitle: false
-                        property var handedOverSessions: []
-                        property bool splitTab: false
-                        MenuItem {
-                            text: qsTr("Close Tab")
-                            onTriggered: tabsRoot.closeTab(tabContextMenu.tabIndex)
-                        }
-                        MenuSeparator { }
-                        MenuItem {
-                            text: qsTr("Rename Tab…")
-                            onTriggered: tabsRoot.openRenameDialog(tabContextMenu.tabIndex)
-                        }
-                        MenuItem {
-                            text: qsTr("Reset Tab Name")
-                            visible: tabContextMenu.hasCustomTitle
-                            height: visible ? implicitHeight : 0
-                            onTriggered: tabsRoot.resetCustomTitle(tabContextMenu.tabIndex)
-                        }
-                        MenuSeparator { }
-                        MenuItem {
-                            text: qsTr("Tab Note…")
-                            onTriggered: tabsRoot.openNoteDialog(tabContextMenu.tabIndex, false)
-                        }
-                        MenuItem {
-                            text: qsTr("Dim Unfocused Panes…")
-                            enabled: tabContextMenu.splitTab
-                            onTriggered: tabsRoot.openPaneDimPopup(tabContextMenu.tabIndex)
-                        }
-                        MenuItem {
-                            text: qsTr("Take Back from AI")
-                            visible: tabContextMenu.handedOverSessions.length > 0
-                            height: visible ? implicitHeight : 0
-                            onTriggered: tabsRoot.takeBackFromAI(tabContextMenu.handedOverSessions)
-                        }
-                        MenuSeparator { }
-                        MenuItem {
-                            text: qsTr("Rename Window…")
-                            onTriggered: tabsRoot.openRenameWindowDialog()
-                        }
-                        MenuItem {
-                            text: qsTr("Reset Window Name")
-                            visible: tabsRoot.customWindowTitle !== ""
-                            height: visible ? implicitHeight : 0
-                            onTriggered: tabsRoot.resetWindowTitle()
-                        }
-                        MenuItem {
-                            text: qsTr("Window Note…")
-                            onTriggered: tabsRoot.openNoteDialog(tabContextMenu.tabIndex, true)
-                        }
-                        MenuSeparator { }
                     }
                     }
                 }
@@ -4037,7 +4216,7 @@ Item {
                 width: tabsRoot._dragTabWidth
                 height: parent.height - 6
                 color: tabsRoot._tabActiveColor
-                border.color: tabsRoot._isDark ? "#505350" : "#CCCCCC"
+                border.color: tabsRoot.isDark ? "#505350" : "#CCCCCC"
                 border.width: 1
                 radius: height / 2
                 opacity: 0.85
@@ -4059,6 +4238,8 @@ Item {
             id: stack
             Layout.fillWidth: true
             Layout.fillHeight: true
+            Layout.leftMargin: tabsRoot._besideSidebarMargin
+            transform: Translate { x: tabsRoot._besideSidebarShift }
             currentIndex: tabBar.currentIndex
 
             Repeater {
@@ -4144,6 +4325,32 @@ Item {
                         if (terminal)
                             terminal.autoAnswerExplicit = true
                     }
+                }
+            }
+        }
+
+        // The tab shown, drawn once, over the tabs while a switch made from
+        // the sidebar or the strip cross-fades (selectTabFaded); nothing at
+        // all otherwise.
+        // Laid out under the tabs with no height, it draws over them from
+        // there, and moves with them as the sidebar slides.
+        Item {
+            id: tabFadeHolder
+            Layout.fillWidth: true
+            Layout.maximumHeight: 0
+            transform: Translate { x: tabsRoot._besideSidebarShift }
+            Loader {
+                id: tabFade
+                active: false
+                x: stack.x - tabFadeHolder.x
+                y: stack.y - tabFadeHolder.y
+                width: stack.width
+                height: stack.height
+                sourceComponent: ShaderEffectSource {
+                    sourceItem: stack
+                    live: false
+                    opacity: tabsRoot._fadeLeft
+                    onScheduledUpdateCompleted: if (!tabFadeOut.running) tabsRoot._fadeSwitch(true)
                 }
             }
         }

@@ -30,6 +30,7 @@ layout(std140, binding = 0) uniform ubuf {
     float preserveAnsiColors;
     vec2 marginFraction;
     vec4 profileFrameColor;
+    float screenOpacity;     // TerminalWindow.terminalOpacity, via ShaderTerminal
 };
 
 layout(binding = 0) uniform sampler2D noiseSource;

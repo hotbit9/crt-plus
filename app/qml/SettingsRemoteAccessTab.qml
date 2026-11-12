@@ -23,6 +23,7 @@ import QtQuick.Controls 2.1
 import QtQuick.Layouts 1.1
 
 import "Components"
+import "utils.js" as Utils
 
 Flickable {
     contentHeight: column.implicitHeight
@@ -152,7 +153,7 @@ Flickable {
                         spacing: 10
 
                         Image {
-                            property bool isDark: (palette.window.r * 0.299 + palette.window.g * 0.587 + palette.window.b * 0.114) < 0.5
+                            property bool isDark: Utils.isDark(palette.window)
                             Layout.preferredWidth: 32
                             Layout.preferredHeight: 32
                             Layout.alignment: Qt.AlignVCenter
@@ -460,7 +461,7 @@ Flickable {
                         Layout.alignment: Qt.AlignVCenter
 
                         Image {
-                            property bool isDark: (palette.window.r * 0.299 + palette.window.g * 0.587 + palette.window.b * 0.114) < 0.5
+                            property bool isDark: Utils.isDark(palette.window)
                             anchors.centerIn: parent
                             // Explicit width/height clamp the Image to the container so the
                             // glyph can't grow beyond it on displays where the SFSymbol

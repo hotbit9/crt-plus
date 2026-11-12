@@ -1,0 +1,51 @@
+// Copyright (c) 2026 Alex Fabri
+// https://crtplus.fromhelloworld.com
+// https://github.com/hotbit9
+
+#ifndef WINDOWCHROME_H
+#define WINDOWCHROME_H
+
+#include <QObject>
+#include <QRectF>
+
+class QWindow;
+
+/// What a terminal window's frame needs that Qt has no API for: its title bar,
+/// and what shows behind its content. The window's content runs under the
+/// title bar (TerminalWindow's flags), where TitleBar.qml draws the title and
+/// the buttons and handles the clicks.
+class WindowChrome : public QObject {
+    Q_OBJECT
+public:
+    explicit WindowChrome(QObject *parent = nullptr) : QObject(parent) {}
+
+    /// Stop drawing the title in the title bar: macOS draws it over the
+    /// window's own buttons there, and it takes their clicks. The window keeps
+    /// its title, for the Window menu and Mission Control. Creates the native
+    /// window when it does not exist yet, so it works on a hidden window.
+    Q_INVOKABLE void hideTitle(QWindow *window) const;
+
+    /// A double click on the empty title bar: zooms or minimizes the window,
+    /// or does nothing, as set in System Settings.
+    Q_INVOKABLE void titleBarDoubleClicked(QWindow *window) const;
+
+    /// The height in points of a standard window's title bar, which a window
+    /// whose content runs under it counts in its own height.
+    Q_INVOKABLE qreal titleBarHeight() const;
+
+    /// What shows behind the window's content wherever the content is not
+    /// opaque: the desktop behind the window, blurred, dark or light, in
+    /// `blurRect` (points from the window's top left, the title bar counted),
+    /// and black in the rest of the window. An empty `blurRect` puts black
+    /// behind all of it. Neither shows unless the window clears to
+    /// transparent (TerminalWindow's colour).
+    /// The blur is in macOS's sidebar material, plainer while the window is
+    /// not the key one, as macOS's own sidebars are; `underTerminal`, for a
+    /// terminal that shows the desktop through its background while the app
+    /// is inactive, in the HUD window material, which adds the least of its
+    /// own colour, and blurred all the while.
+    Q_INVOKABLE void setBackdrop(QWindow *window, const QRectF &blurRect, bool dark,
+                                 bool underTerminal) const;
+};
+
+#endif // WINDOWCHROME_H

@@ -62,6 +62,47 @@ function smoothstep(min, max, value) {
     return x * x * (3 - 2 * x);
 }
 
+// A colour's luma (ITU-R BT.601), from 0 for black to 1 for white.
+function luma(c) {
+    return c.r * 0.299 + c.g * 0.587 + c.b * 0.114;
+}
+
+// Whether a colour is a dark one, by its luma: light text and glyphs go on it.
+function isDark(c) {
+    return luma(c) < 0.5;
+}
+
+// How long a tab chosen in the tab sidebar or on the tab strip takes to fade
+// in over the one before it (TerminalTabs), and the dim of the panes that the
+// choice leaves unfocused with it (SplitPane), in ms.
+var tabFadeDuration = 180;
+
+// How long the tab sidebar's motions take, in ms: its slide in or out
+// (SidebarSlide), a card growing to show all its lines or folding back, and a
+// split tab's pane cards growing in under it or folding away (TabSidebar).
+var sidebarMotionDuration = 200;
+
+// A profile's Frame Size and Shininess settings (0 to 1) as the frame
+// shaders take them.
+function frameSizeFromSetting(size) {
+    return size * 0.075;
+}
+
+function frameShininessFromSetting(shininess) {
+    return shininess * 0.5;
+}
+
+// The frame's colour as TerminalFrame draws it: the frame colour itself when
+// solid, otherwise mostly the screen's text and background colours,
+// darkened, with a little of the frame colour, more of it with Ambient Light.
+function frameTint(solid, frameColor, fontColor, backgroundColor, ambientLight) {
+    if (solid)
+        return frameColor;
+    return mix(scaleColor(mix(fontColor, backgroundColor, 0.2), 0.2),
+               sum(frameColor, Qt.rgba(0.1, 0.1, 0.1, 1.0)),
+               0.125 + 0.750 * ambientLight);
+}
+
 // The screen frame for a width x height terminal, as the frame shaders and
 // correctDistortion() take it: they inset the screen by
 // f.width * width / (1 + 2 * f.width) on the left and right, and by

@@ -214,6 +214,41 @@ Flickable {
             }
         }
 
+        // TRANSLUCENCY /////////////////////////////////////////////////////////
+        // The terminal while another app is the active one (TerminalWindow).
+        SectionHeader {
+            text: qsTr("Translucency")
+        }
+        ColumnLayout {
+            Layout.fillWidth: true
+            StyledCheckBox {
+                text: qsTr("Translucent when inactive")
+                onCheckedChanged: appSettings.translucentWhenInactive = checked
+                Binding on checked { value: appSettings.translucentWhenInactive }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                enabled: appSettings.translucentWhenInactive
+                Label {
+                    text: qsTr("Terminal Opacity")
+                }
+                SimpleSlider {
+                    Layout.fillWidth: true
+                    onValueChanged: appSettings.inactiveTerminalOpacity = value
+                    Binding on value { value: appSettings.inactiveTerminalOpacity }
+                    stepSize: 0.05
+                    minimumValue: appSettings.minimumInactiveTerminalOpacity
+                    maximumValue: 1
+                }
+            }
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                opacity: 0.7
+                text: qsTr("While another app is active, the desktop shows through the terminal, blurred. The title bar, tab bar and pane headers stay opaque.")
+            }
+        }
+
         // SPLIT PANES //////////////////////////////////////////////////////////
         SectionHeader {
             text: qsTr("Split Panes")

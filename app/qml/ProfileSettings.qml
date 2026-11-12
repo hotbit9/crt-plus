@@ -91,13 +91,8 @@ QtObject {
     property color frameColor: Utils.strToColor(_frameColor)
     // The frame's colour as TerminalFrame draws it: the frame colour itself
     // when solid, otherwise mixed with the screen's colours.
-    readonly property color frameTint: solidFrameColor
-        ? frameColor
-        : Utils.mix(
-            Utils.scaleColor(Utils.mix(fontColor, backgroundColor, 0.2), 0.2),
-            Utils.sum(frameColor, Qt.rgba(0.1, 0.1, 0.1, 1.0)),
-            0.125 + 0.750 * ambientLight
-        )
+    readonly property color frameTint: Utils.frameTint(solidFrameColor, frameColor, fontColor,
+                                                       backgroundColor, ambientLight)
     // The colour of the frame's top edge, for a pane header sitting on it: a
     // bevelled frame lights its top at a third (terminal_frame.frag), and shine
     // lets the black behind the frame through. With no frame, the screen's
@@ -110,8 +105,8 @@ QtObject {
         return Utils.scaleColor(frameTint, 0.33 * (1.0 - frameShininess * 0.4))
     }
 
-    property real frameShininess: _frameShininess * 0.5
-    property real frameSize: _frameSize * 0.075
+    property real frameShininess: Utils.frameShininessFromSetting(_frameShininess)
+    property real frameSize: Utils.frameSizeFromSetting(_frameSize)
     property real screenRadius: Utils.lint(4.0, 120.0, _screenRadius)
     property real margin: Utils.lint(1.0, 40.0, _margin) + (1.0 - Math.SQRT1_2) * screenRadius
     readonly property bool frameEnabled: ambientLight > 0 || _frameSize > 0 || screenCurvature > 0

@@ -33,6 +33,8 @@ Item {
 
     property TerminalContainer terminal: null
     property QtObject paneProfileSettings: null
+    // The profile the pane is drawn in: its own, else the window's.
+    readonly property QtObject effectiveProfile: paneProfileSettings || terminalWindow.profileSettings
     property Item splitView: null
     // The share of a restored split that its first child had when saved, or the
     // half of a split made in a tab not shown yet, held until the person drags
@@ -96,12 +98,12 @@ Item {
     // than the header makes room for the rest. Worked out from the pane's own
     // size, which the terminal's depends on.
     readonly property real _frameSideBorder: {
-        var ps = paneProfileSettings || terminalWindow.profileSettings
+        var ps = effectiveProfile
         if (!ps || !(ps.frameSize > 0)) return 0
         return Utils.frameSideBorder(ps.frameSize, terminalWindow.normalizedWindowScale, width, height)
     }
     readonly property real _frameTopBorder: {
-        var ps = paneProfileSettings || terminalWindow.profileSettings
+        var ps = effectiveProfile
         return ps ? _frameSideBorder * ps._frameTopBottom : 0
     }
     readonly property bool _paneHeaderOnFrame: _frameTopBorder >= _paneHeaderBarHeight
@@ -111,7 +113,7 @@ Item {
     // The space before the title alone: the profile's own (0 or more) while the
     // frame is on, else _paneHeaderInset.
     readonly property real _paneHeaderTitleInset: {
-        var ps = paneProfileSettings || terminalWindow.profileSettings
+        var ps = effectiveProfile
         return ps && ps.frameSize > 0 && ps.paneHeaderTitleSpace >= 0 ? ps.paneHeaderTitleSpace : _paneHeaderInset
     }
     // The room the header takes above the terminal: none while it is hidden or
@@ -170,6 +172,14 @@ Item {
         var id = terminal ? terminal.sessionId : ""
         var h = sessionManager.handovers
         return !!(id && h && h[id] !== undefined)
+    }
+    // The AI tool it is handed over to, as the tab strip's marker takes it:
+    // [{ session, ownerTitle }], empty when it is not handed over. Its header
+    // and its card in the tab sidebar show it.
+    readonly property var handedOver: {
+        var id = terminal ? terminal.sessionId : ""
+        var h = sessionManager.handovers
+        return (id && h && h[id] !== undefined) ? [{ session: id, ownerTitle: h[id] }] : []
     }
     readonly property int shownBadgeCount: handedOverToAI ? 0 : paneBadgeCount
     onHandedOverToAIChanged: if (paneBadgeCount > 0 && _alive) _rootPane().badgeCountChanged()
@@ -267,10 +277,21 @@ Item {
     // this"; a detach, a pane close or a shell exit is not the user reading
     // anything. Structural callers pass false, or a detach silently erases an
     // unread badge on a pane nobody touched.
-    function focusPane(leaf, showBorder, acknowledge) {
+    //
+    // `fade` (the sidebar's pane cards) eases the dim of unfocused panes off
+    // the pane focused and onto the one that had the focus.
+    function focusPane(leaf, showBorder, acknowledge, fade) {
         var leaves = allLeaves()
         for (var i = 0; i < leaves.length; i++) {
+            // The Behavior on _dimShown reads _easeDim only when _dimShown is
+            // written, and the isFocused write re-evaluates _dimShown's
+            // binding there and then: the dim eases (or jumps) from inside
+            // that write. An ease started there runs on after _easeDim is
+            // false again; a later change of focus without fade jumps, and
+            // cuts it short.
+            leaves[i]._easeDim = fade === true
             leaves[i].isFocused = (leaves[i] === leaf)
+            leaves[i]._easeDim = false
         }
         if (leaf && leaf.terminal && leaf._alive) {
             leaf.terminal.activate()
@@ -1351,27 +1372,19 @@ Item {
     // strip's note glyph does, and the close glyph closes the pane.
     Rectangle {
         id: paneHeader
-        readonly property QtObject ps: splitPaneRoot.paneProfileSettings || terminalWindow.profileSettings
+        readonly property QtObject ps: splitPaneRoot.effectiveProfile
         // Null-safe: while a window closes, its profile can go before its panes.
         readonly property color fg: ps ? ps.fontColor : "white"
         readonly property color barColor: ps ? ps.frameTopColor : "black"
-        readonly property bool darkBackground: _luma(barColor) < 0.5
+        readonly property bool darkBackground: Utils.isDark(barColor)
         // The screen's text colour, unless the frame is too close to it to
         // read: then plain white or near black.
         readonly property color textColor: darkBackground
-            ? (_luma(fg) >= 0.45 ? fg : "white")
+            ? (Utils.luma(fg) >= 0.45 ? fg : "white")
             : "#1c1c1e"
         // The title: the profile's pane header title colour as chosen, or,
         // while it has none (empty), the text colour above.
         readonly property color titleColor: ps && ps.paneHeaderTitleColor ? ps.paneHeaderTitleColor : textColor
-        function _luma(c) { return c.r * 0.299 + c.g * 0.587 + c.b * 0.114 }
-        // The AI tool this pane is handed over to, as the tab strip's marker
-        // takes it: [{ session, ownerTitle }], empty when it is not handed over.
-        readonly property var handedOver: {
-            var id = splitPaneRoot.terminal ? splitPaneRoot.terminal.sessionId : ""
-            var h = sessionManager.handovers
-            return (id && h && h[id] !== undefined) ? [{ session: id, ownerTitle: h[id] }] : []
-        }
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
@@ -1417,7 +1430,7 @@ Item {
             // Handed over to an AI tool: the tab strip's marker.
             Image {
                 id: paneHandoverGlyph
-                visible: paneHeader.handedOver.length > 0
+                visible: splitPaneRoot.handedOver.length > 0
                 source: visible ? "image://sfsymbol/sparkles?size=12&mono=1&dark="
                                   + (paneHeader.darkBackground ? "1" : "0") : ""
                 sourceSize: Qt.size(24, 24)
@@ -1503,7 +1516,7 @@ Item {
                 delay: 500
                 contentItem: Text {
                     textFormat: Text.PlainText
-                    text: terminalTabs.handoverTooltip(paneHeader.handedOver)
+                    text: terminalTabs.handoverTooltip(splitPaneRoot.handedOver)
                 }
             }
         }
@@ -1529,13 +1542,22 @@ Item {
 
     function _validDim(v) { return typeof v === "number" && v >= 0 && v <= 0.8 }
 
-    // Dim unfocused panes with a dark overlay
+    // Dim unfocused panes with a dark overlay. How much of it shows, eased
+    // when focusPane is asked to fade. Gone, as the window's dim is, while
+    // the window is see-through (TerminalWindow.translucency): over the blur
+    // it would darken the desktop showing through the pane too.
+    property real _dimShown: isFocused ? 0 : 1
+    property bool _easeDim: false
+    Behavior on _dimShown {
+        enabled: splitPaneRoot._easeDim
+        NumberAnimation { duration: Utils.tabFadeDuration; easing.type: Easing.OutCubic }
+    }
     Rectangle {
         anchors.fill: parent
         color: "black"
-        opacity: splitPaneRoot.paneDim
+        opacity: splitPaneRoot.paneDim * splitPaneRoot._dimShown * (1 - terminalWindow.translucency)
         z: 100
-        visible: splitPaneRoot.isLeaf && splitPaneRoot.parentSplitPane && !splitPaneRoot.isFocused
+        visible: splitPaneRoot.isLeaf && splitPaneRoot.parentSplitPane && splitPaneRoot._dimShown > 0
     }
 
     // Focus border — flashes on focus then fades out
@@ -1545,7 +1567,7 @@ Item {
         color: "transparent"
         border.width: splitPaneRoot.isLeaf && splitPaneRoot.parentSplitPane ? 1 : 0
         border.color: {
-            var ps = splitPaneRoot.paneProfileSettings || terminalWindow.profileSettings
+            var ps = splitPaneRoot.effectiveProfile
             return Qt.rgba(ps.fontColor.r, ps.fontColor.g, ps.fontColor.b, 0.8)
         }
         z: 101

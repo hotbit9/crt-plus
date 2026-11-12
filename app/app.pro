@@ -45,8 +45,8 @@ SOURCES += main.cpp \
     hangwatchdog.cpp \
     aisessionlookup.cpp
 
-HEADERS += macutils.h badgehelper.h sfsymbolprovider.h nativealert.h hangwatchdog.h
-OBJECTIVE_SOURCES += macutils.mm sfsymbolprovider.mm nativealert.mm
+HEADERS += macutils.h badgehelper.h sfsymbolprovider.h nativealert.h windowchrome.h hangwatchdog.h
+OBJECTIVE_SOURCES += macutils.mm sfsymbolprovider.mm nativealert.mm windowchrome.mm
 LIBS += -framework AppKit -framework Security
 
 # Swift: the system translation popover. swiftc compiles each file to one

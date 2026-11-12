@@ -48,6 +48,7 @@ layout(std140, binding = 0) uniform ubuf {
     float preserveAnsiColors;
     vec2 marginFraction;
     vec4 profileFrameColor;
+    float screenOpacity;     // TerminalWindow.terminalOpacity, via ShaderTerminal
 };
 
 layout(binding = 0) uniform sampler2D noiseSource;
@@ -159,7 +160,8 @@ void main() {
     color *= (1.0 - frameColor.a);
 #endif
 
-    vec3 txt_color = texture(screenBuffer, txt_coords).rgb;
+    vec3 screenTexel = texture(screenBuffer, txt_coords).rgb;
+    vec3 txt_color = screenTexel;
     float bloomScale = 1.0 + max(bloom, 0.0);
     txt_color *= bloomScale;
 
@@ -177,8 +179,47 @@ void main() {
     float brightness = mix(1.0, vBrightness, step(0.0, flickering));
     finalColor *= brightness;
 
+    // Settings > Terminal > Translucent when inactive: below 1 while another
+    // app is the active one, how opaque the screen's background is drawn,
+    // with the blurred desktop showing through the rest; the text, the
+    // cursor, their glow and coloured cells stay as they are. `cover` is the
+    // share of the pixel that is not background: the light by which
+    // convertWithChroma() mixes the background colour and the font colour,
+    // relative to white's (white text covers the pixel),
+    // or, for a screen in its own colours (native ANSI), whether the terminal
+    // drew something other than the background colour there. Only the
+    // background's share is taken away: the colour convertWithChroma() mixed
+    // in, or, in its own colours, the pixel as drawn. `seeThrough` is the
+    // share of the desktop the pixel lets through; the colour is
+    // premultiplied by what stays (drawn without blending into a window that
+    // clears to transparent). At 1, nothing changes.
+    float seeThrough = 0.0;
+    if (screenOpacity < 1.0) {
+        vec3 fromBackground = abs(screenTexel - backgroundColor.rgb);
+        float cover = mix(clamp(rgb2grey(txt_color) / rgb2grey(vec3(1.0)), 0.0, 1.0),
+                          smoothstep(0.0, 0.1, max(fromBackground.r, max(fromBackground.g, fromBackground.b))),
+                          nativeAnsi);
+        seeThrough = (1.0 - cover) * (1.0 - screenOpacity);
+        finalColor -= mix(backgroundColor.rgb * brightness, finalColor, nativeAnsi) * seeThrough;
+    }
+
+    // The screen, in the frameSize-distorted coordinates the static shader
+    // samples it in and TerminalFrame draws the frame round. Its rounded
+    // corners count as in it: the profile's margin keeps the text out of
+    // them, so the frame there lies over background, as see-through as
+    // outside.
+    float onScreen = step(0.0, staticCoords.x) * step(staticCoords.x, 1.0)
+                   * step(0.0, staticCoords.y) * step(staticCoords.y, 1.0);
+
 #if CRT_DISPLAY_FRAME == 1
-    finalColor = mix(finalColor, frameColor.rgb, frameColor.a);
+    // Outside the screen frameSource is the frame, drawn as opaque as the
+    // background, so that a flat frame in the background's colour and the
+    // screen read as one sheet. Inside it, it is the glass Ambient Light lays
+    // over the screen (TerminalFrame), drawn as opaque as the pixel under it:
+    // over the text as it is, over the background as see-through as that.
+    float frameOpacity = mix(screenOpacity, 1.0 - seeThrough, onScreen);
+    finalColor = mix(finalColor, frameColor.rgb * frameOpacity, frameColor.a);
+    seeThrough = mix(seeThrough, 1.0 - frameOpacity, frameColor.a);
 #endif
 
     // Margin band -> frame color. Moved OUTSIDE the CRT_DISPLAY_FRAME guard so it runs
@@ -189,11 +230,9 @@ void main() {
     // border with the frame color. The test runs in staticCoords -- the same
     // frameSize-distorted coordinates the static shader used to sample the screen --
     // so it lands on the real margin instead of the outer quad edge, and is limited
-    // to the on-screen area (the bezel is already composited above). Gated on
+    // to the on-screen area (onScreen; the bezel is already composited above). Gated on
     // nativeAnsi so non-ANSI profiles keep their convertWithChroma margin.
     // marginFraction == 0 disables this for profiles without a margin.
-    float onScreen = step(0.0, staticCoords.x) * step(staticCoords.x, 1.0)
-                   * step(0.0, staticCoords.y) * step(staticCoords.y, 1.0);
     // Extend the band a hair past the margin boundary on its inner edge. The
     // screenBuffer's unpainted (black) FBO border bilinear-blends with the content
     // right at the seam, leaving a ~1px dark line exactly where the margin meets
@@ -211,7 +250,11 @@ void main() {
     // so frameColor.rgb reads back black exactly where the margin is. profileFrameColor
     // is a straight (non-premultiplied) uniform = profileSettings.frameColor, so the
     // margin follows the (settable) Frame color and matches the bezel.
-    finalColor = mix(finalColor, profileFrameColor.rgb, inMarginBand);
+    // As translucent as the background, like the frame.
+    finalColor = mix(finalColor, profileFrameColor.rgb * screenOpacity, inMarginBand);
+    seeThrough = mix(seeThrough, 1.0 - screenOpacity, inMarginBand);
 
-    fragColor = vec4(finalColor, qt_Opacity);
+    // Premultiplied, as Qt Quick blends it: the item's opacity (a profile's
+    // Opacity, TerminalContainer) scales the colour with the alpha.
+    fragColor = vec4(finalColor, 1.0 - seeThrough) * qt_Opacity;
 }

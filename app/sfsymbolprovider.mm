@@ -21,6 +21,7 @@
 #include "sfsymbolprovider.h"
 
 #import <Cocoa/Cocoa.h>
+#include <QColor>
 #include <QPixmap>
 #include <QUrlQuery>
 
@@ -31,11 +32,14 @@ SFSymbolProvider::SFSymbolProvider()
 
 QPixmap SFSymbolProvider::requestPixmap(const QString &id, QSize *size, const QSize &requestedSize)
 {
-    // Parse "symbolName?size=16&dark=1&mono=1"
+    // Parse "symbolName?size=16&dark=1&mono=1&color=rrggbb"
     QString symbolName = id;
     int pointSize = 16;
     bool dark = false;
     bool mono = false;
+    // Mono only: the glyph's colour, as hex digits (rrggbb or aarrggbb)
+    // without the #, in place of the grey `dark` picks.
+    QColor monoTint;
 
     int queryIdx = id.indexOf('?');
     if (queryIdx != -1) {
@@ -47,6 +51,8 @@ QPixmap SFSymbolProvider::requestPixmap(const QString &id, QSize *size, const QS
             dark = query.queryItemValue("dark").toInt() != 0;
         if (query.hasQueryItem("mono"))
             mono = query.queryItemValue("mono").toInt() != 0;
+        if (query.hasQueryItem("color"))
+            monoTint = QColor::fromString(QLatin1Char('#') + query.queryItemValue("color"));
     }
 
     // Only use requestedSize if no explicit size was given in the URL
@@ -76,7 +82,10 @@ QPixmap SFSymbolProvider::requestPixmap(const QString &id, QSize *size, const QS
 
         // "mono" for hierarchical single-color, default is palette (bell badge)
         if (mono) {
-            NSColor *monoColor = dark
+            NSColor *monoColor = monoTint.isValid()
+                ? [NSColor colorWithSRGBRed:monoTint.redF() green:monoTint.greenF()
+                                       blue:monoTint.blueF() alpha:monoTint.alphaF()]
+                : dark
                 ? [NSColor colorWithWhite:0.75 alpha:1.0]
                 : [NSColor colorWithWhite:0.35 alpha:1.0];
             config = [config configurationByApplyingConfiguration:

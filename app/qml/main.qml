@@ -525,10 +525,9 @@ QtObject {
         // Before anything in it can try to start a shell; released by the
         // window's restore once its attaches are done.
         _holdShellCreation(win)
-        if (winState.geometry) {
-            win.x = winState.geometry.x; win.y = winState.geometry.y
-            win.width = winState.geometry.width; win.height = winState.geometry.height
-        }
+        if (winState.geometry) win.restoreGeometry(winState.geometry)
+        if (winState.sidebarShown !== undefined) win.sidebarShown = winState.sidebarShown
+        if (winState.sidebarWidth !== undefined) win.sidebarWidth = winState.sidebarWidth
         if (winState.fullscreen) win.fullscreen = true
         win.badgeCountChanged.connect(_updateDockBadge)
         windows = windows.concat([win])

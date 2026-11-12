@@ -6,17 +6,22 @@
         <file>ApplicationSettings.qml</file>
         <file>SettingsWindow.qml</file>
         <file>TerminalWindow.qml</file>
+        <file>TitleBar.qml</file>
+        <file>TabSidebar.qml</file>
+        <file>SidebarSlide.qml</file>
         <file>SettingsProfilesTab.qml</file>
         <file>SettingsAppearanceTab.qml</file>
         <file>PreprocessedTerminal.qml</file>
         <file>TimeManager.qml</file>
         <file>SimpleSlider.qml</file>
+        <file>FrameControls.qml</file>
         <file>ColorButton.qml</file>
         <file>AboutDialog.qml</file>
 
         <file>SettingsEffectsTab.qml</file>
         <file>main.qml</file>
         <file>SettingsTerminalTab.qml</file>
+        <file>SettingsSidebarTab.qml</file>
         <file>SettingsAITab.qml</file>
         <file>SettingsRemoteAccessTab.qml</file>
         <file>fonts/apple2/PrintChar21.ttf</file>
@@ -47,6 +52,7 @@
         <file>Components/StyledRadioButton.qml</file>
         <file>Components/StyledSlider.qml</file>
         <file>Components/StyledSwitch.qml</file>
+        <file>Components/StyledToolTip.qml</file>
         <file>fonts/atari-400-800/AtariClassic-Regular.ttf</file>
         <file>fonts/pet-me/PetMe64.ttf</file>
         <file>fonts/pet-me/PetMe.ttf</file>

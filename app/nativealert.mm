@@ -671,12 +671,39 @@ static NSView *CRTNoteSessionSection(NSString *tool, NSString *sessionId, NSStri
     return section;
 }
 
-/// Remembered per caller-supplied key, which is the note kind: tab notes and
-/// window notes each keep the size they were last given.
-static NSString *CRTNoteSizeDefaultsKey(const QString &sizeKey)
+/// The defaults key for one thing a note window remembers (`prefix` says
+/// which) per caller-supplied key, which is the note kind: tab notes and
+/// window notes each keep their own.
+static NSString *CRTNoteDefaultsKey(NSString *prefix, const QString &sizeKey)
 {
-    return [NSString stringWithFormat:@"CRTNoteWindowSize.%@",
+    return [NSString stringWithFormat:@"%@.%@", prefix,
             sizeKey.isEmpty() ? @"default" : sizeKey.toNSString()];
+}
+
+/// Puts the window back where it last closed, as long as its title bar would
+/// still be on a screen (a display may have gone since); centred otherwise.
+static void CRTPlaceNoteWindow(NSWindow *win, NSString *originKey)
+{
+    NSString *stored = [[NSUserDefaults standardUserDefaults] stringForKey:originKey];
+    if (stored) {
+        const NSPoint topLeft = NSPointFromString(stored);
+        NSRect frame = win.frame;
+        frame.origin = NSMakePoint(topLeft.x, topLeft.y - NSHeight(frame));
+        // The title bar is the part of the frame above the content.
+        const CGFloat barHeight = NSMaxY(frame) - NSMaxY([win contentRectForFrameRect:frame]);
+        const NSRect titleBar = NSMakeRect(NSMinX(frame), NSMaxY(frame) - barHeight,
+                                           NSWidth(frame), barHeight);
+        // Less 40 pt at each end: a bar with only a sliver at a screen's edge
+        // does not count. More than 40 pt of it must be in a screen's visible
+        // frame (clear of the menu bar and the Dock), to drag the window by.
+        for (NSScreen *screen in NSScreen.screens) {
+            if (NSIntersectsRect(NSInsetRect(titleBar, 40, 0), screen.visibleFrame)) {
+                [win setFrameTopLeftPoint:topLeft];
+                return;
+            }
+        }
+    }
+    [win center];
 }
 
 QString NativeAlert::promptNote(const QString &title, const QString &label,
@@ -691,7 +718,10 @@ QString NativeAlert::promptNote(const QString &title, const QString &label,
     const QString aiSessionId = ai.value(QStringLiteral("sessionId")).toString();
 
     @autoreleasepool {
-        NSString *sizeDefaultsKey = CRTNoteSizeDefaultsKey(sizeKey);
+        // The size each note kind was last given, and where its window was
+        // when it last closed: the top left corner, in screen coordinates.
+        NSString *sizeDefaultsKey = CRTNoteDefaultsKey(@"CRTNoteWindowSize", sizeKey);
+        NSString *originDefaultsKey = CRTNoteDefaultsKey(@"CRTNoteWindowTopLeft", sizeKey);
         NSSize saved = NSSizeFromString([[NSUserDefaults standardUserDefaults]
                                             stringForKey:sizeDefaultsKey] ?: @"");
         if (saved.width < 320 || saved.height < 220) saved = NSMakeSize(520, 380);
@@ -709,7 +739,6 @@ QString NativeAlert::promptNote(const QString &title, const QString &label,
             : [NSString stringWithFormat:@"%@ — %@", kind.toNSString(), title.toNSString()];
         win.releasedWhenClosed = NO;
         win.minSize = NSMakeSize(320, 220);
-        [win center];
 
         CRTNoteWindowDelegate *delegate = [[CRTNoteWindowDelegate alloc] init];
         win.delegate = delegate;
@@ -840,10 +869,8 @@ QString NativeAlert::promptNote(const QString &title, const QString &label,
             // room it has without a section.
             CGFloat extra = ceil(sessionSection.fittingSize.height) + 8;
             win.minSize = NSMakeSize(320, 220 + extra);
-            if (saved.height < 220 + extra) {
+            if (saved.height < 220 + extra)
                 [win setContentSize:NSMakeSize(saved.width, 220 + extra)];
-                [win center];
-            }
         }
 
         for (NSView *v in @[appIcon, noteIcon, heading, kindLabel, smaller, larger, pasteButton,
@@ -909,6 +936,9 @@ QString NativeAlert::promptNote(const QString &title, const QString &label,
             [closeButton.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-12],
         ]];
 
+        // Placed once its size is final, which the session section may raise.
+        CRTPlaceNoteWindow(win, originDefaultsKey);
+
         // The text area is what the user came here for, so it starts focused.
         [win makeFirstResponder:tv];
         [win makeKeyAndOrderFront:nil];
@@ -950,6 +980,9 @@ QString NativeAlert::promptNote(const QString &title, const QString &label,
         [[NSUserDefaults standardUserDefaults]
             setObject:NSStringFromSize([win contentRectForFrameRect:win.frame].size)
                       forKey:sizeDefaultsKey];
+        [[NSUserDefaults standardUserDefaults]
+            setObject:NSStringFromPoint(NSMakePoint(NSMinX(win.frame), NSMaxY(win.frame)))
+                      forKey:originDefaultsKey];
 
         win.delegate = nil;
         [win orderOut:nil];
