@@ -57,6 +57,7 @@ ShaderTerminal {
     property alias currentDir: terminal.currentDir
     property alias foregroundProcessName: terminal.foregroundProcessName
     property alias foregroundProcessLabel: terminal.foregroundProcessLabel
+    readonly property alias gitBranch: terminal.gitBranch
     property alias terminalSize: terminal.terminalSize
     property alias remoteOwnsSize: terminal.remoteOwnsSize
     property alias remoteWatching: terminal.remoteWatching

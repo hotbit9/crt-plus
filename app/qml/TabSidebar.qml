@@ -24,22 +24,28 @@ import QtQuick.Effects
 import QtQuick.Layouts
 import QtQuick.Shapes
 
+import "Components"
 import "utils.js" as Utils
 
 // A window's tab sidebar: a card per tab, top to bottom, the current tab's
 // marked. A card shows the tab's badge, its title (the tab strip's) and its
-// note. A tab with one pane shows that pane's folder, or user@host for a
-// remote pane; a split tab shows how many panes it has, and a click on its
-// card lists them under it, a card each with the pane's badge, title, note
-// and place. Another click folds them away. Beside each title, an icon: a
-// small terminal window in the profile's colours (CardIcon), unless Settings >
-// Sidebar > Show Session Icons is off.
+// note. A tab with one pane shows that pane's folder, after its git branch
+// in a repository, or user@host for a remote pane; a split tab shows how
+// many panes it has, and a click on its card lists them under it, a card
+// each with the pane's badge, title, note and place. Another click folds
+// them away. Beside each title, an icon: a small terminal window in the
+// profile's colours (CardIcon), unless Settings > Sidebar > Show Session
+// Icons is off.
 //
 // A click on a card selects its tab, a click on a pane's card also focuses
 // that pane, and the keyboard then goes back to the terminal. A double click
-// opens a note: the tab's on a tab's card, the pane's on a pane's. A right
-// click opens the tab strip's menu. A drag over a card's text selects it, for
-// ⌘C, and selects no tab.
+// on a split tab's card leaves its panes listed; on any other card it selects
+// the tab, or focuses the pane, as a click does, and then opens a note: the
+// tab's on a one-pane tab's card, the pane's on a pane's. So does the note
+// button at the end of a card's title, shown on the selected card and on the
+// card under the pointer, which leaves a split tab's panes listed or folded
+// as they were. A right click opens the tab strip's menu. A
+// drag over a card's text selects it, for ⌘C, and selects no tab.
 //
 // Each card is in its own terminal profile's colours (CardTheme): a tab's in
 // its focused pane's, the profile the tab follows, a pane's in its own; or,
@@ -236,6 +242,14 @@ Rectangle {
         return tabs.shortDir(t.currentDir)
     }
 
+    /// The git branch of a pane's folder, shown before it; none for a remote
+    /// pane, which shows user@host.
+    function branchOf(leaf) {
+        var t = leaf ? leaf.terminal : null
+        if (!t || tabs.isRemoteProcess(t.foregroundProcessName)) return ""
+        return t.gitBranch || ""
+    }
+
     /// The profile a pane is drawn in: its own, as its header has it.
     function profileOf(leaf) {
         return leaf ? leaf.effectiveProfile : terminalWindow.profileSettings
@@ -328,15 +342,15 @@ Rectangle {
 
     // ---- Clicks ----
     // The last click on a tab's card or a pane's. A double click's first
-    // click selects, and may open or fold a split tab's panes; if the list
+    // click selects, and lists or folds a split tab's panes; if the list
     // scrolls to show the selected card, the cards move: the second click then
     // lands on another card. Whichever card takes it, the double click is this
-    // click's: it puts the panes back as they were and opens this click's note.
+    // click's: on a split tab's card, `split`, it leaves the panes listed and
+    // opens no note; on any other card it asks for that card's note.
     property var _lastClick: null
 
-    function _clicked(tabUuid, leaf, toggled, expandedBefore) {
-        _lastClick = { tabUuid: tabUuid, pane: !!leaf, leaf: leaf, toggled: toggled,
-                       expandedBefore: expandedBefore, at: Date.now() }
+    function _clicked(card, split) {
+        _lastClick = { card: card, tabUuid: card.tabUuid, split: split, at: Date.now() }
     }
 
     /// For the second click of a double click on a card: the click it ends,
@@ -350,18 +364,21 @@ Rectangle {
         return c
     }
 
-    /// Undoes what the double click's first click opened or folded, and
-    /// opens the note. Not on the press: the panes put back there could take
-    /// away the card that has the press, and its release with it.
+    /// A split tab's card: its panes listed, whether the first click listed
+    /// or folded them; called off (`openNote` false) too. Any other card: its
+    /// note asked for (Card.noteAsked), unless called off or the card is
+    /// gone. Once the button is up, so that nothing moves under it while it
+    /// is down.
     function _finishDoubleClick(c, openNote) {
         if (!c) return
-        if (c.toggled) setExpanded(c.tabUuid, c.expandedBefore)
-        if (openNote) _openNoteOf(c)
+        if (c.split) setExpanded(c.tabUuid, true)
+        else if (openNote && c.card) c.card.noteAsked()
     }
 
-    // The tab's note, or the pane's. Only a daemon that keeps tab notes has
-    // pane notes: with any other a pane's note is its tab's, the one Tab Note…
-    // opens for the focused pane, and the click focused this one.
+    // The tab's note, or the pane's (`c`, as Card.noteOpener reads it). Only
+    // a daemon that keeps tab notes has pane notes: with any other a pane's
+    // note is its tab's, the one Tab Note… opens for the focused pane, and
+    // the card's tab was selected and its pane focused first.
     function _openNoteOf(c) {
         if (!tabs || !c) return
         var index = tabs.rowForTabUuid(c.tabUuid)
@@ -738,25 +755,36 @@ Rectangle {
     // MouseArea does, and the right button on its own: a second right click
     // soon after the first is not a double click, and opens the menu again.
     // Where it is made, a click selects its tab or its pane (leftClicked); a
-    // double click opens the note, the tab's or the pane's
-    // (sidebar._doubleClicked), and a right click the tab's menu.
+    // double click lists a split tab's panes, or asks for the note, the
+    // tab's or the pane's (sidebar._doubleClicked), as its note button does
+    // (noteActionText): the tab is selected, or the pane focused, as a click
+    // does, and then the note opened (noteAsked); and a right click opens
+    // the tab's menu.
     //
-    // Its title, note, place and pane count can be selected: a press on one
-    // that drags further than a drag starts selects in it, and is no click
-    // (its release cancels, as leftCanceled). A line cut short is selected
-    // whole, its whole text copied. One line at a time.
+    // Its title, note, branch, place and pane count can be selected: a press
+    // on one that drags further than a drag starts selects in it, and is no
+    // click (its release cancels, as leftCanceled). A line cut short is
+    // selected whole, its whole text copied. One line at a time.
     component Card: Rectangle {
         id: card
 
-        // All the card has (the current tab's card, the focused pane's), or
-        // its title and one line: the note's first, else the place, else the
-        // pane count. From one to the other its height eases and the cards
-        // under it move with it; it keeps all its lines, clipped, until it
-        // has folded, so the ones it keeps stay where they are.
+        // All the card has (the current tab's card, the focused pane's), its
+        // title whole, or its title on one line, cut short, and one line: the
+        // note's first, else the place, else the pane count. From one to the
+        // other its height eases and the cards under it move with it; it
+        // keeps all its lines, clipped, until it has folded, so the ones it
+        // keeps stay where they are.
         property bool full: true
         property real _fullness: full ? 1 : 0
         Behavior on _fullness { NumberAnimation { duration: Utils.sidebarMotionDuration; easing.type: Easing.OutCubic } }
         readonly property bool _showAll: full || _fullness > 0
+        // The title whole, on as many lines as it takes. Its row stays as
+        // high as with one line, the icon and all in it where they were;
+        // the lines past it hang below it, and the lines under the title
+        // move down as far, in whole pixels, as the layout has them.
+        readonly property bool _titleWrapped: _showAll
+        readonly property real _titleOverhang: _titleWrapped
+            ? Math.max(0, Math.ceil(titleText.implicitHeight) - Math.ceil(titleRow.implicitHeight)) : 0
         readonly property string _compactLine: note.trim() !== "" ? "note"
                                              : place !== "" ? "place"
                                              : paneCount !== "" ? "panes" : ""
@@ -789,9 +817,21 @@ Rectangle {
         property var handedOver: []
         property string note: ""
         property string place: ""
+        // The git branch, before the place.
+        property string branch: ""
         property string paneCount: ""
         property bool disclosureShown: false
         property bool disclosureOpen: false
+        // The note button's tooltip and name, Tab Note… or Pane Note…; ""
+        // for none. Shown on the selected card and on the card under the
+        // pointer, at the top of the column kept at the end of the title's
+        // row (_trailingWidth), so the title never runs under it.
+        property string noteActionText: ""
+        readonly property bool _noteButton: noteActionText !== ""
+        readonly property bool _noteShown: _noteButton && (selected || cardHover.hovered)
+        // The column at the end of the title's row, kept for the note
+        // button at the top and a split tab's chevron at the middle.
+        readonly property int _trailingWidth: 14
         // Its icon (CardIcon), in the profile the card is in (theme.profile):
         // what it shows and its width. With Settings > Sidebar > Show Session
         // Icons off there is none, and its row is as it was without.
@@ -814,16 +854,32 @@ Rectangle {
 
         // Set by a double click, carried out when its button is up, as the
         // tab strip opens a note: the note's window is modal, and opened on
-        // the press it would take the release.
+        // the press it would take the release. The card's own click, for a
+        // double click whose first click was not on a card: a split tab's
+        // card is the one with the chevron.
         property var _doubleClick: null
         onLeftDoubleClicked: _doubleClick = sidebar._doubleClicked(
-                                 { tabUuid: tabUuid, pane: pane, leaf: leaf, toggled: false })
+                                 { card: card, tabUuid: tabUuid, split: disclosureShown })
         onLeftReleased: _endDoubleClick(true)
         onLeftCanceled: _endDoubleClick(false)
         function _endDoubleClick(openNote) {
             var c = _doubleClick
             _doubleClick = null
             sidebar._finishDoubleClick(c, openNote)
+        }
+        // Its note asked for: by its note button, VoiceOver's press on that,
+        // or a double click. Where it is made, its tab is selected, or its
+        // pane focused, as a click on it does, though a split tab's panes
+        // are neither listed nor folded; and once the tab is selected, the
+        // note is opened (noteOpener).
+        signal noteAsked()
+        /// What opens the card's note, for the selection to run once it is
+        /// made: the note, once the event that ran it is over, as the menus'
+        /// Tab Note… waits for it, the editor being modal. What it is the
+        /// note of is read now: the card may be gone by then.
+        function noteOpener() {
+            var s = sidebar, c = { tabUuid: tabUuid, pane: pane, leaf: leaf }
+            return function() { Qt.callLater(function() { s._openNoteOf(c) }) }
         }
         onRightClicked: sidebar.tabs.popupTabContextMenu(tabIndex)
         onButtonPressed: sidebar._dropSelection()
@@ -851,7 +907,8 @@ Rectangle {
         Component.onDestruction: if (_selField) selectionGone()
 
         function _rawText(f) {
-            return f === titleText ? title : f === summary ? note : f === placeLine ? place : paneCount
+            return f === titleText ? title : f === summary ? note : f === placeLine ? place
+                 : f === branchText ? branch : paneCount
         }
 
         // The note as the summary shows it: StyledText makes each run of
@@ -866,7 +923,7 @@ Rectangle {
 
         // The line under (x, y), in the card's coordinates, if any.
         function _fieldAt(x, y) {
-            var fields = [titleText, summary, placeLine, paneCountLine]
+            var fields = [titleText, summary, branchText, placeLine, paneCountLine]
             for (var i = 0; i < fields.length; i++) {
                 var f = fields[i]
                 if (!f.visible) continue
@@ -1001,7 +1058,8 @@ Rectangle {
                       : card._selField === summary && !card._selWhole ? card._shownNote(card._selText)
                       : card._selText
                 font: card._selField ? card._selField.font : titleText.font
-                wrapMode: card._selField === summary ? TextEdit.Wrap : TextEdit.NoWrap
+                // The note, and the full card's title, wrap.
+                wrapMode: card._selField && card._selField.wrapMode === Text.Wrap ? TextEdit.Wrap : TextEdit.NoWrap
                 color: "transparent"
                 selectedTextColor: "transparent"
                 selectionColor: selLayer.colour
@@ -1031,6 +1089,7 @@ Rectangle {
             RowLayout {
                 id: titleRow
                 Layout.fillWidth: true
+                Layout.bottomMargin: card._titleOverhang
                 spacing: 6
 
                 // As far from the title as 12 from a 16 pt one.
@@ -1058,17 +1117,33 @@ Rectangle {
                     Layout.alignment: Qt.AlignVCenter
                 }
 
-                Text {
-                    id: titleText
+                // The title, in the row as high as one line of it. A line is
+                // centred in the row, as the layout centres the others; lines
+                // taller than the row start at its top and hang below it
+                // (card._titleOverhang).
+                Item {
+                    id: titleSlot
                     Layout.fillWidth: true
-                    Layout.alignment: Qt.AlignVCenter
-                    textFormat: Text.PlainText
-                    text: card.title
-                    elide: Text.ElideRight
-                    maximumLineCount: 1
-                    font.pixelSize: 13
-                    font.weight: Font.DemiBold
-                    color: card.theme ? card.theme.titleColor : "white"
+                    Layout.fillHeight: true
+                    implicitWidth: titleText.implicitWidth
+                    implicitHeight: card._titleWrapped ? titleLine.implicitHeight : titleText.implicitHeight
+
+                    Text {
+                        id: titleText
+                        width: parent.width
+                        height: Math.ceil(implicitHeight)
+                        y: Math.max(0, Math.round((parent.height - height) / 2))
+                        textFormat: Text.PlainText
+                        text: card.title
+                        // At word boundaries, and within a word too long
+                        // for a line, such as a path.
+                        wrapMode: card._titleWrapped ? Text.Wrap : Text.NoWrap
+                        elide: card._titleWrapped ? Text.ElideNone : Text.ElideRight
+                        maximumLineCount: card._titleWrapped ? undefined : 1
+                        font.pixelSize: 13
+                        font.weight: Font.DemiBold
+                        color: card.theme ? card.theme.titleColor : "white"
+                    }
                 }
 
                 // Handed over to an AI tool: the tab strip's marker.
@@ -1091,17 +1166,92 @@ Rectangle {
                     }
                 }
 
-                // A split tab's: points down while its panes are listed.
-                Text {
+                // The trailing column (card._trailingWidth): the title never
+                // runs into the note button or the chevron.
+                Item {
+                    visible: card.disclosureShown || card._noteButton
+                    Layout.preferredWidth: card._trailingWidth
+                    Layout.preferredHeight: card._trailingWidth
+                }
+
+                // The note button (card.noteActionText), in the
+                // column at the end of the title's row, on its first
+                // line, above the chevron. A press on it selects no text
+                // and is no click on the card: a click asks for the
+                // card's note (card.noteAsked).
+                Item {
+                    id: noteButton
+                    objectName: "noteButton"
+                    // Left in while hidden, for VoiceOver.
+                    visible: card._noteButton
+                    readonly property bool shown: card._noteShown
+                    width: 12
+                    height: 12
+                    parent: card
+                    x: card.width - body.anchors.rightMargin - (card._trailingWidth + width) / 2
+                    // Centred on the title's first line: the row's middle
+                    // only while the title is one line.
+                    y: body.y + titleRow.y + titleSlot.y + titleText.y + Math.round(
+                           ((card._titleWrapped ? titleLine.implicitHeight : titleText.height) - height) / 2)
+
+                    Accessible.role: Accessible.Button
+                    Accessible.name: card.noteActionText
+                    Accessible.onPressAction: card.noteAsked()
+
+                    Image {
+                        anchors.fill: parent
+                        visible: noteButton.shown
+                        // Brighter under the pointer, as the title.
+                        readonly property color _colour: !card.theme ? "white"
+                            : noteHover.hovered ? card.theme.titleColor : card.theme.summaryColor
+                        source: visible ? "image://sfsymbol/note.text?size=12&mono=1&color="
+                                          + String(_colour).substring(1) : ""
+                        sourceSize: Qt.size(24, 24)
+                        fillMode: Image.PreserveAspectFit
+                    }
+                    MouseArea {
+                        id: noteMouse
+                        anchors.fill: parent
+                        anchors.margins: -3
+                        enabled: noteButton.shown
+                        acceptedButtons: Qt.LeftButton
+                        onPressed: card.buttonPressed()
+                        onClicked: card.noteAsked()
+                        // A double click opens it once.
+                        onDoubleClicked: {}
+                    }
+                    HoverHandler {
+                        id: noteHover
+                        enabled: noteButton.shown
+                        margin: 3
+                        cursorShape: Qt.PointingHandCursor
+                    }
+                    StyledToolTip {
+                        visible: noteHover.hovered && !noteMouse.pressed
+                        delay: 700
+                        text: card.noteActionText
+                        dark: card.theme ? card.theme.isDark : false
+                    }
+                }
+
+                // A split tab's: points down while its panes are listed,
+                // centred on the card's whole height, and below the note
+                // button on a card too short for both. A symbol, not a
+                // glyph: drawn centred in its square, it turns about its own
+                // middle.
+                Image {
+                    objectName: "chevron"
+                    parent: card
                     visible: card.disclosureShown
-                    Layout.preferredWidth: 10
-                    Layout.alignment: Qt.AlignVCenter
-                    horizontalAlignment: Text.AlignHCenter
-                    textFormat: Text.PlainText
-                    text: "›"
-                    font.pixelSize: 15
-                    font.weight: Font.DemiBold
-                    color: card.theme ? card.theme.summaryColor : "white"
+                    width: card._trailingWidth
+                    height: card._trailingWidth
+                    x: card.width - body.anchors.rightMargin - width
+                    y: Math.max(Math.round((card.height - height) / 2),
+                                card._noteButton ? noteButton.y + noteButton.height + 2 : 0)
+                    source: visible ? "image://sfsymbol/chevron.right?size=14&mono=1&color="
+                                      + String(card.theme ? card.theme.summaryColor : "#ffffff").substring(1) : ""
+                    sourceSize: Qt.size(28, 28)
+                    fillMode: Image.PreserveAspectFit
                     rotation: card.disclosureOpen ? 90 : 0
                     Behavior on rotation { NumberAnimation { duration: 120 } }
                 }
@@ -1132,18 +1282,57 @@ Rectangle {
                 }
             }
 
-            // The folder, or user@host.
-            Text {
-                id: placeLine
+            // The place, after the branch when there is one: "branch • folder".
+            // Short of room, the branch is cut short first, down to 2/5 of
+            // the line less the bullet, and then the place, in its middle.
+            // The branch and the place are selected apart, each a line of its
+            // own.
+            Item {
+                id: placeRow
                 visible: card.place !== "" && (card._showAll || card._compactLine === "place")
                 Layout.fillWidth: true
-                textFormat: Text.PlainText
-                text: card.place
-                elide: Text.ElideMiddle
-                maximumLineCount: 1
-                font.family: "Menlo"
-                font.pixelSize: 11
-                color: card.theme ? card.theme.placeColor : "white"
+                implicitHeight: placeLine.implicitHeight
+                readonly property bool _branchShown: card.branch !== ""
+                readonly property real _room: Math.max(0, width - (_branchShown ? branchSep.implicitWidth : 0))
+                // Whole pixels when cut short, so that the place, then as
+                // wide as it needs, is not cut short as well.
+                readonly property real _branchWidth: !_branchShown ? 0
+                    : Math.min(branchText.implicitWidth,
+                               Math.floor(Math.max(_room - placeLine.implicitWidth, _room * 0.4)))
+
+                Text {
+                    id: branchText
+                    visible: placeRow._branchShown
+                    width: placeRow._branchWidth
+                    textFormat: Text.PlainText
+                    text: card.branch
+                    elide: Text.ElideRight
+                    maximumLineCount: 1
+                    font: placeLine.font
+                    color: placeLine.color
+                }
+                Text {
+                    id: branchSep
+                    visible: placeRow._branchShown
+                    x: branchText.width
+                    textFormat: Text.PlainText
+                    text: " \u2022 "
+                    font: placeLine.font
+                    color: placeLine.color
+                }
+                // The folder, or user@host.
+                Text {
+                    id: placeLine
+                    x: placeRow._branchShown ? branchSep.x + branchSep.implicitWidth : 0
+                    width: placeRow.width - x
+                    textFormat: Text.PlainText
+                    text: card.place
+                    elide: Text.ElideMiddle
+                    maximumLineCount: 1
+                    font.family: "Menlo"
+                    font.pixelSize: 11
+                    color: card.theme ? card.theme.placeColor : "white"
+                }
             }
 
             // A split tab: how many panes it has.
@@ -1168,6 +1357,19 @@ Rectangle {
             lineHeightMode: summary.lineHeightMode
             lineHeight: summary.lineHeight
             font: summary.font
+        }
+
+        // The title on one line, cut short, as the folded card has it: as
+        // high as the title's row keeps it on the full card.
+        Text {
+            id: titleLine
+            visible: false
+            width: titleText.width
+            textFormat: Text.PlainText
+            text: card._titleWrapped ? card.title : ""
+            elide: Text.ElideRight
+            maximumLineCount: 1
+            font: titleText.font
         }
     }
 
@@ -1333,17 +1535,19 @@ Rectangle {
 
             // The tabs' area cross-fades to the tab chosen (selectTabFaded).
             // What the switch then does is looked up now: the card may be
-            // gone by the time the tab is switched.
-            function _select() {
+            // gone by the time the tab is switched. `then`, if given, runs
+            // last, once the tab is selected (Card.noteOpener).
+            function _select(then) {
                 var win = terminalWindow
                 sidebar.tabs.selectTabFaded(tabIndex, function() {
                     win.focusActivePaneLater()
+                    if (then) then()
                 })
             }
 
             // A pane of the tab shown: its dim eases off as it takes the
             // focus. Of another tab: the tabs' area cross-fades to it.
-            function _selectPane(leaf) {
+            function _selectPane(leaf, then) {
                 var win = terminalWindow
                 var root = rootPane
                 var shown = sidebar.tabs.currentIndex === tabIndex
@@ -1351,21 +1555,21 @@ Rectangle {
                     if (root && leaf && leaf.isLeaf && leaf._alive && leaf._rootPane() === root)
                         root.focusPane(leaf, true, true, shown)
                     win.focusActivePaneLater()
+                    if (then) then()
                 })
             }
 
             // A click on the tab's card: a split tab's panes open or fold, and
             // the tab is selected.
             function _click() {
-                var before = expanded
-                if (split) sidebar.setExpanded(tabUuid, !before)
-                sidebar._clicked(tabUuid, null, split, before)
+                if (split) sidebar.setExpanded(tabUuid, !expanded)
+                sidebar._clicked(tabCard, split)
                 _select()
             }
 
-            function _paneClick(leaf) {
-                sidebar._clicked(tabUuid, leaf, false, expanded)
-                _selectPane(leaf)
+            function _paneClick(card) {
+                sidebar._clicked(card, false)
+                _selectPane(card.leaf)
             }
 
             Component.onCompleted: _scheduleRefresh()
@@ -1411,9 +1615,11 @@ Rectangle {
                     note: row.note
                     // A split tab's places are on its panes' cards.
                     place: row.leaves.length === 1 ? sidebar.placeOf(row.leaves[0]) : ""
+                    branch: row.leaves.length === 1 ? sidebar.branchOf(row.leaves[0]) : ""
                     paneCount: row.split ? qsTr("%1 panes").arg(row.leaves.length) : ""
                     disclosureShown: row.split
                     disclosureOpen: row.expanded
+                    noteActionText: qsTr("Tab Note…")
                     iconGlyph: row.glyph
 
                     Accessible.role: Accessible.ListItem
@@ -1423,6 +1629,7 @@ Rectangle {
                     Accessible.selected: row.isCurrent
 
                     onLeftClicked: row._click()
+                    onNoteAsked: row._select(noteOpener())
                 }
 
                 // A split tab's panes, in its pane order, while they are
@@ -1478,6 +1685,10 @@ Rectangle {
                                 handedOver: leaf ? leaf.handedOver : []
                                 note: paneNote
                                 place: sidebar.placeOf(leaf)
+                                branch: sidebar.branchOf(leaf)
+                                // Only a daemon that keeps tab notes has pane
+                                // notes, as Pane Note… has it.
+                                noteActionText: sessionManager.panesSupported ? qsTr("Pane Note…") : ""
                                 // Its tab's division with its own part tinted.
                                 readonly property var region: sidebar.paneRegion(row.places[index], row.glyph)
                                 iconGlyph: region ? row.glyph : sidebar.promptGlyph
@@ -1486,11 +1697,12 @@ Rectangle {
 
                                 Accessible.role: Accessible.ListItem
                                 Accessible.name: title
-                                Accessible.description: place
+                                Accessible.description: branch !== "" ? branch + " \u2022 " + place : place
                                 Accessible.selectable: true
                                 Accessible.selected: focusedHere
 
-                                onLeftClicked: row._paneClick(leaf)
+                                onLeftClicked: row._paneClick(paneCard)
+                                onNoteAsked: row._selectPane(leaf, noteOpener())
 
                                 Component.onCompleted: _readNote()
                                 onLeafChanged: _readNote()

@@ -233,6 +233,22 @@ Item{
     property string foregroundProcessName: ""
     property string foregroundProcessLabel: ""
     signal foregroundProcessChanged()
+    // The git branch of the repository currentDir is in, for the sidebar's
+    // cards: read from its HEAD file (fileIO.gitBranch starts no git) when
+    // the folder changes and in the folder poll, only while this window's
+    // sidebar is shown, and again when it is shown. Empty with no repository,
+    // and while a remote program runs (ssh...): its folder is elsewhere.
+    property string gitBranch: ""
+    function _readGitBranch() {
+        if (!terminalWindow.sidebarShown) return
+        var b = terminalTabs.isRemoteProcess(foregroundProcessName) ? "" : fileIO.gitBranch(currentDir)
+        if (b !== gitBranch) gitBranch = b
+    }
+    onCurrentDirChanged: _readGitBranch()
+    Connections {
+        target: terminalWindow
+        function onSidebarShownChanged() { terminalContainer._readGitBranch() }
+    }
     function restoreSessionControl() { ksession.restoreSessionControl() }
     onTitleChanged: {
         currentDir = ksession.currentDir
@@ -382,6 +398,8 @@ Item{
             } else if (label !== terminalContainer.foregroundProcessLabel) {
                 terminalContainer.foregroundProcessLabel = label
             }
+            // A branch switched in the same folder: HEAD changed.
+            terminalContainer._readGitBranch()
             refreshAiSession()
             offerAiSessionChange()
 

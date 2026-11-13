@@ -9,6 +9,8 @@
 #include <QClipboard>
 #include <QQuickItem>
 
+#include "gitbranch.h"
+
 class FileIO : public QObject
 {
     Q_OBJECT
@@ -47,11 +49,21 @@ public:
         item->setVisible(true);
     }
 
+    /** The git branch of the repository `folder` is in, for the sidebar's
+     *  cards: the branch's name, a detached HEAD's short hash, or empty with
+     *  no repository. Read from HEAD without starting git, and kept per
+     *  folder until HEAD changes (GitBranchCache). */
+    Q_INVOKABLE QString gitBranch(const QString &folder) {
+        return m_gitBranches.branchOf(folder);
+    }
+
 public slots:
     bool write(const QString& sourceUrl, const QString& data);
     QString read(const QString& sourceUrl);
 
 private:
+    GitBranchCache m_gitBranches;
+
     void forceUpdateSubtree(QQuickItem *item) {
         if (!item) return;
         item->update();
