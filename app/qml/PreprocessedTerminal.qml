@@ -238,16 +238,32 @@ Item{
     // the folder changes and in the folder poll, only while this window's
     // sidebar is shown, and again when it is shown. Empty with no repository,
     // and while a remote program runs (ssh...): its folder is elsewhere.
+    // gitDirty: whether that repository has changes not committed, from the
+    // last `git status` fileIO ran for it off this thread; asking is what
+    // keeps it checked, so with the sidebar hidden no git runs.
+    // gitHost: where that repository is hosted, for the icon before the
+    // branch: "github", "bitbucket" or "git" (fileIO.gitHost).
     property string gitBranch: ""
+    property bool gitDirty: false
+    property string gitHost: ""
     function _readGitBranch() {
         if (!terminalWindow.sidebarShown) return
-        var b = terminalTabs.isRemoteProcess(foregroundProcessName) ? "" : fileIO.gitBranch(currentDir)
+        var remote = terminalTabs.isRemoteProcess(foregroundProcessName)
+        var b = remote ? "" : fileIO.gitBranch(currentDir)
         if (b !== gitBranch) gitBranch = b
+        var h = remote ? "" : fileIO.gitHost(currentDir)
+        if (h !== gitHost) gitHost = h
+        var d = !remote && fileIO.gitDirty(currentDir)
+        if (d !== gitDirty) gitDirty = d
     }
     onCurrentDirChanged: _readGitBranch()
     Connections {
         target: terminalWindow
         function onSidebarShownChanged() { terminalContainer._readGitBranch() }
+    }
+    Connections {
+        target: fileIO
+        function onGitDirtyChanged(workTree) { terminalContainer._readGitBranch() }
     }
     function restoreSessionControl() { ksession.restoreSessionControl() }
     onTitleChanged: {
@@ -885,13 +901,15 @@ Item{
                 if (entry.obj_string === "") return
                 profileSettings.loadFromString(entry.obj_string)
                 profileSettings.currentProfileIndex = profileIndex
-                // Persist in tabsModel so the profile sticks across tab switches
+                // The tab's row, and the window's profile while the tab is
+                // shown, follow one pane of it (TerminalTabs.tabProfileFollows):
+                // another pane's profile stays its own.
                 var idx = terminalContainer.tabIndex
-                if (idx >= 0 && idx < terminalTabs.tabsModel.count) {
-                    terminalTabs.tabsModel.setProperty(idx, "profileString",
-                        profileSettings.composeProfileString())
-                    terminalTabs.tabsModel.setProperty(idx, "profileIndex", profileIndex)
-                }
+                if (!terminalTabs.tabProfileFollows(idx, ksession.sessionId)) return
+                // Persist in tabsModel so the profile sticks across tab switches
+                terminalTabs.tabsModel.setProperty(idx, "profileString",
+                    profileSettings.composeProfileString())
+                terminalTabs.tabsModel.setProperty(idx, "profileIndex", profileIndex)
                 // If this is the active tab, sync to appSettings too
                 if (tabBar.currentIndex === idx && appRoot.activeTerminalWindow === terminalWindow)
                     profileSettings.syncToAppSettings()

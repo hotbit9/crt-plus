@@ -85,7 +85,9 @@ Rectangle {
         opacity: terminalWindow.active ? 1.0 : 0.5
     }
 
-    // A 28 x 28 button showing an SF Symbol. `text` is its tooltip, and its
+    // A button showing an SF Symbol, 28 high and as wide as its symbol plus
+    // 6 on each side, so the gaps between symbols in a row are the same
+    // whatever their widths. `text` is its tooltip, and its
     // name for VoiceOver. `shortcutKeys`, an Action's shortcut as written
     // there ("Meta+Shift+D"), follows the text in the tooltip as the menus
     // show it: "(⇧⌘D)".
@@ -110,7 +112,7 @@ Rectangle {
         }
         readonly property string _tipText: _shortcutText === "" ? text
                                          : text + " (" + _shortcutText + ")"
-        width: 28
+        width: Math.max(20, Math.round(glyph.paintedWidth) + 12)
         height: 28
         padding: 0
         focusPolicy: Qt.NoFocus
@@ -121,13 +123,21 @@ Rectangle {
                  : "transparent"
         }
         contentItem: Item {
+            // The symbol fitted into 18 by 15, and exactly as large as it is
+            // drawn, centred in the button, so that each symbol's middle is
+            // the bar's, as the traffic lights' is. (Drawn in the 18 by 15
+            // box itself, a symbol less high than the box sat at its top.)
+            // The provider crops the symbol to what it draws, at twice its
+            // size in points: sourceSize is that, in pixels.
             Image {
+                id: glyph
+                readonly property real _fit: sourceSize.width > 0 && sourceSize.height > 0
+                    ? Math.min(36 / sourceSize.width, 30 / sourceSize.height) : 0
                 anchors.centerIn: parent
                 source: "image://sfsymbol/" + barButton.symbol + "?size=15&mono=1&dark="
                         + (barButton.dark ? "1" : "0")
-                sourceSize: Qt.size(36, 30)
-                width: 18
-                height: 15
+                width: sourceSize.width * _fit / 2
+                height: sourceSize.height * _fit / 2
                 fillMode: Image.PreserveAspectFit
                 // Greyed while the button is disabled.
                 opacity: barButton.enabled ? barButton.glyphOpacity : 0.35
@@ -171,7 +181,7 @@ Rectangle {
         Rectangle {
             visible: bell.count > 0
             z: 1
-            x: 15
+            x: bell.width - 13
             y: 3
             height: 12
             width: Math.max(height, countText.implicitWidth + 6)

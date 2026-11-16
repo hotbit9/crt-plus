@@ -3,6 +3,7 @@
 
 FileIO::FileIO()
 {
+    m_gitDirty.setOnChanged([this](const QString &workTree) { emit gitDirtyChanged(workTree); });
 }
 
 // Reject paths outside the user's home directory to prevent misuse

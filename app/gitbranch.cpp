@@ -30,6 +30,8 @@ namespace {
 
 // A HEAD file, or a `.git` file, is one short line; nothing longer is read.
 constexpr qint64 kMaxRead = 4096;
+// A repository's config file: what is past this is not read.
+constexpr qint64 kMaxConfigRead = 256 * 1024;
 // Folders kept. Past that, all are forgotten and looked up again.
 constexpr int kMaxEntries = 256;
 
@@ -56,7 +58,101 @@ QString gitDirOf(const QString &dotGitFile, const QString &dir)
     return QDir::cleanPath(QDir(dir).absoluteFilePath(path));
 }
 
-bool stampOf(const QString &path, GitBranchCache::Stamp &out)
+// A value as git writes it: surrounding double quotes dropped, and the
+// backslash before a quote or a backslash.
+QString configValue(QByteArray v)
+{
+    v = v.trimmed();
+    QByteArray out;
+    bool quoted = false;
+    for (int i = 0; i < v.size(); ++i) {
+        const char c = v.at(i);
+        if (c == '"') { quoted = !quoted; continue; }
+        if (c == '\\' && i + 1 < v.size()) { out += v.at(++i); continue; }
+        if (!quoted && (c == '#' || c == ';')) break;
+        out += c;
+    }
+    return QString::fromUtf8(out.trimmed());
+}
+
+} // namespace
+
+QString GitBranch::hostOfUrl(const QString &url)
+{
+    const QString u = url.trimmed();
+    QString host;
+    const int scheme = u.indexOf(QStringLiteral("://"));
+    if (scheme > 0) {
+        if (u.left(scheme).compare(QStringLiteral("file"), Qt::CaseInsensitive) != 0) {
+            host = u.mid(scheme + 3);
+            host = host.left(host.indexOf(QLatin1Char('/')));
+        }
+    } else {
+        // scp-like: [user@]host:path, a colon before any slash.
+        const int colon = u.indexOf(QLatin1Char(':'));
+        const int slash = u.indexOf(QLatin1Char('/'));
+        if (colon > 0 && (slash < 0 || colon < slash))
+            host = u.left(colon);
+    }
+    host = host.mid(host.lastIndexOf(QLatin1Char('@')) + 1).toLower();
+    if (host.contains(QStringLiteral("github")))
+        return QStringLiteral("github");
+    if (host.contains(QStringLiteral("bitbucket")))
+        return QStringLiteral("bitbucket");
+    return QStringLiteral("git");
+}
+
+QString GitBranch::hostFromConfig(const QByteArray &config, const QString &branch)
+{
+    QString section, sub, branchRemote;
+    QStringList names, urls;   // each remote's first url, in order
+    for (const QByteArray &raw : config.split('\n')) {
+        const QByteArray line = raw.trimmed();
+        if (line.isEmpty() || line.startsWith('#') || line.startsWith(';'))
+            continue;
+        if (line.startsWith('[')) {
+            const int end = line.lastIndexOf(']');
+            const QByteArray head = end > 0 ? line.mid(1, end - 1).trimmed() : QByteArray();
+            const int quote = head.indexOf('"');
+            if (quote >= 0) {
+                // [remote "origin"]: the name as written.
+                section = QString::fromUtf8(head.left(quote).trimmed()).toLower();
+                sub = configValue(head.mid(quote));
+            } else {
+                // [remote.origin], the old way: the name in lower case.
+                const int dot = head.indexOf('.');
+                section = QString::fromUtf8(dot < 0 ? head : head.left(dot)).toLower();
+                sub = dot < 0 ? QString() : QString::fromUtf8(head.mid(dot + 1)).toLower();
+            }
+            continue;
+        }
+        const int eq = line.indexOf('=');
+        const QString key = QString::fromUtf8((eq < 0 ? line : line.left(eq)).trimmed()).toLower();
+        const QString value = eq < 0 ? QString() : configValue(line.mid(eq + 1));
+        if (section == QLatin1String("remote") && key == QLatin1String("url")
+                && !value.isEmpty() && !names.contains(sub)) {
+            names << sub;
+            urls << value;
+        } else if (section == QLatin1String("branch") && sub == branch
+                   && key == QLatin1String("remote")) {
+            branchRemote = value;
+        }
+    }
+    int at = names.indexOf(branchRemote);
+    if (at < 0) at = names.indexOf(QStringLiteral("origin"));
+    if (at < 0 && !urls.isEmpty()) at = 0;
+    return at < 0 ? QStringLiteral("git") : hostOfUrl(urls.at(at));
+}
+
+QString GitBranch::configFileOf(const QString &gitDir)
+{
+    const QByteArray common = readSmall(gitDir + QStringLiteral("/commondir")).trimmed();
+    const QString dir = common.isEmpty() ? gitDir
+        : QDir::cleanPath(QDir(gitDir).absoluteFilePath(QFile::decodeName(common)));
+    return dir + QStringLiteral("/config");
+}
+
+bool GitBranch::stampOf(const QString &path, Stamp &out)
 {
     struct stat st;
     if (::stat(QFile::encodeName(path).constData(), &st) != 0 || !S_ISREG(st.st_mode))
@@ -68,9 +164,7 @@ bool stampOf(const QString &path, GitBranchCache::Stamp &out)
     return true;
 }
 
-} // namespace
-
-QString GitBranch::headFileOf(const QString &folder)
+GitBranch::Repo GitBranch::repoOf(const QString &folder)
 {
     if (!QDir::isAbsolutePath(folder))
         return {};
@@ -79,19 +173,25 @@ QString GitBranch::headFileOf(const QString &folder)
         const QString dotGit = QDir(dir).filePath(QStringLiteral(".git"));
         const QFileInfo info(dotGit);
         if (info.isDir()) {
-            const QString head = dotGit + QStringLiteral("/HEAD");
-            if (QFileInfo(head).isFile())
-                return head;
+            if (QFileInfo(dotGit + QStringLiteral("/HEAD")).isFile())
+                return {dir, dotGit};
         } else if (info.isFile()) {
             const QString gitDir = gitDirOf(dotGit, dir);
-            const QString head = gitDir + QStringLiteral("/HEAD");
-            return !gitDir.isEmpty() && QFileInfo(head).isFile() ? head : QString();
+            if (!gitDir.isEmpty() && QFileInfo(gitDir + QStringLiteral("/HEAD")).isFile())
+                return {dir, gitDir};
+            return {};
         }
         const QString up = QFileInfo(dir).path();
         if (up == dir)
             return {};
         dir = up;
     }
+}
+
+QString GitBranch::headFileOf(const QString &folder)
+{
+    const Repo repo = repoOf(folder);
+    return repo.gitDir.isEmpty() ? QString() : repo.gitDir + QStringLiteral("/HEAD");
 }
 
 QString GitBranch::fromHead(const QByteArray &contents)
@@ -122,29 +222,59 @@ QString GitBranch::fromHead(const QByteArray &contents)
 
 QString GitBranchCache::branchOf(const QString &folder)
 {
+    return entryOf(folder).branch;
+}
+
+GitBranch::Repo GitBranchCache::repoOf(const QString &folder)
+{
+    return entryOf(folder).repo;
+}
+
+QString GitBranchCache::hostOf(const QString &folder)
+{
+    return entryOf(folder).host;
+}
+
+GitBranchCache::Entry GitBranchCache::entryOf(const QString &folder)
+{
     if (folder.isEmpty())
         return {};
     const auto it = m_entries.constFind(folder);
     if (it != m_entries.constEnd()) {
         if (it->head.isEmpty()) {
             if (!QFileInfo::exists(QDir(folder).filePath(QStringLiteral(".git"))))
-                return {};
+                return *it;
         } else {
-            Stamp now;
-            if (stampOf(it->head, now) && now == it->stamp)
-                return it->branch;
+            GitBranch::Stamp now, configNow;
+            const bool hasConfig = GitBranch::stampOf(it->config, configNow);
+            if (GitBranch::stampOf(it->head, now) && now == it->stamp
+                    && hasConfig == it->hasConfig && (!hasConfig || configNow == it->configStamp))
+                return *it;
         }
     }
     // The stamp is taken before the file is read: a HEAD rewritten between
     // the two is read again next time.
     Entry e;
-    e.head = GitBranch::headFileOf(folder);
-    if (!e.head.isEmpty() && stampOf(e.head, e.stamp))
+    e.repo = GitBranch::repoOf(folder);
+    if (!e.repo.gitDir.isEmpty())
+        e.head = e.repo.gitDir + QStringLiteral("/HEAD");
+    if (!e.head.isEmpty() && GitBranch::stampOf(e.head, e.stamp)) {
         e.branch = GitBranch::fromHead(readSmall(e.head));
-    else
+        e.config = GitBranch::configFileOf(e.repo.gitDir);
+        e.hasConfig = GitBranch::stampOf(e.config, e.configStamp);
+        QByteArray config;
+        if (e.hasConfig) {
+            QFile f(e.config);
+            if (f.open(QIODevice::ReadOnly))
+                config = f.read(kMaxConfigRead);
+        }
+        e.host = GitBranch::hostFromConfig(config, e.branch);
+    } else {
         e.head.clear();
+        e.repo = {};
+    }
     if (m_entries.size() >= kMaxEntries && !m_entries.contains(folder))
         m_entries.clear();
     m_entries.insert(folder, e);
-    return e.branch;
+    return e;
 }

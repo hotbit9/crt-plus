@@ -527,6 +527,20 @@ ApplicationWindow {
         shortcut: "Ctrl+Meta+S"
         onTriggered: toggleSidebar()
     }
+    // The sidebar's card under or over the one selected, as a click on it
+    // selects it (TabSidebar.selectAdjacentCard), only while it is shown.
+    Action {
+        id: nextCardAction
+        text: qsTr("Next Card")
+        shortcut: "Ctrl+Meta+Down"
+        enabled: sidebarShown
+    }
+    Action {
+        id: previousCardAction
+        text: qsTr("Previous Card")
+        shortcut: "Ctrl+Meta+Up"
+        enabled: sidebarShown
+    }
     Action {
         id: zoomIn
         text: qsTr("Zoom In")

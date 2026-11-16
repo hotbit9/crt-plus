@@ -25,6 +25,7 @@ LIBS += -L$$OUT_PWD/../qmltermwidget/QMLTermWidget -lqmltermwidget
 HEADERS += \
     fileio.h \
     gitbranch.h \
+    gitdirty.h \
     fontmanager.h \
     fontlistmodel.h \
     daemonlauncher.h \
@@ -37,6 +38,7 @@ HEADERS += \
 SOURCES += main.cpp \
     fileio.cpp \
     gitbranch.cpp \
+    gitdirty.cpp \
     fontmanager.cpp \
     fontlistmodel.cpp \
     daemonlauncher.cpp \

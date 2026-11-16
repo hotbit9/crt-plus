@@ -96,6 +96,8 @@ MenuBar {
         id: viewMenu
         title: qsTr("View")
         MenuItem { action: sidebarAction }
+        MenuItem { action: nextCardAction }
+        MenuItem { action: previousCardAction }
         MenuSeparator { }
         MenuItem { action: zoomIn }
         MenuItem { action: zoomOut }

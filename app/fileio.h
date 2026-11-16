@@ -10,6 +10,7 @@
 #include <QQuickItem>
 
 #include "gitbranch.h"
+#include "gitdirty.h"
 
 class FileIO : public QObject
 {
@@ -57,12 +58,36 @@ public:
         return m_gitBranches.branchOf(folder);
     }
 
+    /** Where the repository `folder` is in is hosted, for the icon before
+     *  its branch on the sidebar's cards: "github", "bitbucket", or "git" for
+     *  any other host or none; empty in no repository. Read from its config
+     *  file without starting git, and kept as gitBranch() is. */
+    Q_INVOKABLE QString gitHost(const QString &folder) {
+        return m_gitBranches.hostOf(folder);
+    }
+
+    /** Whether the work tree of the repository `folder` is in has changes,
+     *  as a prompt's `*` says (anything `git status` lists: GitDirty), as
+     *  last checked: answered at once, never waiting for git.
+     *  A call starts a check off the GUI thread when one is due (GitDirtyChecker):
+     *  call it where gitBranch() is called, and again on gitDirtyChanged.
+     *  False with no repository, before the first check ends, and without git. */
+    Q_INVOKABLE bool gitDirty(const QString &folder) {
+        const GitBranch::Repo repo = m_gitBranches.repoOf(folder);
+        return m_gitDirty.isDirty(repo.workTree, repo.gitDir);
+    }
+
+signals:
+    /** What gitDirty() says changed for the folders in `workTree`. */
+    void gitDirtyChanged(const QString &workTree);
+
 public slots:
     bool write(const QString& sourceUrl, const QString& data);
     QString read(const QString& sourceUrl);
 
 private:
     GitBranchCache m_gitBranches;
+    GitDirtyChecker m_gitDirty;
 
     void forceUpdateSubtree(QQuickItem *item) {
         if (!item) return;

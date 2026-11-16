@@ -27,6 +27,9 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QProcess>
 #include <QSaveFile>
 #include <QStringConverter>
@@ -34,8 +37,18 @@
 #include <QTextStream>
 #include <QtDebug>
 
+#include <optional>
 #include <unistd.h>
 #include <signal.h>
+
+// Tests build this file with these two pointing at a fake launchctl and a
+// scratch folder; the app uses the defaults.
+#ifndef CRT_PLUS_LAUNCHCTL
+#define CRT_PLUS_LAUNCHCTL "/bin/launchctl"
+#endif
+#ifndef CRT_PLUS_TMP_ROOT
+#define CRT_PLUS_TMP_ROOT "/tmp"
+#endif
 
 namespace {
 
@@ -44,13 +57,8 @@ QString launchdSocketDir()
     // Keep the daemon control socket under the Unix-domain sun_path limit.
     // App-launched TMPDIR values under /var/folders/... can be long enough
     // for QLocalSocket to reject the name on macOS.
-    return QDir(QStringLiteral("/tmp")).filePath(
+    return QDir(QStringLiteral(CRT_PLUS_TMP_ROOT)).filePath(
         QStringLiteral("crt-plus-%1").arg(getuid()));
-}
-
-QString launchdPlistPath()
-{
-    return QDir(launchdSocketDir()).filePath("crt-sessiond.launchd.plist");
 }
 
 QString launchdDomain()
@@ -92,73 +100,27 @@ QString launchdLabel()
         .arg(launchdInstallSuffix());
 }
 
-// Path used to persist the args last applied to the launchd plist. This file
-// is a "last-applied" marker whose invariant must hold strictly: if the
-// sidecar exists and is readable, its contents describe args that launchd is
-// currently running. We therefore only write the sidecar AFTER a bootstrap
-// (or explicit same-args check) confirms launchd is live with those args,
-// and we use QSaveFile so a crash mid-write can't leave a torn file.
-//
-// A prior incarnation of this code wrote the sidecar unconditionally before
-// bootout+bootstrap, which opened a TOCTOU window: if the app crashed after
-// the sidecar write but before launchd finished reloading, the next launch
-// would read the stale sidecar, see argsChanged==false, and skip the
-// bootout+bootstrap — leaving launchd running with the previous args. The
-// "write sidecar only after confirmed success" discipline below closes that
-// window (Option A).
-QString launchdAppliedArgsPath()
-{
-    return QDir(launchdSocketDir()).filePath("crt-sessiond.applied-args");
-}
-
-QStringList readAppliedArgs()
-{
-    QFile f(launchdAppliedArgsPath());
-    if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
-        return QStringList();
-    const QByteArray contents = f.readAll();
-    f.close();
-    if (contents.isEmpty())
-        return QStringList();
-    QStringList list;
-    // One arg per line; trailing newline ignored.
-    const QList<QByteArray> rawLines = contents.split('\n');
-    for (const QByteArray &line : rawLines)
-        list << QString::fromUtf8(line);
-    if (!list.isEmpty() && list.last().isEmpty())
-        list.removeLast();
-    return list;
-}
-
-// Atomic write via QSaveFile: writes to a temp file, then renames over the
-// target. A crash before commit() leaves the previous sidecar untouched;
-// a crash after commit() leaves the new contents fully in place. There is
-// no torn-write state visible to a subsequent reader.
-bool writeAppliedArgs(const QStringList &args)
-{
-    QDir().mkpath(launchdSocketDir());
-    QSaveFile f(launchdAppliedArgsPath());
-    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
-        qWarning() << "DaemonLauncher: failed to open applied-args sidecar for write"
-                   << f.fileName() << f.errorString();
-        return false;
-    }
-    QTextStream out(&f);
-    out.setEncoding(QStringConverter::Utf8);
-    for (const QString &arg : args)
-        out << arg << '\n';
-    out.flush();
-    if (!f.commit()) {
-        qWarning() << "DaemonLauncher: failed to commit applied-args sidecar"
-                   << f.fileName() << f.errorString();
-        return false;
-    }
-    return true;
-}
-
 QString launchdServiceTarget()
 {
     return launchdDomain() + "/" + launchdLabel();
+}
+
+// The job's plist and the record of what this app last applied to it, named
+// after the label so that two installs keep apart. Not in /tmp: macOS deletes a
+// file there about four days after it was last written; reading it does not count.
+QString launchdStateDir()
+{
+    return QDir::homePath() + QStringLiteral("/Library/Application Support/CRT Plus/launchd");
+}
+
+QString launchdPlistPath()
+{
+    return QDir(launchdStateDir()).filePath(launchdLabel() + QStringLiteral(".plist"));
+}
+
+QString launchdAppliedRecordPath()
+{
+    return QDir(launchdStateDir()).filePath(launchdLabel() + QStringLiteral(".applied.json"));
 }
 
 QString xmlEscaped(const QString &value)
@@ -166,61 +128,327 @@ QString xmlEscaped(const QString &value)
     return value.toHtmlEscaped();
 }
 
-bool runLaunchctl(const QStringList &args, int *exitCode = nullptr, QString *stderrOut = nullptr)
+struct LaunchctlResult {
+    bool exited = false;   // ran, and exited by itself within the time allowed
+    int exitCode = -1;
+    QString out;
+    QString err;
+};
+
+LaunchctlResult launchctl(const QStringList &args, int timeoutMs = 5000)
 {
+    LaunchctlResult result;
     QProcess process;
-    process.start(QStringLiteral("/bin/launchctl"), args);
+    process.start(QStringLiteral(CRT_PLUS_LAUNCHCTL), args);
     if (!process.waitForStarted(3000)) {
         qWarning() << "DaemonLauncher: failed to start launchctl" << args;
-        return false;
+        return result;
     }
-    if (!process.waitForFinished(5000)) {
+    if (!process.waitForFinished(timeoutMs)) {
         qWarning() << "DaemonLauncher: launchctl timed out" << args;
         process.kill();
         process.waitForFinished(1000);
-        return false;
+        return result;
     }
+    result.exited = process.exitStatus() == QProcess::NormalExit;
+    result.exitCode = process.exitCode();
+    result.out = QString::fromUtf8(process.readAllStandardOutput());
+    result.err = QString::fromUtf8(process.readAllStandardError()).trimmed();
+    return result;
+}
 
-    const int code = process.exitCode();
-    const QString stderrText = QString::fromLocal8Bit(process.readAllStandardError()).trimmed();
-    if (exitCode)
-        *exitCode = code;
+bool runLaunchctl(const QStringList &args, QString *stderrOut = nullptr)
+{
+    const LaunchctlResult result = launchctl(args);
     if (stderrOut)
-        *stderrOut = stderrText;
-
-    if (code != 0) {
+        *stderrOut = result.err;
+    if (!result.exited)
+        return false;
+    if (result.exitCode != 0) {
         qWarning() << "DaemonLauncher: launchctl" << args
-                   << "failed with exit code" << code << stderrText;
+                   << "failed with exit code" << result.exitCode << result.err;
         return false;
     }
     return true;
 }
 
-bool isLaunchdServiceLoaded()
+enum class JobPresence { Loaded, NotLoaded, Unknown };
+
+struct LaunchdJobPrint {
+    JobPresence presence = JobPresence::Unknown;
+    QString text;
+};
+
+// `launchctl print` of a job. launchctl exits 113 for a job that is not loaded
+// ("Could not find service", measured on macOS 26). Any other failure, or no
+// answer within 3 s, leaves it unknown whether the job is loaded, and a job not
+// known to be loaded is never booted out.
+LaunchdJobPrint printLaunchdJob(const QString &target)
 {
-    QProcess process;
-    process.start(QStringLiteral("/bin/launchctl"),
-                  QStringList() << "print" << launchdServiceTarget());
-    if (!process.waitForStarted(3000))
-        return false;
-    if (!process.waitForFinished(3000)) {
-        process.kill();
-        process.waitForFinished(1000);
-        return false;
+    const LaunchctlResult result = launchctl({QStringLiteral("print"), target}, 3000);
+    LaunchdJobPrint print;
+    if (result.exited && result.exitCode == 0) {
+        print.presence = JobPresence::Loaded;
+        print.text = result.out;
+    } else if (result.exited && result.exitCode == 113) {
+        print.presence = JobPresence::NotLoaded;
     }
-    return process.exitCode() == 0;
+    return print;
 }
 
-bool writeLaunchdPlist(const QString &daemonPath, const QStringList &extraArgs)
+// The parts of the daemon's launchd job this launcher sets. A part is unset
+// when launchctl did not show it in a form read here.
+struct LaunchdJobState {
+    std::optional<QStringList> arguments;   // ProgramArguments, the daemon's own path first
+    std::optional<QString> stdoutPath;      // StandardOutPath
+    std::optional<QString> spawnType;       // ProcessType, as launchd names it: "interactive"
+
+    bool operator==(const LaunchdJobState &other) const
+    {
+        return arguments == other.arguments && stdoutPath == other.stdoutPath
+            && spawnType == other.spawnType;
+    }
+};
+
+LaunchdJobState wantedJobState(const QString &daemonPath, const QStringList &extraArgs)
 {
+    LaunchdJobState state;
+    state.arguments = QStringList{daemonPath, QStringLiteral("--foreground")} + extraArgs;
+    state.stdoutPath = QString::fromStdString(diagnostic::path("crt-sessiond.stdout.log"));
+    // The plist's ProcessType Interactive, which launchctl shows as "interactive (4)".
+    state.spawnType = QStringLiteral("interactive");
+    return state;
+}
+
+// Reads the job's state from `launchctl print`. Apple documents that output as
+// not an API, so only what reads exactly as measured on macOS 26 counts, and
+// anything else leaves its part unset; an unset part never reloads the job.
+//     arguments = {                     one tab: a property of the job
+//             /Applications/.../crt-sessiond   two tabs: one argument, verbatim
+//             --foreground
+//     }
+//     stdout path = /tmp/crt-plus-501/crt-sessiond.stdout.log
+//     spawn type = interactive (4)
+LaunchdJobState parseLaunchctlPrint(const QString &text)
+{
+    const QString argumentsOpen = QStringLiteral("\targuments = {");
+    const QString blockClose = QStringLiteral("\t}");
+    const QString stdoutKey = QStringLiteral("\tstdout path = ");
+    const QString spawnKey = QStringLiteral("\tspawn type = ");
+
+    LaunchdJobState state;
+    int argumentBlocks = 0;
+    int stdoutLines = 0;
+    int spawnLines = 0;
+    const QStringList lines = text.split(QLatin1Char('\n'));
+    for (int i = 0; i < lines.size(); ++i) {
+        const QString &line = lines.at(i);
+        if (line == argumentsOpen) {
+            ++argumentBlocks;
+            QStringList args;
+            bool readable = true;
+            int j = i + 1;
+            for (; j < lines.size() && lines.at(j) != blockClose; ++j) {
+                if (lines.at(j).startsWith(QStringLiteral("\t\t")))
+                    args << lines.at(j).mid(2);
+                else
+                    readable = false;   // an argument with a line break in it
+            }
+            if (readable && j < lines.size() && !args.isEmpty())
+                state.arguments = args;
+            i = j;
+        } else if (line.startsWith(stdoutKey)) {
+            ++stdoutLines;
+            const QString path = line.mid(stdoutKey.size());
+            if (path.startsWith(QLatin1Char('/')))
+                state.stdoutPath = path;
+        } else if (line.startsWith(spawnKey)) {
+            ++spawnLines;
+            // "interactive (4)": launchd's name for the type, then its number.
+            const QString value = line.mid(spawnKey.size());
+            const int number = value.indexOf(QStringLiteral(" ("));
+            if (number > 0 && value.endsWith(QLatin1Char(')')))
+                state.spawnType = value.left(number);
+        }
+    }
+    if (argumentBlocks != 1)
+        state.arguments.reset();
+    if (stdoutLines != 1)
+        state.stdoutPath.reset();
+    if (spawnLines != 1)
+        state.spawnType.reset();
+    return state;
+}
+
+// Whether two spellings name one file: /tmp is a symlink to /private/tmp, and
+// launchctl shows some paths one way and some the other. Only the folder needs
+// to exist.
+bool samePath(const QString &a, const QString &b)
+{
+    if (a == b)
+        return true;
+    const QFileInfo infoA(a);
+    const QFileInfo infoB(b);
+    if (infoA.fileName() != infoB.fileName())
+        return false;
+    const QString folder = QFileInfo(infoA.path()).canonicalFilePath();
+    return !folder.isEmpty() && folder == QFileInfo(infoB.path()).canonicalFilePath();
+}
+
+QString quoted(const QStringList &list)
+{
+    QStringList out;
+    for (const QString &item : list)
+        out << QLatin1Char('"') + item + QLatin1Char('"');
+    return out.join(QLatin1Char(' '));
+}
+
+bool hasLineBreak(const QStringList &list)
+{
+    for (const QString &item : list) {
+        if (item.contains(QLatin1Char('\n')))
+            return true;
+    }
+    return false;
+}
+
+// What differs between the job launchd holds and the one this app starts, one
+// "part launchd's -> this app's" entry each. A part launchctl did not show, or
+// cannot show on one line, is not compared: only a difference launchd itself
+// reports may cost the daemon its sessions.
+QStringList jobDifferences(const LaunchdJobState &shown, const LaunchdJobState &wanted)
+{
+    QStringList differences;
+    if (shown.arguments && wanted.arguments && !hasLineBreak(*wanted.arguments)) {
+        const QStringList &have = *shown.arguments;
+        const QStringList &want = *wanted.arguments;
+        const bool same = have.size() == want.size() && !want.isEmpty()
+            && samePath(have.first(), want.first()) && have.mid(1) == want.mid(1);
+        if (!same)
+            differences << QStringLiteral("arguments %1 -> %2").arg(quoted(have), quoted(want));
+    }
+    if (shown.stdoutPath && wanted.stdoutPath && !wanted.stdoutPath->contains(QLatin1Char('\n'))
+        && !samePath(*shown.stdoutPath, *wanted.stdoutPath)) {
+        differences << QStringLiteral("stdout path \"%1\" -> \"%2\"")
+                           .arg(*shown.stdoutPath, *wanted.stdoutPath);
+    }
+    if (shown.spawnType && wanted.spawnType && *shown.spawnType != *wanted.spawnType)
+        differences << QStringLiteral("spawn type %1 -> %2").arg(*shown.spawnType, *wanted.spawnType);
+    return differences;
+}
+
+void warnAboutUnreadParts(const LaunchdJobState &shown)
+{
+    QStringList unread;
+    if (!shown.arguments)
+        unread << QStringLiteral("arguments");
+    if (!shown.stdoutPath)
+        unread << QStringLiteral("stdout path");
+    if (!shown.spawnType)
+        unread << QStringLiteral("spawn type");
+    if (!unread.isEmpty()) {
+        qWarning().noquote() << "DaemonLauncher: launchctl print did not show the"
+                             << unread.join(QStringLiteral(", ")) << "of" << launchdLabel()
+                             << "in a form read here; not compared";
+    }
+}
+
+QJsonObject toJson(const LaunchdJobState &state)
+{
+    QJsonObject object;
+    if (state.arguments)
+        object.insert(QStringLiteral("arguments"), QJsonArray::fromStringList(*state.arguments));
+    if (state.stdoutPath)
+        object.insert(QStringLiteral("stdoutPath"), *state.stdoutPath);
+    if (state.spawnType)
+        object.insert(QStringLiteral("spawnType"), *state.spawnType);
+    return object;
+}
+
+LaunchdJobState fromJson(const QJsonObject &object)
+{
+    LaunchdJobState state;
+    const QJsonValue arguments = object.value(QStringLiteral("arguments"));
+    if (arguments.isArray()) {
+        QStringList list;
+        bool allStrings = true;
+        for (const QJsonValue &value : arguments.toArray()) {
+            allStrings = allStrings && value.isString();
+            list << value.toString();
+        }
+        if (allStrings)
+            state.arguments = list;
+    }
+    const QJsonValue stdoutPath = object.value(QStringLiteral("stdoutPath"));
+    if (stdoutPath.isString())
+        state.stdoutPath = stdoutPath.toString();
+    const QJsonValue spawnType = object.value(QStringLiteral("spawnType"));
+    if (spawnType.isString())
+        state.spawnType = spawnType.toString();
+    return state;
+}
+
+// What this app last applied to the job, and how launchctl showed the job then.
+// It never decides on its own that the job changed: a missing, stale or broken
+// record only means there is nothing to set against launchd's own answer.
+struct AppliedRecord {
+    LaunchdJobState wanted;
+    LaunchdJobState shown;
+};
+
+std::optional<AppliedRecord> readAppliedRecord()
+{
+    QFile file(launchdAppliedRecordPath());
+    if (!file.open(QIODevice::ReadOnly))
+        return std::nullopt;
+    const QJsonObject root = QJsonDocument::fromJson(file.readAll()).object();
+    const QJsonValue wanted = root.value(QStringLiteral("wanted"));
+    const QJsonValue shown = root.value(QStringLiteral("launchd"));
+    if (!wanted.isObject() || !shown.isObject())
+        return std::nullopt;
+    return AppliedRecord{fromJson(wanted.toObject()), fromJson(shown.toObject())};
+}
+
+// Atomic (QSaveFile): a crash mid-write leaves the previous record whole. A
+// record that already says the same is left alone.
+void writeAppliedRecord(const LaunchdJobState &wanted, const LaunchdJobState &shown)
+{
+    const QByteArray data = QJsonDocument(QJsonObject{
+        {QStringLiteral("wanted"), toJson(wanted)},
+        {QStringLiteral("launchd"), toJson(shown)},
+    }).toJson();
+    const QString path = launchdAppliedRecordPath();
+    {
+        QFile existing(path);
+        if (existing.open(QIODevice::ReadOnly) && existing.readAll() == data)
+            return;
+    }
+    if (!QDir().mkpath(launchdStateDir())) {
+        qWarning() << "DaemonLauncher: cannot create" << launchdStateDir();
+        return;
+    }
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit())
+        qWarning() << "DaemonLauncher: cannot write" << path << file.errorString();
+}
+
+bool writeLaunchdPlist(const LaunchdJobState &wanted)
+{
+    if (!wanted.arguments || wanted.arguments->isEmpty() || !wanted.stdoutPath)
+        return false;
+    const QStringList &arguments = *wanted.arguments;
+    const QString &stdoutPath = *wanted.stdoutPath;
     const QString stderrPath = QString::fromStdString(diagnostic::path("crt-sessiond.stderr.log"));
-    const QString stdoutPath = QString::fromStdString(diagnostic::path("crt-sessiond.stdout.log"));
     for (const QString &path : {stderrPath, stdoutPath}) {
         const int fd = diagnostic::open_file(path.toStdString());
         if (fd < 0) return false;
         close(fd);
     }
 
+    if (!QDir().mkpath(launchdStateDir())) {
+        qWarning() << "DaemonLauncher: cannot create" << launchdStateDir();
+        return false;
+    }
     QFile plist(launchdPlistPath());
     if (!plist.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
         qWarning() << "DaemonLauncher: failed to open launchd plist for write"
@@ -238,10 +466,8 @@ bool writeLaunchdPlist(const QString &daemonPath, const QStringList &extraArgs)
            "  <key>Label</key>\n"
            "  <string>" << xmlEscaped(launchdLabel()) << "</string>\n"
            "  <key>ProgramArguments</key>\n"
-           "  <array>\n"
-           "    <string>" << xmlEscaped(daemonPath) << "</string>\n"
-           "    <string>--foreground</string>\n";
-    for (const QString &arg : extraArgs) {
+           "  <array>\n";
+    for (const QString &arg : arguments) {
         out << "    <string>" << xmlEscaped(arg) << "</string>\n";
     }
     out << "  </array>\n"
@@ -260,7 +486,7 @@ bool writeLaunchdPlist(const QString &daemonPath, const QStringList &extraArgs)
            "  <string>" << xmlEscaped(stdoutPath) << "</string>\n"
            "  <key>WatchPaths</key>\n"
            "  <array>\n"
-           "    <string>" << xmlEscaped(daemonPath) << "</string>\n"
+           "    <string>" << xmlEscaped(arguments.first()) << "</string>\n"
            "  </array>\n"
            "</dict>\n"
            "</plist>\n";
@@ -270,7 +496,8 @@ bool writeLaunchdPlist(const QString &daemonPath, const QStringList &extraArgs)
 
 // Best-effort cleanup of legacy labels left by older builds that used a
 // fixed ".00001" suffix instead of the install-path hash. Runs once per
-// process; silently ignores failures since the label may not exist.
+// process, and boots out only a job launchctl reports loaded: a launchctl
+// that fails or does not answer says nothing about it.
 void cleanupLegacyLaunchdLabels()
 {
     static bool done = false;
@@ -285,78 +512,81 @@ void cleanupLegacyLaunchdLabels()
         return;  // not legacy — our new hash collides with the old format
 
     const QString legacyTarget = launchdDomain() + "/" + legacyLabel;
-    QProcess probe;
-    probe.start(QStringLiteral("/bin/launchctl"),
-                QStringList() << "print" << legacyTarget);
-    probe.waitForFinished(3000);
-    if (probe.exitCode() == 0)
-        runLaunchctl(QStringList() << "bootout" << legacyTarget);
+    if (printLaunchdJob(legacyTarget).presence != JobPresence::Loaded)
+        return;
+    qWarning().noquote() << "DaemonLauncher: booting out" << legacyLabel
+                         << "- a daemon job left by a build older than per-install labels";
+    runLaunchctl({QStringLiteral("bootout"), legacyTarget});
 }
 
 bool registerLaunchdService(const QString &daemonPath, const QStringList &extraArgs)
 {
     cleanupLegacyLaunchdLabels();
 
-    // Detect arg drift BEFORE rewriting the plist: if the service is already
-    // loaded with the previous args, a plain plist rewrite is a no-op as far
-    // as launchd is concerned (it loaded ProgramArguments at bootstrap time
-    // and never re-reads the file unless WatchPaths fires on it). To pick up
-    // new args we must bootout + bootstrap. Tracking applied args in a small
-    // sidecar file lets us detect this without reparsing the plist.
-    //
-    // Ordering invariant (Option A for TOCTOU): the sidecar is written ONLY
-    // after a successful bootout+bootstrap cycle (or, in the fast path, after
-    // we've verified both that the service is loaded AND that the sidecar
-    // already matches — which by induction means launchd is running with
-    // these args). A crash anywhere between writing the new plist and
-    // finishing bootstrap leaves the old sidecar in place, which correctly
-    // reports the still-live launchd args on the next launch.
-    // The sidecar also records where the plist sends the daemon's output, and
-    // its ProcessType, so an install that changes either reloads the service once.
-    const QStringList wantedState = QStringList(extraArgs)
-        << QStringLiteral("stdout=")
-               + QString::fromStdString(diagnostic::path("crt-sessiond.stdout.log"))
-        << QStringLiteral("ProcessType=Interactive");
-    const QStringList appliedArgs = readAppliedArgs();
-    const bool argsChanged = (appliedArgs != wantedState);
-    const bool wasLoaded = isLaunchdServiceLoaded();
+    // launchd reads a job's plist when the job is bootstrapped and never again,
+    // so new arguments, a new output path or a new ProcessType take a bootout
+    // and a bootstrap, and the bootout ends every shell the daemon holds.
+    // Whether the loaded job differs is therefore asked of launchd itself, never
+    // decided from a file of ours: such a file can vanish or go stale, and an
+    // earlier launcher booted out a healthy daemon when macOS deleted its record
+    // of the applied arguments from /tmp.
+    const LaunchdJobState wanted = wantedJobState(daemonPath, extraArgs);
+    const QString target = launchdServiceTarget();
+    const LaunchdJobPrint job = printLaunchdJob(target);
 
-    // Fast path: already loaded AND sidecar says same args → nothing to do.
-    // We do NOT rewrite plist or sidecar here; both should already match.
-    if (wasLoaded && !argsChanged)
-        return true;
-
-    if (!writeLaunchdPlist(daemonPath, extraArgs))
-        return false;
-
-    if (wasLoaded) {
-        // Tear down the old launchd registration so the new ProgramArguments
-        // take effect. KeepAlive=true means launchd will respawn the daemon
-        // automatically once we bootstrap below.
-        runLaunchctl(QStringList() << "bootout" << launchdServiceTarget());
+    if (job.presence == JobPresence::Loaded) {
+        const LaunchdJobState shown = parseLaunchctlPrint(job.text);
+        warnAboutUnreadParts(shown);
+        const QStringList differences = jobDifferences(shown, wanted);
+        if (differences.isEmpty()) {
+            writeAppliedRecord(wanted, shown);
+            return true;
+        }
+        // launchctl's output is not an API. If launchd shows the job exactly as
+        // it did right after this app applied these same settings, the job runs
+        // them and only the way it is shown differs: a reload would change
+        // nothing but end every session, and would do so on every launch.
+        const std::optional<AppliedRecord> record = readAppliedRecord();
+        if (record && record->wanted == wanted && record->shown == shown) {
+            qWarning().noquote() << "DaemonLauncher: launchd job" << launchdLabel() << "has shown"
+                                 << differences.join(QStringLiteral("; "))
+                                 << "since this app applied these settings; it stays loaded";
+            return true;
+        }
+        if (!writeLaunchdPlist(wanted))
+            return false;
+        qWarning().noquote() << "DaemonLauncher: reloading launchd job" << launchdLabel()
+                             << "to apply what this app starts it with, which ends every session"
+                             << "the daemon holds:" << differences.join(QStringLiteral("; "));
+        runLaunchctl({QStringLiteral("bootout"), target});
         // Give launchd a moment to drop the old job from its registry.
-        for (int i = 0; i < 10 && isLaunchdServiceLoaded(); ++i)
+        for (int i = 0; i < 10 && printLaunchdJob(target).presence == JobPresence::Loaded; ++i)
             QThread::msleep(100);
+    } else if (!writeLaunchdPlist(wanted)) {
+        return false;
     }
 
-    int exitCode = 0;
     QString stderrText;
-    if (runLaunchctl(QStringList() << "bootstrap" << launchdDomain() << launchdPlistPath(),
-                     &exitCode, &stderrText)) {
-        // Only now, after launchctl has confirmed the new job is bootstrapped,
-        // is it safe to update the sidecar to reflect the running args.
-        writeAppliedArgs(wantedState);
+    if (runLaunchctl({QStringLiteral("bootstrap"), launchdDomain(), launchdPlistPath()}, &stderrText)) {
+        // Recorded together with how launchctl shows the job just bootstrapped,
+        // which is what lets the check above tell a reload that cannot help.
+        const LaunchdJobPrint started = printLaunchdJob(target);
+        const LaunchdJobState shown = started.presence == JobPresence::Loaded
+            ? parseLaunchctlPrint(started.text) : LaunchdJobState();
+        const QStringList differences = jobDifferences(shown, wanted);
+        if (!differences.isEmpty()) {
+            qWarning().noquote() << "DaemonLauncher: launchd shows the job it just bootstrapped as"
+                                 << differences.join(QStringLiteral("; "));
+        }
+        writeAppliedRecord(wanted, shown);
         return true;
     }
 
-    if (isLaunchdServiceLoaded()) {
-        // bootstrap returned non-zero but the service is loaded. This can
-        // happen on races where launchd still had the old job registered when
-        // we tried to bootstrap. Don't trust this as success: leave the
-        // sidecar unchanged (it still describes whatever is actually running)
-        // so a subsequent launch will detect drift and retry.
-        qWarning() << "DaemonLauncher: bootstrap failed but launchd reports service loaded;"
-                   << "leaving sidecar unchanged to preserve last-known-good args"
+    if (printLaunchdJob(target).presence == JobPresence::Loaded) {
+        // bootstrap failed but the job is loaded: launchd still had it (a race
+        // with the bootout, or a launch that could not tell it was loaded).
+        // Nothing is recorded; the next launch compares again.
+        qWarning() << "DaemonLauncher: bootstrap failed but launchd reports service loaded"
                    << launchdLabel() << stderrText;
         return true;
     }
@@ -368,13 +598,17 @@ bool registerLaunchdService(const QString &daemonPath, const QStringList &extraA
 
 void unregisterLaunchdService()
 {
-    if (!isLaunchdServiceLoaded()) {
-        QFile::remove(launchdAppliedArgsPath());
-        return;
+    const QString target = launchdServiceTarget();
+    const LaunchdJobPrint job = printLaunchdJob(target);
+    if (job.presence == JobPresence::Loaded) {
+        const LaunchdJobState shown = parseLaunchctlPrint(job.text);
+        qWarning().noquote() << "DaemonLauncher: booting out launchd job" << launchdLabel()
+                             << "to restart the daemon, which ends every session it holds; it ran"
+                             << (shown.arguments ? quoted(*shown.arguments)
+                                                 : QStringLiteral("arguments launchctl did not show"));
+        runLaunchctl({QStringLiteral("bootout"), target});
     }
-
-    runLaunchctl(QStringList() << "bootout" << launchdServiceTarget());
-    QFile::remove(launchdAppliedArgsPath());
+    QFile::remove(launchdAppliedRecordPath());
 }
 
 void startLaunchdServiceIfNeeded()
@@ -382,7 +616,7 @@ void startLaunchdServiceIfNeeded()
     if (DaemonLauncher::isDaemonRunning())
         return;
 
-    runLaunchctl(QStringList() << "kickstart" << launchdServiceTarget());
+    runLaunchctl({QStringLiteral("kickstart"), launchdServiceTarget()});
 }
 
 } // namespace
@@ -411,6 +645,8 @@ void DaemonLauncher::cleanupStaleDaemon()
             if (ok && pid > 0) {
                 // Check if process exists
                 if (::kill(pid, 0) == 0) {
+                    qWarning() << "DaemonLauncher: sending SIGTERM to daemon pid" << pid
+                               << "from" << pidPath;
                     ::kill(pid, SIGTERM);
                     // Wait briefly for graceful exit
                     for (int i = 0; i < 10; ++i) {
@@ -418,8 +654,11 @@ void DaemonLauncher::cleanupStaleDaemon()
                         if (::kill(pid, 0) != 0) break;
                     }
                     // Force kill if still alive
-                    if (::kill(pid, 0) == 0)
+                    if (::kill(pid, 0) == 0) {
+                        qWarning() << "DaemonLauncher: daemon pid" << pid
+                                   << "outlived SIGTERM; sending SIGKILL";
                         ::kill(pid, SIGKILL);
+                    }
                 }
             }
         }
@@ -428,7 +667,8 @@ void DaemonLauncher::cleanupStaleDaemon()
     // Kill any remaining crt-sessiond processes by name (catches orphans
     // that the PID file doesn't know about, e.g. a second daemon instance
     // launched with different flags).
-    QProcess::execute("pkill", QStringList() << "-U" << QString::number(getuid()) << "-x" << "crt-sessiond");
+    if (QProcess::execute("pkill", QStringList() << "-U" << QString::number(getuid()) << "-x" << "crt-sessiond") == 0)
+        qWarning() << "DaemonLauncher: pkill ended other crt-sessiond processes of uid" << getuid();
     QThread::msleep(200);
     // Remove stale socket
     QFile::remove(socketPath());
@@ -505,6 +745,8 @@ void DaemonLauncher::stopDaemon()
 
 bool DaemonLauncher::restartDaemon(const QStringList &extraArgs)
 {
+    qWarning() << "DaemonLauncher: restarting the daemon to start it with" << extraArgs;
+
     // Stop the running daemon
     stopDaemon();
 

@@ -58,6 +58,8 @@ ShaderTerminal {
     property alias foregroundProcessName: terminal.foregroundProcessName
     property alias foregroundProcessLabel: terminal.foregroundProcessLabel
     readonly property alias gitBranch: terminal.gitBranch
+    readonly property alias gitDirty: terminal.gitDirty
+    readonly property alias gitHost: terminal.gitHost
     property alias terminalSize: terminal.terminalSize
     property alias remoteOwnsSize: terminal.remoteOwnsSize
     property alias remoteWatching: terminal.remoteWatching

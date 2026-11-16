@@ -358,7 +358,9 @@ Item {
     }
 
     // Position ghost and find insertion slot by comparing mouse X to tab midpoints.
+    // Nothing once the drag is called off (_cancelDrag).
     function _updateDrag(tabBarX) {
+        if (_dragSourceIndex < 0) return
         var ghostPos = tabBar.mapToItem(tabRow, tabBarX - _dragTabWidth / 2, 0)
         _dragGhostX = Math.max(0, Math.min(ghostPos.x, tabRow.width - _dragTabWidth))
 
@@ -377,58 +379,125 @@ Item {
     // Commit the reorder. Slot is an insertion point (0..count), so dropping
     // at slot == source or source+1 is a no-op (same position). For forward
     // moves (slot > source), subtract 1 because removing the source shifts
-    // subsequent indices left.
+    // subsequent indices left. Called off (_cancelDrag), the release that
+    // ends it moves nothing.
     function _endDrag() {
         var from = _dragSourceIndex
         var slot = _dragSlot
+        if (from < 0) return
 
         _dragAnimating = false
         _dragSourceIndex = -1
         _dragSlot = -1
 
-        if (slot === from || slot === from + 1) {
-            _dragActive = false
-            return
-        }
-
-        var to = (slot > from) ? slot - 1 : slot
-        tabsModel.move(from, to, 1)
-        tabBar.currentIndex = to
-        _previousIndex = to
+        moveTab(from, (slot > from) ? slot - 1 : slot, tabBar)
         _dragActive = false
-        broadcastAllTabMetadata()
     }
 
-    // Apply a tab reorder requested by a remote client (a tab dragged on a
-    // paired device). `from` is the tab's current index, `to` the requested one.
-    //
-    // Reuses the same primitives as the local drag: tabsModel.move() then
-    // broadcastAllTabMetadata(), which re-stamps tabIndex on every leaf of every
-    // tab and pushes the corrected layout back out. All panes of a tab share one
-    // tabIndex, so a split tab travels as a unit.
-    //
-    // _dragActive is raised around the move for the same reason the local path
-    // does it: tabsModel.move() fires intermediate currentIndex changes, and the
-    // handler at onCurrentIndexChanged would otherwise save/load profiles for
-    // tabs the user never selected.
-    function applyRemoteTabMove(from, to) {
-        if (from < 0 || from >= tabsModel.count) return
-        var dest = Math.max(0, Math.min(tabsModel.count - 1, to))
-        if (dest === from) return
+    // Call off the strip's drag, if one is going on: the tabs are no longer
+    // where it found them, so its index and slot would name other tabs. The
+    // buttons it shifted or hid are back at once and the ghost is gone; the
+    // pointer's moves after it do nothing, and its release (_endDrag) moves
+    // nothing and is no click.
+    function _cancelDrag() {
+        if (_dragSourceIndex < 0) return
+        _dragAnimating = false
+        _dragSourceIndex = -1
+        _dragSlot = -1
+        _dragActive = false
+    }
 
-        var wasCurrent = (tabBar.currentIndex === from)
+    // A tab added or closed while the strip's drag goes on, or moved other
+    // than through moveTab (which calls it off at tabMoving): the drag is
+    // called off before the views take the change, which then goes as it
+    // would with no drag, _dragActive no longer holding off the profile
+    // switches of the selection changes it makes.
+    Connections {
+        target: tabsRoot._dragSourceIndex >= 0 ? tabsModel : null
+        function onRowsAboutToBeInserted() { tabsRoot._cancelDrag() }
+        function onRowsAboutToBeRemoved() { tabsRoot._cancelDrag() }
+        function onRowsAboutToBeMoved() { tabsRoot._cancelDrag() }
+        function onModelAboutToBeReset() { tabsRoot._cancelDrag() }
+    }
+
+    // A tab moving (moveTab): tabMoving while the tabs are still where they
+    // were, tabMoved once they are in their new places. `by` is the view
+    // whose drag moves it: the tab strip (tabBar), a TabSidebar, or none (a
+    // paired device's move). Every other view of the tabs eases its items
+    // from where they were into their new places, the moved tab's over the
+    // others; the one dragged has its own drop.
+    signal tabMoving(int from, int to, var by)
+    signal tabMoved(int from, int to, var by)
+
+    // Move the tab at `from` to `to`: where a drag on the tab strip or on a
+    // card in the tab sidebar (TabSidebar) drops it, or where a remote client
+    // asks (a tab dragged on a paired device). `by` is the view dragged, if
+    // any (tabMoving). False when there is nothing to move.
+    //
+    // The tab shown stays shown, its index moving with it, worked out before
+    // the move: tabsModel.move() moves tabBar.currentIndex along with that
+    // tab's button itself, through intermediate values. _dragActive is raised
+    // around it, or onCurrentIndexChanged would save and load profiles for
+    // tabs the user never selected.
+    //
+    // broadcastAllTabMetadata() then re-stamps tabIndex on every leaf of every
+    // tab and pushes the corrected layout back out. All panes of a tab share
+    // one tabIndex, so a split tab travels as a unit.
+    function moveTab(from, to, by) {
+        if (from < 0 || from >= tabsModel.count) return false
+        var dest = Math.max(0, Math.min(tabsModel.count - 1, to))
+        if (dest === from) return false
+        var shown = _indexAfterMove(tabBar.currentIndex, from, dest)
+        tabMoving(from, dest, by)
         _dragActive = true
         tabsModel.move(from, dest, 1)
-        if (wasCurrent) {
-            tabBar.currentIndex = dest
-            _previousIndex = dest
-        } else {
-            // Keep the SAME tab selected even though its index shifted.
-            tabBar.currentIndex = _indexAfterMove(tabBar.currentIndex, from, dest)
-            _previousIndex = tabBar.currentIndex
-        }
+        tabBar.currentIndex = shown
+        _previousIndex = shown
         _dragActive = false
         broadcastAllTabMetadata()
+        tabMoved(from, dest, by)
+        return true
+    }
+
+    // The tab strip's buttons, a tab moved by other than the strip's own
+    // drag: each eases from where it is drawn into its new place. Where they
+    // were while the tab moves. A drag of the strip's own going on is called
+    // off (_cancelDrag), here, before moveTab raises _dragActive for its
+    // move: the buttons it shifted ease from where it shifted them, and the
+    // one it holds from where its ghost is, over the others as the moved
+    // tab's is.
+    property var _stripWas: null
+    onTabMoving: function(from, to, by) {
+        _stripWas = null
+        if (by === tabBar) return
+        if (tabRow.visible) {
+            var was = []
+            for (var i = 0; i < tabButtonRepeater.count; i++) {
+                var b = tabButtonRepeater.itemAt(i)
+                if (!b) continue
+                var x = i === _dragSourceIndex ? tabRow.mapToItem(b.parent, _dragGhostX, 0).x
+                                               : b.mapToItem(b.parent, 0, 0).x
+                was.push({ button: b, x: x, over: i === from || i === _dragSourceIndex })
+            }
+            _stripWas = was
+        }
+        _cancelDrag()
+    }
+    onTabMoved: function(from, to, by) {
+        var was = _stripWas
+        _stripWas = null
+        if (!was) return
+        // Laid out now, the buttons in their new places: until the tab
+        // bar's list (the Fusion style's ListView) is, each is where it was.
+        tabBar.contentItem.forceLayout()
+        for (var i = 0; i < was.length; i++)
+            was[i].button._slideFrom(was[i].x - was[i].button.x, was[i].over)
+    }
+
+    // A tab reorder requested by a remote client. `from` is the tab's current
+    // index, `to` the requested one.
+    function applyRemoteTabMove(from, to) {
+        moveTab(from, to)
     }
 
     // Where an untouched index lands after moving `from` -> `to`.
@@ -2707,6 +2776,15 @@ Item {
         return leaves.length > 0 ? leaves[0] : null
     }
 
+    /// Whether the pane running `sessionId` is the one tab `tabIndex`'s own
+    /// profile follows (_profileLeafOf). A profile chosen for any other pane
+    /// is that pane's alone: written to the tab's row, the next
+    /// loadTabProfile would give it to the focused pane.
+    function tabProfileFollows(tabIndex, sessionId) {
+        var leaf = _profileLeafOf(tabRepeater.itemAt(tabIndex))
+        return !!sessionId && !!leaf && !!leaf.terminal && leaf.terminal.getDaemonSessionId() === sessionId
+    }
+
     /// The panes an AI tool's profile request reaches (MSG_PROFILE_REQ): the
     /// pane running `paneId` for scope "pane", every pane of tab `tabId` for
     /// "tab", every pane of every tab here for "window". Returns {outcome:
@@ -3909,22 +3987,47 @@ Item {
                             // Shift neighbors to open a gap at the drop slot.
                             // Dragging left: tabs in [slot, source) shift RIGHT to make room.
                             // Dragging right: tabs in (source, slot) shift LEFT to fill the gap.
-                            transform: Translate {
-                                x: {
-                                    if (!tabsRoot._dragActive) return 0
-                                    var src = tabsRoot._dragSourceIndex
-                                    var slot = tabsRoot._dragSlot
-                                    if (index === src) return 0
-                                    if (slot < src && index >= slot && index < src)
-                                        return tabsRoot._dragTabWidth
-                                    if (slot > src + 1 && index > src && index < slot)
-                                        return -tabsRoot._dragTabWidth
-                                    return 0
-                                }
-                                Behavior on x {
-                                    enabled: tabsRoot._dragAnimating
-                                    NumberAnimation { duration: 200; easing.type: Easing.OutCubic }
-                                }
+                            // Then, a tab moved by other than this drag
+                            // (tabsRoot.onTabMoved): from where it was into
+                            // its new place (_slide).
+                            transform: [
+                                Translate {
+                                    x: {
+                                        if (!tabsRoot._dragActive) return 0
+                                        var src = tabsRoot._dragSourceIndex
+                                        var slot = tabsRoot._dragSlot
+                                        if (index === src) return 0
+                                        if (slot < src && index >= slot && index < src)
+                                            return tabsRoot._dragTabWidth
+                                        if (slot > src + 1 && index > src && index < slot)
+                                            return -tabsRoot._dragTabWidth
+                                        return 0
+                                    }
+                                    Behavior on x {
+                                        enabled: tabsRoot._dragAnimating
+                                        NumberAnimation { duration: 200; easing.type: Easing.OutCubic }
+                                    }
+                                },
+                                Translate { x: tabButton._slide }
+                            ]
+                            property real _slide: 0
+                            // The moved tab's over the others while it eases
+                            // in. A ListView's items are at 1.
+                            property bool _slideOver: false
+                            z: _slideOver && _slide !== 0 ? 2 : 1
+                            NumberAnimation {
+                                id: slideAnimation
+                                target: tabButton
+                                property: "_slide"
+                                to: 0
+                                duration: Utils.sidebarMotionDuration
+                                easing.type: Easing.OutCubic
+                            }
+                            function _slideFrom(offset, over) {
+                                slideAnimation.stop()
+                                _slideOver = over
+                                _slide = offset
+                                if (offset !== 0) slideAnimation.start()
                             }
                             topPadding: 4
                             bottomPadding: 4
@@ -4173,9 +4276,12 @@ Item {
                 }
 
                 // Add-tab button. Shadow is faked with two stacked Rectangles:
-                // a darker one offset 1px down behind the main circle.
+                // a darker one offset 1px down behind the main circle. Only
+                // where no other + shows: the title bar has one, and in full
+                // screen the sidebar's bar while the sidebar is shown.
                 ToolButton {
                     id: addTabButton
+                    visible: tabsRoot._sidebarHasBar && !terminalWindow.sidebarShown
                     text: "+"
                     focusPolicy: Qt.NoFocus
                     implicitWidth: 24

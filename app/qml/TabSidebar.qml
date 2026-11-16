@@ -30,10 +30,10 @@ import "utils.js" as Utils
 // A window's tab sidebar: a card per tab, top to bottom, the current tab's
 // marked. A card shows the tab's badge, its title (the tab strip's) and its
 // note. A tab with one pane shows that pane's folder, after its git branch
-// in a repository, or user@host for a remote pane; a split tab shows how
-// many panes it has, and a click on its card lists them under it, a card
-// each with the pane's badge, title, note and place. Another click folds
-// them away. Beside each title, an icon: a small terminal window in the
+// in a repository (with an icon for where the repository is hosted), or
+// user@host for a remote pane; a split tab shows how many panes it has, and a
+// click on its card lists them under it, a card each with the pane's badge,
+// title, note and place. Its chevron folds them away. Beside each title, an icon: a small terminal window in the
 // profile's colours (CardIcon), unless Settings > Sidebar > Show Session
 // Icons is off.
 //
@@ -44,8 +44,15 @@ import "utils.js" as Utils
 // tab's on a one-pane tab's card, the pane's on a pane's. So does the note
 // button at the end of a card's title, shown on the selected card and on the
 // card under the pointer, which leaves a split tab's panes listed or folded
-// as they were. A right click opens the tab strip's menu. A
-// drag over a card's text selects it, for ⌘C, and selects no tab.
+// as they were. A right click on a tab's card opens the tab strip's menu;
+// on a pane's card it focuses the pane, as a click does, and then opens the
+// pane's menu (paneMenu). A
+// drag over a card's text selects it, for ⌘C, and selects no tab. A drag
+// from anywhere else on a tab's card, or from anywhere on it once the button
+// has been held still a moment, moves the tab up or down the list, with its
+// panes' cards (_startMove); a pane's card does not move. View > Next Card
+// and Previous Card (⌃⌘↓, ⌃⌘↑) select the card under or over the selected
+// one, as a click on it does (selectAdjacentCard).
 //
 // Each card is in its own terminal profile's colours (CardTheme): a tab's in
 // its focused pane's, the profile the tab follows, a pane's in its own; or,
@@ -242,12 +249,35 @@ Rectangle {
         return tabs.shortDir(t.currentDir)
     }
 
-    /// The git branch of a pane's folder, shown before it; none for a remote
-    /// pane, which shows user@host.
+    /// The git branch of a pane's folder, shown before it, with a * while
+    /// the repository has changes not committed; none for a remote pane,
+    /// which shows user@host.
     function branchOf(leaf) {
         var t = leaf ? leaf.terminal : null
-        if (!t || tabs.isRemoteProcess(t.foregroundProcessName)) return ""
-        return t.gitBranch || ""
+        if (!t || tabs.isRemoteProcess(t.foregroundProcessName) || !t.gitBranch) return ""
+        return t.gitBranch + (t.gitDirty ? "*" : "")
+    }
+
+    /// Where the repository of a pane's branch (branchOf) is hosted:
+    /// "github", "bitbucket" or "git"; empty with no branch shown.
+    function branchHostOf(leaf) {
+        return branchOf(leaf) !== "" ? (leaf.terminal.gitHost || "git") : ""
+    }
+
+    /// The icons drawn before a branch, by where its repository is hosted:
+    /// an SVG path and the size of the square it is drawn in. GitHub's mark
+    /// and Bitbucket's, and for any other host a branch (GitHub's Octicons).
+    readonly property var branchIcons: ({
+        "github": { size: 16, name: "GitHub", path: "M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z" },
+        "bitbucket": { size: 24, name: "Bitbucket", path: "M.778 1.213a.768.768 0 0 0-.768.892l3.263 19.81c.084.5.515.868 1.022.873H19.95a.772.772 0 0 0 .77-.646l3.27-20.03a.768.768 0 0 0-.768-.891zM14.52 15.53H9.522L8.17 8.466h7.561z" },
+        "git": { size: 16, name: "Git", path: "M9.5 3.25a2.25 2.25 0 1 1 3 2.122V6A2.5 2.5 0 0 1 10 8.5H6a1 1 0 0 0-1 1v1.128a2.251 2.251 0 1 1-1.5 0V5.372a2.25 2.25 0 1 1 1.5 0v1.836A2.493 2.493 0 0 1 6 7h4a1 1 0 0 0 1-1v-.628A2.25 2.25 0 0 1 9.5 3.25Zm-6 0a.75.75 0 1 0 1.5 0 .75.75 0 0 0-1.5 0Zm8.25-.75a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5ZM4.25 12a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5Z" }
+    })
+
+    /// What a card's place line says to VoiceOver: "GitHub main • ~/a".
+    function placeDescription(host, branch, place) {
+        if (branch === "") return place
+        var icon = branchIcons[host]
+        return (icon ? icon.name + " " : "") + branch + " \u2022 " + place
     }
 
     /// The profile a pane is drawn in: its own, as its header has it.
@@ -342,7 +372,7 @@ Rectangle {
 
     // ---- Clicks ----
     // The last click on a tab's card or a pane's. A double click's first
-    // click selects, and lists or folds a split tab's panes; if the list
+    // click selects, and lists a split tab's folded panes; if the list
     // scrolls to show the selected card, the cards move: the second click then
     // lands on another card. Whichever card takes it, the double click is this
     // click's: on a split tab's card, `split`, it leaves the panes listed and
@@ -364,8 +394,8 @@ Rectangle {
         return c
     }
 
-    /// A split tab's card: its panes listed, whether the first click listed
-    /// or folded them; called off (`openNote` false) too. Any other card: its
+    /// A split tab's card: its panes listed, as the first click left them;
+    /// called off (`openNote` false) too. Any other card: its
     /// note asked for (Card.noteAsked), unless called off or the card is
     /// gone. Once the button is up, so that nothing moves under it while it
     /// is down.
@@ -388,6 +418,246 @@ Rectangle {
         else if (c.leaf && c.leaf._alive)
             tabs.openPaneNoteDialog(c.leaf)
     }
+
+    // ---- Selecting a card ----
+    // Tab `index`, as a click on its card selects it: the tabs' area
+    // cross-fades to it (selectTabFaded), and then the keyboard goes back to
+    // the terminal. What the switch then does is looked up now: the card may
+    // be gone by the time the tab is switched. `then`, if given, runs last,
+    // once the tab is selected (Card.noteOpener).
+    function _selectTabCard(index, then) {
+        var win = terminalWindow
+        var arrived = _choose(index, null)
+        tabs.selectTabFaded(index, function() {
+            arrived()
+            win.focusActivePaneLater()
+            if (then) then()
+        })
+    }
+
+    // Pane `leaf` of tab `index`, whose root pane is `root`, as a click on
+    // its card focuses it: of the tab shown, its dim eases off as it takes
+    // the focus; of another tab, the tabs' area cross-fades to it. Then the
+    // keyboard goes back to the terminal; with `menu`, `then` opens a menu,
+    // which takes it instead: handed to the terminal once the event is over,
+    // it would be taken from the menu.
+    function _selectPaneCard(index, root, leaf, then, menu) {
+        var win = terminalWindow
+        var shown = tabs.currentIndex === index
+        var arrived = _choose(index, leaf)
+        tabs.selectTabFaded(index, function() {
+            arrived()
+            if (root && leaf && leaf.isLeaf && leaf._alive && leaf._rootPane() === root)
+                root.focusPane(leaf, true, true, shown)
+            if (!menu) win.focusActivePaneLater()
+            if (then) then()
+        })
+    }
+
+    // ---- The cards from the keyboard ----
+    // View > Next Card and Previous Card (⌃⌘↓, ⌃⌘↑: TerminalWindow's
+    // nextCardAction and previousCardAction, only while the sidebar is
+    // shown) select the card under or over the selected one, in the order
+    // the list shows them: each tab's card and, under a split tab's while
+    // they are listed, its panes' cards. A folded split tab's card is one
+    // card: its panes are not gone into. Each is selected as a click on it
+    // selects it (_selectTabCard, _selectPaneCard), and scrolled into view
+    // (showCurrentTimer). Nothing past the first card or the last, nor
+    // while a tab is being moved.
+    //
+    // They go on from the card last chosen in the sidebar, by a click or a
+    // key (_chosen), while what is selected is what it chose, or the tabs'
+    // area is still on its way there (a key held down goes on from the card
+    // chosen, not from the one still shown); else from the tab shown's
+    // focused pane's card while its panes are listed, else from its card.
+    // The tab shown's card and its focused pane's are both marked: a card
+    // whose choosing would change nothing is passed over, so that each key
+    // moves the mark.
+    //
+    // _chosen: { root, leaf } of the card (leaf null on a tab's card), and
+    // what was selected (`from`, until the choice is made) and what will be
+    // (`to`), each { root, leaf }: a tab's root pane and its focused pane.
+    property var _chosen: null
+
+    Connections {
+        target: nextCardAction
+        function onTriggered() { sidebar.selectAdjacentCard(1) }
+    }
+    Connections {
+        target: previousCardAction
+        function onTriggered() { sidebar.selectAdjacentCard(-1) }
+    }
+
+    /// Selects the card under the selected one (`step` 1) or over it (-1).
+    function selectAdjacentCard(step) {
+        if (!tabs || !panes || _moveRow) return
+        var order = _cardOrder()
+        var from = _selectedCard(order)
+        if (from.at < 0) return
+        var s = from.selection
+        for (var i = from.at + step; i >= 0 && i < order.length; i += step) {
+            var e = order[i]
+            if (e.root === s.root && (!e.leaf || e.leaf === s.leaf)) continue
+            if (e.leaf) _selectPaneCard(e.tab, e.root, e.leaf, _showChosen)
+            else _selectTabCard(e.tab, _showChosen)
+            return
+        }
+    }
+
+    function _showChosen() { showCurrentTimer.restart() }
+
+    /// The cards in the order the list shows them: { tab, root, leaf }, leaf
+    /// null on a tab's card.
+    function _cardOrder() {
+        var out = []
+        var m = tabs.tabsModel
+        for (var i = 0; i < m.count; i++) {
+            var root = panes.itemAt(i)
+            out.push({ tab: i, root: root, leaf: null })
+            var leaves = root ? root.allLeaves().filter(function(l) { return l && l._alive }) : []
+            if (leaves.length > 1 && isExpanded(m.get(i).tabUuid || ""))
+                for (var k = 0; k < leaves.length; k++)
+                    out.push({ tab: i, root: root, leaf: leaves[k] })
+        }
+        return out
+    }
+
+    /// Where the selected card is in `order` (`at`, -1 for nowhere), and the
+    /// selection it stands for, made or on its way.
+    function _selectedCard(order) {
+        var now = _selectionNow()
+        var c = _chosen
+        if (c && (_sameSelection(now, c.to) || (c.from && _sameSelection(now, c.from)))) {
+            for (var k = 0; k < order.length; k++)
+                if (order[k].root === c.root && order[k].leaf === c.leaf)
+                    return { at: k, selection: c.to }
+        }
+        var at = -1
+        for (var i = 0; i < order.length; i++) {
+            if (order[i].tab !== tabs.currentIndex) continue
+            if (!order[i].leaf) at = i
+            else if (order[i].leaf === now.leaf) return { at: i, selection: now }
+        }
+        return { at: at, selection: now }
+    }
+
+    /// What is selected: the tab shown's root pane, and its focused pane.
+    function _selectionNow() {
+        var root = panes.itemAt(tabs.currentIndex)
+        return { root: root, leaf: _focusedLeafOf(root) }
+    }
+
+    function _focusedLeafOf(root) {
+        var l = root ? root.allLeaves() : []
+        for (var i = 0; i < l.length; i++)
+            if (l[i] && l[i]._alive && l[i].isFocused) return l[i]
+        return null
+    }
+
+    function _sameSelection(a, b) {
+        return !!a.root && a.root === b.root && a.leaf === b.leaf
+    }
+
+    /// Notes the card of tab `index`, or of its pane `leaf`, as the one
+    /// chosen; returns what marks the choice made, once it is.
+    function _choose(index, leaf) {
+        if (!panes) return function() {}
+        var root = panes.itemAt(index)
+        var c = { root: root, leaf: leaf, from: _selectionNow(),
+                  to: { root: root, leaf: leaf || _focusedLeafOf(root) } }
+        _chosen = c
+        return function() { c.from = null }
+    }
+
+    // Another tab shown: on the way to the card chosen, it is there; shown
+    // any other way, the card chosen no longer is.
+    function _tabShown() {
+        var c = _chosen
+        if (!c) return
+        if (c.to.root && panes && panes.itemAt(tabs.currentIndex) === c.to.root) c.from = null
+        else _chosen = null
+    }
+
+    /// In row `r`, the tab shown's, the card of the pane last chosen in the
+    /// sidebar, laid out, while what it chose is what is selected; else null.
+    function _chosenPaneCard(r) {
+        var c = _chosen
+        if (!c || !c.leaf || !panes || !_sameSelection(_selectionNow(), c.to)) return null
+        return r.paneCardOf(c.leaf)
+    }
+
+    /// Scrolls the list as little as it takes to show all of `card`.
+    function _showWhole(card) {
+        var y = card.mapToItem(list.contentItem, 0, 0).y
+        var to = list.contentY
+        if (y + card.height > to + list.height) to = y + card.height - list.height
+        if (y < to) to = y
+        if (to !== list.contentY) list.contentY = to
+    }
+
+    // ---- A pane's menu ----
+    // A right click on a pane's card focuses the pane (the row's
+    // _paneRightClick) and then opens this menu: the window's Pane menu items
+    // for one pane, and Take Back from AI while the pane is handed over to an
+    // AI tool. Those items act on the current tab's focused pane
+    // (TerminalWindow._menuPane), so the menu opens only once the pane is
+    // that one, after the tabs' area has switched to its tab
+    // (selectTabFaded), and closes should another pane become it while it is
+    // open, or the pane go. While it is open it has the keyboard; once it
+    // closes, the terminal has it again.
+    Menu {
+        id: paneMenu
+        objectName: "paneMenu"
+        // The pane it is opened for, and its session while that is handed
+        // over to an AI tool, as when it opened.
+        property Item leaf: null
+        property var handedOverSessions: []
+        MenuItem { action: closePaneAction }
+        MenuSeparator { }
+        MenuItem { action: renamePaneAction }
+        MenuItem {
+            action: resetPaneNameAction
+            visible: resetPaneNameAction.enabled
+            height: visible ? implicitHeight : 0
+        }
+        MenuSeparator { }
+        MenuItem { action: paneNoteAction }
+        MenuItem { action: paneHeaderAction }
+        MenuItem {
+            text: qsTr("Take Back from AI")
+            visible: paneMenu.handedOverSessions.length > 0
+            height: visible ? implicitHeight : 0
+            onTriggered: sidebar.tabs.takeBackFromAI(paneMenu.handedOverSessions)
+        }
+        MenuSeparator { }
+        MenuItem { action: detachPaneAction }
+    }
+
+    /// Whether the pane menu's items act on `leaf` now: the current tab's
+    /// focused pane, as TerminalWindow._menuPane reads it.
+    function _paneMenuActsOn(leaf) {
+        return !!tabs && !!leaf && leaf._alive && tabs.paneMenuLeaf(tabs.currentIndex) === leaf
+    }
+
+    /// Once `leaf` is focused: its menu opens. When it is gone meanwhile, or
+    /// another pane is focused, none does, and the keyboard goes back to the
+    /// terminal, as after a click.
+    function _popupPaneMenu(leaf) {
+        if (!_paneMenuActsOn(leaf)) {
+            terminalWindow.focusActivePaneLater()
+            return
+        }
+        paneMenu.leaf = leaf
+        paneMenu.handedOverSessions = (leaf.handedOver || []).map(function(pane) { return pane.session })
+        paneMenu.popup()
+    }
+
+    // Open, its items would act on another pane: it closes. A turn later:
+    // closed in here it would change what the binding reads while it is
+    // notifying (a binding loop).
+    readonly property bool _paneMenuStale: paneMenu.visible && !_paneMenuActsOn(paneMenu.leaf)
+    on_PaneMenuStaleChanged: if (_paneMenuStale) Qt.callLater(_closeStalePaneMenu)
+    function _closeStalePaneMenu() { if (_paneMenuStale) paneMenu.close() }
 
     // ---- Selected text ----
     // The card with text selected in it: one at a time. While there is one
@@ -441,6 +711,177 @@ Rectangle {
             if (sidebar._selectionCard) sidebar._selectionCard.copySelection()
             sidebar._dropSelection()
         }
+    }
+
+    // ---- Moving a tab ----
+    // A tab's card dragged up or down the list (Card.moveItem): its row, with
+    // the panes' cards listed under it, follows the pointer inside the list's
+    // view, and the rows it passes ease out of its way; near the list's top
+    // or bottom edge, or past it, the list scrolls. Dropped, the tab moves
+    // there as at the end of the tab strip's drag (TerminalTabs.moveTab), the
+    // tab shown staying shown, and the row eases into its place. Escape, or a
+    // drop where it started, moves nothing.
+    property Item _moveRow: null
+    // Its tab's index, and where the tab goes if dropped now.
+    property int _moveFrom: -1
+    property int _moveTo: -1
+    // How far down the row the pointer was when the move started, and the
+    // pointer now, in the list's view.
+    property real _moveGrab: 0
+    property real _movePointer: 0
+    // The rows passed ease out of the way; at the end they are all back in
+    // their places at once, as the move lays them out.
+    property bool _moveEasing: false
+    // How near the list's edge the pointer scrolls it, and how fast at most
+    // (pixels a step, a step a frame).
+    readonly property real _moveEdge: 32
+    readonly property real _moveSpeed: 12
+
+    /// Starts moving `row`'s tab, the pointer `grab` down the row and
+    /// `pointer` down the list's view. False with one tab, or while another
+    /// is moving.
+    function _startMove(row, grab, pointer) {
+        if (_moveRow || !tabs || list.count < 2) return false
+        _moveFrom = row.tabIndex
+        _moveTo = row.tabIndex
+        _moveGrab = grab
+        _movePointer = pointer
+        _moveEasing = true
+        _moveRow = row
+        // For Escape: the terminal takes it before any shortcut.
+        moveKeys.forceActiveFocus()
+        return true
+    }
+
+    function _dragMove(pointer) {
+        if (!_moveRow) return
+        _movePointer = pointer
+        _moveTo = _moveTarget()
+    }
+
+    /// Ends the move: dropped (`drop`), the tab goes where its row is; else
+    /// nowhere. The row eases from where it was to its place, and the
+    /// keyboard goes back to the terminal.
+    function _endMove(drop) {
+        var r = _moveRow
+        if (!r) return
+        var from = _moveFrom
+        var to = drop ? _moveTarget() : from
+        var shownAt = r.y + r._follow
+        _moveEasing = false
+        _moveRow = null
+        _moveFrom = -1
+        _moveTo = -1
+        if (moveKeys.activeFocus) terminalWindow.focusActivePaneLater()
+        if (to !== from) tabs.moveTab(from, to, sidebar)
+        // Laid out now, the rows in their new places: until then the row's
+        // place is its old one.
+        list.forceLayout()
+        r._settleFrom(shownAt - r.y, true)
+    }
+
+    // A tab moved by other than this sidebar's drag: on the tab strip, or on
+    // a paired device (TerminalTabs.tabMoving). Each row eases from where it
+    // was drawn into its new place, the moved tab's over the others. Where
+    // they were while the tab moves.
+    property var _rowsWere: null
+    Connections {
+        target: sidebar.tabs
+        function onTabMoving(from, to, by) {
+            sidebar._rowsWere = null
+            if (by === sidebar) return
+            var was = []
+            for (var i = 0; i < list.count; i++) {
+                var r = list.itemAtIndex(i)
+                if (r) was.push({ row: r, top: r.y + r._gap + r._follow + r._settle, over: r.tabIndex === from })
+            }
+            sidebar._rowsWere = was
+        }
+        function onTabMoved(from, to, by) {
+            var was = sidebar._rowsWere
+            sidebar._rowsWere = null
+            if (!was) return
+            // Laid out now, the rows in their new places: until then each
+            // row's place is its old one. A move of this sidebar's own,
+            // called off by the tab moving, has put its rows back
+            // (_gap, _follow).
+            list.forceLayout()
+            for (var i = 0; i < was.length; i++)
+                was[i].row._settleFrom(was[i].top - was[i].row.y, was[i].over)
+        }
+    }
+
+    /// The moved row's top, in the list's content: where the pointer has it,
+    /// inside the list's view, and no higher than the first row's place nor
+    /// lower than the last's.
+    function _movedTop(row) {
+        var top = Math.max(list.contentY, list.originY)
+        var bottom = Math.min(list.contentY + list.height, list.originY + list.contentHeight) - row.height
+        return Math.max(top, Math.min(bottom, list.contentY + _movePointer - _moveGrab))
+    }
+
+    /// Where the moved row's tab goes if dropped now: past each row below it
+    /// whose middle its bottom edge has passed, or above it whose middle its
+    /// top edge has. The rows' middles where they are laid out, not where
+    /// they have eased to: the answer goes by the pointer alone.
+    function _moveTarget() {
+        var r = _moveRow
+        var top = _movedTop(r)
+        var to = _moveFrom
+        for (var i = _moveFrom + 1; i < list.count; i++) {
+            var below = list.itemAtIndex(i)
+            if (!below || top + r.height <= below.y + below.height / 2) break
+            to = i
+        }
+        if (to !== _moveFrom) return to
+        for (var j = _moveFrom - 1; j >= 0; j--) {
+            var above = list.itemAtIndex(j)
+            if (!above || top >= above.y + above.height / 2) break
+            to = j
+        }
+        return to
+    }
+
+    /// How far the list scrolls a step while a tab is moved: up with the
+    /// pointer near the list's top edge or above it, down near its bottom
+    /// edge or below it, the further in the faster.
+    function _moveScrollStep() {
+        var p = _movePointer
+        if (p < _moveEdge)
+            return -Math.ceil(_moveSpeed * Math.min(1, (_moveEdge - p) / _moveEdge))
+        if (p > list.height - _moveEdge)
+            return Math.ceil(_moveSpeed * Math.min(1, (p - list.height + _moveEdge) / _moveEdge))
+        return 0
+    }
+
+    Timer {
+        interval: 16
+        repeat: true
+        running: !!sidebar._moveRow && sidebar._moveScrollStep() !== 0
+        onTriggered: {
+            var least = list.originY - list.topMargin
+            var most = Math.max(least, list.originY + list.contentHeight + list.bottomMargin - list.height)
+            var y = Math.max(least, Math.min(most, list.contentY + sidebar._moveScrollStep()))
+            if (y === list.contentY) return
+            list.contentY = y
+            sidebar._moveTo = sidebar._moveTarget()
+        }
+    }
+
+    // While a tab is moved the sidebar has the keyboard, for Escape.
+    Item {
+        id: moveKeys
+        Keys.onEscapePressed: sidebar._endMove(false)
+    }
+
+    // A tab added, closed or moved meanwhile: the move is called off, the
+    // indexes it has no longer the tabs'.
+    Connections {
+        target: sidebar._moveRow && sidebar.tabs ? sidebar.tabs.tabsModel : null
+        function onRowsInserted() { sidebar._endMove(false) }
+        function onRowsRemoved() { sidebar._endMove(false) }
+        function onRowsMoved() { sidebar._endMove(false) }
+        function onModelReset() { sidebar._endMove(false) }
     }
 
     // A tab's root pane exists, or is gone: each row reads its own again.
@@ -764,7 +1205,10 @@ Rectangle {
     // Its title, note, branch, place and pane count can be selected: a press
     // on one that drags further than a drag starts selects in it, and is no
     // click (its release cancels, as leftCanceled). A line cut short is
-    // selected whole, its whole text copied. One line at a time.
+    // selected whole, its whole text copied. One line at a time. On a tab's
+    // card (moveItem) such a drag from anywhere else, or from anywhere once
+    // the button has been held still a moment (moveHold), moves the tab
+    // instead, and is no click either.
     component Card: Rectangle {
         id: card
 
@@ -817,18 +1261,34 @@ Rectangle {
         property var handedOver: []
         property string note: ""
         property string place: ""
-        // The git branch, before the place.
+        // The git branch, before the place, and where its repository is
+        // hosted (sidebar.branchHostOf), for the icon before it.
         property string branch: ""
+        property string branchHost: ""
         property string paneCount: ""
         property bool disclosureShown: false
         property bool disclosureOpen: false
+        // A click on the chevron: the only click that folds the panes.
+        signal disclosureClicked()
         // The note button's tooltip and name, Tab Note… or Pane Note…; ""
         // for none. Shown on the selected card and on the card under the
         // pointer, at the top of the column kept at the end of the title's
         // row (_trailingWidth), so the title never runs under it.
         property string noteActionText: ""
         readonly property bool _noteButton: noteActionText !== ""
-        readonly property bool _noteShown: _noteButton && (selected || cardHover.hovered)
+        readonly property bool _noteShown: _noteButton && (selected || _hovered)
+        // A tab's card: its row, which a drag on the card moves up or down
+        // the list, with the panes' cards listed under it, to move the tab
+        // (sidebar._startMove). Null on a pane's card, which does not move.
+        property Item moveItem: null
+        readonly property bool _movable: !!moveItem && list.count > 1
+        readonly property bool _moving: !!moveItem && sidebar._moveRow === moveItem
+        // Under the pointer, while no tab is moving: the cards a moved one
+        // passes over do not light up.
+        readonly property bool _hovered: cardHover.hovered && !sidebar._moveRow
+        // Moving, or held still long enough to move from its text: the hand
+        // closes.
+        readonly property bool _grabbed: _moving || cardMouse.held
         // The column at the end of the title's row, kept for the note
         // button at the top and a split tab's chevron at the middle.
         readonly property int _trailingWidth: 14
@@ -881,7 +1341,6 @@ Rectangle {
             var s = sidebar, c = { tabUuid: tabUuid, pane: pane, leaf: leaf }
             return function() { Qt.callLater(function() { s._openNoteOf(c) }) }
         }
-        onRightClicked: sidebar.tabs.popupTabContextMenu(tabIndex)
         onButtonPressed: sidebar._dropSelection()
         onSelectionMade: sidebar._selectionMade(card)
         onSelectionGone: sidebar._selectionGone(card)
@@ -978,54 +1437,89 @@ Rectangle {
         color: {
             if (!theme) return "transparent"
             var base = selected ? theme.selectedColor
-                     : cardHover.hovered ? theme.hoverColor : theme.cardColor
+                     : _hovered ? theme.hoverColor : theme.cardColor
             return cardMouse.pressed && !cardMouse.dragged ? Utils.mix(base, theme.fg, theme.pressStrength) : base
         }
         border.width: selected ? 2 : 1
+        // Lifted while it can be moved: once held still (moveHold), so a
+        // drag from its text will move it, and while it moves.
+        scale: _grabbed ? 1.03 : 1
+        Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
         border.color: theme ? (selected ? theme.selectedEdgeColor : theme.edgeColor) : "transparent"
         Behavior on color { ColorAnimation { duration: 80 } }
 
         HoverHandler { id: cardHover }
 
-        // Under the content: a click on a link in the note is the link's.
-        // A press on a line that then drags selects text in it, and the
+        // Under the content: a click on a link in the note is the link's,
+        // and one on the note button the button's. A press on a line that
+        // then drags selects text in it; on a tab's card, one anywhere else
+        // that drags, or one held still first, moves the tab. Either way the
         // list does not take the drag to scroll.
         MouseArea {
             id: cardMouse
             anchors.fill: parent
             acceptedButtons: Qt.LeftButton
+            cursorShape: card._grabbed ? Qt.ClosedHandCursor : Qt.ArrowCursor
             property point _pressAt
             property Text _pressField: null
+            property bool _canMove: false
+            // Past a drag's start: text selected, or the tab moving. No click.
             property bool dragged: false
+            // Held still on a tab's card (moveHold): a drag from its text
+            // moves the tab too.
+            property bool held: false
             onPressed: function(mouse) {
                 card.buttonPressed()
                 _pressAt = Qt.point(mouse.x, mouse.y)
                 _pressField = card._fieldAt(mouse.x, mouse.y)
+                _canMove = card._movable
                 dragged = false
-                preventStealing = _pressField !== null
+                held = false
+                preventStealing = _pressField !== null || _canMove
+                if (_canMove) moveHold.restart()
             }
             onPositionChanged: function(mouse) {
-                if (!_pressField) return
                 if (!dragged) {
+                    if (!_pressField && !_canMove) return
                     if (Math.max(Math.abs(mouse.x - _pressAt.x), Math.abs(mouse.y - _pressAt.y))
                             < Qt.styleHints.startDragDistance)
                         return
+                    moveHold.stop()
                     dragged = true
-                    card._startSelection(_pressField, _pressAt.x, _pressAt.y)
+                    // Taken where the pointer is now: the card does not jump
+                    // to it.
+                    var moving = _canMove && (held || !_pressField)
+                        && sidebar._startMove(card.moveItem, card.mapToItem(card.moveItem, mouse.x, mouse.y).y,
+                                              card.mapToItem(list, mouse.x, mouse.y).y)
+                    if (!moving && _pressField) card._startSelection(_pressField, _pressAt.x, _pressAt.y)
                 }
-                card._extendSelection(mouse.x, mouse.y)
+                if (card._moving) sidebar._dragMove(card.mapToItem(list, mouse.x, mouse.y).y)
+                else card._extendSelection(mouse.x, mouse.y)
             }
             onClicked: if (!dragged) card.leftClicked()
             onDoubleClicked: card.leftDoubleClicked()
             onReleased: {
+                _stopHold()
                 card._endDrag()
+                if (card._moving) sidebar._endMove(true)
                 if (dragged) card.leftCanceled()
                 else card.leftReleased()
             }
             onCanceled: {
+                _stopHold()
                 card._endDrag()
+                if (card._moving) sidebar._endMove(false)
                 card.leftCanceled()
             }
+            function _stopHold() {
+                moveHold.stop()
+                held = false
+            }
+        }
+        Timer {
+            id: moveHold
+            interval: 250
+            onTriggered: cardMouse.held = true
         }
         MouseArea {
             anchors.fill: parent
@@ -1160,7 +1654,7 @@ Rectangle {
 
                     HoverHandler { id: handoverHover }
                     HandoverToolTip {
-                        visible: handoverHover.hovered
+                        visible: handoverHover.hovered && !sidebar._moveRow
                         text: sidebar.tabs.handoverTooltip(card.handedOver)
                         theme: card.theme
                     }
@@ -1189,10 +1683,9 @@ Rectangle {
                     height: 12
                     parent: card
                     x: card.width - body.anchors.rightMargin - (card._trailingWidth + width) / 2
-                    // Centred on the title's first line: the row's middle
-                    // only while the title is one line.
-                    y: body.y + titleRow.y + titleSlot.y + titleText.y + Math.round(
-                           ((card._titleWrapped ? titleLine.implicitHeight : titleText.height) - height) / 2)
+                    // At the top of the card's content, level with the
+                    // top of its icon.
+                    y: body.y
 
                     Accessible.role: Accessible.Button
                     Accessible.name: card.noteActionText
@@ -1235,11 +1728,14 @@ Rectangle {
                 }
 
                 // A split tab's: points down while its panes are listed,
-                // centred on the card's whole height, and below the note
-                // button on a card too short for both. A symbol, not a
+                // centred on the card's whole height, and, on a card too
+                // short for both, slid below the note button while it shows. A symbol, not a
                 // glyph: drawn centred in its square, it turns about its own
-                // middle.
+                // middle. A click on it lists or folds the panes
+                // (card.disclosureClicked); a press on it selects no text and
+                // is no click on the card.
                 Image {
+                    id: chevron
                     objectName: "chevron"
                     parent: card
                     visible: card.disclosureShown
@@ -1247,13 +1743,29 @@ Rectangle {
                     height: card._trailingWidth
                     x: card.width - body.anchors.rightMargin - width
                     y: Math.max(Math.round((card.height - height) / 2),
-                                card._noteButton ? noteButton.y + noteButton.height + 2 : 0)
+                                card._noteShown ? noteButton.y + noteButton.height + 2 : 0)
+                    Behavior on y { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
                     source: visible ? "image://sfsymbol/chevron.right?size=14&mono=1&color="
                                       + String(card.theme ? card.theme.summaryColor : "#ffffff").substring(1) : ""
                     sourceSize: Qt.size(28, 28)
                     fillMode: Image.PreserveAspectFit
                     rotation: card.disclosureOpen ? 90 : 0
                     Behavior on rotation { NumberAnimation { duration: 120 } }
+
+                    Accessible.role: Accessible.Button
+                    Accessible.name: card.disclosureOpen ? qsTr("Hide Panes") : qsTr("Show Panes")
+                    Accessible.onPressAction: card.disclosureClicked()
+
+                    MouseArea {
+                        anchors.fill: parent
+                        enabled: chevron.visible
+                        acceptedButtons: Qt.LeftButton
+                        cursorShape: Qt.PointingHandCursor
+                        onPressed: card.buttonPressed()
+                        onClicked: card.disclosureClicked()
+                        // A double click turns it once.
+                        onDoubleClicked: {}
+                    }
                 }
             }
 
@@ -1278,11 +1790,13 @@ Rectangle {
                 MouseArea {
                     anchors.fill: parent
                     acceptedButtons: Qt.NoButton
-                    cursorShape: summary.hoveredLink !== "" ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    cursorShape: card._grabbed ? Qt.ClosedHandCursor
+                               : summary.hoveredLink !== "" ? Qt.PointingHandCursor : Qt.ArrowCursor
                 }
             }
 
-            // The place, after the branch when there is one: "branch • folder".
+            // The place, after the branch when there is one: "branch • folder",
+            // the branch after an icon for where its repository is hosted.
             // Short of room, the branch is cut short first, down to 2/5 of
             // the line less the bullet, and then the place, in its middle.
             // The branch and the place are selected apart, each a line of its
@@ -1293,16 +1807,40 @@ Rectangle {
                 Layout.fillWidth: true
                 implicitHeight: placeLine.implicitHeight
                 readonly property bool _branchShown: card.branch !== ""
-                readonly property real _room: Math.max(0, width - (_branchShown ? branchSep.implicitWidth : 0))
+                readonly property real _room: Math.max(0, width
+                    - (_branchShown ? branchIcon.width + _iconGap + branchSep.implicitWidth : 0))
+                readonly property real _iconGap: 4
                 // Whole pixels when cut short, so that the place, then as
                 // wide as it needs, is not cut short as well.
                 readonly property real _branchWidth: !_branchShown ? 0
                     : Math.min(branchText.implicitWidth,
                                Math.floor(Math.max(_room - placeLine.implicitWidth, _room * 0.4)))
 
+                // In the place's colour, as high as its capitals, centred on
+                // the line.
+                Item {
+                    id: branchIcon
+                    readonly property var icon: sidebar.branchIcons[card.branchHost] || sidebar.branchIcons["git"]
+                    visible: placeRow._branchShown
+                    width: Math.round(placeLine.font.pixelSize * 0.9)
+                    height: width
+                    y: Math.round((placeLine.implicitHeight - height) / 2)
+                    Shape {
+                        preferredRendererType: Shape.CurveRenderer
+                        transformOrigin: Item.TopLeft
+                        scale: branchIcon.width / branchIcon.icon.size
+                        ShapePath {
+                            strokeWidth: -1
+                            fillColor: placeLine.color
+                            fillRule: ShapePath.OddEvenFill
+                            PathSvg { path: branchIcon.icon.path }
+                        }
+                    }
+                }
                 Text {
                     id: branchText
                     visible: placeRow._branchShown
+                    x: branchIcon.width + placeRow._iconGap
                     width: placeRow._branchWidth
                     textFormat: Text.PlainText
                     text: card.branch
@@ -1314,7 +1852,7 @@ Rectangle {
                 Text {
                     id: branchSep
                     visible: placeRow._branchShown
-                    x: branchText.width
+                    x: branchText.x + branchText.width
                     textFormat: Text.PlainText
                     text: " \u2022 "
                     font: placeLine.font
@@ -1422,6 +1960,13 @@ Rectangle {
         boundsBehavior: Flickable.StopAtBounds
         model: sidebar.tabs ? sidebar.tabs.tabsModel : null
         ScrollBar.vertical: ScrollBar { focusPolicy: Qt.NoFocus }
+        // A moved row stays made and drawn wherever the list scrolls, its
+        // place in the margins: one laid out outside the view and the margins
+        // is not drawn, though moved into the view, and further out it is let
+        // go, and the drag with it.
+        displayMarginBeginning: sidebar._moveRow ? Math.max(0, contentY - sidebar._moveRow.y) : 0
+        displayMarginEnd: sidebar._moveRow
+            ? Math.max(0, sidebar._moveRow.y + sidebar._moveRow.height - contentY - height) : 0
 
         // A tab: its card, and its panes' cards under it while they are listed.
         delegate: Item {
@@ -1497,6 +2042,47 @@ Rectangle {
             width: ListView.view ? ListView.view.width : 0
             height: cards.implicitHeight
 
+            // Its tab being moved (sidebar._startMove): the row follows the
+            // pointer (_follow), over the others. Another's: it eases out of
+            // that row's way while it is passed (_gap). Dropped, or put back,
+            // the row eases from where it was to its place (_settle), as
+            // every row does when a tab is moved other than here
+            // (onTabMoved).
+            readonly property bool _moved: sidebar._moveRow === row
+            readonly property real _follow: _moved ? sidebar._movedTop(row) - y : 0
+            property real _gap: {
+                var m = sidebar._moveRow
+                if (!m || m === row) return 0
+                var from = sidebar._moveFrom, to = sidebar._moveTo
+                if (from < to && tabIndex > from && tabIndex <= to) return -(m.height + list.spacing)
+                if (to < from && tabIndex >= to && tabIndex < from) return m.height + list.spacing
+                return 0
+            }
+            Behavior on _gap {
+                enabled: sidebar._moveEasing
+                NumberAnimation { duration: Utils.sidebarMotionDuration; easing.type: Easing.OutCubic }
+            }
+            property real _settle: 0
+            NumberAnimation {
+                id: settleAnimation
+                target: row
+                property: "_settle"
+                to: 0
+                duration: Utils.sidebarMotionDuration
+                easing.type: Easing.OutCubic
+            }
+            // Over the others while it eases in (`over`): the moved tab's.
+            property bool _settleOver: false
+            function _settleFrom(offset, over) {
+                settleAnimation.stop()
+                _settleOver = over
+                _settle = offset
+                if (offset !== 0) settleAnimation.start()
+            }
+            // A ListView's rows are at 1.
+            z: _moved || (_settleOver && _settle !== 0) ? 2 : 1
+            transform: Translate { y: row._gap + row._follow + row._settle }
+
             Timer {
                 id: refreshTimer
                 interval: 0
@@ -1533,43 +2119,52 @@ Rectangle {
                 return tabLeaf && tabLeaf.terminal ? tabLeaf.terminal.noteText() : ""
             }
 
-            // The tabs' area cross-fades to the tab chosen (selectTabFaded).
-            // What the switch then does is looked up now: the card may be
-            // gone by the time the tab is switched. `then`, if given, runs
-            // last, once the tab is selected (Card.noteOpener).
-            function _select(then) {
-                var win = terminalWindow
-                sidebar.tabs.selectTabFaded(tabIndex, function() {
-                    win.focusActivePaneLater()
-                    if (then) then()
-                })
+            // The tab selected, or its pane `leaf` (sidebar._selectTabCard,
+            // _selectPaneCard).
+            function _select(then) { sidebar._selectTabCard(tabIndex, then) }
+            function _selectPane(leaf, then, menu) {
+                sidebar._selectPaneCard(tabIndex, rootPane, leaf, then, menu)
             }
 
-            // A pane of the tab shown: its dim eases off as it takes the
-            // focus. Of another tab: the tabs' area cross-fades to it.
-            function _selectPane(leaf, then) {
-                var win = terminalWindow
-                var root = rootPane
-                var shown = sidebar.tabs.currentIndex === tabIndex
-                sidebar.tabs.selectTabFaded(tabIndex, function() {
-                    if (root && leaf && leaf.isLeaf && leaf._alive && leaf._rootPane() === root)
-                        root.focusPane(leaf, true, true, shown)
-                    win.focusActivePaneLater()
-                    if (then) then()
-                })
+            // The card of its pane `leaf`, laid out, while its panes' cards
+            // are listed; else null.
+            function paneCardOf(leaf) {
+                if (!_settled) _refresh()
+                if (!_panesListed) return null
+                paneColumn.ensurePolished()
+                cards.ensurePolished()
+                var k = paneColumn.children
+                for (var i = 0; i < k.length; i++)
+                    if (k[i].pane && k[i].leaf === leaf) return k[i]
+                return null
             }
 
-            // A click on the tab's card: a split tab's panes open or fold, and
-            // the tab is selected.
+            // A click on the tab's card: a split tab's panes listed, never
+            // folded (only its chevron folds them, _toggle), and the tab
+            // selected.
             function _click() {
-                if (split) sidebar.setExpanded(tabUuid, !expanded)
+                if (split && !expanded) sidebar.setExpanded(tabUuid, true)
                 sidebar._clicked(tabCard, split)
+                _select()
+            }
+
+            // A click on the chevron: the panes listed or folded, the tab
+            // selected.
+            function _toggle() {
+                if (split) sidebar.setExpanded(tabUuid, !expanded)
                 _select()
             }
 
             function _paneClick(card) {
                 sidebar._clicked(card, false)
                 _selectPane(card.leaf)
+            }
+
+            // A right click on a pane's card: the pane is focused, as a click
+            // focuses it, and then its menu opens (sidebar._popupPaneMenu).
+            function _paneRightClick(card) {
+                var s = sidebar, leaf = card.leaf
+                _selectPane(leaf, function() { s._popupPaneMenu(leaf) }, true)
             }
 
             Component.onCompleted: _scheduleRefresh()
@@ -1616,11 +2211,13 @@ Rectangle {
                     // A split tab's places are on its panes' cards.
                     place: row.leaves.length === 1 ? sidebar.placeOf(row.leaves[0]) : ""
                     branch: row.leaves.length === 1 ? sidebar.branchOf(row.leaves[0]) : ""
+                    branchHost: row.leaves.length === 1 ? sidebar.branchHostOf(row.leaves[0]) : ""
                     paneCount: row.split ? qsTr("%1 panes").arg(row.leaves.length) : ""
                     disclosureShown: row.split
                     disclosureOpen: row.expanded
                     noteActionText: qsTr("Tab Note…")
                     iconGlyph: row.glyph
+                    moveItem: row
 
                     Accessible.role: Accessible.ListItem
                     Accessible.name: row.title
@@ -1629,6 +2226,8 @@ Rectangle {
                     Accessible.selected: row.isCurrent
 
                     onLeftClicked: row._click()
+                    onDisclosureClicked: row._toggle()
+                    onRightClicked: sidebar.tabs.popupTabContextMenu(tabIndex)
                     onNoteAsked: row._select(noteOpener())
                 }
 
@@ -1686,6 +2285,7 @@ Rectangle {
                                 note: paneNote
                                 place: sidebar.placeOf(leaf)
                                 branch: sidebar.branchOf(leaf)
+                                branchHost: sidebar.branchHostOf(leaf)
                                 // Only a daemon that keeps tab notes has pane
                                 // notes, as Pane Note… has it.
                                 noteActionText: sessionManager.panesSupported ? qsTr("Pane Note…") : ""
@@ -1697,11 +2297,12 @@ Rectangle {
 
                                 Accessible.role: Accessible.ListItem
                                 Accessible.name: title
-                                Accessible.description: branch !== "" ? branch + " \u2022 " + place : place
+                                Accessible.description: sidebar.placeDescription(branchHost, branch, place)
                                 Accessible.selectable: true
                                 Accessible.selected: focusedHere
 
                                 onLeftClicked: row._paneClick(paneCard)
+                                onRightClicked: row._paneRightClick(paneCard)
                                 onNoteAsked: row._selectPane(leaf, noteOpener())
 
                                 Component.onCompleted: _readNote()
@@ -1722,7 +2323,9 @@ Rectangle {
         }
     }
 
-    // Keeps the current tab's card in view.
+    // Keeps the current tab's card in view. Its row higher than the list:
+    // the card of its pane last chosen in the sidebar while it is the one
+    // selected, rather than the row's top (_chosenPaneCard).
     Timer {
         id: showCurrentTimer
         interval: 0
@@ -1732,13 +2335,24 @@ Rectangle {
                 // The rows' new heights laid out first: until the list has,
                 // it scrolls no further than where its last layout ended.
                 list.forceLayout()
-                list.positionViewAtIndex(i, ListView.Contain)
+                var card = _tallRowCard(list.itemAtIndex(i))
+                if (!card) {
+                    list.positionViewAtIndex(i, ListView.Contain)
+                    card = _tallRowCard(list.itemAtIndex(i))
+                }
+                if (card) sidebar._showWhole(card)
             }
+        }
+        function _tallRowCard(r) {
+            return r && r.height > list.height ? sidebar._chosenPaneCard(r) : null
         }
     }
     Connections {
         target: sidebar.tabs
-        function onCurrentIndexChanged() { showCurrentTimer.restart() }
+        function onCurrentIndexChanged() {
+            sidebar._tabShown()
+            showCurrentTimer.restart()
+        }
     }
     Component.onCompleted: showCurrentTimer.restart()
 

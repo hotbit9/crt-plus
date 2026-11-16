@@ -1623,11 +1623,17 @@ Item {
         }
         // Branch: build tree structure (similar to split() but from saved state)
         var sv = splitViewComponent.createObject(splitPaneRoot, {"orientation": tree.orientation})
+        // Each child made with the focus it was saved with: attaching a
+        // pane's terminal runs a nested event loop, and a pane focused then
+        // because none was (focusedLeaf) would take the tab's profile, which
+        // is the focused pane's.
+        var focus1 = _savedFocus(tree.child1)
         var c1 = _getSplitPaneComponent().createObject(sv, {
-            "parentSplitPane": splitPaneRoot, "isFocused": false, "_skipAutoCreate": true
+            "parentSplitPane": splitPaneRoot, "isFocused": focus1, "_skipAutoCreate": true
         })
         var c2 = _getSplitPaneComponent().createObject(sv, {
-            "parentSplitPane": splitPaneRoot, "isFocused": false, "_skipAutoCreate": true
+            "parentSplitPane": splitPaneRoot, "isFocused": !focus1 && _savedFocus(tree.child2),
+            "_skipAutoCreate": true
         })
         var ratio = (tree.splitRatio > 0 && tree.splitRatio < 1) ? tree.splitRatio : 0.5
         // Use actual size or a reference value for inactive tabs (zero size in
@@ -1647,7 +1653,27 @@ Item {
         sv.ownerPane = splitPaneRoot
         c1.restoreFromTree(tree.child1, tabMeta)
         c2.restoreFromTree(tree.child2, tabMeta)
-        if (!parentSplitPane) _ensureMainPane()
+        if (!parentSplitPane) {
+            _keepOneFocused()
+            _ensureMainPane()
+        }
+    }
+
+    /// Whether a saved split tree holds the pane that had the focus.
+    function _savedFocus(node) {
+        if (!node) return false
+        if (node.type === "leaf") return node.isFocused === true
+        return _savedFocus(node.child1) || _savedFocus(node.child2)
+    }
+
+    /// One focused pane at most: a tree saved with two keeps the first.
+    function _keepOneFocused() {
+        var leaves = allLeaves(), seen = false
+        for (var i = 0; i < leaves.length; i++) {
+            if (!leaves[i].isFocused) continue
+            if (seen) leaves[i].isFocused = false
+            seen = true
+        }
     }
 
     function _restoreLeaf(leafData, tabMeta) {
