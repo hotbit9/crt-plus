@@ -60,6 +60,16 @@ Item{
     signal bellRequested()
     signal activityDetected()
     signal openInSplitRequested(var termProps) // Emitted to open a new split pane with given properties
+    // An http or https link opened in the terminal, for a browser pane, while
+    // Settings > Terminal > Open Links in a Browser Pane is on.
+    signal webLinkRequested(string url)
+    Connections {
+        target: kterminal
+        function onWebLinkActivated(url) {
+            if (appSettings.browserOpensLinks) webLinkRequested(String(url))
+            else Qt.openUrlExternally(url)
+        }
+    }
 
     // Tracks whether a DECSCUSR escape sequence has overridden the profile cursor.
     // Reset when the foreground process returns to the shell.

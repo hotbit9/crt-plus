@@ -273,6 +273,8 @@ ApplicationWindow {
 
         if (leaf.terminal)
             leaf.terminal.activate()
+        else if (leaf.browser && !leaf._addressEditing())
+            leaf.browser.forceActiveFocus()
 
         if (_pendingRestoreRefresh && leaf.terminal) {
             _pendingRestoreRefresh = false
@@ -324,6 +326,14 @@ ApplicationWindow {
                 terminalTabs.broadcastAllTabMetadata()
             }
         }
+    }
+    // Split with Browser, guarded as _splitGuarded is. Its dialog opens once
+    // the menu or the key that asked for it has been handled.
+    function _splitWithBrowserGuarded(orientation) {
+        var now = Date.now()
+        if (now - _lastSplitTime < 300) return
+        _lastSplitTime = now
+        Qt.callLater(function() { terminalTabs.openBrowserSplit(orientation) })
     }
 
     // From the area below the title bar, the whole window before the content
@@ -613,6 +623,20 @@ ApplicationWindow {
         shortcut: "Meta+Shift+D"
         onTriggered: _splitGuarded(Qt.Vertical)
     }
+    // A web page beside the focused pane, at an address asked for. Not on
+    // Cmd+Opt+D, which shows and hides the Dock, nor Ctrl+Cmd+D (Look Up).
+    Action {
+        id: splitBrowserRightAction
+        text: qsTr("Split Right with Browser…")
+        shortcut: "Meta+Alt+B"
+        onTriggered: _splitWithBrowserGuarded(Qt.Horizontal)
+    }
+    Action {
+        id: splitBrowserDownAction
+        text: qsTr("Split Down with Browser…")
+        shortcut: "Meta+Alt+Shift+B"
+        onTriggered: _splitWithBrowserGuarded(Qt.Vertical)
+    }
     // The focused pane and its sibling trade places; its parent split turns.
     // _menuPane and _menuPaneInSplit are declared with the name items below.
     Action {
@@ -668,14 +692,14 @@ ApplicationWindow {
         onTriggered: terminalTabs.openPaneDimPopup(terminalTabs.currentIndex)
     }
     // The focused pane's header: hidden, it shows while the pointer is over
-    // the pane.
+    // the pane. A browser pane's is its toolbar, always shown.
     Action {
         id: paneHeaderAction
         text: qsTr("Show Pane Header")
         shortcut: "Meta+Alt+T"
         checkable: true
         checked: _menuPaneInSplit && _menuPane.paneHeaderShown
-        enabled: _menuPaneInSplit
+        enabled: _menuPaneInSplit && !_menuPane.browser
         // Triggering a checkable action flips `checked` first, which replaces
         // the binding: take the new value, then bind it again so it follows
         // the focused pane.
@@ -703,8 +727,9 @@ ApplicationWindow {
         shortcut: "Meta+Alt+N"
         // Also on a tab's only pane while it still holds the note it kept from
         // a split, so that note can be read or cleared. Only a daemon that
-        // keeps tab notes has pane notes.
-        enabled: sessionManager.panesSupported
+        // keeps tab notes has pane notes, and only a pane with a session: not
+        // a browser pane.
+        enabled: sessionManager.panesSupported && !(_menuPane && _menuPane.browser)
                  && (_menuPaneInSplit
                      || !!(_menuPane && _menuPane.terminal && _menuPane.terminal.hasNote()))
         onTriggered: Qt.callLater(function() { terminalTabs.openPaneNoteDialog() })
@@ -712,8 +737,10 @@ ApplicationWindow {
     Action {
         id: detachPaneAction
         text: qsTr("Detach Pane to New Tab")
-        // Meaningless on a single-pane tab -- that pane already IS the tab.
+        // Meaningless on a single-pane tab -- that pane already IS the tab --
+        // and on a browser pane, which has no session to move.
         enabled: {
+            if (_menuPane && _menuPane.browser) return false
             var root = terminalTabs.currentRootSplitPane()
             return root ? root.allLeaves().length > 1 : false
         }

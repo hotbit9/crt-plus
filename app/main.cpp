@@ -49,6 +49,7 @@
 #include "windowchrome.h"
 #include "translationpopover.h"
 #include "aisessionlookup.h"
+#include "nativewebview.h"
 
 #include <QSocketNotifier>
 #include <QTimer>
@@ -260,6 +261,7 @@ int main(int argc, char *argv[])
     FileIO fileIO;
 
     qmlRegisterType<FontManager>("CoolRetroTerm", 1, 0, "FontManager");
+    qmlRegisterType<NativeWebView>("CoolRetroTerm", 1, 0, "NativeWebView");
     qmlRegisterUncreatableType<FontListModel>("CoolRetroTerm", 1, 0, "FontListModel", "FontListModel is created by FontManager");
 
     app.setWindowIcon(QIcon(":../icons/32x32/crt-plus.png"));
@@ -286,6 +288,8 @@ int main(int argc, char *argv[])
     engine.rootContext()->setContextProperty("workdir", getNamedArgument(args, "--workdir", "$HOME"));
     engine.rootContext()->setContextProperty("homeDir", QDir::homePath());
     engine.rootContext()->setContextProperty("fileIO", &fileIO);
+    BrowserData browserData;
+    engine.rootContext()->setContextProperty("browserData", &browserData);
 
     SessionManagerBackend sessionMgr;
     engine.rootContext()->setContextProperty("sessionManager", &sessionMgr);

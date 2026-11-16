@@ -284,6 +284,16 @@ QtObject {
     // keeps its own (SplitPane.paneHeaderShown). A hidden one shows while the
     // pointer is over its pane.
     property bool paneHeadersShown: true
+    // The port of the last address on this computer or an IP address opened
+    // in a browser pane: Split with Browser offers "http://localhost:" and it.
+    property int browserLastPort: 3000
+    // Whether browser panes block loads from known ad and tracker hosts
+    // (NativeWebView.contentBlocking). Turned on and off by holding the
+    // window bar's browser button.
+    property bool browserBlockAds: true
+    // Whether a web link opened in a terminal opens in a browser pane of its
+    // tab rather than the default browser (SplitPane._openWebLink).
+    property bool browserOpensLinks: true
     // Whether a new window shows its tab sidebar: as the last window whose
     // sidebar was shown or hidden left it. Each window then keeps its own
     // (TerminalWindow.sidebarShown).
@@ -552,6 +562,9 @@ QtObject {
             "scrollSpeed": scrollSpeed,
             "unfocusedPaneDim": unfocusedPaneDim,
             "paneHeadersShown": paneHeadersShown,
+            "browserLastPort": browserLastPort,
+            "browserBlockAds": browserBlockAds,
+            "browserOpensLinks": browserOpensLinks,
             "sidebarShown": sidebarShown,
             "sidebarWidth": sidebarWidth,
             "tabBarWithSidebar": tabBarWithSidebar,
@@ -738,6 +751,10 @@ QtObject {
         scrollSpeed = settings.scrollSpeed !== undefined ? settings.scrollSpeed : scrollSpeed
         unfocusedPaneDim = settings.unfocusedPaneDim !== undefined ? settings.unfocusedPaneDim : unfocusedPaneDim
         paneHeadersShown = settings.paneHeadersShown !== undefined ? settings.paneHeadersShown : paneHeadersShown
+        if (settings.browserLastPort > 0 && settings.browserLastPort <= 65535)
+            browserLastPort = settings.browserLastPort
+        browserBlockAds = settings.browserBlockAds !== undefined ? settings.browserBlockAds : browserBlockAds
+        browserOpensLinks = settings.browserOpensLinks !== undefined ? settings.browserOpensLinks : browserOpensLinks
         sidebarShown = settings.sidebarShown !== undefined ? settings.sidebarShown : sidebarShown
         sidebarWidth = settings.sidebarWidth !== undefined ? settings.sidebarWidth : sidebarWidth
         tabBarWithSidebar = settings.tabBarWithSidebar !== undefined ? settings.tabBarWithSidebar : tabBarWithSidebar
@@ -1979,6 +1996,7 @@ QtObject {
             "sidebarCardSelectedBorderColor", "sidebarCardTitleColor", "sidebarCardTextColor", "sidebarSelectionStrength", "sidebarShowSessionIcons",
             "sidebarFrameSize", "sidebarFrameTopBottom", "sidebarFrameColor", "sidebarFrameShininess",
             "sidebarFrameSolid", "sidebarFrameFlat", "translucentWhenInactive", "inactiveTerminalOpacity",
+            "browserLastPort", "browserBlockAds", "browserOpensLinks",
             "autoAnswerPhrases"
         ]
         for (var sp = 0; sp < settingsProps.length; sp++) {

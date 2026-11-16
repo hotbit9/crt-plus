@@ -224,8 +224,10 @@ Rectangle {
     }
 
     // The buttons at the bar's right end: the bell, with the window's unread
-    // count, which selects the next tab that shows a badge; the split
-    // buttons; and the +, as Shell > New Tab. The tab sidebar's top bar has
+    // count, which selects the next tab that shows a badge; the browser,
+    // as Pane > Split Right with Browser…, whose menu, held down, turns
+    // Block Ads and Trackers on and off; the split buttons; and the +, as
+    // Shell > New Tab. The tab sidebar's top bar has
     // them too, in full screen. `tabs` is the window's TerminalTabs.
     // The + shows no shortcut: New Tab's is a standard key, which
     // String(shortcut) gives as a number.
@@ -238,6 +240,16 @@ Rectangle {
             count: terminalWindow.badgeCount
             dark: trailing.dark
             onClicked: trailing.tabs.selectNextBadgedTab()
+        }
+        BarButton {
+            symbol: "globe"
+            dark: trailing.dark
+            text: splitBrowserRightAction.text
+            shortcutKeys: String(splitBrowserRightAction.shortcut)
+            enabled: splitBrowserRightAction.enabled
+            onClicked: splitBrowserRightAction.trigger()
+            // Held, the menu instead; the release is then no click.
+            onPressAndHold: trailing.tabs.showBrowserMenu(this)
         }
         SplitButtons {
             dark: trailing.dark

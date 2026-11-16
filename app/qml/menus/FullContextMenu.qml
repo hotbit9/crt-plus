@@ -50,6 +50,9 @@ Menu {
         running: contextmenu.visible
         onTriggered: contextmenu.optionHeld = fileIO.isOptionPressed()
     }
+    // A browser pane's page is drawn over the whole window: it is frozen while
+    // this menu is open (TerminalTabs.browsersFrozen), or it would hide it.
+    onVisibleChanged: terminalTabs.paneMenuShown(contextmenu, visible)
     // Set by the Translate item, shown and cleared once the menu has closed.
     property string _textToTranslate: ""
     onClosed: {
@@ -238,6 +241,8 @@ Menu {
         title: qsTr("Pane")
         MenuItem { action: splitHorizontalAction }
         MenuItem { action: splitVerticalAction }
+        MenuItem { action: splitBrowserRightAction }
+        MenuItem { action: splitBrowserDownAction }
         MenuItem { action: swapPanesAction }
         MenuItem { action: rotateSplitAction }
         MenuItem { action: dimPanesAction }

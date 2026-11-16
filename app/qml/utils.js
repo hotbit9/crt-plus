@@ -236,3 +236,41 @@ function loginShellFlags(shell) {
     var name = String(shell || "").replace(/^.*\//, "");
     return (name === "csh" || name === "tcsh") ? ["-l"] : ["-i", "-l"];
 }
+
+/* A browser pane's address for `text` as the person typed it, in its address
+ * field or in Split with Browser's dialog: as typed when it names its scheme
+ * ("https://...", "file:///...", "about:blank"); otherwise http:// for this
+ * computer or an IP address ("localhost:3000", "192.168.1.5:8080",
+ * "[::1]:5173"), where development servers seldom have a certificate, and
+ * https:// for any other host. "" for nothing.
+ */
+function browserUrl(text) {
+    var s = String(text || "").trim();
+    if (s === "") return "";
+    // A scheme is a word and a colon not followed by a port: "localhost:3000"
+    // is a host and its port.
+    if (/^[a-z][a-z0-9+.-]*:(?!\d|$)/i.test(s)) return s;
+    return (isLocalHost(urlHost("http://" + s)) ? "http://" : "https://") + s;
+}
+
+/* The host `url` names, in lower case: "example.com" for
+ * "https://me@Example.com:8080/a", "[::1]" for "http://[::1]:3000"; "" when
+ * it names none.
+ */
+function urlHost(url) {
+    var m = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@\/?#]*@)?(\[[^\]\/?#]*\]|[^:\/?#]*)/i.exec(String(url || ""));
+    return m ? m[1].toLowerCase() : "";
+}
+
+/* The port `url` names, 0 when it names none. */
+function urlPort(url) {
+    var m = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@\/?#]*@)?(?:\[[^\]\/?#]*\]|[^:\/?#]*):(\d+)/i.exec(String(url || ""));
+    return m ? parseInt(m[1], 10) : 0;
+}
+
+/* Whether `host` (urlHost) is this computer or an IP address: the hosts
+ * browserUrl gives http://.
+ */
+function isLocalHost(host) {
+    return host === "localhost" || /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.charAt(0) === "[";
+}

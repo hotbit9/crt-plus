@@ -214,6 +214,25 @@ Flickable {
             }
         }
 
+        // LINKS ////////////////////////////////////////////////////////////////
+        SectionHeader {
+            text: qsTr("Links")
+        }
+        ColumnLayout {
+            Layout.fillWidth: true
+            StyledCheckBox {
+                text: qsTr("Open links in a browser pane")
+                onCheckedChanged: appSettings.browserOpensLinks = checked
+                Binding on checked { value: appSettings.browserOpensLinks }
+            }
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                opacity: 0.7
+                text: qsTr("A web link opened in a terminal opens in its tab's browser pane, or in a new one beside the terminal. Off, it opens in your default browser.")
+            }
+        }
+
         // TRANSLUCENCY /////////////////////////////////////////////////////////
         // The terminal while another app is the active one (TerminalWindow).
         SectionHeader {

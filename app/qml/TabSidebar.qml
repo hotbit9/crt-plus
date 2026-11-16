@@ -240,8 +240,10 @@ Rectangle {
                 .replace(/"/g, "&quot;").replace(/\r/g, "").replace(/\n/g, "<br>")
     }
 
-    /// Where a pane is: its folder, or user@host for a remote one.
+    /// Where a pane is: its folder, or user@host for a remote one; the host
+    /// of its page for a browser pane.
     function placeOf(leaf) {
+        if (leaf && leaf.browser) return Utils.urlHost(leaf.browser.address)
         var t = leaf ? leaf.terminal : null
         if (!t) return ""
         if (tabs.isRemoteProcess(t.foregroundProcessName))
@@ -289,6 +291,8 @@ Rectangle {
     // ---- What a card's icon shows (CardIcon) ----
     // A tab of one pane: a prompt.
     readonly property var promptGlyph: ({ kind: "prompt", half: "" })
+    // A browser pane, or a tab whose only pane is one: a globe.
+    readonly property var globeGlyph: ({ kind: "globe", half: "" })
 
     /// How a split tab is divided, from its panes' places as
     /// TerminalTabs.panePlaceWords names them ("left", "top-right",
@@ -657,6 +661,9 @@ Rectangle {
     // closed in here it would change what the binding reads while it is
     // notifying (a binding loop).
     readonly property bool _paneMenuStale: paneMenu.visible && !_paneMenuActsOn(paneMenu.leaf)
+    // Open over the panes: a browser pane's page is frozen meanwhile
+    // (TerminalTabs.browsersFrozen), or it would hide the menu.
+    readonly property bool paneMenuShown: paneMenu.visible
     on_PaneMenuStaleChanged: if (_paneMenuStale) Qt.callLater(_closeStalePaneMenu)
     function _closeStalePaneMenu() { if (_paneMenuStale) paneMenu.close() }
 
@@ -1090,6 +1097,22 @@ Rectangle {
         implicitHeight: Math.round(size * 90 / 117)
         Accessible.ignored: true
 
+        // A browser's: the system's globe, in the card's title colour, as
+        // high as the window drawn for a terminal and centred where it is.
+        readonly property bool _globe: !!glyph && glyph.kind === "globe"
+        Image {
+            objectName: "globe"
+            visible: icon._globe
+            anchors.centerIn: parent
+            width: icon.height
+            height: icon.height
+            readonly property color _colour: icon.theme ? icon.theme.titleColor : "white"
+            source: visible ? "image://sfsymbol/globe?size=" + Math.round(icon.height) + "&mono=1&color="
+                              + String(_colour).substring(1) : ""
+            sourceSize: Qt.size(2 * Math.round(icon.height), 2 * Math.round(icon.height))
+            fillMode: Image.PreserveAspectFit
+        }
+
         // The shadows' soft edges, as wide as a Gaussian falloff of deviation
         // `softness`: RectangularShadow's blur spreads less than one of the
         // same number; measured against such a falloff, a blur of 2.4 times
@@ -1097,97 +1120,103 @@ Rectangle {
         function shadowBlur(softness) { return 2.4 * softness * sizeScale }
         function shadowSpread(softness) { return 0.2 * softness * sizeScale }
 
-        RectangularShadow {
+        // A terminal's: its window.
+        Item {
             anchors.fill: parent
-            radius: icon.cornerRadius
-            offset.y: icon.sizeScale
-            blur: icon.shadowBlur(2.5)
-            spread: icon.shadowSpread(2.5)
-            color: Qt.rgba(icon.frame.r, icon.frame.g, icon.frame.b, 0.6)
-        }
-        // A fine dark edge.
-        RectangularShadow {
-            anchors.fill: parent
-            radius: icon.cornerRadius
-            blur: icon.shadowBlur(0.3)
-            spread: icon.shadowSpread(0.3)
-            color: Qt.rgba(0, 0, 0, 0.4)
-        }
+            visible: !icon._globe
 
-        // The body, under the outline.
-        Rectangle {
-            anchors.fill: parent
-            anchors.margins: icon.line / 2
-            radius: Math.max(0, icon.cornerRadius - icon.line / 2)
-            color: icon.fill
-        }
-
-        // The pane's part, in the text colour at 40 %; at the body's edge the
-        // outline covers it, as far as the body's own round corners.
-        Rectangle {
-            visible: !!icon.region
-            readonly property real _m: icon.line / 2
-            x: icon.region ? Math.max(_m, icon.region.x0 * icon.width) : 0
-            y: icon.region ? Math.max(_m, icon.region.y0 * icon.height) : 0
-            width: icon.region ? Math.min(icon.width - _m, icon.region.x1 * icon.width) - x : 0
-            height: icon.region ? Math.min(icon.height - _m, icon.region.y1 * icon.height) - y : 0
-            color: Qt.rgba(icon.ink.r, icon.ink.g, icon.ink.b, 0.4)
-        }
-
-        // The dividers, across the middle, under the outline at their ends.
-        // Split again in one half only: that half's.
-        Rectangle {
-            readonly property string k: icon.glyph ? icon.glyph.kind : ""
-            visible: k === "columns" || k === "grid" || k === "splitColumns" || k === "splitRows"
-            x: (icon.width - width) / 2
-            width: icon.line
-            y: k === "splitRows" && icon.glyph.half === "bottom" ? icon.height / 2 : 0
-            height: k === "splitRows" ? icon.height / 2 : icon.height
-            color: icon.ink
-        }
-        Rectangle {
-            readonly property string k: icon.glyph ? icon.glyph.kind : ""
-            visible: k === "rows" || k === "grid" || k === "splitRows" || k === "splitColumns"
-            y: (icon.height - height) / 2
-            height: Math.round(10 * icon._uy * 2) / 2
-            x: k === "splitColumns" && icon.glyph.half === "right" ? icon.width / 2 : 0
-            width: k === "splitColumns" ? icon.width / 2 : icon.width
-            color: icon.ink
-        }
-
-        // The prompt: a chevron and a cursor, where the symbol has them.
-        Shape {
-            visible: !!icon.glyph && icon.glyph.kind === "prompt"
-            anchors.fill: parent
-            preferredRendererType: Shape.CurveRenderer
-            ShapePath {
-                strokeColor: icon.ink
-                strokeWidth: 7.2 * icon._ux
-                fillColor: "transparent"
-                capStyle: ShapePath.RoundCap
-                joinStyle: ShapePath.RoundJoin
-                startX: 23.6 * icon._ux; startY: 21.6 * icon._uy
-                PathLine { x: 37.4 * icon._ux; y: 31 * icon._uy }
-                PathLine { x: 23.6 * icon._ux; y: 40.4 * icon._uy }
+            RectangularShadow {
+                anchors.fill: parent
+                radius: icon.cornerRadius
+                offset.y: icon.sizeScale
+                blur: icon.shadowBlur(2.5)
+                spread: icon.shadowSpread(2.5)
+                color: Qt.rgba(icon.frame.r, icon.frame.g, icon.frame.b, 0.6)
             }
-        }
-        Rectangle {
-            visible: !!icon.glyph && icon.glyph.kind === "prompt"
-            x: 43 * icon._ux
-            y: 40 * icon._uy
-            width: 25 * icon._ux
-            height: 7 * icon._uy
-            radius: 1.5 * icon._ux
-            color: icon.ink
-        }
+            // A fine dark edge.
+            RectangularShadow {
+                anchors.fill: parent
+                radius: icon.cornerRadius
+                blur: icon.shadowBlur(0.3)
+                spread: icon.shadowSpread(0.3)
+                color: Qt.rgba(0, 0, 0, 0.4)
+            }
 
-        // The outline, over all of it.
-        Rectangle {
-            anchors.fill: parent
-            radius: icon.cornerRadius
-            color: "transparent"
-            border.width: icon.line
-            border.color: icon.frame
+            // The body, under the outline.
+            Rectangle {
+                anchors.fill: parent
+                anchors.margins: icon.line / 2
+                radius: Math.max(0, icon.cornerRadius - icon.line / 2)
+                color: icon.fill
+            }
+
+            // The pane's part, in the text colour at 40 %; at the body's edge the
+            // outline covers it, as far as the body's own round corners.
+            Rectangle {
+                visible: !!icon.region
+                readonly property real _m: icon.line / 2
+                x: icon.region ? Math.max(_m, icon.region.x0 * icon.width) : 0
+                y: icon.region ? Math.max(_m, icon.region.y0 * icon.height) : 0
+                width: icon.region ? Math.min(icon.width - _m, icon.region.x1 * icon.width) - x : 0
+                height: icon.region ? Math.min(icon.height - _m, icon.region.y1 * icon.height) - y : 0
+                color: Qt.rgba(icon.ink.r, icon.ink.g, icon.ink.b, 0.4)
+            }
+
+            // The dividers, across the middle, under the outline at their ends.
+            // Split again in one half only: that half's.
+            Rectangle {
+                readonly property string k: icon.glyph ? icon.glyph.kind : ""
+                visible: k === "columns" || k === "grid" || k === "splitColumns" || k === "splitRows"
+                x: (icon.width - width) / 2
+                width: icon.line
+                y: k === "splitRows" && icon.glyph.half === "bottom" ? icon.height / 2 : 0
+                height: k === "splitRows" ? icon.height / 2 : icon.height
+                color: icon.ink
+            }
+            Rectangle {
+                readonly property string k: icon.glyph ? icon.glyph.kind : ""
+                visible: k === "rows" || k === "grid" || k === "splitRows" || k === "splitColumns"
+                y: (icon.height - height) / 2
+                height: Math.round(10 * icon._uy * 2) / 2
+                x: k === "splitColumns" && icon.glyph.half === "right" ? icon.width / 2 : 0
+                width: k === "splitColumns" ? icon.width / 2 : icon.width
+                color: icon.ink
+            }
+
+            // The prompt: a chevron and a cursor, where the symbol has them.
+            Shape {
+                visible: !!icon.glyph && icon.glyph.kind === "prompt"
+                anchors.fill: parent
+                preferredRendererType: Shape.CurveRenderer
+                ShapePath {
+                    strokeColor: icon.ink
+                    strokeWidth: 7.2 * icon._ux
+                    fillColor: "transparent"
+                    capStyle: ShapePath.RoundCap
+                    joinStyle: ShapePath.RoundJoin
+                    startX: 23.6 * icon._ux; startY: 21.6 * icon._uy
+                    PathLine { x: 37.4 * icon._ux; y: 31 * icon._uy }
+                    PathLine { x: 23.6 * icon._ux; y: 40.4 * icon._uy }
+                }
+            }
+            Rectangle {
+                visible: !!icon.glyph && icon.glyph.kind === "prompt"
+                x: 43 * icon._ux
+                y: 40 * icon._uy
+                width: 25 * icon._ux
+                height: 7 * icon._uy
+                radius: 1.5 * icon._ux
+                color: icon.ink
+            }
+
+            // The outline, over all of it.
+            Rectangle {
+                anchors.fill: parent
+                radius: icon.cornerRadius
+                color: "transparent"
+                border.width: icon.line
+                border.color: icon.frame
+            }
         }
     }
 
@@ -1293,9 +1322,14 @@ Rectangle {
         // Moving, or held still long enough to move from its text: the hand
         // closes.
         readonly property bool _grabbed: _moving || cardMouse.held
-        // The column at the end of the title's row, kept for the note
-        // button at the top and a split tab's chevron at the middle.
-        readonly property int _trailingWidth: 14
+        // The column at the card's right end, kept for the note button at
+        // the top and a split tab's chevron at the middle. With a chevron it
+        // runs the card's whole height (body's right margin), so no line of
+        // the card runs under it; with only the note button, the title's
+        // row keeps it.
+        readonly property int _trailingWidth: 12
+        // From the card's right edge to its content, and to that column.
+        readonly property int _edge: 10
         // Its icon (CardIcon), in the profile the card is in (theme.profile):
         // what it shows and its width. With Settings > Sidebar > Show Session
         // Icons off there is none, and its row is as it was without.
@@ -1584,7 +1618,8 @@ Rectangle {
             anchors.right: parent.right
             anchors.top: parent.top
             anchors.leftMargin: 10
-            anchors.rightMargin: 10
+            anchors.rightMargin: card._edge
+                + (card.disclosureShown ? card._trailingWidth + titleRow.spacing : 0)
             anchors.topMargin: card._padding
             spacing: 3
 
@@ -1668,10 +1703,10 @@ Rectangle {
                     }
                 }
 
-                // The trailing column (card._trailingWidth): the title never
-                // runs into the note button or the chevron.
+                // The trailing column (card._trailingWidth) on a card with
+                // only the note button: the title never runs into it.
                 Item {
-                    visible: card.disclosureShown || card._noteButton
+                    visible: !card.disclosureShown && card._noteButton
                     Layout.preferredWidth: card._trailingWidth
                     Layout.preferredHeight: card._trailingWidth
                 }
@@ -1690,7 +1725,7 @@ Rectangle {
                     width: 12
                     height: 12
                     parent: card
-                    x: card.width - body.anchors.rightMargin - (card._trailingWidth + width) / 2
+                    x: card.width - card._edge - (card._trailingWidth + width) / 2
                     // At the top of the card's content, level with the
                     // top of its icon.
                     y: body.y
@@ -1747,15 +1782,15 @@ Rectangle {
                     objectName: "chevron"
                     parent: card
                     visible: card.disclosureShown
-                    width: card._trailingWidth
-                    height: card._trailingWidth
-                    x: card.width - body.anchors.rightMargin - width
+                    width: 11
+                    height: 11
+                    x: card.width - card._edge - (card._trailingWidth + width) / 2
                     y: Math.max(Math.round((card.height - height) / 2),
                                 card._noteShown ? noteButton.y + noteButton.height + 2 : 0)
                     Behavior on y { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
-                    source: visible ? "image://sfsymbol/chevron.right?size=14&mono=1&color="
+                    source: visible ? "image://sfsymbol/chevron.right?size=11&mono=1&color="
                                       + String(card.theme ? card.theme.summaryColor : "#ffffff").substring(1) : ""
-                    sourceSize: Qt.size(28, 28)
+                    sourceSize: Qt.size(22, 22)
                     fillMode: Image.PreserveAspectFit
                     rotation: card.disclosureOpen ? 90 : 0
                     Behavior on rotation { NumberAnimation { duration: 120 } }
@@ -1766,6 +1801,8 @@ Rectangle {
 
                     MouseArea {
                         anchors.fill: parent
+                        // Easier to hit than the symbol is large.
+                        anchors.margins: -4
                         enabled: chevron.visible
                         acceptedButtons: Qt.LeftButton
                         cursorShape: Qt.PointingHandCursor
@@ -2227,7 +2264,8 @@ Rectangle {
                     disclosureShown: row.split
                     disclosureOpen: row.expanded
                     noteActionText: qsTr("Tab Note…")
-                    iconGlyph: row.glyph
+                    iconGlyph: row.leaves.length === 1 && row.leaves[0] && row.leaves[0].isBrowser
+                               ? sidebar.globeGlyph : row.glyph
                     moveItem: row
 
                     Accessible.role: Accessible.ListItem
@@ -2303,8 +2341,10 @@ Rectangle {
                                 noteActionText: sessionManager.panesSupported ? qsTr("Pane Note…") : ""
                                 // Its tab's division with its own part tinted.
                                 readonly property var region: sidebar.paneRegion(row.places[index], row.glyph)
-                                iconGlyph: region ? row.glyph : sidebar.promptGlyph
-                                iconRegion: region
+                                readonly property bool _browser: !!leaf && leaf.isBrowser
+                                iconGlyph: _browser ? sidebar.globeGlyph
+                                         : region ? row.glyph : sidebar.promptGlyph
+                                iconRegion: _browser ? null : region
                                 iconSize: 37
 
                                 Accessible.role: Accessible.ListItem

@@ -21,6 +21,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import CoolRetroTerm 1.0
 
 import "Components"
 import "utils.js" as Utils
@@ -33,6 +34,14 @@ Item {
     readonly property bool isLeaf: splitOrientation === -1
 
     property TerminalContainer terminal: null
+    // What a leaf shows: "terminal", or "browser" for a web page in place of
+    // a terminal. A browser pane starts no shell and has no session, so no
+    // profile, badge or note of its own either.
+    property string paneKind: "terminal"
+    readonly property bool isBrowser: isLeaf && paneKind === "browser"
+    // A browser pane's page (browserComponent), as `terminal` is a terminal
+    // pane's: it goes with the pane through splits, promotions and swaps.
+    property Item browser: null
     property QtObject paneProfileSettings: null
     // The profile the pane is drawn in: its own, else the window's.
     readonly property QtObject effectiveProfile: paneProfileSettings || terminalWindow.profileSettings
@@ -91,16 +100,19 @@ Item {
     // goes with the pane's terminal as paneName does.
     property bool paneHeaderShown: true
     // A header names each pane of a split tab. A tab's only pane has none, and
-    // neither has a promoted survivor's wrapper (it has no parent pane).
-    readonly property bool paneHeaderVisible: isLeaf && !!parentSplitPane && _alive
-    readonly property int _paneHeaderBarHeight: Math.max(20, Math.ceil(paneHeaderLabel.implicitHeight) + 8)
+    // neither has a promoted survivor's wrapper (it has no parent pane). A
+    // browser pane always has one: it is the page's toolbar.
+    readonly property bool paneHeaderVisible: isLeaf && _alive && (!!parentSplitPane || !!browser)
+    // A toolbar is a little taller, for its buttons and address field.
+    readonly property int _paneHeaderBarHeight: Math.max(browser ? 26 : 20, Math.ceil(paneHeaderLabel.implicitHeight) + 8)
     // The top border of the pane's screen frame. The header sits on it, so the
     // frame stays as thick at the top as at the bottom; only a border thinner
     // than the header makes room for the rest. Worked out from the pane's own
     // size, which the terminal's depends on.
     readonly property real _frameSideBorder: {
         var ps = effectiveProfile
-        if (!ps || !(ps.frameSize > 0)) return 0
+        // A page has no screen frame.
+        if (browser || !ps || !(ps.frameSize > 0)) return 0
         return Utils.frameSideBorder(ps.frameSize, terminalWindow.normalizedWindowScale, width, height)
     }
     readonly property real _frameTopBorder: {
@@ -118,8 +130,8 @@ Item {
         return ps && ps.frameSize > 0 && ps.paneHeaderTitleSpace >= 0 ? ps.paneHeaderTitleSpace : _paneHeaderInset
     }
     // The room the header takes above the terminal: none while it is hidden or
-    // fits on the frame.
-    readonly property int paneHeaderHeight: paneHeaderVisible && paneHeaderShown && !_paneHeaderOnFrame
+    // fits on the frame. A browser pane's toolbar is never hidden.
+    readonly property int paneHeaderHeight: paneHeaderVisible && (paneHeaderShown || !!browser) && !_paneHeaderOnFrame
                                             ? Math.ceil(_paneHeaderBarHeight - _frameTopBorder) : 0
     /// The "owner/name" of a repository from its remote's url
     /// ("git@github.com:o/n.git", "https://host/o/n"): the last two parts of
@@ -146,6 +158,7 @@ Item {
     // Never the tab's name: that one belongs to the tab.
     readonly property string paneHeaderTitle: {
         if (paneName !== "") return paneName
+        if (browser) return browser.title || browser.address
         if (!terminal) return ""
         return terminalTabs.paneAutoTitle(terminal.title, terminal.currentDir,
                                           terminal.foregroundProcessName, terminal.foregroundProcessLabel)
@@ -167,6 +180,46 @@ Item {
     }
     readonly property Component _terminalComponent: terminalComponent
     readonly property Component _profileSettingsComponent: profileSettingsComponent
+
+    /// A browser pane's page, made by the root as terminals are, opening
+    /// `url` ("" opens nothing).
+    function _createBrowser(parentItem, url) {
+        return _rootPane()._browserComponent.createObject(parentItem,
+                                                          url ? { url: url, _requestedUrl: url } : {})
+    }
+    readonly property Component _browserComponent: browserComponent
+
+    // The page is a native view drawn over the whole window: nothing QML draws
+    // covers it, so it is frozen (shown as a still picture in the scene) while
+    // something is drawn over it -- a menu, the tab's dim popup, the address
+    // dialog, the sidebar sliding. Not while a divider is dragged: the page
+    // follows its pane's size as it changes, and lays itself out again live.
+    readonly property bool _browserFrozen: terminalTabs.browsersFrozen
+    // The dim overlay does not reach the page either: the page is drawn as
+    // see-through as the overlay is dark, over the black behind it.
+    readonly property real _browserOpacity: parentSplitPane
+        ? 1 - paneDim * _dimShown * (1 - terminalWindow.translucency) : 1
+    // While the address field has the keyboard, focusing the pane leaves it
+    // there. Read when asked: the field focusing the pane from its own
+    // onActiveFocusChanged runs before a binding on its activeFocus would follow.
+    function _addressEditing() { return addressInput.activeFocus }
+    // Why the address asked for last could not be opened, "" when nothing
+    // failed. The page shown before stays on screen, so the toolbar says so.
+    readonly property string _browserError: browser ? browser._loadError : ""
+
+    /// A web link opened in this pane's terminal: in its tab's browser pane,
+    /// the first if it has more, or else in a new one beside this pane.
+    function _openWebLink(url) {
+        var leaves = _rootPane().allLeaves()
+        for (var i = 0; i < leaves.length; i++) {
+            if (leaves[i].isBrowser && leaves[i].browser) {
+                leaves[i].browser.openAddress(url)
+                return
+            }
+        }
+        if (split(Qt.Horizontal, { paneKind: "browser", url: url }))
+            terminalTabs.broadcastAllTabMetadata()
+    }
 
     function _getSplitPaneComponent() {
         if (!_splitPaneComponentCache)
@@ -330,6 +383,14 @@ Item {
                 }
             }
         }
+        // A browser pane: its page takes the keyboard, unless the person is
+        // typing an address. No profile goes to the window: the page has none.
+        if (leaf && leaf.browser && leaf._alive) {
+            if (!leaf._addressEditing()) leaf.browser.forceActiveFocus()
+            _emitMainSignals(mainLeaf())
+            if (showBorder !== false && leaves.length > 1)
+                leaf.flashBorder()
+        }
     }
 
     // Push a pane's profile to the window-level profileSettings (and appSettings)
@@ -387,6 +448,13 @@ Item {
     }
 
     function _emitMainSignals(leaf) {
+        if (leaf && leaf.browser) {
+            // A page: its title, and no folder or program.
+            focusedTitleChanged(leaf.browser.title || "")
+            focusedCurrentDirChanged("")
+            focusedForegroundProcessChanged("", "")
+            return
+        }
         if (!leaf || !leaf.terminal) return
         focusedTitleChanged(leaf.terminal.title || "")
         focusedCurrentDirChanged(leaf.terminal.currentDir || "")
@@ -400,6 +468,8 @@ Item {
         var leaf = focusedLeaf()
         if (leaf && leaf.terminal)
             leaf.terminal.activate()
+        else if (leaf && leaf.browser && !leaf._addressEditing())
+            leaf.browser.forceActiveFocus()
     }
 
     // While split() builds the new pane: its terminal's start runs a nested
@@ -411,8 +481,10 @@ Item {
     // Split this leaf into a branch. Returns the new pane, or null when this
     // pane cannot be split now. `keepFocus` leaves the focus where it was --
     // a pane opened for an AI tool -- instead of moving it to the new pane.
+    // `newTermProps.paneKind` "browser" makes the new pane a web page opening
+    // `newTermProps.url` instead of a terminal.
     function split(orientation, newTermProps, keepFocus) {
-        if (!isLeaf || !terminal || _splitting) return null
+        if (!isLeaf || !(terminal || browser) || _splitting) return null
         _splitting = true
         try {
             return _splitNow(orientation, newTermProps, keepFocus)
@@ -423,9 +495,13 @@ Item {
 
     function _splitNow(orientation, newTermProps, keepFocus) {
         var wasFocused = isFocused
-        // A tab's only pane has no header to take the choice from.
-        var headerShown = paneHeaderVisible ? paneHeaderShown : appSettings.paneHeadersShown
+        // A tab's only pane has no header to take the choice from (a browser's
+        // toolbar always shows, whatever the choice).
+        var headerShown = paneHeaderVisible && !!parentSplitPane ? paneHeaderShown : appSettings.paneHeadersShown
         var existingTerminal = terminal
+        var existingBrowser = browser
+        // What this pane shows, which its first half keeps: its terminal or its page.
+        var existingContent = existingTerminal || existingBrowser
         var existingProfile = paneProfileSettings
         var wrapper = _terminalWrapper
 
@@ -447,21 +523,28 @@ Item {
         // unseen while this was its tab's only pane. A tab's only pane with
         // no name of its own takes the name the tab was given, if any: it
         // was the tab until now.
-        c1.paneName = (paneName === "" && !parentSplitPane)
+        c1.paneName = (paneName === "" && !parentSplitPane && existingTerminal)
                 ? (existingTerminal.customTitle || "") : paneName
         c1.paneDim = paneDim
         c1.paneHeaderShown = headerShown
         c1.isMainPane = isMainPane || !parentSplitPane
-        existingTerminal.anchors.fill = undefined
-        fileIO.reparentItem(existingTerminal, c1)
-        existingTerminal.anchors.fill = c1
-        c1.terminal = existingTerminal
-        _rootPane()._connectTerminalToPane(existingTerminal, c1)
+        existingContent.anchors.fill = undefined
+        fileIO.reparentItem(existingContent, c1)
+        existingContent.anchors.fill = c1
+        if (existingTerminal) {
+            c1.terminal = existingTerminal
+            _rootPane()._connectTerminalToPane(existingTerminal, c1)
+        } else {
+            c1.paneKind = "browser"
+            c1.browser = existingBrowser
+            _rootPane()._connectBrowserToPane(existingBrowser, c1)
+        }
 
         // Clean up wrapper from a previous removeChild. The terminal was just
         // reparented out of it, so the wrapper is empty and safe to destroy.
         if (wrapper) {
             wrapper.terminal = null
+            wrapper.browser = null
             wrapper.paneProfileSettings = null
             wrapper.visible = false
             wrapper.destroy()
@@ -474,54 +557,75 @@ Item {
             "_skipAutoCreate": true
         })
         var termProps = newTermProps || {}
-        // The new pane takes this one's profile, unless it comes with one of
-        // its own: a closed pane put back (TerminalTabs._reopenClosedPane).
-        // Like the name, a pane's, not a terminal property.
-        var ownProfile = typeof termProps.paneProfileString === "string" && termProps.paneProfileString !== ""
-        var newProfile = _createProfile()
-        newProfile.loadFromString(ownProfile ? termProps.paneProfileString : existingProfile.composeProfileString())
-        newProfile.currentProfileIndex = (ownProfile && termProps.paneProfileIndex !== undefined)
-                ? termProps.paneProfileIndex : existingProfile.currentProfileIndex
-        delete termProps.paneProfileString
-        delete termProps.paneProfileIndex
-        c2.paneProfileSettings = newProfile
-        // A name asked for with the new pane is the PANE's, not a terminal
-        // property: taken out before the rest goes to createObject. Without
-        // one the new pane starts on its automatic title.
-        c2.paneName = (typeof termProps.paneName === "string") ? termProps.paneName : ""
-        c2.paneDim = paneDim
-        c2.paneHeaderShown = headerShown
-        delete termProps.paneName
-        // Pass profileSettings as initial property (see comment in onCompleted below)
-        termProps.profileSettings = newProfile
-        // A split shares its tab's auto-answer policy: seed the new pane with the
-        // existing pane's resolved value so its onSessionIdChanged send is correct.
-        // Carry the explicit-override flag too, so splitting a pane a remote client
-        // toggled individually keeps that override across the next bulk refresh
-        // (see autoAnswerExplicit; not persisted across app restart).
-        termProps.autoAnswerEffective = existingTerminal.autoAnswerEffective
-        termProps.autoAnswerExplicit = existingTerminal.autoAnswerExplicit
-        // Inherit the tab's identity BEFORE the terminal is created, exactly as
-        // _restoreLeaf does ("Must be set before attach to avoid race"). Both
-        // default to 0 (PreprocessedTerminal), and the new pane's session reports
-        // whatever it holds when its meta first goes out. A remote client drops
-        // windowId == 0 from its window grouping entirely
-        // (ConnectionManager: alive.filter { $0.windowId != 0 }), so a split pane
-        // stamped 0 vanished from the window on the client -- it showed one pane
-        // instead of two, while the session stayed in the flat list and could
-        // still be attached to.
-        //
-        // Set here rather than via a broadcastAllTabMetadata() after the split, so
-        // there is no window in which the session announces itself as ungrouped.
-        termProps.windowId = existingTerminal.windowId
-        termProps.tabIndex = existingTerminal.tabIndex
-        var newTerminal = _createTerminal(c2, termProps)
-        c2.terminal = newTerminal
-        _rootPane()._connectTerminalToPane(newTerminal, c2)
+        if (termProps.paneKind === "browser") {
+            // A web page: no profile, terminal or shell. Its name, dim and
+            // header choice are the pane's, as a terminal pane's are.
+            c2.paneKind = "browser"
+            c2.paneName = (typeof termProps.paneName === "string") ? termProps.paneName : ""
+            c2.paneDim = paneDim
+            c2.paneHeaderShown = headerShown
+            c2.browser = _createBrowser(c2, termProps.url || "")
+            _rootPane()._connectBrowserToPane(c2.browser, c2)
+        } else {
+            // The new pane takes this one's profile, unless it comes with one of
+            // its own: a closed pane put back (TerminalTabs._reopenClosedPane).
+            // Like the name, a pane's, not a terminal property. A browser pane
+            // has no profile: the new pane takes the window's then.
+            var ownProfile = typeof termProps.paneProfileString === "string" && termProps.paneProfileString !== ""
+            var fromProfile = existingProfile || terminalWindow.profileSettings
+            var newProfile = _createProfile()
+            newProfile.loadFromString(ownProfile ? termProps.paneProfileString : fromProfile.composeProfileString())
+            newProfile.currentProfileIndex = (ownProfile && termProps.paneProfileIndex !== undefined)
+                    ? termProps.paneProfileIndex : fromProfile.currentProfileIndex
+            delete termProps.paneProfileString
+            delete termProps.paneProfileIndex
+            c2.paneProfileSettings = newProfile
+            // A name asked for with the new pane is the PANE's, not a terminal
+            // property: taken out before the rest goes to createObject. Without
+            // one the new pane starts on its automatic title.
+            c2.paneName = (typeof termProps.paneName === "string") ? termProps.paneName : ""
+            c2.paneDim = paneDim
+            c2.paneHeaderShown = headerShown
+            delete termProps.paneName
+            // Pass profileSettings as initial property (see comment in onCompleted below)
+            termProps.profileSettings = newProfile
+            // A split shares its tab's auto-answer policy: seed the new pane with the
+            // existing pane's resolved value so its onSessionIdChanged send is correct.
+            // Carry the explicit-override flag too, so splitting a pane a remote client
+            // toggled individually keeps that override across the next bulk refresh
+            // (see autoAnswerExplicit; not persisted across app restart). Split
+            // from a browser pane, it is sent the tab's policy once made (below).
+            if (existingTerminal) {
+                termProps.autoAnswerEffective = existingTerminal.autoAnswerEffective
+                termProps.autoAnswerExplicit = existingTerminal.autoAnswerExplicit
+            }
+            // Inherit the tab's identity BEFORE the terminal is created, exactly as
+            // _restoreLeaf does ("Must be set before attach to avoid race"). Both
+            // default to 0 (PreprocessedTerminal), and the new pane's session reports
+            // whatever it holds when its meta first goes out. A remote client drops
+            // windowId == 0 from its window grouping entirely
+            // (ConnectionManager: alive.filter { $0.windowId != 0 }), so a split pane
+            // stamped 0 vanished from the window on the client -- it showed one pane
+            // instead of two, while the session stayed in the flat list and could
+            // still be attached to.
+            //
+            // Set here rather than via a broadcastAllTabMetadata() after the split, so
+            // there is no window in which the session announces itself as ungrouped.
+            // A browser pane has no terminal to take them from: its tab's row has them.
+            termProps.windowId = existingTerminal ? existingTerminal.windowId : terminalTabs.windowId
+            termProps.tabIndex = existingTerminal ? existingTerminal.tabIndex
+                                                  : terminalTabs._indexOfRootPane(_rootPane())
+            var newTerminal = _createTerminal(c2, termProps)
+            c2.terminal = newTerminal
+            _rootPane()._connectTerminalToPane(newTerminal, c2)
+            if (!existingTerminal) terminalTabs.pushAutoAnswerPolicy(termProps.tabIndex)
+        }
 
         // Convert from leaf to branch
         paneProfileSettings = null
         terminal = null
+        browser = null
+        paneKind = "terminal"  // c1 shows what this pane showed
         _terminalWrapper = null
         paneName = ""          // moved to c1 with the terminal
         splitView = sv
@@ -543,8 +647,10 @@ Item {
             // activated in a tab or window that is not the person's.
             if (wasFocused) {
                 c1.isFocused = true
-                if (_rootPane().shouldHaveFocus)
-                    existingTerminal.activate()
+                if (_rootPane().shouldHaveFocus) {
+                    if (existingTerminal) existingTerminal.activate()
+                    else existingBrowser.forceActiveFocus()
+                }
             }
         } else {
             // Focus the new pane (suppress border flash during split)
@@ -621,6 +727,8 @@ Item {
             // Leaf promotion: wrap survivor so its terminal never moves
             _reparentAsWrapper(survivor)
             terminal = survivor.terminal
+            browser = survivor.browser
+            paneKind = survivor.paneKind
             paneProfileSettings = survivor.paneProfileSettings
             // The name goes with the terminal. When this makes it its tab's
             // only pane, the name is kept without showing.
@@ -634,7 +742,13 @@ Item {
             splitView = null
             child1 = null
             child2 = null
-            _rootPane()._connectTerminalToPane(terminal, splitPaneRoot)
+            if (terminal) _rootPane()._connectTerminalToPane(terminal, splitPaneRoot)
+            if (browser) {
+                // The wrapper shows no toolbar of its own: this pane does.
+                survivor.browser = null
+                survivor.paneKind = "terminal"
+                _rootPane()._connectBrowserToPane(browser, splitPaneRoot)
+            }
         } else {
             // Branch promotion: wrap survivor so its terminal descendants never move
             _reparentAsWrapper(survivor)
@@ -655,13 +769,15 @@ Item {
         oldSv.visible = false
         oldSv.destroy()
 
-        // Ensure all surviving terminals are visible (reparenting out of a
-        // hidden SplitView can leave inherited visibility stale).
+        // Ensure all surviving terminals and pages are visible (reparenting
+        // out of a hidden SplitView can leave inherited visibility stale).
         var root = _rootPane()
         var leaves = root.allLeaves()
         for (var i = 0; i < leaves.length; i++) {
             if (leaves[i].terminal)
                 leaves[i].terminal.visible = true
+            if (leaves[i].browser)
+                leaves[i].browser.visible = true
         }
         if (leaves.length > 0)
             root.focusPane(leaves[0], undefined, false)
@@ -697,13 +813,20 @@ Item {
         return node
     }
 
-    // Invalidate signal token, hide, and destroy a leaf's terminal + profile
+    // Invalidate signal token, hide, and destroy a leaf's terminal + profile,
+    // or its page
     function _destroyLeafContents(node) {
         if (node.terminal) {
             if (node.terminal._connectionToken)
                 node.terminal._connectionToken.valid = false
             node.terminal.visible = false
             node.terminal.destroy()
+        }
+        if (node.browser) {
+            if (node.browser._connectionToken)
+                node.browser._connectionToken.valid = false
+            node.browser.visible = false
+            node.browser.destroy()
         }
         if (node.paneProfileSettings) node.paneProfileSettings.destroy()
     }
@@ -745,9 +868,9 @@ Item {
         return false
     }
 
-    /// A pane of this tab that is part of a split, with a terminal.
+    /// A pane of this tab that is part of a split, with a terminal or a page.
     function _isSplitLeafOfThisTab(leaf) {
-        return !!(leaf && leaf.isLeaf && leaf._alive && leaf.terminal && leaf.parentSplitPane
+        return !!(leaf && leaf.isLeaf && leaf._alive && (leaf.terminal || leaf.browser) && leaf.parentSplitPane
                   && leaf._rootPane() === splitPaneRoot)
     }
 
@@ -768,8 +891,9 @@ Item {
             return false
         var siblings = a.parentSplitPane === b.parentSplitPane
         var ratio = siblings ? a.parentSplitPane._splitRatio() : 0
-        var ta = a.terminal, tb = b.terminal
-        var focusedTerminal = a.isFocused ? ta : (b.isFocused ? tb : null)
+        // What each pane shows, its terminal or its page, goes with it.
+        var ta = a.terminal || a.browser, tb = b.terminal || b.browser
+        var focusedContent = a.isFocused ? ta : (b.isFocused ? tb : null)
         var badgeA = a.paneBadgeCount, badgeB = b.paneBadgeCount
         var idleA = { pending: a._aaIdlePending(), badged: a._aaIdleBadged }
         var idleB = { pending: b._aaIdlePending(), badged: b._aaIdleBadged }
@@ -799,12 +923,15 @@ Item {
         swap("isMainPane")
         swap("paneNoteUnsaved")
         swap("isFocused")
-        a.terminal = tb
-        b.terminal = ta
+        swap("paneKind")
+        swap("terminal")
+        swap("browser")
         // No previous owner, so nothing is transferred; each pane publishes
         // the flag its terminal already had.
-        _connectTerminalToPane(ta, b)
-        _connectTerminalToPane(tb, a)
+        if (b.terminal) _connectTerminalToPane(ta, b)
+        else _connectBrowserToPane(ta, b)
+        if (a.terminal) _connectTerminalToPane(tb, a)
+        else _connectBrowserToPane(tb, a)
         b._aaIdleBadged = idleA.badged
         a._aaIdleBadged = idleB.badged
         if (idleA.pending) b._aaArmIdleBadge()
@@ -812,8 +939,10 @@ Item {
         if (siblings) a.parentSplitPane._applySwappedRatio(ratio)
         // Moving hid the focused terminal for a moment, which takes the
         // keyboard away; it gets it back where the person is looking.
-        if (focusedTerminal && shouldHaveFocus)
-            focusedTerminal.activate()
+        if (focusedContent && shouldHaveFocus) {
+            if (focusedContent === a.browser || focusedContent === b.browser) focusedContent.forceActiveFocus()
+            else focusedContent.activate()
+        }
         paneLayoutChanged(true)
         return true
     }
@@ -944,6 +1073,7 @@ Item {
     function _destroyEmptyWrapper(wrapper) {
         if (!wrapper) return
         wrapper.terminal = null
+        wrapper.browser = null
         wrapper.paneProfileSettings = null
         wrapper.visible = false
         wrapper.destroy()
@@ -956,6 +1086,22 @@ Item {
 
     // Capture the split tree structure for session persistence
     function captureSplitTree() {
+        if (isLeaf && browser) {
+            // A web page: its address and what is the pane's own; no session.
+            var page = {
+                "type": "leaf",
+                "kind": "browser",
+                "url": browser.address,
+                "isFocused": isFocused
+            }
+            if (paneName !== "")
+                page.paneName = paneName
+            page.paneDim = paneDim
+            page.paneHeaderShown = paneHeaderShown
+            if (isMainPane)
+                page.isMainPane = true
+            return page
+        }
         if (isLeaf) {
             var node = {
                 "type": "leaf",
@@ -1025,6 +1171,7 @@ Item {
     function hasAnyActivity() {
         var leaves = allLeaves()
         for (var i = 0; i < leaves.length; i++) {
+            if (leaves[i].browser) return true   // a page open is worth keeping
             var t = leaves[i].terminal
             if (!t) continue
             if (t.hasActiveProcess()) return true
@@ -1346,6 +1493,10 @@ Item {
             delete termProps.splitOrientation
             pane.split(orientation, termProps)
         })
+        t.webLinkRequested.connect(function(url) {
+            if (!token.valid) return
+            pane._openWebLink(url)
+        })
 
         // SAMPLE the note state once, now that we are listening for changes to
         // it. Connecting a signal says nothing about the value it already has,
@@ -1362,6 +1513,30 @@ Item {
             if (!token.valid) return
             var root = pane._rootPane()
             if (root) root.noteStateChanged()
+        })
+    }
+
+    /// Wire page `b` to `pane`, the leaf showing it, as _connectTerminalToPane
+    /// wires a terminal: through a token, so the handlers of the pane it was
+    /// in before do nothing once it has moved.
+    function _connectBrowserToPane(b, pane) {
+        b._owningPane = pane
+        var token = { valid: true }
+        if (b._connectionToken) b._connectionToken.valid = false
+        b._connectionToken = token
+        // A click in the page gave it the keyboard: its item takes the focus
+        // from the address field or a terminal, and its pane the tab's.
+        b.pageFocused.connect(function() {
+            if (!token.valid) return
+            b.forceActiveFocus()
+            if (!pane.isFocused) pane._rootPane().focusPane(pane)
+        })
+        b.titleChanged.connect(function() {
+            if (!token.valid) return
+            var root = pane._rootPane()
+            var leaf = root.mainLeaf()
+            if (leaf && leaf.browser === b)
+                root.focusedTitleChanged(b.title || "")
         })
     }
 
@@ -1416,8 +1591,8 @@ Item {
         height: splitPaneRoot._paneHeaderOnFrame ? splitPaneRoot._frameTopBorder
                                                  : splitPaneRoot._paneHeaderBarHeight
         // A hidden header fades in over the top of the pane while the pointer
-        // is over the pane.
-        opacity: splitPaneRoot.paneHeaderShown || paneHover.hovered ? 1 : 0
+        // is over the pane. A browser pane's toolbar is never hidden.
+        opacity: splitPaneRoot.paneHeaderShown || !!splitPaneRoot.browser || paneHover.hovered ? 1 : 0
         Behavior on opacity {
             enabled: !splitPaneRoot.paneHeaderShown
             NumberAnimation { duration: 120 }
@@ -1429,19 +1604,21 @@ Item {
         // On the frame, the frame itself shows through.
         color: splitPaneRoot._paneHeaderOnFrame ? "transparent" : barColor
 
+        // A browser pane's title follows its address field.
         Text {
             id: paneHeaderLabel
-            anchors.left: parent.left
+            anchors.left: splitPaneRoot.browser ? addressBox.right : parent.left
             anchors.right: paneHeaderRepo.visible ? paneHeaderRepo.left : paneHeaderGlyphs.left
-            anchors.leftMargin: splitPaneRoot._paneHeaderTitleInset
+            anchors.leftMargin: splitPaneRoot.browser ? 8 : splitPaneRoot._paneHeaderTitleInset
             anchors.rightMargin: 8
             anchors.verticalCenter: parent.verticalCenter
             textFormat: Text.PlainText
-            text: splitPaneRoot.paneHeaderTitle
+            // A page that could not be opened says why, where its title goes.
+            text: splitPaneRoot._browserError !== "" ? splitPaneRoot._browserError : splitPaneRoot.paneHeaderTitle
             elide: Text.ElideRight
             font.family: "Menlo"
             font.pixelSize: 11
-            color: paneHeader.titleColor
+            color: splitPaneRoot._browserError !== "" ? "#FF3B30" : paneHeader.titleColor
             opacity: splitPaneRoot.isFocused || paneHeaderMouse.containsMouse ? 1.0 : 0.6
         }
 
@@ -1595,6 +1772,150 @@ Item {
                 }
             }
         }
+
+        // A browser pane's toolbar: back, forward, and reload (stop while the
+        // page loads), then the page's address, which Return opens. Above the
+        // header's MouseArea, so it gets its own clicks.
+        Row {
+            id: browserNav
+            visible: !!splitPaneRoot.browser
+            anchors.left: parent.left
+            anchors.leftMargin: 4
+            anchors.verticalCenter: parent.verticalCenter
+            BrowserButton {
+                symbol: "chevron.left"
+                label: qsTr("Back")
+                dark: paneHeader.darkBackground
+                enabled: !!splitPaneRoot.browser && splitPaneRoot.browser.canGoBack
+                onClicked: splitPaneRoot._browserButton(function(b) { b.goBack() })
+            }
+            BrowserButton {
+                symbol: "chevron.right"
+                label: qsTr("Forward")
+                dark: paneHeader.darkBackground
+                enabled: !!splitPaneRoot.browser && splitPaneRoot.browser.canGoForward
+                onClicked: splitPaneRoot._browserButton(function(b) { b.goForward() })
+            }
+            BrowserButton {
+                readonly property bool loading: !!splitPaneRoot.browser && splitPaneRoot.browser.loading
+                symbol: loading ? "xmark" : "arrow.clockwise"
+                label: loading ? qsTr("Stop") : qsTr("Reload")
+                dark: paneHeader.darkBackground
+                enabled: !!splitPaneRoot.browser
+                onClicked: splitPaneRoot._browserButton(function(b) { if (b.loading) b.stop(); else b.reload() })
+            }
+        }
+
+        Rectangle {
+            id: addressBox
+            visible: !!splitPaneRoot.browser
+            anchors.left: browserNav.right
+            anchors.leftMargin: 4
+            anchors.verticalCenter: parent.verticalCenter
+            // Most of what the buttons and the glyphs leave; the title has the rest.
+            width: Math.max(80, Math.round((paneHeader.width - browserNav.width - paneHeaderGlyphs.width - 24) * 0.6))
+            height: Math.max(12, parent.height - 8)
+            radius: 4
+            readonly property color tint: paneHeader.textColor
+            color: Qt.rgba(tint.r, tint.g, tint.b, addressInput.activeFocus ? 0.16 : 0.08)
+            // Red while the address in it could not be opened.
+            border.width: addressInput.activeFocus || splitPaneRoot._browserError !== "" ? 1 : 0
+            border.color: splitPaneRoot._browserError !== "" ? "#FF3B30" : Qt.rgba(tint.r, tint.g, tint.b, 0.4)
+
+            TextInput {
+                id: addressInput
+                anchors.fill: parent
+                anchors.leftMargin: 6
+                anchors.rightMargin: 6
+                verticalAlignment: TextInput.AlignVCenter
+                clip: true
+                font.family: "Menlo"
+                font.pixelSize: 11
+                color: paneHeader.textColor
+                selectionColor: Qt.rgba(addressBox.tint.r, addressBox.tint.g, addressBox.tint.b, 0.35)
+                selectedTextColor: paneHeader.textColor
+                selectByMouse: true
+                Accessible.role: Accessible.EditableText
+                Accessible.name: qsTr("Address")
+                // The page's address, shown while nothing is being typed in.
+                readonly property string pageUrl: splitPaneRoot.browser ? splitPaneRoot.browser.address : ""
+                onPageUrlChanged: if (!activeFocus) text = pageUrl
+                onActiveFocusChanged: {
+                    if (activeFocus) {
+                        // All of it, to type over; once the click that
+                        // focused it has placed the cursor.
+                        Qt.callLater(addressInput.selectAll)
+                        splitPaneRoot._rootPane().focusPane(splitPaneRoot)
+                    } else {
+                        text = pageUrl
+                    }
+                }
+                onAccepted: {
+                    var url = Utils.browserUrl(text)
+                    if (url === "" || !splitPaneRoot.browser) return
+                    terminalTabs.rememberBrowserPort(url)
+                    splitPaneRoot.browser.openAddress(url)
+                    // The keyboard goes to the page. The field keeps the address
+                    // asked for until the page opens it, or turns red.
+                    splitPaneRoot.browser.forceActiveFocus()
+                    text = url
+                }
+                Keys.onEscapePressed: {
+                    text = pageUrl
+                    if (splitPaneRoot.browser) splitPaneRoot.browser.forceActiveFocus()
+                }
+            }
+        }
+
+        // Edit > Copy and Paste, should the menu take ⌘C and ⌘V before the
+        // field does, as a terminal's do (PreprocessedTerminal).
+        Connections {
+            target: addressInput.activeFocus ? copyAction : null
+            function onTriggered() { addressInput.copy() }
+        }
+        Connections {
+            target: addressInput.activeFocus ? pasteAction : null
+            function onTriggered() { addressInput.paste() }
+        }
+    }
+
+    // A browser pane's toolbar button: an SF Symbol, faint while it can do
+    // nothing. A disabled one leaves its clicks to the header (focus the pane).
+    component BrowserButton: Item {
+        id: button
+        property string symbol
+        property string label
+        property bool dark: true
+        signal clicked()
+        width: 20
+        height: 20
+        Accessible.role: Accessible.Button
+        Accessible.name: label
+        Image {
+            anchors.centerIn: parent
+            source: "image://sfsymbol/" + button.symbol + "?size=12&mono=1&dark=" + (button.dark ? "1" : "0")
+            sourceSize: Qt.size(24, 24)
+            width: 12
+            height: 12
+            fillMode: Image.PreserveAspectFit
+            opacity: !button.enabled ? 0.25 : (buttonMouse.containsMouse ? 1.0 : 0.7)
+        }
+        MouseArea {
+            id: buttonMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: button.clicked()
+        }
+    }
+
+    // A toolbar button pressed: the page takes the keyboard, from the address
+    // field too, and its pane the focus; then `act` runs on the page.
+    function _browserButton(act) {
+        if (!browser) return
+        browser.forceActiveFocus()
+        _rootPane().focusPane(splitPaneRoot)
+        act(browser)
     }
 
     // The pointer over this pane, for a hidden header. Passive: the terminal
@@ -1627,12 +1948,24 @@ Item {
         enabled: splitPaneRoot._easeDim
         NumberAnimation { duration: Utils.tabFadeDuration; easing.type: Easing.OutCubic }
     }
+    // Over a browser pane, it covers the toolbar alone: the page is dimmed
+    // by its own opacity (_browserOpacity), the frozen picture of it too, so
+    // the overlay over it would dim that picture twice.
     Rectangle {
         anchors.fill: parent
+        anchors.bottomMargin: splitPaneRoot.browser ? splitPaneRoot.height - splitPaneRoot.paneHeaderHeight : 0
         color: "black"
         opacity: splitPaneRoot.paneDim * splitPaneRoot._dimShown * (1 - terminalWindow.translucency)
         z: 100
         visible: splitPaneRoot.isLeaf && splitPaneRoot.parentSplitPane && splitPaneRoot._dimShown > 0
+    }
+    // What a browser pane's page is dimmed towards: it is drawn see-through
+    // over this.
+    Rectangle {
+        anchors.fill: parent
+        color: "black"
+        z: -1
+        visible: !!splitPaneRoot.browser
     }
 
     // Focus border — flashes on focus then fades out
@@ -1687,6 +2020,37 @@ Item {
             // the PTY. Hidden StackLayout pages can see transient widths while
             // restoring or switching tabs, but they still repaint locally.
             sessionSizeActive: splitPaneRoot._rootPane().shouldHaveFocus
+        }
+    }
+
+    Component {
+        id: browserComponent
+        NativeWebView {
+            // The pane showing this page, as a terminal's (terminalComponent).
+            property Item _owningPane: null
+            property var _connectionToken: null
+            // Below the pane's toolbar, and inside the focus border of a pane
+            // of a split: the page is drawn over anything there.
+            readonly property real _inset: _owningPane && _owningPane.parentSplitPane ? 1 : 0
+            // `url` is the address the page shows, set once it has opened:
+            // before the first one has, the address asked for stands for it.
+            property string _requestedUrl: ""
+            readonly property string address: String(url) || _requestedUrl
+            function openAddress(a) {
+                _requestedUrl = a
+                url = a
+            }
+            property string _loadError: ""
+            onLoadFailed: function(failedUrl, error) { _loadError = error || qsTr("The page could not be opened.") }
+            onLoadingChanged: if (loading) _loadError = ""
+            anchors.fill: parent
+            anchors.topMargin: _owningPane ? _owningPane.paneHeaderHeight : 0
+            anchors.leftMargin: _inset
+            anchors.rightMargin: _inset
+            anchors.bottomMargin: _inset
+            frozen: !!_owningPane && _owningPane._browserFrozen
+            nativeOpacity: _owningPane ? _owningPane._browserOpacity : 1
+            contentBlocking: appSettings.browserBlockAds
         }
     }
 
@@ -1754,6 +2118,10 @@ Item {
     }
 
     function _restoreLeaf(leafData, tabMeta) {
+        if (leafData.kind === "browser") {
+            _restoreBrowserLeaf(leafData)
+            return
+        }
         var ps
         if (leafData.profileString) {
             ps = _createProfile()
@@ -1812,6 +2180,21 @@ Item {
         // inherits nothing.
         if (leafData.badgeCount > 0 && (leafData.sessionId || "") !== "")
             paneBadgeCount = leafData.badgeCount
+        isFocused = leafData.isFocused || false
+    }
+
+    /// A saved browser pane: its page opens again at its address. No
+    /// profile, session or shell, and nothing waits for a daemon.
+    function _restoreBrowserLeaf(leafData) {
+        paneKind = "browser"
+        paneName = (typeof leafData.paneName === "string") ? leafData.paneName : ""
+        paneDim = _validDim(leafData.paneDim) ? leafData.paneDim : appSettings.unfocusedPaneDim
+        paneHeaderShown = typeof leafData.paneHeaderShown === "boolean"
+                ? leafData.paneHeaderShown : appSettings.paneHeadersShown
+        isMainPane = leafData.isMainPane === true
+        var b = _createBrowser(splitPaneRoot, typeof leafData.url === "string" ? leafData.url : "")
+        browser = b
+        _rootPane()._connectBrowserToPane(b, splitPaneRoot)
         isFocused = leafData.isFocused || false
     }
 

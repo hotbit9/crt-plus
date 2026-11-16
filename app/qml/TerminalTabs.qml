@@ -1406,6 +1406,9 @@ Item {
     /// Keep `leaf`, one pane of a split tab closing for good, for Reopen
     /// Closed Tab (_closedPaneRecord). Before its note is deleted.
     function rememberClosedPane(leaf) {
+        // A browser pane is not kept: it has no session, and its page is
+        // opened again in a moment.
+        if (leaf && leaf.isBrowser) return
         var record = _closedPaneRecord(leaf)
         if (record) appRoot.rememberClosedTab(record)
     }
@@ -1488,7 +1491,7 @@ Item {
         if (!rootPane) return reopenClosedTab(_paneTabRecord(record), inFront)
         var target = _leafOfTerminal(_terminalForSession(record.sibling))
         if (!target || target._rootPane() !== rootPane) target = paneMenuLeaf(row)
-        if (!target || !target.terminal || target._splitting) {
+        if (!target || !(target.terminal || target.browser) || target._splitting) {
             // Not now: kept for the next try.
             appRoot.rememberClosedTab(record)
             return ""
@@ -2000,13 +2003,20 @@ Item {
             if (!rootPane) return false                // delegate not up yet
             var leaves = rootPane.allLeaves()
             if (leaves.length === 0) return false
+            // A browser pane has no session to wait for. A tab of browser
+            // panes only has none to carry its tab id, so its note would be
+            // swept as an orphan: nothing is swept while there is one.
+            var sessions = 0
             for (var j = 0; j < leaves.length; j++) {
+                if (leaves[j].isBrowser) continue
+                sessions++
                 var t = leaves[j].terminal
                 if (!t) return false                   // still constructing
                 if (t.getDaemonSessionId() === "") return false   // CREATE/ATTACH not back
                 if (t.pendingNoteLineage() !== "") return false   // owes a migration
                 if (panes && !t.paneBlockSent()) return false     // tab id not told yet
             }
+            if (sessions === 0) return false
         }
         return true
     }
@@ -2056,6 +2066,8 @@ Item {
                 leaves[i]._alive = false
                 if (leaves[i].terminal && leaves[i].terminal._connectionToken)
                     leaves[i].terminal._connectionToken.valid = false
+                if (leaves[i].browser && leaves[i].browser._connectionToken)
+                    leaves[i].browser._connectionToken.valid = false
             }
             rootPane._alive = false
         }
@@ -2395,9 +2407,13 @@ Item {
             var rootPane = tabRepeater.itemAt(i)
             if (!rootPane) continue
             var entry = tabsModel.get(i)
-            var leaves = rootPane.allLeaves()
-            var places = panePlaceWords(rootPane)
+            // The daemon and the AI tools know the panes with a session only:
+            // browser panes are left out of the count, the indexes and the
+            // places, and a browser main pane hands its part to the first other.
+            var leaves = rootPane.allLeaves().filter(function(l) { return !l.isBrowser })
+            var places = panePlaceWords(_withoutBrowserPanes(rootPane))
             var mainLeaf = rootPane.mainLeaf()
+            if (mainLeaf && mainLeaf.isBrowser) mainLeaf = leaves.length > 0 ? leaves[0] : null
             for (var j = 0; j < leaves.length; j++) {
                 var term = leaves[j].terminal
                 if (term) {
@@ -2468,6 +2484,17 @@ Item {
             else words.push(v + h)
         }
         return words
+    }
+
+    /// `node`'s split tree as panePlaceWords walks it, without its browser
+    /// panes: a split with nothing but browser panes on one side is its other
+    /// side alone. Null when only browser panes are left.
+    function _withoutBrowserPanes(node) {
+        if (!node) return null
+        if (node.isLeaf) return node.isBrowser ? null : node
+        var a = _withoutBrowserPanes(node.child1), b = _withoutBrowserPanes(node.child2)
+        if (!a || !b) return a || b
+        return { isLeaf: false, splitOrientation: node.splitOrientation, child1: a, child2: b }
     }
 
     // Auto-answer permission policy (Phase 1 plumbing). The Mac holds the
@@ -2583,6 +2610,7 @@ Item {
     /// A prompt runs a nested event loop, and the pane it was opened for can
     /// close, or become its tab's only pane, before it returns. Its terminal
     /// stays with its session through both, so the pane is found again by it.
+    /// `t` can be a browser pane's page too, which goes with its pane the same way.
     function _leafOfTerminal(t) {
         if (!t) return null
         for (var i = 0; i < tabsModel.count; i++) {
@@ -2590,7 +2618,7 @@ Item {
             if (!rootPane) continue
             var leaves = rootPane.allLeaves()
             for (var j = 0; j < leaves.length; j++)
-                if (leaves[j].terminal === t) return leaves[j]
+                if (leaves[j].terminal === t || leaves[j].browser === t) return leaves[j]
         }
         return null
     }
@@ -2599,8 +2627,8 @@ Item {
     /// nothing and means the current tab's focused pane.
     function openRenamePaneDialog(leaf) {
         if (!leaf) leaf = paneMenuLeaf(currentIndex)
-        if (!leaf || !leaf.parentSplitPane || !leaf.terminal) return
-        var t = leaf.terminal
+        if (!leaf || !leaf.parentSplitPane || !(leaf.terminal || leaf.browser)) return
+        var t = leaf.terminal || leaf.browser
         var current = leaf.paneName !== "" ? leaf.paneName : leaf.paneHeaderTitle
         var name = nativeAlert.prompt(qsTr("Rename selected Pane"), qsTr("Enter new name:"), current)
         if (name === "") return
@@ -2632,6 +2660,63 @@ Item {
         if (!leaf.parentSplitPane) return
         leaf.paneName = name
         broadcastAllTabMetadata()
+    }
+
+    // --- Browser panes ---------------------------------------------------------
+    //
+    // A pane can show a web page instead of a terminal (SplitPane.paneKind).
+    // The page is a native view drawn over the whole window, so it is frozen,
+    // shown as a still picture, while this window draws something over the
+    // panes (SplitPane._browserFrozen).
+
+    /// Whether something is drawn over this window's panes now: the tab
+    /// strip's menu, the browser button's menu, a terminal's menu, the sidebar's pane menu, the dim
+    /// popup, Split with Browser's dialog, or the sidebar sliding in or out
+    /// (it moves the panes without moving the page).
+    readonly property bool browsersFrozen: tabContextMenu.visible || paneDimPopup.visible || _askingForPage
+                                           || browserMenu.visible
+                                           || !!_paneMenuShown
+                                           || (!!sidebarLoader.item && !!sidebarLoader.item.paneMenuShown)
+                                           || sidebarSlide._animation.running
+    property bool _askingForPage: false
+    // The terminal's menu (FullContextMenu) open now, or null: each terminal
+    // has its own, which tells of itself through paneMenuShown().
+    property QtObject _paneMenuShown: null
+    function paneMenuShown(menu, shown) {
+        if (shown) _paneMenuShown = menu
+        else if (_paneMenuShown === menu) _paneMenuShown = null
+    }
+
+    /// Split with Browser: ask for an address, then split the current tab's
+    /// focused pane `orientation` with a browser pane opening it. The
+    /// address offered is on this computer, at the port used last.
+    function openBrowserSplit(orientation) {
+        var leaf = paneMenuLeaf(currentIndex)
+        if (!leaf || leaf._splitting) return
+        _askingForPage = true
+        var text = ""
+        try {
+            text = nativeAlert.prompt(qsTr("Split with Browser"), qsTr("Address:"),
+                                      "http://localhost:" + appSettings.browserLastPort)
+        } finally {
+            _askingForPage = false
+        }
+        var url = Utils.browserUrl(text)
+        if (url === "") return
+        // The prompt ran a nested event loop: the pane can have closed, been
+        // split, or gone with its tab meanwhile.
+        if (!leaf._alive || !leaf.isLeaf || _indexOfRootPane(leaf._rootPane()) < 0) return
+        rememberBrowserPort(url)
+        if (leaf.split(orientation, { paneKind: "browser", url: url }))
+            broadcastAllTabMetadata()
+    }
+
+    /// Keep the port of `url`, an address opened in a browser pane, for the
+    /// next Split with Browser, when it is on this computer or an IP address.
+    function rememberBrowserPort(url) {
+        var port = Utils.urlPort(url)
+        if (port > 0 && port <= 65535 && Utils.isLocalHost(Utils.urlHost(url)))
+            appSettings.browserLastPort = port
     }
 
     // --- Dim Unfocused Panes ---------------------------------------------------
@@ -2889,7 +2974,10 @@ Item {
         var leaves = rootPane.allLeaves()
         for (var i = 0; i < leaves.length; i++)
             if (leaves[i].isFocused && leaves[i].terminal) return leaves[i].terminal
-        return leaves.length > 0 ? leaves[0].terminal : null
+        // A browser pane focused, or first: the first pane with a session.
+        for (var k = 0; k < leaves.length; k++)
+            if (leaves[k].terminal) return leaves[k].terminal
+        return null
     }
 
     // Drafts that have been sent but not answered, keyed by note AND request
@@ -3808,6 +3896,40 @@ Item {
                 panes: tabRepeater
             }
         }
+    }
+
+    // The window bar's browser button's, held down (TitleBar): browser
+    // panes' settings. Under the button, which is in the title bar or, in
+    // full screen, the sidebar's top bar.
+    Menu {
+        id: browserMenu
+        MenuItem {
+            text: qsTr("Block Ads and Trackers")
+            checkable: true
+            checked: appSettings.browserBlockAds
+            onTriggered: appSettings.browserBlockAds = checked
+        }
+        MenuSeparator { }
+        MenuItem {
+            text: qsTr("Clear Browsing Data…")
+            onTriggered: Qt.callLater(tabsRoot.clearBrowsingData)
+        }
+    }
+    /// Asks first: it signs every site out.
+    function clearBrowsingData() {
+        _askingForPage = true
+        var ok = false
+        try {
+            ok = nativeAlert.confirm(qsTr("Clear Browsing Data?"),
+                qsTr("Browser panes forget their cookies, caches and site data. Every site you are signed in to signs you out."),
+                qsTr("Clear"))
+        } finally {
+            _askingForPage = false
+        }
+        if (ok) browserData.clear()
+    }
+    function showBrowserMenu(button) {
+        browserMenu.popup(button, 0, button.height)
     }
 
     // A child of the window's tabs rather than of the strip: the sidebar opens

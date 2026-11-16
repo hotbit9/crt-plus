@@ -70,6 +70,8 @@ MenuBar {
         title: qsTr("Pane")
         MenuItem { action: splitHorizontalAction }
         MenuItem { action: splitVerticalAction }
+        MenuItem { action: splitBrowserRightAction }
+        MenuItem { action: splitBrowserDownAction }
         MenuItem { action: swapPanesAction }
         MenuItem { action: rotateSplitAction }
         MenuItem { action: dimPanesAction }

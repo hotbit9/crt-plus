@@ -53,6 +53,7 @@ ShaderTerminal {
     // undeclared one aborts the whole rebind before any signal is connected.
     property var _owningPane: null
     signal openInSplitRequested(var termProps)
+    signal webLinkRequested(string url)
     property alias title: terminal.title
     property alias currentDir: terminal.currentDir
     property alias foregroundProcessName: terminal.foregroundProcessName
@@ -148,6 +149,7 @@ ShaderTerminal {
         onActivityDetected: mainShader.activityDetected()
         onAutoAnswerPolicyPushed: function(enabled) { mainShader.autoAnswerPolicyPushed(enabled) }
         onOpenInSplitRequested: function(termProps) { mainShader.openInSplitRequested(termProps) }
+        onWebLinkRequested: function(url) { mainShader.webLinkRequested(url) }
     }
 
     // Deferred repaint after tab activation — catches content that was still

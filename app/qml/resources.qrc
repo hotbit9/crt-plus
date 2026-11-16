@@ -34,6 +34,7 @@
         <file>SplitPane.qml</file>
         <file>TerminalTabs.qml</file>
         <file>images/crt256.png</file>
+        <file>browser-blocklist.txt</file>
         <file>utils.js</file>
         <file>AiCatalog.js</file>
         <file>ProfileTools.js</file>
