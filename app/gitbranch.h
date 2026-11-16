@@ -23,6 +23,7 @@
 
 #include <QByteArray>
 #include <QHash>
+#include <QList>
 #include <QString>
 
 /// The git branch a folder is on, read from its repository's HEAD file. No
@@ -79,11 +80,24 @@ QString fromHead(const QByteArray &contents);
 /// "bitbucket" likewise, and "git" for any other host, a local path or none.
 QString hostOfUrl(const QString &url);
 
+/// The url of the remote a repository whose `config` file holds `config`
+/// fetches from while on `branch`: the branch's remote
+/// (branch.<name>.remote), else "origin", else the first remote with a url.
+/// Rewritten as git rewrites it, by the longest url.<base>.insteadOf prefix
+/// it starts with, in `config` or in `userConfig` (the person's own git
+/// config files, which usually hold those). Empty when it has no remote.
+QString remoteUrlFromConfig(const QByteArray &config, const QString &branch,
+                            const QByteArray &userConfig = {});
+
 /// Where a repository whose `config` file holds `config` is hosted, while on
-/// `branch` (hostOfUrl): from the url of the branch's remote
-/// (branch.<name>.remote), else of "origin", else of the first remote with
-/// one. "git" when it has no remote.
-QString hostFromConfig(const QByteArray &config, const QString &branch);
+/// `branch`: hostOfUrl of remoteUrlFromConfig, "git" when it has no remote.
+QString hostFromConfig(const QByteArray &config, const QString &branch,
+                       const QByteArray &userConfig = {});
+
+/// `url` as it may be shown: the user name and password, or a token, that a
+/// web url can carry before its host left out ("https://tok@github.com/a/b"
+/// shows "https://github.com/a/b"). An ssh url's user name is kept.
+QString shownUrl(const QString &url);
 
 /// The config file of the repository whose git folder is `gitDir`: in the
 /// folder its `commondir` file names (a worktree's), else in `gitDir`.
@@ -94,7 +108,8 @@ QString configFileOf(const QString &gitDir);
 /// The branch of each folder asked for, and where its repository is hosted,
 /// kept until its HEAD file or its config file changes
 /// (its modification time, size or inode: git writes a new HEAD and renames
-/// it over the old one), so a folder asked for again costs two stat(). A
+/// it over the old one), so a folder asked for again costs two stat(), and
+/// one for each of the person's git config files. A
 /// folder in no repository is looked up again only once it has a `.git` of
 /// its own (`git init` there). Single-threaded: the GUI thread's.
 class GitBranchCache {
@@ -107,6 +122,10 @@ public:
     /// kept until its HEAD or its config file changes; empty in no
     /// repository.
     QString hostOf(const QString &folder);
+    /// The url of the remote that repository fetches from, as it may be
+    /// shown (GitBranch::remoteUrlFromConfig, GitBranch::shownUrl), kept as
+    /// hostOf() is; empty in no repository or with no remote.
+    QString urlOf(const QString &folder);
 
 private:
     struct Entry {
@@ -118,9 +137,16 @@ private:
         bool hasConfig = false;
         GitBranch::Stamp configStamp;
         QString host;
+        QString url;
     };
     Entry entryOf(const QString &folder);
+    /// The person's git config files, read again, and every folder looked
+    /// up again, when one of them changes (url.<base>.insteadOf).
+    void checkUserConfig();
     QHash<QString, Entry> m_entries;
+    QByteArray m_userConfig;
+    QList<GitBranch::Stamp> m_userStamps;
+    bool m_userConfigRead = false;
 };
 
 #endif // GITBRANCH_H

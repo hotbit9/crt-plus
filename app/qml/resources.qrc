@@ -28,6 +28,7 @@
         <file>fonts/ibm-3278/3270NerdFontMono-Regular.ttf</file>
         <file>Storage.qml</file>
         <file>Components/SectionHeader.qml</file>
+        <file>Components/GitHostIcon.qml</file>
         <file>ProfileSettings.qml</file>
         <file>TerminalContainer.qml</file>
         <file>SplitPane.qml</file>

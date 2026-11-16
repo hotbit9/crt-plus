@@ -234,25 +234,33 @@ Item{
     property string foregroundProcessLabel: ""
     signal foregroundProcessChanged()
     // The git branch of the repository currentDir is in, for the sidebar's
-    // cards: read from its HEAD file (fileIO.gitBranch starts no git) when
-    // the folder changes and in the folder poll, only while this window's
-    // sidebar is shown, and again when it is shown. Empty with no repository,
+    // cards and the pane header: read from its HEAD file (fileIO.gitBranch
+    // starts no git) when the folder changes and in the folder poll, only
+    // while this window's sidebar is shown or gitWanted (the pane has a
+    // header), and again when either turns on. Empty with no repository,
     // and while a remote program runs (ssh...): its folder is elsewhere.
     // gitDirty: whether that repository has changes not committed, from the
     // last `git status` fileIO ran for it off this thread; asking is what
     // keeps it checked, so with the sidebar hidden no git runs.
     // gitHost: where that repository is hosted, for the icon before the
     // branch: "github", "bitbucket" or "git" (fileIO.gitHost).
+    // gitRemoteUrl: the url of the remote it fetches from, with no password
+    // in it (fileIO.gitRemoteUrl); empty with none.
     property string gitBranch: ""
     property bool gitDirty: false
     property string gitHost: ""
+    property string gitRemoteUrl: ""
+    property bool gitWanted: false
+    onGitWantedChanged: _readGitBranch()
     function _readGitBranch() {
-        if (!terminalWindow.sidebarShown) return
+        if (!terminalWindow.sidebarShown && !gitWanted) return
         var remote = terminalTabs.isRemoteProcess(foregroundProcessName)
         var b = remote ? "" : fileIO.gitBranch(currentDir)
         if (b !== gitBranch) gitBranch = b
         var h = remote ? "" : fileIO.gitHost(currentDir)
         if (h !== gitHost) gitHost = h
+        var u = remote ? "" : fileIO.gitRemoteUrl(currentDir)
+        if (u !== gitRemoteUrl) gitRemoteUrl = u
         var d = !remote && fileIO.gitDirty(currentDir)
         if (d !== gitDirty) gitDirty = d
     }

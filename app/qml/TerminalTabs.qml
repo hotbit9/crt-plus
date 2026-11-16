@@ -4216,6 +4216,11 @@ Item {
 
                                 property point _pressPos: Qt.point(0, 0)
                                 property bool _dragging: false
+                                // This press became a drag, even one called off.
+                                // Let go inside the tab, the MouseArea still sends
+                                // clicked after released, and that must not act on
+                                // what is under the pointer (the note glyph).
+                                property bool _dragged: false
                                 property bool _hoveringClose: containsMouse && _isOverCloseBtn(mouseX, mouseY)
 
                                 function _isOverCloseBtn(localX, localY) {
@@ -4228,6 +4233,7 @@ Item {
                                     if (mouse.button === Qt.RightButton) return
                                     _pressPos = Qt.point(mouse.x, mouse.y)
                                     _dragging = false
+                                    _dragged = false
                                 }
 
                                 onPositionChanged: function(mouse) {
@@ -4237,6 +4243,7 @@ Item {
                                             if (_isOverCloseBtn(_pressPos.x, _pressPos.y))
                                                 return
                                             _dragging = true
+                                            _dragged = true
                                             tabsRoot._startDrag(index)
                                         }
                                     }
@@ -4265,7 +4272,7 @@ Item {
                                         tabsRoot.popupTabContextMenu(index)
                                         return
                                     }
-                                    if (overNoteGlyph) {
+                                    if (overNoteGlyph && !_dragged) {
                                         tabsRoot.openNoteDialog(index, false)
                                     }
                                 }

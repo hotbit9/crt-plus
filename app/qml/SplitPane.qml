@@ -22,6 +22,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
+import "Components"
 import "utils.js" as Utils
 
 Item {
@@ -120,6 +121,28 @@ Item {
     // fits on the frame.
     readonly property int paneHeaderHeight: paneHeaderVisible && paneHeaderShown && !_paneHeaderOnFrame
                                             ? Math.ceil(_paneHeaderBarHeight - _frameTopBorder) : 0
+    /// The "owner/name" of a repository from its remote's url
+    /// ("git@github.com:o/n.git", "https://host/o/n"): the last two parts of
+    /// its path, without ".git"; "" for none.
+    function _repoName(url) {
+        if (!url) return ""
+        var path = url
+        var scheme = path.indexOf("://")
+        if (scheme > 0) {
+            path = path.substring(scheme + 3)
+            var slash = path.indexOf("/")
+            path = slash < 0 ? "" : path.substring(slash + 1)
+        } else {
+            var colon = path.indexOf(":")
+            var firstSlash = path.indexOf("/")
+            if (colon > 0 && (firstSlash < 0 || colon < firstSlash))
+                path = path.substring(colon + 1)
+        }
+        var parts = path.replace(/\/+$/, "").replace(/\.git$/, "").split("/")
+                        .filter(function(p) { return p !== "" })
+        return parts.slice(-2).join("/")
+    }
+
     // Never the tab's name: that one belongs to the tab.
     readonly property string paneHeaderTitle: {
         if (paneName !== "") return paneName
@@ -1362,7 +1385,9 @@ Item {
     }
 
     // The header of a pane in a split tab: the pane's name or automatic title,
-    // then, on the right, a sparkles glyph while the pane is handed over to an AI
+    // then, on the right, the repository its folder is in (where it is hosted,
+    // its name and its branch, with the remote's url as the tooltip), a
+    // sparkles glyph while the pane is handed over to an AI
     // tool, a red dot while it asks for attention, a badge while it holds a note,
     // and a close glyph. It is drawn as part of the pane's frame, in the colour of
     // the frame's top edge, with the title in the profile's pane header title
@@ -1407,7 +1432,7 @@ Item {
         Text {
             id: paneHeaderLabel
             anchors.left: parent.left
-            anchors.right: paneHeaderGlyphs.left
+            anchors.right: paneHeaderRepo.visible ? paneHeaderRepo.left : paneHeaderGlyphs.left
             anchors.leftMargin: splitPaneRoot._paneHeaderTitleInset
             anchors.rightMargin: 8
             anchors.verticalCenter: parent.verticalCenter
@@ -1418,6 +1443,45 @@ Item {
             font.pixelSize: 11
             color: paneHeader.titleColor
             opacity: splitPaneRoot.isFocused || paneHeaderMouse.containsMouse ? 1.0 : 0.6
+        }
+
+        // The repository: its host's mark, then "owner/name • branch", a *
+        // after the branch while it has changes not committed. At most 2/5
+        // of the header, the text cut short at its end.
+        Item {
+            id: paneHeaderRepo
+            readonly property QtObject t: splitPaneRoot.terminal
+            readonly property string branch: t && t.gitBranch ? t.gitBranch + (t.gitDirty ? "*" : "") : ""
+            readonly property string url: branch !== "" ? t.gitRemoteUrl : ""
+            readonly property string repoName: splitPaneRoot._repoName(url)
+            visible: branch !== ""
+            anchors.right: paneHeaderGlyphs.left
+            anchors.rightMargin: 8
+            anchors.verticalCenter: parent.verticalCenter
+            width: Math.min(paneHeaderRepoIcon.width + 4 + paneHeaderRepoText.implicitWidth,
+                            Math.floor(paneHeader.width * 0.4))
+            height: paneHeaderRepoText.implicitHeight
+            opacity: paneHeaderLabel.opacity * 0.85
+
+            GitHostIcon {
+                id: paneHeaderRepoIcon
+                host: paneHeaderRepo.t ? (paneHeaderRepo.t.gitHost || "git") : "git"
+                width: 10
+                anchors.verticalCenter: parent.verticalCenter
+                color: paneHeader.titleColor
+            }
+            Text {
+                id: paneHeaderRepoText
+                x: paneHeaderRepoIcon.width + 4
+                width: parent.width - x
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: (paneHeaderRepo.repoName !== "" ? paneHeaderRepo.repoName + " \u2022 " : "")
+                      + paneHeaderRepo.branch
+                elide: Text.ElideRight
+                font: paneHeaderLabel.font
+                color: paneHeader.titleColor
+            }
         }
 
         Row {
@@ -1497,6 +1561,7 @@ Item {
             readonly property bool overNoteBadge: _over(paneNoteBadge)
             readonly property bool overClose: _over(paneCloseGlyph)
             readonly property bool overHandover: _over(paneHandoverGlyph)
+            readonly property bool overRepo: _over(paneHeaderRepo)
             cursorShape: (overNoteBadge || overClose) ? Qt.PointingHandCursor : Qt.ArrowCursor
             onClicked: {
                 if (overClose) {
@@ -1508,6 +1573,16 @@ Item {
                     terminalTabs.openPaneNoteDialog(splitPaneRoot)
             }
             onDoubleClicked: if (!overClose) terminalTabs.openRenamePaneDialog(splitPaneRoot)
+
+            // The repository's remote url, whole.
+            ToolTip {
+                visible: paneHeaderMouse.overRepo && paneHeaderRepo.url !== ""
+                delay: 500
+                contentItem: Text {
+                    textFormat: Text.PlainText
+                    text: paneHeaderRepo.url
+                }
+            }
 
             // The handed-over marker's tooltip, worded as the tab strip's. The
             // owner's title is a tab's own text, drawn as plain text.
@@ -1606,6 +1681,8 @@ Item {
             // always the item it sits in: after a promotion that is the
             // survivor's wrapper, filling the owning pane.
             anchors.topMargin: _owningPane ? _owningPane.paneHeaderHeight : 0
+            // Its header shows the repository the terminal's folder is in.
+            gitWanted: _owningPane ? _owningPane.paneHeaderVisible : false
             // Only the current tab is allowed to push resize events back into
             // the PTY. Hidden StackLayout pages can see transient widths while
             // restoring or switching tabs, but they still repaint locally.

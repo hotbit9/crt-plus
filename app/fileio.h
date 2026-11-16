@@ -66,6 +66,14 @@ public:
         return m_gitBranches.hostOf(folder);
     }
 
+    /** The url of the remote the repository `folder` is in fetches from,
+     *  with url.<base>.insteadOf applied and any password or token left out,
+     *  for the selected sidebar card and the pane header; empty in no
+     *  repository or with no remote. Kept as gitBranch() is. */
+    Q_INVOKABLE QString gitRemoteUrl(const QString &folder) {
+        return m_gitBranches.urlOf(folder);
+    }
+
     /** Whether the work tree of the repository `folder` is in has changes,
      *  as a prompt's `*` says (anything `git status` lists: GitDirty), as
      *  last checked: answered at once, never waiting for git.

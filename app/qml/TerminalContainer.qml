@@ -60,6 +60,8 @@ ShaderTerminal {
     readonly property alias gitBranch: terminal.gitBranch
     readonly property alias gitDirty: terminal.gitDirty
     readonly property alias gitHost: terminal.gitHost
+    readonly property alias gitRemoteUrl: terminal.gitRemoteUrl
+    property alias gitWanted: terminal.gitWanted
     property alias terminalSize: terminal.terminalSize
     property alias remoteOwnsSize: terminal.remoteOwnsSize
     property alias remoteWatching: terminal.remoteWatching

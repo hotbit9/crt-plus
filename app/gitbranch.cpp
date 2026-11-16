@@ -102,11 +102,16 @@ QString GitBranch::hostOfUrl(const QString &url)
     return QStringLiteral("git");
 }
 
-QString GitBranch::hostFromConfig(const QByteArray &config, const QString &branch)
+QString GitBranch::remoteUrlFromConfig(const QByteArray &config, const QString &branch,
+                                      const QByteArray &userConfig)
 {
     QString section, sub, branchRemote;
-    QStringList names, urls;   // each remote's first url, in order
-    for (const QByteArray &raw : config.split('\n')) {
+    QStringList names, urls;          // each remote's first url, in order
+    QStringList prefixes, bases;      // url.<base>.insteadOf = <prefix>
+    // The person's files first, as git reads them; the "[]" between them
+    // ends the last section of the first, so its keys never run on.
+    const QByteArray all = userConfig + "\n[]\n" + config;
+    for (const QByteArray &raw : all.split('\n')) {
         const QByteArray line = raw.trimmed();
         if (line.isEmpty() || line.startsWith('#') || line.startsWith(';'))
             continue;
@@ -136,12 +141,59 @@ QString GitBranch::hostFromConfig(const QByteArray &config, const QString &branc
         } else if (section == QLatin1String("branch") && sub == branch
                    && key == QLatin1String("remote")) {
             branchRemote = value;
+        } else if (section == QLatin1String("url") && key == QLatin1String("insteadof")
+                   && !value.isEmpty()) {
+            prefixes << value;
+            bases << sub;
         }
     }
     int at = names.indexOf(branchRemote);
     if (at < 0) at = names.indexOf(QStringLiteral("origin"));
     if (at < 0 && !urls.isEmpty()) at = 0;
-    return at < 0 ? QStringLiteral("git") : hostOfUrl(urls.at(at));
+    if (at < 0)
+        return {};
+    QString url = urls.at(at);
+    // The longest prefix the url starts with wins; of two as long, the last.
+    int best = -1;
+    for (int i = 0; i < prefixes.size(); ++i) {
+        if (url.startsWith(prefixes.at(i))
+                && (best < 0 || prefixes.at(i).size() >= prefixes.at(best).size()))
+            best = i;
+    }
+    if (best >= 0)
+        url = bases.at(best) + url.mid(prefixes.at(best).size());
+    return url;
+}
+
+QString GitBranch::hostFromConfig(const QByteArray &config, const QString &branch,
+                                  const QByteArray &userConfig)
+{
+    const QString url = remoteUrlFromConfig(config, branch, userConfig);
+    return url.isEmpty() ? QStringLiteral("git") : hostOfUrl(url);
+}
+
+QString GitBranch::shownUrl(const QString &url)
+{
+    const QString u = url.trimmed();
+    const int scheme = u.indexOf(QStringLiteral("://"));
+    if (scheme <= 0)
+        return u;   // scp-like ("git@host:path") or a path: no password
+    const QString name = u.left(scheme).toLower();
+    if (name == QLatin1String("ssh") || name == QLatin1String("git+ssh")
+            || name == QLatin1String("ssh+git"))
+        return u;
+    // The authority ends at the first '/', '?' or '#'; its user part at the
+    // last '@' in it.
+    const int start = scheme + 3;
+    int end = u.size();
+    for (const QChar c : {QLatin1Char('/'), QLatin1Char('?'), QLatin1Char('#')}) {
+        const int i = u.indexOf(c, start);
+        if (i >= 0 && i < end) end = i;
+    }
+    const int at = u.lastIndexOf(QLatin1Char('@'), end - 1);
+    if (at < start)
+        return u;
+    return u.left(start) + u.mid(at + 1);
 }
 
 QString GitBranch::configFileOf(const QString &gitDir)
@@ -235,10 +287,44 @@ QString GitBranchCache::hostOf(const QString &folder)
     return entryOf(folder).host;
 }
 
+QString GitBranchCache::urlOf(const QString &folder)
+{
+    return entryOf(folder).url;
+}
+
+void GitBranchCache::checkUserConfig()
+{
+    // Where git looks for them: the XDG one, then ~/.gitconfig, which wins.
+    const QString home = QDir::homePath();
+    QString xdg = qEnvironmentVariable("XDG_CONFIG_HOME");
+    if (xdg.isEmpty())
+        xdg = home + QStringLiteral("/.config");
+    const QStringList files = { xdg + QStringLiteral("/git/config"),
+                                home + QStringLiteral("/.gitconfig") };
+    QList<GitBranch::Stamp> stamps;
+    for (const QString &f : files) {
+        GitBranch::Stamp st;   // a file there is not keeps the empty stamp
+        GitBranch::stampOf(f, st);
+        stamps << st;
+    }
+    if (m_userConfigRead && stamps == m_userStamps)
+        return;
+    m_userConfig.clear();
+    for (const QString &f : files) {
+        QFile file(f);
+        if (file.open(QIODevice::ReadOnly))
+            m_userConfig += file.read(kMaxConfigRead) + "\n[]\n";
+    }
+    m_userStamps = stamps;
+    m_userConfigRead = true;
+    m_entries.clear();
+}
+
 GitBranchCache::Entry GitBranchCache::entryOf(const QString &folder)
 {
     if (folder.isEmpty())
         return {};
+    checkUserConfig();
     const auto it = m_entries.constFind(folder);
     if (it != m_entries.constEnd()) {
         if (it->head.isEmpty()) {
@@ -268,7 +354,9 @@ GitBranchCache::Entry GitBranchCache::entryOf(const QString &folder)
             if (f.open(QIODevice::ReadOnly))
                 config = f.read(kMaxConfigRead);
         }
-        e.host = GitBranch::hostFromConfig(config, e.branch);
+        const QString url = GitBranch::remoteUrlFromConfig(config, e.branch, m_userConfig);
+        e.host = url.isEmpty() ? QStringLiteral("git") : GitBranch::hostOfUrl(url);
+        e.url = GitBranch::shownUrl(url);
     } else {
         e.head.clear();
         e.repo = {};

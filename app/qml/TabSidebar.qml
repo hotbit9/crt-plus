@@ -264,14 +264,15 @@ Rectangle {
         return branchOf(leaf) !== "" ? (leaf.terminal.gitHost || "git") : ""
     }
 
-    /// The icons drawn before a branch, by where its repository is hosted:
-    /// an SVG path and the size of the square it is drawn in. GitHub's mark
-    /// and Bitbucket's, and for any other host a branch (GitHub's Octicons).
-    readonly property var branchIcons: ({
-        "github": { size: 16, name: "GitHub", path: "M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z" },
-        "bitbucket": { size: 24, name: "Bitbucket", path: "M.778 1.213a.768.768 0 0 0-.768.892l3.263 19.81c.084.5.515.868 1.022.873H19.95a.772.772 0 0 0 .77-.646l3.27-20.03a.768.768 0 0 0-.768-.891zM14.52 15.53H9.522L8.17 8.466h7.561z" },
-        "git": { size: 16, name: "Git", path: "M9.5 3.25a2.25 2.25 0 1 1 3 2.122V6A2.5 2.5 0 0 1 10 8.5H6a1 1 0 0 0-1 1v1.128a2.251 2.251 0 1 1-1.5 0V5.372a2.25 2.25 0 1 1 1.5 0v1.836A2.493 2.493 0 0 1 6 7h4a1 1 0 0 0 1-1v-.628A2.25 2.25 0 0 1 9.5 3.25Zm-6 0a.75.75 0 1 0 1.5 0 .75.75 0 0 0-1.5 0Zm8.25-.75a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5ZM4.25 12a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5Z" }
-    })
+    /// The url of the remote that repository fetches from, shown under the
+    /// place on a card showing all it has; empty with no branch shown.
+    function repoUrlOf(leaf) {
+        return branchOf(leaf) !== "" ? (leaf.terminal.gitRemoteUrl || "") : ""
+    }
+
+    /// The icons drawn before a branch, by where its repository is hosted
+    /// (Utils.gitHostIcons).
+    readonly property var branchIcons: Utils.gitHostIcons
 
     /// What a card's place line says to VoiceOver: "GitHub main • ~/a".
     function placeDescription(host, branch, place) {
@@ -1265,6 +1266,9 @@ Rectangle {
         // hosted (sidebar.branchHostOf), for the icon before it.
         property string branch: ""
         property string branchHost: ""
+        // The url of that repository's remote (sidebar.repoUrlOf), on a
+        // line of its own under the place while the card shows all it has.
+        property string repoUrl: ""
         property string paneCount: ""
         property bool disclosureShown: false
         property bool disclosureOpen: false
@@ -1367,7 +1371,7 @@ Rectangle {
 
         function _rawText(f) {
             return f === titleText ? title : f === summary ? note : f === placeLine ? place
-                 : f === branchText ? branch : paneCount
+                 : f === branchText ? branch : f === repoLine ? repoUrl : paneCount
         }
 
         // The note as the summary shows it: StyledText makes each run of
@@ -1382,7 +1386,7 @@ Rectangle {
 
         // The line under (x, y), in the card's coordinates, if any.
         function _fieldAt(x, y) {
-            var fields = [titleText, summary, branchText, placeLine, paneCountLine]
+            var fields = [titleText, summary, branchText, placeLine, repoLine, paneCountLine]
             for (var i = 0; i < fields.length; i++) {
                 var f = fields[i]
                 if (!f.visible) continue
@@ -1552,8 +1556,12 @@ Rectangle {
                       : card._selField === summary && !card._selWhole ? card._shownNote(card._selText)
                       : card._selText
                 font: card._selField ? card._selField.font : titleText.font
-                // The note, and the full card's title, wrap.
-                wrapMode: card._selField && card._selField.wrapMode === Text.Wrap ? TextEdit.Wrap : TextEdit.NoWrap
+                // The note, the full card's title and the repository's url
+                // wrap, the url anywhere.
+                wrapMode: !card._selField ? TextEdit.NoWrap
+                        : card._selField.wrapMode === Text.Wrap ? TextEdit.Wrap
+                        : card._selField.wrapMode === Text.WrapAnywhere ? TextEdit.WrapAnywhere
+                        : TextEdit.NoWrap
                 color: "transparent"
                 selectedTextColor: "transparent"
                 selectionColor: selLayer.colour
@@ -1818,24 +1826,13 @@ Rectangle {
 
                 // In the place's colour, as high as its capitals, centred on
                 // the line.
-                Item {
+                GitHostIcon {
                     id: branchIcon
-                    readonly property var icon: sidebar.branchIcons[card.branchHost] || sidebar.branchIcons["git"]
+                    host: card.branchHost
                     visible: placeRow._branchShown
                     width: Math.round(placeLine.font.pixelSize * 0.9)
-                    height: width
                     y: Math.round((placeLine.implicitHeight - height) / 2)
-                    Shape {
-                        preferredRendererType: Shape.CurveRenderer
-                        transformOrigin: Item.TopLeft
-                        scale: branchIcon.width / branchIcon.icon.size
-                        ShapePath {
-                            strokeWidth: -1
-                            fillColor: placeLine.color
-                            fillRule: ShapePath.OddEvenFill
-                            PathSvg { path: branchIcon.icon.path }
-                        }
-                    }
+                    color: placeLine.color
                 }
                 Text {
                     id: branchText
@@ -1871,6 +1868,19 @@ Rectangle {
                     font.pixelSize: 11
                     color: card.theme ? card.theme.placeColor : "white"
                 }
+            }
+
+            // The repository's remote url, whole, wrapped anywhere (a url
+            // has few spaces), only on a card showing all it has.
+            Text {
+                id: repoLine
+                visible: card.repoUrl !== "" && card.branch !== "" && placeRow.visible && card._showAll
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                text: card.repoUrl
+                wrapMode: Text.WrapAnywhere
+                font: placeLine.font
+                color: placeLine.color
             }
 
             // A split tab: how many panes it has.
@@ -2212,6 +2222,7 @@ Rectangle {
                     place: row.leaves.length === 1 ? sidebar.placeOf(row.leaves[0]) : ""
                     branch: row.leaves.length === 1 ? sidebar.branchOf(row.leaves[0]) : ""
                     branchHost: row.leaves.length === 1 ? sidebar.branchHostOf(row.leaves[0]) : ""
+                    repoUrl: row.leaves.length === 1 ? sidebar.repoUrlOf(row.leaves[0]) : ""
                     paneCount: row.split ? qsTr("%1 panes").arg(row.leaves.length) : ""
                     disclosureShown: row.split
                     disclosureOpen: row.expanded
@@ -2286,6 +2297,7 @@ Rectangle {
                                 place: sidebar.placeOf(leaf)
                                 branch: sidebar.branchOf(leaf)
                                 branchHost: sidebar.branchHostOf(leaf)
+                                repoUrl: sidebar.repoUrlOf(leaf)
                                 // Only a daemon that keeps tab notes has pane
                                 // notes, as Pane Note… has it.
                                 noteActionText: sessionManager.panesSupported ? qsTr("Pane Note…") : ""
