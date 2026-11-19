@@ -112,6 +112,11 @@ QtObject {
     // create, update, rename, delete, set default). Reading them needs no switch.
     property bool aiMayChangeProfiles: false
     onAiMayChangeProfilesChanged: _sendTabPrefs()
+    // Whether an AI tool may rename any tab or pane, not only its own -- the one
+    // it runs in, and those it owns as closing counts them, which the daemon
+    // says. Off: the person's tabs keep the names they gave them. The app keeps
+    // it alone (TabActions.carryOut); the daemon is never told.
+    property bool aiMayRenameAny: false
     onAiMaySendToTabsChanged: _sendTabPrefs()
     function _sendTabPrefs() {
         sessionManager.sendTabPrefs(aiMayAnswerPrompts, aiNudges, aiAnswerAutomatically, aiMaySendToTabs,
@@ -160,7 +165,7 @@ QtObject {
     // The ticked rows, which the daemon goes by, and the whole list, which
     // paired devices show.
     function _sendTabRules() {
-        sessionManager.sendTabAnswerRules(aiAnswerRules)
+        sessionManager.sendTabAnswerRules(aiAnswerRules, autoAnswerMcp)
         sessionManager.sendTabRuleList(aiAnswerRules)
     }
     property Connections _tabPrefsConnections: Connections {
@@ -264,6 +269,7 @@ QtObject {
         case "aiMayCloseTabs":        return qsTr("Let AI tools close tabs when you ask them to")
         case "aiMayCloseAnyTab":      return qsTr("Let them close any tab, not only their own")
         case "aiMayChangeProfiles":   return qsTr("Let AI tools change profiles and how tabs look")
+        case "aiMayRenameAny":        return qsTr("Let AI tools rename any tab or pane, not only their own")
         case "aiNudges":              return qsTr("Tell an AI tool when another tab sends it a message")
         }
         return setting
@@ -288,12 +294,43 @@ QtObject {
     // in a browser pane: Split with Browser offers "http://localhost:" and it.
     property int browserLastPort: 3000
     // Whether browser panes block loads from known ad and tracker hosts
-    // (NativeWebView.contentBlocking). Turned on and off by holding the
-    // window bar's browser button.
+    // (NativeWebView.contentBlocking). Turned on and off in Settings > Web,
+    // and in the browser menus: the window bar's browser button, held, and a
+    // page's site button (TerminalTabs).
     property bool browserBlockAds: true
     // Whether a web link opened in a terminal opens in a browser pane of its
     // tab rather than the default browser (SplitPane._openWebLink).
     property bool browserOpensLinks: true
+    // A frame round each browser pane's page, under its toolbar, like the tab
+    // sidebar's (Size, Top/bottom, Radius, colour, Shininess, Solid color,
+    // Flat): off at size 0 (SplitPane, PanelFrame).
+    readonly property string defaultWebFrameColor: "#ffffff"
+    property real webFrameSize: 0
+    property real webFrameTopBottom: 1.0
+    property string webFrameColor: defaultWebFrameColor
+    property real webFrameShininess: 0.2
+    property bool webFrameSolid: false
+    property bool webFrameFlat: false
+    // The inner corners' radius, 0 to 1 for 0 to 120 pixels (panelFrameRadius):
+    // square by default, as the page is.
+    property real webFrameRadius: 0
+    // A browser pane's toolbar: "dark", "light", or "auto", dark or light as
+    // macOS's appearance is (SplitPane's paneHeader).
+    property string webToolbarTheme: "auto"
+    // The address a new browser pane the person opens goes to, and the
+    // toolbar's Home button; "" for none: Split with Browser then asks for
+    // one (TerminalTabs.openBrowserSplit). Kept as Utils.browserUrl makes it.
+    property string webHomePage: ""
+    // Browser panes' page zoom in percent, webZoomLevels' steps
+    // (NativeWebView.defaultZoom).
+    readonly property var webZoomLevels: [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200]
+    property int webDefaultZoom: 100
+    // Where text typed in a browser pane's address field that is no address
+    // is searched (Utils.browserUrl): a key of Utils.searchEngines.
+    property string webSearchEngine: "duckduckgo"
+    // Whether browser panes opened from now on are private: their cookies,
+    // caches and site storage are kept in memory only (BrowserData).
+    property bool webPrivate: false
     // Whether a new window shows its tab sidebar: as the last window whose
     // sidebar was shown or hidden left it. Each window then keeps its own
     // (TerminalWindow.sidebarShown).
@@ -325,14 +362,16 @@ QtObject {
     // profile's colours (TabSidebar's CardIcon).
     property bool sidebarShowSessionIcons: true
     // A frame round the tab sidebar, like a profile's round its terminal
-    // (Size, Top/bottom, colour, Shininess, Solid color, Flat): off at size 0
-    // (TabSidebar).
+    // (Size, Top/bottom, Radius, colour, Shininess, Solid color, Flat): off at
+    // size 0 (TabSidebar).
     property real sidebarFrameSize: 0
     property real sidebarFrameTopBottom: 1.0
     property string sidebarFrameColor: defaultSidebarColors.sidebarFrameColor
     property real sidebarFrameShininess: 0.2
     property bool sidebarFrameSolid: false
     property bool sidebarFrameFlat: false
+    // The inner corners' radius, as webFrameRadius: 4 pixels by default.
+    property real sidebarFrameRadius: 4 / 120
     // While another app is the active one, every window draws its terminal's
     // background, frame and margin at inactiveTerminalOpacity, over the
     // desktop, blurred; the text as it is (TerminalWindow, ShaderTerminal).
@@ -345,6 +384,15 @@ QtObject {
     // on your behalf. Per-tab tri-state override lives in TerminalTabs; the
     // resolved effective bool is pushed to the daemon per session. Default OFF.
     property bool autoAnswerPermissions: false
+    // Whether auto-answer also answers Claude Code's boxes for MCP tools, in the
+    // tab (KSession) and in the daemon's answering by itself (every row of
+    // aiAnswerRules sent with TAB_RULE_NOT_MCP while off). On as shipped. A box is
+    // known for an MCP tool's only while its "(MCP)" row is in view.
+    property bool autoAnswerMcp: true
+    onAutoAnswerMcpChanged: {
+        sessionManager.setAutoAnswerMcp(autoAnswerMcp)
+        _sendTabRules()
+    }
     // User-editable auto-answer trigger phrases: [{ id, text, enabled }, ...].
     // Seeded from the detector's OWN variant table via
     // sessionManager.autoAnswerDefaultPhrases(), so the settings list can never
@@ -545,6 +593,7 @@ QtObject {
             "confirmNoteDeletion": confirmNoteDeletion,
             "attentionChars": attentionChars,
             "autoAnswerPermissions": autoAnswerPermissions,
+            "autoAnswerMcp": autoAnswerMcp,
             "aiMayAnswerPrompts": aiMayAnswerPrompts,
             "aiNudges": aiNudges,
             "aiQuietNotice": aiQuietNotice,
@@ -558,6 +607,7 @@ QtObject {
             "aiMayCloseAnyTab": aiMayCloseAnyTab,
             "aiAllowOutsideTools": aiAllowOutsideTools,
             "aiMayChangeProfiles": aiMayChangeProfiles,
+            "aiMayRenameAny": aiMayRenameAny,
             "aiAnswerRulesOffered": _aiAnswerRuleIdsOffered(),
             "scrollSpeed": scrollSpeed,
             "unfocusedPaneDim": unfocusedPaneDim,
@@ -565,6 +615,18 @@ QtObject {
             "browserLastPort": browserLastPort,
             "browserBlockAds": browserBlockAds,
             "browserOpensLinks": browserOpensLinks,
+            "webFrameSize": webFrameSize,
+            "webFrameTopBottom": webFrameTopBottom,
+            "webFrameColor": webFrameColor,
+            "webFrameShininess": webFrameShininess,
+            "webFrameSolid": webFrameSolid,
+            "webFrameFlat": webFrameFlat,
+            "webFrameRadius": webFrameRadius,
+            "webToolbarTheme": webToolbarTheme,
+            "webHomePage": webHomePage,
+            "webDefaultZoom": webDefaultZoom,
+            "webSearchEngine": webSearchEngine,
+            "webPrivate": webPrivate,
             "sidebarShown": sidebarShown,
             "sidebarWidth": sidebarWidth,
             "tabBarWithSidebar": tabBarWithSidebar,
@@ -584,6 +646,7 @@ QtObject {
             "sidebarFrameShininess": sidebarFrameShininess,
             "sidebarFrameSolid": sidebarFrameSolid,
             "sidebarFrameFlat": sidebarFrameFlat,
+            "sidebarFrameRadius": sidebarFrameRadius,
             "translucentWhenInactive": translucentWhenInactive,
             "inactiveTerminalOpacity": inactiveTerminalOpacity,
             "autoAnswerPhrases": autoAnswerPhrases
@@ -741,12 +804,15 @@ QtObject {
         aiToolsSetupOffered = settings.aiToolsSetupOffered !== undefined ? settings.aiToolsSetupOffered : aiToolsSetupOffered
         aiClaudeToolsAllowed = settings.aiClaudeToolsAllowed !== undefined ? settings.aiClaudeToolsAllowed : aiClaudeToolsAllowed
         aiAnswerRules = _mergeAiAnswerRules(settings.aiAnswerRules, settings.aiAnswerRulesOffered)
+        // After the rows: its change handler sends them.
+        autoAnswerMcp = settings.autoAnswerMcp !== undefined ? settings.autoAnswerMcp : autoAnswerMcp
         aiAnswerAutomatically = settings.aiAnswerAutomatically !== undefined ? settings.aiAnswerAutomatically : aiAnswerAutomatically
         aiMaySendToTabs = settings.aiMaySendToTabs !== undefined ? settings.aiMaySendToTabs : aiMaySendToTabs
         aiMayCloseTabs = settings.aiMayCloseTabs !== undefined ? settings.aiMayCloseTabs : aiMayCloseTabs
         aiMayCloseAnyTab = settings.aiMayCloseAnyTab !== undefined ? settings.aiMayCloseAnyTab : aiMayCloseAnyTab
         aiAllowOutsideTools = settings.aiAllowOutsideTools !== undefined ? settings.aiAllowOutsideTools : aiAllowOutsideTools
         aiMayChangeProfiles = settings.aiMayChangeProfiles !== undefined ? settings.aiMayChangeProfiles : aiMayChangeProfiles
+        aiMayRenameAny = settings.aiMayRenameAny !== undefined ? settings.aiMayRenameAny : aiMayRenameAny
 
         scrollSpeed = settings.scrollSpeed !== undefined ? settings.scrollSpeed : scrollSpeed
         unfocusedPaneDim = settings.unfocusedPaneDim !== undefined ? settings.unfocusedPaneDim : unfocusedPaneDim
@@ -755,6 +821,23 @@ QtObject {
             browserLastPort = settings.browserLastPort
         browserBlockAds = settings.browserBlockAds !== undefined ? settings.browserBlockAds : browserBlockAds
         browserOpensLinks = settings.browserOpensLinks !== undefined ? settings.browserOpensLinks : browserOpensLinks
+        webFrameSize = settings.webFrameSize !== undefined ? settings.webFrameSize : webFrameSize
+        webFrameTopBottom = settings.webFrameTopBottom !== undefined ? settings.webFrameTopBottom : webFrameTopBottom
+        webFrameColor = settings.webFrameColor !== undefined ? settings.webFrameColor : webFrameColor
+        webFrameShininess = settings.webFrameShininess !== undefined ? settings.webFrameShininess : webFrameShininess
+        webFrameSolid = settings.webFrameSolid !== undefined ? settings.webFrameSolid : webFrameSolid
+        webFrameFlat = settings.webFrameFlat !== undefined ? settings.webFrameFlat : webFrameFlat
+        if (typeof settings.webFrameRadius === "number" && isFinite(settings.webFrameRadius))
+            webFrameRadius = Utils.clamp(settings.webFrameRadius, 0, 1)
+        if (["auto", "dark", "light"].indexOf(settings.webToolbarTheme) !== -1)
+            webToolbarTheme = settings.webToolbarTheme
+        if (typeof settings.webHomePage === "string" && Utils.browserHomePageValid(settings.webHomePage))
+            webHomePage = Utils.browserUrl(settings.webHomePage)
+        if (webZoomLevels.indexOf(settings.webDefaultZoom) !== -1)
+            webDefaultZoom = settings.webDefaultZoom
+        if (Utils.searchEngines.hasOwnProperty(settings.webSearchEngine))
+            webSearchEngine = settings.webSearchEngine
+        webPrivate = settings.webPrivate !== undefined ? settings.webPrivate : webPrivate
         sidebarShown = settings.sidebarShown !== undefined ? settings.sidebarShown : sidebarShown
         sidebarWidth = settings.sidebarWidth !== undefined ? settings.sidebarWidth : sidebarWidth
         tabBarWithSidebar = settings.tabBarWithSidebar !== undefined ? settings.tabBarWithSidebar : tabBarWithSidebar
@@ -774,6 +857,8 @@ QtObject {
         sidebarFrameShininess = settings.sidebarFrameShininess !== undefined ? settings.sidebarFrameShininess : sidebarFrameShininess
         sidebarFrameSolid = settings.sidebarFrameSolid !== undefined ? settings.sidebarFrameSolid : sidebarFrameSolid
         sidebarFrameFlat = settings.sidebarFrameFlat !== undefined ? settings.sidebarFrameFlat : sidebarFrameFlat
+        if (typeof settings.sidebarFrameRadius === "number" && isFinite(settings.sidebarFrameRadius))
+            sidebarFrameRadius = Utils.clamp(settings.sidebarFrameRadius, 0, 1)
         translucentWhenInactive = settings.translucentWhenInactive !== undefined ? settings.translucentWhenInactive : translucentWhenInactive
         inactiveTerminalOpacity = settings.inactiveTerminalOpacity !== undefined ? settings.inactiveTerminalOpacity : inactiveTerminalOpacity
 
@@ -1990,13 +2075,16 @@ QtObject {
             "bloomQuality", "burnInQuality", "autoRestoreSessions", "attentionChars",
             "confirmNoteDeletion", "aiMayAnswerPrompts", "aiNudges", "aiQuietNotice", "aiQuietNoticeSeconds", "aiToolsSetupOffered", "aiClaudeToolsAllowed", "aiAnswerRules",
             "aiAnswerAutomatically", "aiMaySendToTabs", "aiMayCloseTabs", "aiMayCloseAnyTab", "aiAllowOutsideTools",
-            "aiMayChangeProfiles", "autoAnswerPermissions", "scrollSpeed", "unfocusedPaneDim", "paneHeadersShown",
+            "aiMayChangeProfiles", "aiMayRenameAny", "autoAnswerPermissions", "autoAnswerMcp", "scrollSpeed", "unfocusedPaneDim", "paneHeadersShown",
             "sidebarShown", "sidebarWidth", "tabBarWithSidebar", "sidebarColor", "sidebarOpacity",
             "sidebarUseProfileColors", "sidebarCardColor", "sidebarCardBorderColor",
             "sidebarCardSelectedBorderColor", "sidebarCardTitleColor", "sidebarCardTextColor", "sidebarSelectionStrength", "sidebarShowSessionIcons",
             "sidebarFrameSize", "sidebarFrameTopBottom", "sidebarFrameColor", "sidebarFrameShininess",
-            "sidebarFrameSolid", "sidebarFrameFlat", "translucentWhenInactive", "inactiveTerminalOpacity",
+            "sidebarFrameSolid", "sidebarFrameFlat", "sidebarFrameRadius", "translucentWhenInactive", "inactiveTerminalOpacity",
             "browserLastPort", "browserBlockAds", "browserOpensLinks",
+            "webFrameSize", "webFrameTopBottom", "webFrameColor", "webFrameShininess",
+            "webFrameSolid", "webFrameFlat", "webFrameRadius", "webToolbarTheme", "webHomePage", "webDefaultZoom",
+            "webSearchEngine", "webPrivate",
             "autoAnswerPhrases"
         ]
         for (var sp = 0; sp < settingsProps.length; sp++) {
@@ -2009,6 +2097,7 @@ QtObject {
         // be in effect BEFORE initializedSettings() triggers session restore.
         pushAutoAnswerPhrases()
         autoAnswerPhrasesChanged.connect(pushAutoAnswerPhrases)
+        sessionManager.setAutoAnswerMcp(autoAnswerMcp)
         // The WIRE push is deferred; the matcher push above must not be.
         autoAnswerPhrasesChanged.connect(function() { Qt.callLater(sendAutoAnswerPhrases) })
 

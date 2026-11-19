@@ -247,6 +247,20 @@ StackView {
                 text: qsTr("Advanced — use with caution. When ON, CRT Plus automatically answers “Yes / proceed once” to an AI coding assistant's permission prompts on your behalf, including prompts to run shell commands, edit or delete files, and make network requests. The assistant will act without waiting for you, even while this app is in the background or you are away. It only ever chooses the “proceed once” option — never “don't ask again.” Leave OFF unless you fully trust what the assistant is doing. You can override this per tab.")
             }
 
+            StyledCheckBox {
+                text: qsTr("Also approve Claude Code's MCP tool prompts")
+                Layout.fillWidth: true
+                onCheckedChanged: appSettings.autoAnswerMcp = checked
+                Binding on checked { value: appSettings.autoAnswerMcp }
+            }
+
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                opacity: 0.6
+                text: qsTr("When OFF, prompts for MCP tools are left for you, both here and when CRT Plus answers listed questions by itself; other prompts are still answered. A prompt is known as an MCP tool's by the “(MCP)” beside the tool's name. In a short window that line can scroll out of view, and the prompt is then answered like any other.")
+            }
+
             SectionHeader {
                 text: qsTr("Tools Outside CRT Plus")
             }
@@ -406,6 +420,24 @@ StackView {
                 wrapMode: Text.WordWrap
                 opacity: 0.6
                 text: qsTr("With this ON an AI tool can close any tab, including ones you opened yourself, without asking. The last tab of the last window still stays.")
+            }
+
+            SectionHeader {
+                text: qsTr("Tab and Pane Names")
+            }
+
+            StyledCheckBox {
+                text: appSettings.aiSwitchLabel("aiMayRenameAny")
+                Layout.fillWidth: true
+                onCheckedChanged: appSettings.aiMayRenameAny = checked
+                Binding on checked { value: appSettings.aiMayRenameAny }
+            }
+
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                opacity: 0.6
+                text: qsTr("An AI tool can always rename its own tab or pane, the tabs and panes it opened, and the ones you handed over to it. When ON, it can rename any tab or pane, including the ones you named yourself.")
             }
 
             SectionHeader {

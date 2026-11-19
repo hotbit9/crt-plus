@@ -22,11 +22,15 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// An AI tool in one tab asks for another of the person's tabs: Allow or Deny.
+// An AI tool in one tab asks for another of the person's tabs, or for one of
+// their browser panes (kind "browser"): Allow or Deny.
 // One ask at a time, the others waiting behind it in the order they came --
 // except the asks one AI made together for several tabs (a group), shown and
 // answered as one, Allow All or Deny. An ask also closes when it ends elsewhere -- answered on a paired device, out
-// of time, cancelled -- and when its time runs out here.
+// of time, cancelled -- and when its time runs out here. A browser pane's ask is
+// the app's own, not the daemon's: it carries `settle`, which hears the answer
+// ("allow" or "deny") or that its time ran out ("expired") in place of the
+// backend.
 //
 // NOT modal, and never a native modal alert: while the person decides, the app
 // has to go on answering the daemon's reads of its tabs' screens.
@@ -96,7 +100,10 @@ ApplicationWindow {
             targetTitle: ask.targetTitle || "",
             targetCommand: ask.targetCommand || "",
             targetFolder: ask.targetFolder || "",
-            reason: ask.reason || ""
+            reason: ask.reason || "",
+            kind: ask.kind || "tab",
+            targetUrl: ask.targetUrl || "",
+            settle: ask.settle || null
         }
         // The same ask again takes its old place, with the time it has now.
         var next = queue.slice()
@@ -127,7 +134,8 @@ ApplicationWindow {
         var asks = shown
         if (asks.length === 0 || (allow && !allowArmed)) return
         for (var i = 0; i < asks.length; i++) {
-            if (backend) backend.answerHandover(asks[i].askId, allow)
+            if (asks[i].settle) asks[i].settle(allow ? "allow" : "deny")
+            else if (backend) backend.answerHandover(asks[i].askId, allow)
             drop(asks[i].askId)
         }
     }
@@ -137,7 +145,11 @@ ApplicationWindow {
     function _update() {
         var now = Date.now()
         var live = queue.filter(function(a) { return a.deadline > now })
-        if (live.length !== queue.length) queue = live
+        if (live.length !== queue.length) {
+            var expired = queue.filter(function(a) { return a.deadline <= now && a.settle })
+            queue = live
+            for (var i = 0; i < expired.length; i++) expired[i].settle("expired")
+        }
         if (!current) {
             _shownKey = ""
             armTimer.stop()
@@ -173,6 +185,9 @@ ApplicationWindow {
         var who = ask.askerAi !== "" ? ask.askerAi : "An AI tool"
         var from = ask.askerTitle !== "" ? " in the tab \"" + ask.askerTitle + "\"" : " in another tab"
         if (asks.length > 1) return who + from + " asks to use " + asks.length + " of your tabs:"
+        if (ask.kind === "browser")
+            return who + from + (ask.targetTitle !== "" ? " asks to use your browser pane \"" + ask.targetTitle + "\"."
+                                                        : " asks to use one of your browser panes.")
         var what = ask.targetTitle !== "" ? " asks to use your tab \"" + ask.targetTitle + "\"."
                                           : " asks to use one of your tabs."
         return who + from + what
@@ -183,6 +198,8 @@ ApplicationWindow {
     }
 
     function runningText(ask) {
+        if (ask && ask.kind === "browser")
+            return ask.targetUrl !== "" ? "Showing there now: " + ask.targetUrl : ""
         if (!ask || ask.targetCommand === "") return ""
         return "Running there now: " + ask.targetCommand
                + (ask.targetFolder !== "" ? " — in " + ask.targetFolder : "")
@@ -231,7 +248,8 @@ ApplicationWindow {
             wrapMode: Text.WordWrap
             font.bold: true
             textFormat: Text.PlainText
-            text: qsTr("Hand a tab to an AI tool?")
+            text: dialog.current && dialog.current.kind === "browser" ? qsTr("Hand a browser pane to an AI tool?")
+                                                                     : qsTr("Hand a tab to an AI tool?")
         }
 
         // The tabs' titles, the AI's name, the command and folder, and the
@@ -295,6 +313,8 @@ ApplicationWindow {
             textFormat: Text.PlainText
             text: dialog.shown.length > 1
                   ? qsTr("If you allow it, it may type commands in those tabs and run them, start AI tools there, read them and close them, until its own tab closes or you take them back.")
+                  : dialog.current && dialog.current.kind === "browser"
+                  ? qsTr("If you allow it, it may read the page, click, scroll, take screenshots and go to other pages there, and, as Settings > AI allows, type, run scripts and close the pane. The page may be signed in to your accounts.")
                   : qsTr("If you allow it, it may type commands in that tab and run them, start AI tools there, read it and close it, until its own tab closes or you take the tab back.")
         }
 

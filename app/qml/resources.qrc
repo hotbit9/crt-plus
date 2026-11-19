@@ -8,6 +8,7 @@
         <file>TerminalWindow.qml</file>
         <file>TitleBar.qml</file>
         <file>TabSidebar.qml</file>
+        <file>PanelFrame.qml</file>
         <file>SidebarSlide.qml</file>
         <file>SettingsProfilesTab.qml</file>
         <file>SettingsAppearanceTab.qml</file>
@@ -22,6 +23,7 @@
         <file>main.qml</file>
         <file>SettingsTerminalTab.qml</file>
         <file>SettingsSidebarTab.qml</file>
+        <file>SettingsWebTab.qml</file>
         <file>SettingsAITab.qml</file>
         <file>SettingsRemoteAccessTab.qml</file>
         <file>fonts/apple2/PrintChar21.ttf</file>
@@ -33,11 +35,14 @@
         <file>TerminalContainer.qml</file>
         <file>SplitPane.qml</file>
         <file>TerminalTabs.qml</file>
+        <file>TabActions.js</file>
         <file>images/crt256.png</file>
         <file>browser-blocklist.txt</file>
         <file>utils.js</file>
         <file>AiCatalog.js</file>
         <file>ProfileTools.js</file>
+        <file>BrowserTools.js</file>
+        <file>RemoteBrowser.js</file>
         <file>images/allNoise512.png</file>
         <file>fonts/fixedsys-excelsior/FSEX301-L2.ttf</file>
         <file>fonts/cozette/CozetteVector.ttf</file>

@@ -118,6 +118,9 @@ public:
     /// here: the matcher keeps knowing every phrase and each session filters by
     /// its own enabled set (KSession::setAutoAnswerEnabledPhrases).
     Q_INVOKABLE void setAutoAnswerPhrases(const QVariantList &phrases);
+    /// Whether Claude Code's boxes for MCP tools are answered (Settings > AI), for
+    /// the in-process matcher; process-global like the phrases.
+    Q_INVOKABLE void setAutoAnswerMcp(bool on);
 
     /// Serialize the phrase list and push it to the daemon for relay to remote
     /// clients. Applies the SAME drop rules as setAutoAnswerPhrases (blank id or
@@ -146,9 +149,10 @@ public:
     /// answers that are remembered unticked.
     Q_INVOKABLE QVariantList tabAnswerDefaultRules() const;
     /// Send the ticked rows of that list to the daemon, which hands them to the
-    /// helper that does the answering. A no-op against a daemon without
-    /// CAP_TAB_RULES.
-    Q_INVOKABLE void sendTabAnswerRules(const QVariantList &rules);
+    /// helper that does the answering. With `answerMcp` false every row carries
+    /// TAB_RULE_NOT_MCP, so the daemon's answering by itself leaves MCP tools'
+    /// boxes alone. A no-op against a daemon without CAP_TAB_RULES.
+    Q_INVOKABLE void sendTabAnswerRules(const QVariantList &rules, bool answerMcp);
     /// Send that list whole, every row ticked or not with its id, for paired
     /// devices to show and to name a row by. A no-op against a daemon without
     /// CAP_TAB_RULES.
@@ -169,11 +173,38 @@ public:
     /// Answer a paneArrangeRequested() with one of the statuses below. Every
     /// request is answered exactly once.
     Q_INVOKABLE void answerPaneArrange(uint requestId, int status);
+    /// Answer a tabActionRequested() with one of tabActionStatuses() and its
+    /// result, a JSON object: what the action gives on "ok", else {error}
+    /// saying why. Every request is answered exactly once: false when nothing
+    /// was sent.
+    Q_INVOKABLE bool answerTabAction(uint requestId, int status, const QVariantMap &result);
+    /// The TabAction, TAB_ACTION_FACT_* and TabActionStatus values of
+    /// protocol.h, by name: renameTab and renamePane; ownsPane, ownsTab,
+    /// ownPane and ownTab; ok, noSession, tabChanged, notYours, notAllowed,
+    /// failed and refused (the statuses the app may send). And nameMax, the
+    /// most bytes of a name (TAB_OPEN_MAX_TITLE), as "limits".
+    Q_INVOKABLE QVariantMap tabActionValues() const;
     /// Answer a profileRequested() with one of the profile statuses below and
     /// the text the AI tool reads: for an OK list, read or appearance a JSON
     /// document, otherwise a sentence; for a refusal why. Every request is
     /// answered exactly once.
     Q_INVOKABLE void answerProfile(uint requestId, int status, const QString &text);
+    /// Answer a browserRequested() with one of browserStatuses() and its
+    /// result, a JSON object: what the action gives on "ok", else {error}
+    /// saying why. Every request is answered exactly once: false when nothing
+    /// was sent, as for a request answered already or no daemon to send to.
+    Q_INVOKABLE bool answerBrowser(uint requestId, int status, const QVariantMap &result);
+    /// The BrowserAction and BrowserStatus values of protocol.h, by name:
+    /// open, list, navigate, read, click, type, press, wait, eval, console,
+    /// screenshot, scroll, viewport, select, close, ask, dialog, upload and
+    /// link; ok, noApp, noOrigin, noPane, notHandedOver, notAllowed, failed,
+    /// timeout and refused.
+    Q_INVOKABLE QVariantMap browserActions() const;
+    Q_INVOKABLE QVariantMap browserStatuses() const;
+    /// BROWSER_ASK's limits, as for a tab's ask (daemon/protocol.h):
+    /// reasonMax, the most bytes of a reason, and cooldownMs, how long the
+    /// person's no to one requester for one pane stands.
+    Q_INVOKABLE QVariantMap browserAskLimits() const;
     /// An AI tool's CLOSE_PANE of `sessionId` was not carried out, as it would
     /// close the last tab of the last window: the tool hears so at once
     /// instead of an unknown outcome. Nothing without CAP2_CONTROL_ORIGIN.
@@ -215,10 +246,31 @@ public:
     /// count is 1, any other's 1 to 65535; a program that does not fit goes
     /// empty, and a closedAt that is no time from 0 up goes as 0.
     Q_INVOKABLE void publishClosedTabs(const QVariantList &entries);
+    /// The browser panes, in window, tab and pane order: rows of {browserId,
+    /// tabId, sessionId (the terminal pane it belongs to, or ""), ai (an AI
+    /// tool's page), url (the address it shows), title}. Left out: a row whose
+    /// browserId is no lowercase uuid or one an earlier row has, or whose
+    /// tabId is no lowercase uuid, and every row past the first
+    /// BROWSER_PANES_MAX carried. A sessionId that is no lowercase uuid goes as
+    /// none, a url remoteBrowserUrl() gives "" for as empty, a title as
+    /// publishClosedTabs() sends one.
+    Q_INVOKABLE void publishBrowserPanes(const QVariantList &panes);
+    /// The web settings remote clients' pages follow: a home page
+    /// remoteBrowserUrl() gives "" for goes as none, a search engine key that
+    /// is not 1 to WEB_SEARCH_ENGINE_MAX of a-z, 0-9 and '-' as "duckduckgo",
+    /// a zoom outside WEB_ZOOM_MIN_PERCENT to WEB_ZOOM_MAX_PERCENT as the
+    /// nearer end.
+    Q_INVOKABLE void publishWebSettings(const QString &homePage, const QString &searchEngine, int zoomPercent,
+                                        bool blockAds);
+    /// `address` as remote clients are sent it: percent-encoded, its host in
+    /// ASCII, when that is an http, https or about:blank address of at most
+    /// REMOTE_BROWSER_URL_MAX bytes; "" for any other.
+    Q_INVOKABLE QString remoteBrowserUrl(const QString &address) const;
     /// Answer a paneAiResumeRequested(), paneAiAnswerRequested(),
-    /// closedTabReopenRequested() or closedTabDeleteRequested() with one of the
-    /// remote action statuses below. Every request is answered exactly once;
-    /// another status goes as remoteActionUnknown().
+    /// closedTabReopenRequested(), closedTabDeleteRequested() or
+    /// remoteBrowserRequested() with one of the remote action statuses below.
+    /// Every request is answered exactly once; another status goes as
+    /// remoteActionUnknown().
     Q_INVOKABLE void answerRemoteAction(uint requestId, int status);
 
     /// The TabOpenStatus values QML answers with, so the QML never spells the
@@ -350,6 +402,17 @@ signals:
     /// A remote client asked to remove for good the row of publishClosedTabs()
     /// whose closedId is `closedId`. Answer with answerRemoteAction().
     void closedTabDeleteRequested(uint requestId, const QString &closedId);
+    /// A remote client asked about a browser pane: `action` "open" (the
+    /// browser pane of the terminal pane running `sessionId` shows `url`, or
+    /// stays as it is with none; with no such pane, one is split off it at
+    /// `url`, else the home page), "navigate" (the pane publishBrowserPanes()
+    /// showed as `browserId` opens `url`) or "close" (that pane closes).
+    /// `sessionId` is a lowercase uuid for "open" and "" otherwise,
+    /// `browserId` the other way round; `url` an http, https or about:blank
+    /// address, "" for an "open" without one and for "close". Answer with
+    /// answerRemoteAction(), after publishing the list that shows the outcome.
+    void remoteBrowserRequested(uint requestId, const QString &action, const QString &sessionId,
+                                const QString &browserId, const QString &url);
     /// An AI tool asked, by `op`, to "swap" the panes running `paneSessionId`
     /// and `otherSessionId`, to "rotate" the parent split of the pane running
     /// `paneSessionId`, or to "size" a split around that pane: its side gets
@@ -377,6 +440,26 @@ signals:
     void profileRequested(uint requestId, const QString &op, const QString &scope, const QString &tabId,
                           const QString &paneId, const QStringList &paneIds, const QString &name,
                           const QString &other, const QString &settings);
+    /// An AI tool asked for an action on a tab or a pane (MSG_TAB_ACTION_REQ).
+    /// `requester`: the session of the tab the tool runs in, found by the
+    /// daemon, empty for a tool in no tab. `target`: the pane acted on, in tab
+    /// `tabId` as the tab list shows it. `facts`: tabActionValues().facts
+    /// bits, whose the target is, judged on `paneIds`, the tab's panes as the
+    /// daemon holds them. `action`: one of tabActionValues().actions, or a
+    /// number this app does not know; `args`: what it takes, unchecked. Which
+    /// switch lets what is the app's to decide. Answer with answerTabAction().
+    void tabActionRequested(uint requestId, const QString &requester, const QString &target, const QString &tabId,
+                            int facts, const QStringList &paneIds, int action, int timeoutMs,
+                            const QVariantMap &args);
+    /// An AI tool asked for an action in a browser pane. `requester`: the
+    /// session of the tab the tool runs in, found by the daemon. `browserId`:
+    /// the browser pane it named, empty for the one meant. `action`: one of
+    /// browserActions(), or a number this app does not know. `timeoutMs`: how
+    /// long the action may take; `args`: what it takes (BrowserAction in
+    /// protocol.h), unchecked. Who may do what is the app's to decide. Answer
+    /// with answerBrowser().
+    void browserRequested(uint requestId, const QString &requester, const QString &browserId, int action,
+                          int timeoutMs, const QVariantMap &args);
 
 private:
     void _forgetHandovers();

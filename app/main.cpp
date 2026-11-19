@@ -47,6 +47,7 @@
 #include "sfsymbolprovider.h"
 #include "nativealert.h"
 #include "windowchrome.h"
+#include "drophelper.h"
 #include "translationpopover.h"
 #include "aisessionlookup.h"
 #include "nativewebview.h"
@@ -305,6 +306,9 @@ int main(int argc, char *argv[])
 
     WindowChrome windowChrome;
     engine.rootContext()->setContextProperty("windowChrome", &windowChrome);
+
+    DropHelper dropHelper;
+    engine.rootContext()->setContextProperty("dropHelper", &dropHelper);
 
     TranslationPopover translationPopover;
     engine.rootContext()->setContextProperty("translationPopover", &translationPopover);

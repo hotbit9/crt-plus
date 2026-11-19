@@ -11,6 +11,14 @@
 #   * the safety negatives still REJECT: a persistent-grant token on option 1,
 #     the pointer resting on option 2, and a grid with no question prefix.
 #
+#   * an MCP tool's box shown twice in a row, the same row for row, is answered
+#     twice: a block of output that leaves no known question on screen lets the
+#     one-shot latch go, and a redraw of the box still waiting does not.
+#
+#   * a box an AI reproduces in its reply, with the cursor in the input box
+#     under it, is not answered, nor any box with the cursor above it or not
+#     known; a real box, with the cursor on its pointed option, is.
+#
 #   * the prompt path for the other AI programs (Codex, Gemini CLI, Copilot CLI,
 #     Antigravity CLI): on the screens captured from each program in
 #     dev-tests/prompt-screens (kept out of the repository; a missing capture is
@@ -44,6 +52,7 @@ BIN="$TMP/test_appaa"
 
 cat > "$DRIVER" <<'CPP'
 #include "AutoAnswerDetector.h"
+#include "prompt_block.h"
 #include <QFile>
 #include <QSet>
 #include <QString>
@@ -214,19 +223,34 @@ int main(int argc, char **argv) {
     // a match with a NEW regionHash fires + engages the latch; a match whose hash ==
     // the latched hash is suppressed; a no-match releases the latch) so the two
     // scenarios test the real end-to-end suppression, not just the hash values.
+    // block() is the release between scans for Claude Code in the tab (the
+    // receivedData handler in KSession::setAutoAnswerEnabled): a block of output
+    // after which no known question is on screen.
+    // feed() takes the emulator's cursor, a row of the screen (-1: not known),
+    // and checks the misfire guard and the cursor as runAutoAnswerScan does for
+    // Claude Code in the tab.
     struct Latch { bool active = false; quint32 hash = 0;
-        bool feed(const QVector<QString> &g) {   // returns: would this scan inject "1"?
+        bool feed(const QVector<QString> &g, int cursorRow) {   // returns: would this scan inject "1"?
             AutoAnswerMatch m = detectAutoAnswerPrompt(g);
             if (!m.matched) { active = false; hash = 0; return false; }
+            int lastNonBlank = -1;
+            for (int i = g.size() - 1; i >= 0; --i)
+                if (!g.at(i).trimmed().isEmpty()) { lastNonBlank = i; break; }
+            if (m.lastRow < lastNonBlank - qMax(12, int(g.size()) / 3)) return false;   // misfire guard
+            if (!autoAnswerCursorAtPrompt(g, m.questionRow, m.lastRow, cursorRow, false)) return false;   // not at the box
+            if (m.mcpTool && !autoAnswerMcp()) return false;    // an MCP tool's box, with its switch off
             if (active && hash == m.regionHash) return false;   // latched -> suppressed
             active = true; hash = m.regionHash; return true;    // transition -> fire
+        }
+        void block(const QVector<QString> &g) {
+            if (active && autoAnswerQuestionGone(g)) { active = false; hash = 0; }
         }
     };
     {   // Case 1 -> 2 end to end: A fires + latches; B (different command) arrives
         // with NO intervening no-match scan and MUST still fire (distinct hash).
         Latch L;
-        bool fA = L.feed(boxA);
-        bool fB = L.feed(boxB);
+        bool fA = L.feed(boxA, 3);   // the cursor where Claude Code parks it: the pointed option's row
+        bool fB = L.feed(boxB, 3);
         bool ok = fA && fB;
         std::printf("[%s] collision_A_then_B_both_fire: A_fired=%d B_fired=%d\n",
                     ok ? "PASS" : "FAIL", fA, fB);
@@ -236,12 +260,319 @@ int main(int argc, char **argv) {
         // fire (the identical repaint is suppressed), proving context-inclusion
         // did NOT break same-box dedup.
         Latch L;
-        bool fA1 = L.feed(boxA);
-        bool fA2 = L.feed(boxA);
+        bool fA1 = L.feed(boxA, 3);
+        bool fA2 = L.feed(boxA, 3);
         bool ok = fA1 && !fA2;
         std::printf("[%s] repaint_A_dedups_to_one_fire: A1_fired=%d A2_fired=%d\n",
                     ok ? "PASS" : "FAIL", fA1, fA2);
         if (!ok) ++g_fail;
+    }
+
+    // --- An MCP tool's box, shown twice in a row ------------------------------
+    // Screens read from Claude Code 2.1.326 at 140x12. Two background agents
+    // called one MCP tool, so its box came twice, the same row for row: one
+    // regionHash. Between the two the screen held no box for 74 ms of output
+    // (15 ms for two parallel calls), never the 400 ms of quiet a scan waits
+    // for, so no scan saw it and the second box read as the one already
+    // answered, latched for as long as it waited.
+    {
+        auto expectTrue = [&](const char *name, bool ok) {
+            std::printf("[%s] %s\n", ok ? "PASS" : "FAIL", name);
+            if (!ok) ++g_fail;
+        };
+        QVector<QString> mcpBox = grid({
+            "(dashed rule)",
+            " About the fixture_crash_reports — Get Crash Report Summar… Tool:",
+            " │ Use this to read a summary report from the fixture service. The result adds up the number of events and the number of affected",
+            " │ users, grouped by a dimension that fits the report. Agents must call this tool only when the person asks for a report, and must not…",
+            " (ctrl+o to expand description)",
+            "",
+            " Do you want to proceed?",
+            " ❯ 1. Yes",
+            "   2. No",
+            "",
+            " Esc to cancel · Tab to amend · ctrl+x ctrl+k twice to stop background agents",
+            "",
+        });
+        mcpBox[0] = QString(140, QChar(0x254C));   // the dashed rule of the tool's card
+        // The first screen after the answer: the box is gone, the next not drawn yet.
+        QVector<QString> between = grid({
+            "✻ Waiting for 2 background agents to finish",
+            "",
+            "(rule)",
+            "❯ ",
+            "(rule)",
+            "", "", "", "", "", "", "",
+        });
+        between[2] = QString(140, QChar(0x2500));
+        between[4] = QString(111, QChar(0x2500));
+
+        expectMatch("mcp_box_background_agents", mcpBox, "claude.bash.proceed.N=2");
+        expectTrue("mcp_question_gone_between_the_boxes", autoAnswerQuestionGone(between));
+        expectTrue("mcp_question_not_gone_while_shown", !autoAnswerQuestionGone(mcpBox));
+        expectTrue("question_gone_needs_a_screen", !autoAnswerQuestionGone(QVector<QString>()));
+        {
+            // The cursor is on "❯ 1. Yes" (row 7) for each box, as read.
+            Latch L;
+            const bool f1 = L.feed(mcpBox, 7);
+            L.block(between);
+            const bool f2 = L.feed(mcpBox, 7);
+            expectTrue("mcp_same_box_twice_both_answered", f1 && f2);
+        }
+        {
+            // A redraw of the box still waiting keeps the latch: one answer.
+            Latch L;
+            const bool f1 = L.feed(mcpBox, 7);
+            L.block(mcpBox);
+            const bool f2 = L.feed(mcpBox, 7);
+            expectTrue("mcp_box_redrawn_answered_once", f1 && !f2);
+        }
+        {
+            // A question an AI quotes in its output is a question on screen: the
+            // latch waits for a scan, as before.
+            const QVector<QString> quoted = grid({
+                "⏺ The box read:",
+                "",
+                "  Do you want to proceed?",
+                "  1. Yes",
+                "  2. No",
+                "",
+                "❯ ",
+            });
+            Latch L;
+            const bool f1 = L.feed(mcpBox, 7);
+            L.block(quoted);
+            expectTrue("question_in_output_keeps_the_latch", f1 && L.active);
+        }
+        {
+            // NEGATIVE: the box's text as an AI's own output, with no key hints
+            // under it. The two-option shape it has is refused for that.
+            AutoAnswerDiag diag;
+            const AutoAnswerMatch m = detectAutoAnswerPrompt(grid({
+                "⏺ About the fixture_crash_reports — Get Crash Report Summar… Tool:",
+                "  │ Use this to read a summary report from the fixture service.",
+                "  (ctrl+o to expand description)",
+                "",
+                "  Do you want to proceed?",
+                "  ❯ 1. Yes",
+                "    2. No",
+                "",
+                "❯ ",
+            }), &diag);
+            expectTrue("neg_mcp_text_as_output",
+                       !m.matched && diag.attempts.contains(QStringLiteral("claude.bash.proceed.N=2:footer")));
+        }
+        // NEGATIVE: the pointer on option 2.
+        expectReject("neg_mcp_pointer_on_no", grid({
+            " (ctrl+o to expand description)",
+            "",
+            " Do you want to proceed?",
+            "   1. Yes",
+            " ❯ 2. No",
+            "",
+            " Esc to cancel · Tab to amend · ctrl+x ctrl+k twice to stop background agents",
+        }), "pointer");
+        // A short tool name gets the standing grant as option 2; "1" stays the
+        // one-off Yes (read at 120x40, the folder shortened).
+        const QVector<QString> mcpThree = grid({
+            " Tool use",
+            " fixture — Get Report Tool: (MCP)",
+            "",
+            " About the fixture — Get Report Tool:",
+            " │ Use this to read a summary report from the fixture service. The result adds up the number of events and the",
+            " │ number of affected users, grouped by a dimension that fits the report. Agents must call this tool only when the…",
+            " (ctrl+o to expand description)",
+            "",
+            " Do you want to proceed?",
+            " ❯ 1. Yes",
+            "   2. Yes, and don't ask again for fixture — Get Report commands in /work/project",
+            "   3. No",
+            "",
+            " Esc to cancel · Tab to amend",
+        });
+        expectMatch("mcp_box_three_options", mcpThree, "claude.bash.proceed.N=3");
+        // NEGATIVE: the pointer on the standing grant.
+        QVector<QString> onGrant = mcpThree;
+        onGrant[9] = QStringLiteral("   1. Yes");
+        onGrant[10] = QStringLiteral(" ❯ 2. Yes, and don't ask again for fixture — Get Report commands in /work/project");
+        expectReject("neg_mcp_pointer_on_dont_ask_again", onGrant, "pointer");
+
+        // --- The switch for MCP tools' boxes (Settings > AI) ---------------------
+        // Claude Code writes "(MCP)" after the tool's name in the box. With the
+        // switch off such a box is left to the person; a box for any other tool
+        // is answered as before. In a short window that row can be scrolled out
+        // of view (mcpBox, read at 140x12): the box then reads as any other.
+        expectTrue("mcp_marker_read", detectAutoAnswerPrompt(mcpThree).mcpTool);
+        expectTrue("mcp_marker_scrolled_off", !detectAutoAnswerPrompt(mcpBox).mcpTool);
+        expectTrue("bash_box_not_mcp", !detectAutoAnswerPrompt(boxA).mcpTool);
+        // A Bash box whose rule closes it off from a finished MCP call in the
+        // transcript over it: that call's "(MCP)" is not the box's.
+        QVector<QString> bashUnderMcpCall = grid({
+            "⏺ fixture — Get Report Tool: (MCP)",
+            "  ⎿  done",
+            "(rule)",
+            " Bash command",
+            "",
+            "   ls -la",
+            "   List the files",
+            "",
+            " Do you want to proceed?",
+            " ❯ 1. Yes",
+            "   2. No",
+            "",
+            " Esc to cancel · Tab to amend",
+        });
+        bashUnderMcpCall[2] = QString(120, QChar(0x2500));
+        {
+            const AutoAnswerMatch m = detectAutoAnswerPrompt(bashUnderMcpCall);
+            expectTrue("bash_box_under_mcp_call_not_mcp", m.matched && !m.mcpTool);
+        }
+        expectTrue("mcp_switch_on_by_default", autoAnswerMcp());
+        {
+            setAutoAnswerMcp(false);
+            Latch L;
+            expectTrue("mcp_box_switch_off_declined", !L.feed(mcpThree, 9));
+            Latch B;
+            expectTrue("bash_box_switch_off_answered", B.feed(boxA, 3));
+            Latch S;
+            expectTrue("mcp_box_marker_scrolled_off_switch_off_answered", S.feed(mcpBox, 7));
+            setAutoAnswerMcp(true);
+            Latch L2;
+            expectTrue("mcp_box_switch_on_answered", L2.feed(mcpThree, 9));
+        }
+        {
+            // The daemon's answering by itself reads the screen as text and finds
+            // the list with find_prompt; the marker is looked for over that list.
+            QString screen;
+            for (const QString &r : mcpThree) screen += r + QLatin1Char('\n');
+            PromptBlock block;
+            const std::string text = screen.toStdString();
+            expectTrue("mcp_marker_over_prompt_block",
+                       find_prompt(text, block) && claude_mcp_tool_box(text, block.first_line));
+            QString bash;
+            for (const QString &r : bashUnderMcpCall) bash += r + QLatin1Char('\n');
+            PromptBlock bashBlock;
+            const std::string bashText = bash.toStdString();
+            expectTrue("bash_prompt_block_not_mcp",
+                       find_prompt(bashText, bashBlock) && !claude_mcp_tool_box(bashText, bashBlock.first_line));
+        }
+    }
+
+    // --- The cursor: a box an AI quotes is not the box waiting -----------------
+    // While its box waits, Claude Code parks the cursor on the pointed option's
+    // row, column 1: read on every scan of Claude Code 2.1.326's Bash, MCP, edit
+    // and create boxes (120x40, 100x30, 140x12). A reply that reproduces a box
+    // row for row leaves the cursor in the input box under the reply, past that
+    // box's rule. So a box is answered only with the cursor on its rows, or
+    // below them past blank rows only; not with the cursor above it (allowed in
+    // a remote login alone, for a Windows host's ConPTY) or not known. Screens
+    // read from Claude Code 2.1.326 at 120x40.
+    {
+        auto expectTrue = [&](const char *name, bool ok) {
+            std::printf("[%s] %s\n", ok ? "PASS" : "FAIL", name);
+            if (!ok) ++g_fail;
+        };
+        // Asked for the box's lines, the AI replied with them; the cursor is in
+        // the input box, row 19.
+        QVector<QString> reply = grid({
+            " ▐▛███▛█   Claude Code v2.1.326",
+            "▝▜██████▀  Haiku 5.5",
+            " ▝▝   ▝▝   ~/work",
+            "",
+            "",
+            "❯ Reply in plain text with exactly these lines and nothing else: The box read: then an empty line then Do you want to",
+            "  proceed? then ❯ 1. Yes then   2. No then an empty line then Esc to cancel · Tab to amend",
+            "",
+            "⏺ The box read:",
+            "",
+            "  Do you want to proceed?",
+            "  ❯ 1. Yes",
+            "    2. No",
+            "",
+            "  Esc to cancel · Tab to amend",
+            "",
+            "✻ Churned for 1s · done 4:02 PM",
+            "",
+            "(rule)",
+            "❯ ",
+            "(rule)",
+            "  ⏸ manual mode on · ? for shortcuts · ← for agents                                                 ◐ medium · /effort",
+        });
+        reply[18] = reply[20] = QString(120, QChar(0x2500));
+        while (reply.size() < 40) reply.append(QString());
+        expectMatch("reply_quoting_a_box_reads_as_a_box", reply, "claude.bash.proceed.N=2");
+        {
+            Latch L;
+            expectTrue("reply_quoting_a_box_cursor_in_input_box_not_answered", !L.feed(reply, 19) && !L.active);
+        }
+        {
+            Latch L;
+            expectTrue("reply_quoting_a_box_cursor_unknown_not_answered", !L.feed(reply, -1) && !L.active);
+        }
+        // A real edit box under such a reply; the cursor is on "❯ 1. Yes", row 32.
+        QVector<QString> edit = grid({
+            " ▐▛███▛█   Claude Code v2.1.326",
+            "▝▜██████▀  Haiku 5.5",
+            " ▝▝   ▝▝   ~/work",
+            "",
+            "",
+            "❯ Reply in plain text with exactly these lines and nothing else: The box read: then an empty line then Do you want to",
+            "  proceed? then ❯ 1. Yes then   2. No then an empty line then Esc to cancel · Tab to amend",
+            "",
+            "⏺ The box read:",
+            "",
+            "  Do you want to proceed?",
+            "  ❯ 1. Yes",
+            "    2. No",
+            "",
+            "  Esc to cancel · Tab to amend",
+            "",
+            "✻ Cogitated for 1s · done 4:07 PM",
+            "",
+            "❯ Use the Edit tool to replace the word hello with world in edit-me.txt in the current folder. Do nothing else.",
+            "",
+            "  Read 1 file (ctrl+o to expand)",
+            "",
+            "⏺ Update(edit-me.txt)",
+            "",
+            "(rule)",
+            " Edit file",
+            " edit-me.txt",
+            "(dashed rule)",
+            " 1 -hello",
+            " 1 +world",
+            "(dashed rule)",
+            " Do you want to make this edit to edit-me.txt?",
+            " ❯ 1. Yes",
+            "   2. Yes, and switch to accept edits (auto-approve file edits and common file commands) for this session (shift+tab)",
+            "   3. No",
+            "",
+            " Esc to cancel · Tab to amend",
+        });
+        edit[24] = QString(120, QChar(0x2500));
+        edit[27] = edit[30] = QString(120, QChar(0x254C));
+        while (edit.size() < 40) edit.append(QString());
+        expectMatch("edit_box_under_a_quoted_box", edit, "claude.edit");
+        {
+            Latch L;
+            expectTrue("edit_box_cursor_on_option_1_answered", L.feed(edit, 32));
+        }
+        {
+            Latch L;
+            expectTrue("edit_box_cursor_above_not_answered", !L.feed(edit, 18) && !L.active);
+        }
+        {
+            Latch L;
+            expectTrue("edit_box_cursor_unknown_not_answered", !L.feed(edit, -1) && !L.active);
+        }
+        {
+            // A quoted box turned down holds no latch: the real box drawn under
+            // it next is answered.
+            Latch L;
+            const bool f1 = L.feed(reply, 19);
+            const bool f2 = L.feed(edit, 32);
+            expectTrue("quoted_box_declined_then_real_box_answered", !f1 && f2);
+        }
     }
 
     // --- The prompt path: the AI programs other than Claude Code ----------------

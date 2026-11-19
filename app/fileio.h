@@ -8,6 +8,18 @@
 #include <QGuiApplication>
 #include <QClipboard>
 #include <QQuickItem>
+#include <QDir>
+#include <QFileInfo>
+#include <QVariantMap>
+
+#include <chrono>
+#include <condition_variable>
+#include <memory>
+#include <mutex>
+#include <system_error>
+#include <thread>
+#include <utility>
+#include <vector>
 
 #include "gitbranch.h"
 #include "gitdirty.h"
@@ -25,9 +37,96 @@ public:
         return QGuiApplication::queryKeyboardModifiers() & Qt::AltModifier;
     }
 
+    /** Returns true if Cmd is held (Meta: the app keeps Ctrl and Meta
+     *  apart). A link clicked with it opens in the default browser. */
+    Q_INVOKABLE bool isCommandPressed() {
+        return QGuiApplication::queryKeyboardModifiers() & Qt::MetaModifier;
+    }
+
+    /** The longest start of `text`, a path beginning with / or ~/, that names
+     *  a file or folder on disk: cut at the end of `text` or before a space,
+     *  less a full stop, comma, colon, semicolon or closing bracket after it.
+     *  { length, path (~ expanded), isDir }, or an empty map when none does.
+     *  The disk is looked at on a thread of its own, waited for at most
+     *  kPathLookupWaitMs: a path on a network volume or an automount that
+     *  does not answer would hold the GUI thread as long as the volume
+     *  does, and a symbolic link can lead there from anywhere. A look that
+     *  takes longer finds no path, and until it ends no other path is
+     *  looked up, so a volume that hangs holds one thread, not one per note. */
+    Q_INVOKABLE QVariantMap existingPathAt(const QString &text) {
+        QVariantMap found;
+        if (!text.startsWith(QLatin1Char('/')) && !text.startsWith(QLatin1String("~/")))
+            return found;
+        if (m_pathLookup) {
+            std::lock_guard<std::mutex> lock(m_pathLookup->mutex);
+            if (!m_pathLookup->done) return found;
+        }
+        m_pathLookup.reset();
+        // Every start of `text` that may be the path, longest first.
+        const QString home = QDir::homePath();
+        std::vector<std::pair<int, QString>> candidates;
+        int end = text.size();
+        while (end > 1) {
+            int cut = end;
+            while (cut > 1 && QStringLiteral(".,;:)]").contains(text.at(cut - 1)))
+                --cut;
+            if (cut > 1) {
+                QString candidate = text.left(cut);
+                if (candidate.startsWith(QLatin1Char('~')))
+                    candidate = home + candidate.mid(1);
+                candidates.emplace_back(cut, candidate);
+            }
+            end = text.lastIndexOf(QLatin1Char(' '), end - 1);
+        }
+        if (candidates.empty()) return found;
+        const auto lookup = std::make_shared<PathLookup>();
+        try {
+            std::thread([lookup, candidates = std::move(candidates)] {
+                int length = 0;
+                QString path;
+                bool isDir = false;
+                for (const auto &candidate : candidates) {
+                    const QFileInfo info(candidate.second);
+                    if (info.exists()) {
+                        length = candidate.first;
+                        path = info.absoluteFilePath();
+                        isDir = info.isDir();
+                        break;
+                    }
+                }
+                std::lock_guard<std::mutex> lock(lookup->mutex);
+                lookup->length = length;
+                lookup->path = path;
+                lookup->isDir = isDir;
+                lookup->done = true;
+                lookup->finished.notify_all();
+            }).detach();
+        } catch (const std::system_error &) {
+            // No thread to be had: no path, rather than a look on this thread.
+            return found;
+        }
+        std::unique_lock<std::mutex> lock(lookup->mutex);
+        if (!lookup->finished.wait_for(lock, std::chrono::milliseconds(kPathLookupWaitMs),
+                                       [&lookup] { return lookup->done; })) {
+            m_pathLookup = lookup;
+            return found;
+        }
+        if (lookup->length > 0) {
+            found.insert(QStringLiteral("length"), lookup->length);
+            found.insert(QStringLiteral("path"), lookup->path);
+            found.insert(QStringLiteral("isDir"), lookup->isDir);
+        }
+        return found;
+    }
+
     /** Returns true if the system clipboard contains text. */
     Q_INVOKABLE bool clipboardHasText() {
         return QGuiApplication::clipboard() && !QGuiApplication::clipboard()->text().isEmpty();
+    }
+
+    /** Puts text on the system clipboard. */
+    Q_INVOKABLE void setClipboardText(const QString &text) {
+        if (QGuiApplication::clipboard()) QGuiApplication::clipboard()->setText(text);
     }
 
     /** Transfer QObject ownership of an item to a new parent.
@@ -96,6 +195,23 @@ public slots:
 private:
     GitBranchCache m_gitBranches;
     GitDirtyChecker m_gitDirty;
+
+    // existingPathAt()'s look at the disk, shared with the thread doing it,
+    // which may outlive this object: a stat() on a volume that hangs cannot be
+    // cut short, so the thread is never waited for, only left to end.
+    struct PathLookup {
+        std::mutex mutex;
+        std::condition_variable finished;
+        bool done = false;
+        int length = 0;     // the path's length in the text; 0 when none was found
+        QString path;
+        bool isDir = false;
+    };
+    // How long existingPathAt holds the GUI thread for the look: a local disk
+    // answers well within it.
+    static constexpr int kPathLookupWaitMs = 100;
+    // The look that was not done in time, until it is.
+    std::shared_ptr<PathLookup> m_pathLookup;
 
     void forceUpdateSubtree(QQuickItem *item) {
         if (!item) return;

@@ -41,6 +41,7 @@ Item{
     property int _savedCols: 0          // Saved terminal cols for scrollback restore
     property double _attachCreatedAt: 0 // Saved original creation time (UNIX seconds) for restore
     property bool sessionSizeActive: true
+    property bool backgroundSizeActive: false
     property int windowId: 0
     property int tabIndex: 0
     property string customTitle: ""
@@ -61,13 +62,16 @@ Item{
     signal activityDetected()
     signal openInSplitRequested(var termProps) // Emitted to open a new split pane with given properties
     // An http or https link opened in the terminal, for a browser pane, while
-    // Settings > Terminal > Open Links in a Browser Pane is on.
+    // Settings > Web > Open links in a browser pane is on.
     signal webLinkRequested(string url)
     Connections {
         target: kterminal
         function onWebLinkActivated(url) {
-            if (appSettings.browserOpensLinks) webLinkRequested(String(url))
-            else Qt.openUrlExternally(url)
+            // Cmd+click always opens the default browser.
+            if (appSettings.browserOpensLinks && !terminalMouseArea._linkOpensExternally)
+                webLinkRequested(String(url))
+            else
+                Qt.openUrlExternally(url)
         }
     }
 
@@ -730,6 +734,7 @@ Item{
 
         colorScheme: profileSettings.terminalColorScheme !== "" ? profileSettings.terminalColorScheme : "cool-retro-term"
         sessionSizeActive: terminalContainer.sessionSizeActive
+        backgroundSizeActive: terminalContainer.backgroundSizeActive
 
         // For preserveAnsiColors profiles, the profile "Font color" drives BOTH
         // the default (uncolored) text foreground and the cursor color, while
@@ -885,6 +890,8 @@ Item{
                     if (terminalContainer._pendingNoteMigrationFrom !== "")
                         ksession.migrateNote(terminalContainer._pendingNoteMigrationFrom)
                     terminalContainer._takeSavedAiSession()
+                    // The browser panes beside it may now belong to it.
+                    appRoot.publishBrowserPanesSoon()
                 }
             }
             // Remote client requested full font data (cache miss after receiving hash).
@@ -1239,6 +1246,26 @@ Item{
         // True between a right-button press that opened the context menu and its
         // release — guards the release/drag from being forwarded to the PTY.
         property bool _rightClickMenuOpen: false
+        // While Settings > Web > Open links in a browser pane is on, a plain
+        // click on a web link opens it there, and Cmd+click in the default
+        // browser. The click is the press and release of the left button
+        // without a drag between them; it opens once the time for a double
+        // click has passed with no second press, so a double click still
+        // selects the link's word.
+        property bool _linkOpensExternally: false
+        property point _linkPressAt
+        property bool _linkClickPending: false
+        Timer {
+            id: linkClickTimer
+            interval: Qt.styleHints.mouseDoubleClickInterval
+            property point at
+            onTriggered: kterminal.activateHotSpotAt(at.x, at.y, "click-action")
+        }
+        function _webLinkAt(coord) {
+            if (kterminal.hotSpotTypeAt(coord.x, coord.y) !== 1 /* Link */)
+                return false
+            return /^(https?:\/\/|www\.)/i.test(kterminal.hotSpotTextAt(coord.x, coord.y))
+        }
 
         acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
         hoverEnabled: true
@@ -1345,7 +1372,9 @@ Item{
                         } else if (hotType !== 3 /* FilePath */ || !kterminal.resolveAndOpenFileAt(coord.x, coord.y)) {
                             // A path is opened as checked on disk first: the
                             // pattern match stops at a space
+                            _linkOpensExternally = true
                             kterminal.activateHotSpotAt(coord.x, coord.y, "click-action")
+                            _linkOpensExternally = false
                         }
                         return
                     }
@@ -1358,6 +1387,12 @@ Item{
                             return
                     }
                 }
+                linkClickTimer.stop()
+                _linkClickPending = mouse.button === Qt.LeftButton
+                    && mouse.modifiers === Qt.NoModifier
+                    && appSettings.browserOpensLinks
+                    && _webLinkAt(coord)
+                _linkPressAt = Qt.point(mouse.x, mouse.y)
                 kterminal.simulateMousePress(coord.x, coord.y, mouse.button, mouse.buttons, mouse.modifiers)
             }
         }
@@ -1370,9 +1405,19 @@ Item{
             }
             var coord = correctDistortion(mouse.x, mouse.y);
             kterminal.simulateMouseRelease(coord.x, coord.y, mouse.button, mouse.buttons, mouse.modifiers);
+            if (_linkClickPending && mouse.button === Qt.LeftButton) {
+                _linkClickPending = false
+                if (_webLinkAt(coord)) {
+                    linkClickTimer.at = coord
+                    linkClickTimer.restart()
+                }
+            }
         }
         onPositionChanged: function(mouse) {
             var coord = correctDistortion(mouse.x, mouse.y);
+            // A drag selects rather than clicks.
+            if (_linkClickPending && Math.abs(mouse.x - _linkPressAt.x) + Math.abs(mouse.y - _linkPressAt.y) > 4)
+                _linkClickPending = false
             // Cmd+hover highlights clickable hotspots
             var modKey = Qt.MetaModifier
             var cmdHeld = (mouse.modifiers & modKey) !== 0
@@ -1416,24 +1461,82 @@ Item{
                            (y - cc.height * (1+distortion) * distortion) * (kterminal.totalHeight))
         }
     }
-    // Drop files onto the terminal to paste their escaped paths
+    // Files and links dropped on the terminal are typed as their escaped
+    // paths, rather than pasted: an AI tool reads a paste of an image's path
+    // as that image, attached, and shows no path.
+    // Files from a drag with no path (a picture alone, or files promised by
+    // Photos or the screenshot thumbnail) are written to a temporary folder
+    // first (DropHelper), and their paths typed once written.
     DropArea {
+        id: fileDropArea
         anchors.fill: parent
+        // The DropHelper request whose paths this pane waits for; 0 for none.
+        property int _pendingFilesRequest: 0
+
         onDropped: function(drop) {
+            var files = [], links = [];
             if (drop.hasUrls) {
-                var paths = [];
                 for (var i = 0; i < drop.urls.length; i++) {
                     var url = drop.urls[i].toString();
-                    var path = decodeURIComponent(url.replace(/^file:\/\//, ""));
-                    paths.push(escapeShellPath(path));
+                    if (/^file:\/\//.test(url))
+                        files.push(decodeURIComponent(url.replace(/^file:\/\//, "")));
+                    else
+                        links.push(url);
                 }
-                terminalContainer.typedInto = true
-                ksession.sendText(paths.join(" "));
+            }
+            if (files.length === 0) {
+                var request = dropHelper.receiveDroppedFiles()
+                if (request > 0) {
+                    _pendingFilesRequest = request
+                    drop.accept(Qt.CopyAction)
+                    return
+                }
+            }
+            var all = files.concat(links)
+            if (all.length === 0)
+                return
+            drop.accept(Qt.CopyAction)
+            typePaths(all)
+        }
+
+        // Types `paths` at the cursor, escaped for the shell, each followed
+        // by a space, as Terminal does: a second drop then starts a new
+        // word instead of running on from the last path.
+        function typePaths(paths) {
+            var escaped = []
+            for (var i = 0; i < paths.length; i++)
+                escaped.push(escapeShellPath(paths[i]))
+            terminalContainer.typedInto = true
+            ksession.sendText(escaped.join(" ") + " ")
+        }
+
+        // The pane a drop would go to, outlined while the drag is over it.
+        Rectangle {
+            anchors.fill: parent
+            visible: fileDropArea.containsDrag
+            color: Qt.rgba(profileSettings.fontColor.r, profileSettings.fontColor.g,
+                           profileSettings.fontColor.b, 0.12)
+            border.width: 2
+            border.color: profileSettings.fontColor
+        }
+
+        // DropHelper's written files, typed when they are this pane's last
+        // drop: an earlier drop here, or another pane's, is not waited for.
+        Connections {
+            target: dropHelper
+            function onFilesReady(id, paths) {
+                if (id !== fileDropArea._pendingFilesRequest)
+                    return
+                fileDropArea._pendingFilesRequest = 0
+                if (paths.length > 0)
+                    fileDropArea.typePaths(paths)
             }
         }
 
+        // `path` with every character the shell would read specially escaped
+        // with a backslash; line breaks and tabs, which would run or split
+        // the line, are dropped.
         function escapeShellPath(path) {
-            // Remove control characters that could act as command separators
             path = path.replace(/[\n\r\t]/g, '')
             return path.replace(/[ !"#$&'()*,;<>?\\[\]^`{|}~]/g, '\\$&');
         }

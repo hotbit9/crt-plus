@@ -81,6 +81,7 @@ ShaderTerminal {
     readonly property bool remoteControlOverlayVisible: remoteControlLoader.item
                                                      && remoteControlLoader.item.visible
     property bool sessionSizeActive: true
+    property bool backgroundSizeActive: false
     signal sessionFinished()
     signal foregroundProcessChanged()
     signal activated()
@@ -123,6 +124,7 @@ ShaderTerminal {
         _savedCols: mainShader._savedCols
         _attachCreatedAt: mainShader._attachCreatedAt
         sessionSizeActive: mainShader.sessionSizeActive
+        backgroundSizeActive: mainShader.backgroundSizeActive
         anchors.fill: parent
         onSessionFinished: mainShader.sessionFinished()
         onForegroundProcessChanged: mainShader.foregroundProcessChanged()

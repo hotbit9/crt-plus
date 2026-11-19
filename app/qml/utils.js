@@ -150,6 +150,13 @@ function frameGridScale(frameSize, windowScale, width, height, topBottom) {
     return Qt.size(most / (1 + 2 * f.width), most / (1 + 2 * f.height));
 }
 
+// A panel frame's inner corner radius in pixels (Settings > Sidebar > Sidebar
+// Frame and Web > Web Frame, Radius), from its setting, 0 to 1 for 0 to 120.
+function panelFrameRadius(setting) {
+    var t = Number(setting);
+    return isFinite(t) ? lint(0, 120, clamp(t, 0, 1)) : 0;
+}
+
 function strToColor(s){
     var r = parseInt(s.substring(1,3), 16) / 256;
     var g = parseInt(s.substring(3,5), 16) / 256;
@@ -237,20 +244,46 @@ function loginShellFlags(shell) {
     return (name === "csh" || name === "tcsh") ? ["-l"] : ["-i", "-l"];
 }
 
+/* The search engines a browser pane's address field can search with
+ * (Settings > Web > Search Engine), by key, in the order offered: each one's
+ * name and the address its query is appended to.
+ */
+var searchEngineKeys = ["duckduckgo", "google", "brave", "bing"];
+var searchEngines = {
+    "duckduckgo": { name: "DuckDuckGo", url: "https://duckduckgo.com/?q=" },
+    "google": { name: "Google", url: "https://www.google.com/search?q=" },
+    "brave": { name: "Brave Search", url: "https://search.brave.com/search?q=" },
+    "bing": { name: "Bing", url: "https://www.bing.com/search?q=" }
+};
+
 /* A browser pane's address for `text` as the person typed it, in its address
  * field or in Split with Browser's dialog: as typed when it names its scheme
  * ("https://...", "file:///...", "about:blank"); otherwise http:// for this
  * computer or an IP address ("localhost:3000", "192.168.1.5:8080",
  * "[::1]:5173"), where development servers seldom have a certificate, and
  * https:// for any other host. "" for nothing.
+ * Given `searchEngine` (a key of searchEngines), text that names no address
+ * is searched for there instead: words with a space between them, or a single
+ * word with no dot, colon or slash that is not "localhost" ("hello").
  */
-function browserUrl(text) {
+function browserUrl(text, searchEngine) {
     var s = String(text || "").trim();
     if (s === "") return "";
     // A scheme is a word and a colon not followed by a port: "localhost:3000"
     // is a host and its port.
     if (/^[a-z][a-z0-9+.-]*:(?!\d|$)/i.test(s)) return s;
+    var engine = searchEngine && searchEngines.hasOwnProperty(searchEngine) ? searchEngines[searchEngine] : null;
+    if (engine && (/\s/.test(s) || (!/[.:\/\[]/.test(s) && s.toLowerCase() !== "localhost")))
+        return engine.url + encodeURIComponent(s);
     return (isLocalHost(urlHost("http://" + s)) ? "http://" : "https://") + s;
+}
+
+/* Whether `text` can be Settings > Web > Home Page: nothing, or an address
+ * as browserUrl takes one without a search engine. Words with a space
+ * between them are no address.
+ */
+function browserHomePageValid(text) {
+    return !/\s/.test(String(text || "").trim());
 }
 
 /* The host `url` names, in lower case: "example.com" for

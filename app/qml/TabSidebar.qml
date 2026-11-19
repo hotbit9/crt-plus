@@ -111,114 +111,133 @@ Rectangle {
     }
 
     // ---- Frame ----
-    // Settings > Sidebar > Sidebar Frame: a frame round the panel, drawn by a
-    // profile's own TerminalFrame, flat (no screen curvature). Off at Size 0.
-    // Flat, it is a band of the colour drawn here: TerminalFrame's flat path
-    // leaves the colour in the inside at alpha 0, which a terminal reads
-    // through its frame's alpha but which, over the panel, adds to it.
-    // Its sides are as thick as a terminal's frame at the same Size, a quarter
-    // of the sidebar's width at most; its top and bottom Top/bottom times
-    // that. In whole pixels, and the cards inside them.
-    readonly property real _frameBorder: {
-        var size = Utils.clamp(appSettings.sidebarFrameSize || 0, 0, 1)
-        return size > 0 ? Utils.frameSideBorder(Utils.frameSizeFromSetting(size), 1, width, _panelHeight) : 0
-    }
-    readonly property real frameSide: Math.round(_frameBorder)
-    readonly property real frameTopBottom: Math.round(_frameBorder * Utils.clamp(appSettings.sidebarFrameTopBottom, 0.05, 1))
-    readonly property bool framed: frameSide > 0
+    // Settings > Sidebar > Sidebar Frame: a frame round the panel (PanelFrame),
+    // with the cards inside it. Off at Size 0. Its sides are a quarter of the
+    // sidebar's width at most.
+    readonly property real frameSide: sidebarFrame.frameSide
+    readonly property real frameTopBottom: sidebarFrame.frameTopBottom
+    readonly property bool framed: sidebarFrame.framed
 
-    // What TerminalFrame takes from a profile (ProfileSettings), from the
-    // sidebar's settings, with the panel for the screen. Solid color off,
-    // the frame is mostly the panel's colour and text darkened, with a little
-    // of the frame colour, as a profile's with no Ambient Light
-    // (Utils.frameTint). Shininess lowers the frame's alpha as a profile's
-    // does, and a terminal mixes its frame by that alpha over the screen's
-    // reflection (terminal_dynamic.frag); the panel is under this one, and
-    // its colour is scaled by that alpha so that it mixes the same way. The
-    // screen curvature and the border sizes are set on the frame itself
-    // (bevelledFrame): TerminalFrame reads none of them from here.
-    QtObject {
-        id: frameLook
-        readonly property color _color: appSettings.sidebarFrameColor || appSettings.defaultSidebarColors.sidebarFrameColor
-        readonly property color _tint: Utils.frameTint(appSettings.sidebarFrameSolid, _color,
-                                                       sidebar.isDark ? Qt.rgba(1, 1, 1, 1) : Qt.rgba(0, 0, 0, 1),
-                                                       sidebar._panelColor, 0)
-        readonly property real frameShininess: Utils.frameShininessFromSetting(Utils.clamp(appSettings.sidebarFrameShininess, 0, 1))
-        readonly property bool flatFrame: appSettings.sidebarFrameFlat
-        readonly property color frameTint: flatFrame ? _tint : Utils.scaleColor(_tint, 1.0 - frameShininess * 0.4)
-        // The inner corners: as round as a profile's screen gets at the
-        // least. The shader's pixels are (1 + twice the larger share) times
-        // the item's.
-        readonly property real innerRadius: 4
-        readonly property real screenRadius: innerRadius
-            * (1 + 2 * Math.max(sidebar._frameShare.width, sidebar._frameShare.height))
-        readonly property real ambientLight: 0
-    }
-    // Each border as a share of the inside, along its axis (utils.js
-    // frameSizePerAxis), from the whole pixels.
-    readonly property size _frameShare: Qt.size(frameSide / Math.max(1, width - 2 * frameSide),
-                                                frameTopBottom / Math.max(1, _panelHeight - 2 * frameTopBottom))
-
-    Loader {
+    PanelFrame {
+        id: sidebarFrame
         anchors.fill: parent
         anchors.topMargin: sidebar.topBarHeight
         z: -1
-        active: sidebar.framed
-        sourceComponent: frameLook.flatFrame ? flatBand : bevelledFrame
+        frameSizeSetting: appSettings.sidebarFrameSize
+        topBottomSetting: appSettings.sidebarFrameTopBottom
+        frameColor: appSettings.sidebarFrameColor || appSettings.defaultSidebarColors.sidebarFrameColor
+        shininessSetting: appSettings.sidebarFrameShininess
+        solid: appSettings.sidebarFrameSolid
+        flat: appSettings.sidebarFrameFlat
+        radiusSetting: appSettings.sidebarFrameRadius
+        panelColor: sidebar._panelColor
+        panelDark: sidebar.isDark
     }
-    Component {
-        id: bevelledFrame
-        TerminalFrame {
-            profileSettings: frameLook
-            screenCurvature: 0
-            frameSize: sidebar._frameShare
-            viewportSize: Qt.size(width, height)
-        }
-    }
-    Component {
-        id: flatBand
-        Shape {
-            preferredRendererType: Shape.CurveRenderer
-            // Its outside a pixel past the sidebar's edges and cut there: the
-            // renderer softens an edge, which let the panel through the
-            // band's outermost pixels.
-            clip: true
-            ShapePath {
-                strokeWidth: -1
-                fillColor: frameLook.frameTint
-                fillRule: ShapePath.OddEvenFill
-                PathRectangle { x: -1; y: -1; width: sidebar.width + 2; height: sidebar._panelHeight + 2 }
-                PathRectangle {
-                    x: sidebar.frameSide
-                    y: sidebar.frameTopBottom
-                    width: sidebar.width - 2 * sidebar.frameSide
-                    height: sidebar._panelHeight - 2 * sidebar.frameTopBottom
-                    radius: frameLook.innerRadius
+
+    /// The links in a note, in order: [{ start, end, href }]. A path that
+    /// names a file or folder on disk, from / or ~/ at a word's start (a
+    /// file: href), and a web address: http or https, or one written without
+    /// its scheme, from www. or a name ending in a common domain (an https
+    /// href). Nothing else: a note can be an AI tool's, and a click opens
+    /// what it says.
+    function noteLinks(text) {
+        var links = []
+        var m
+        if (typeof fileIO !== "undefined" && fileIO) {
+            var pathStart = /(^|[\s(])(~?\/)/g
+            while ((m = pathStart.exec(text)) !== null) {
+                var start = m.index + m[1].length
+                var lineEnd = text.indexOf("\n", start)
+                var found = fileIO.existingPathAt(text.substring(start, lineEnd < 0 ? text.length : lineEnd))
+                if (found.length) {
+                    links.push({ start: start, end: start + found.length,
+                                 href: "file://" + encodeURI(found.path) })
+                    pathStart.lastIndex = start + found.length
+                } else {
+                    pathStart.lastIndex = start + 1
                 }
             }
         }
+        var paths = links.length
+        var web = /https?:\/\/[^\s<>"]+|www\.[^\s<>"]+|[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)*\.(?:com|org|net|io|dev|jp|co|ai|me|gg|xyz|info|edu|gov|uk|de|fr|us|ca|au|tv|ly|so|to|cc|ch|nl|eu|page|site|tech|cloud)(?![\w-])(?:\/[^\s<>"]*)?/gi
+        while ((m = web.exec(text)) !== null) {
+            var url = _withoutTrailingPunctuation(m[0])
+            var s = m.index, e = s + url.length
+            var schemed = /^https?:\/\//i.test(url)
+            // Nothing after the scheme: plain text.
+            if (schemed && url.length <= url.indexOf("//") + 2) continue
+            // Inside a word, an email address or a path: not an address.
+            if (s > 0 && /[\w@\/.:~-]/.test(text.charAt(s - 1))) continue
+            var inPath = false
+            for (var i = 0; i < paths; i++)
+                if (s < links[i].end && e > links[i].start) inPath = true
+            if (inPath) continue
+            links.push({ start: s, end: e, href: schemed ? url : "https://" + url })
+            web.lastIndex = e
+        }
+        links.sort(function(a, b) { return a.start - b.start })
+        return links
     }
 
-    /// A note as StyledText: escaped, its line breaks kept, and each web
-    /// address in it a link. Only http and https: a note can be an AI tool's,
-    /// and a click opens what it says.
-    function linkified(text) {
+    /// A note as StyledText: escaped, its line breaks kept, and its links
+    /// (noteLinks) marked. `anchors`: "all", each a link to its href; "index",
+    /// each a link to its place in `links`, for the twin that finds the link
+    /// under the pointer; or that place, only that link a link (underlined:
+    /// StyledText underlines every link), the others in `color`.
+    function noteMarkup(text, links, anchors, color) {
         var out = ""
         var last = 0
-        var re = /https?:\/\/[^\s<>"]+/g
-        var m
-        while ((m = re.exec(text)) !== null) {
-            var url = _withoutTrailingPunctuation(m[0])
-            // Nothing after the scheme: plain text.
-            if (url.length <= url.indexOf("//") + 2) continue
-            // The address goes into the link unescaped: StyledText takes an
-            // attribute as written, and the pattern stops at a quote.
-            out += _escaped(text.substring(last, m.index))
-                 + "<a href=\"" + url + "\">" + _escaped(url) + "</a>"
-            last = m.index + url.length
-            re.lastIndex = last
+        for (var i = 0; i < links.length; i++) {
+            var l = links[i]
+            // The href goes in unescaped: StyledText takes an attribute as
+            // written, and no link holds a quote.
+            var shown = _escaped(text.substring(l.start, l.end))
+            out += _escaped(text.substring(last, l.start))
+            if (anchors === "all")
+                out += "<a href=\"" + l.href + "\">" + shown + "</a>"
+            else if (anchors === "index" || anchors === i)
+                out += "<a href=\"" + i + "\">" + shown + "</a>"
+            else
+                out += "<font color=\"" + color + "\">" + shown + "</font>"
+            last = l.end
         }
         return out + _escaped(text.substring(last))
+    }
+
+    /// A note as StyledText, each of its links a link.
+    function linkified(text) {
+        return noteMarkup(text, noteLinks(text), "all", "")
+    }
+
+    /// Opens a link from a card: a file or folder as Finder opens it; a web
+    /// address in the browser pane of the card's tab, or a new one beside
+    /// its pane, as a terminal's links open (Settings > Web), and in the
+    /// default browser with Cmd held.
+    function openCardLink(card, href) {
+        var web = /^https?:/i.test(href)
+        if (!web || !appSettings.browserOpensLinks || fileIO.isCommandPressed()) {
+            Qt.openUrlExternally(href)
+            return
+        }
+        var pane = card.leaf
+        if (!pane && card.linkRoot) {
+            var leaves = card.linkRoot.allLeaves()
+            for (var i = 0; i < leaves.length && !pane; i++)
+                if (leaves[i].isFocused) pane = leaves[i]
+            if (!pane && leaves.length > 0) pane = leaves[0]
+        }
+        if (pane && pane._openWebLink) pane._openWebLink(href)
+        else Qt.openUrlExternally(href)
+    }
+
+    /// The web page of a branch, from its repository's remote url: on
+    /// GitHub and Bitbucket only, whose pages are known; empty elsewhere.
+    function branchPageUrl(remote, host, branch) {
+        if (!remote || !branch || (host !== "github" && host !== "bitbucket")) return ""
+        var m = /^(?:ssh:\/\/)?(?:[^@\/]+@)?([^:\/]+)[:\/](.+?)(?:\.git)?\/?$/.exec(remote.replace(/^https?:\/\//, ""))
+        if (!m) return ""
+        var base = "https://" + m[1].replace(/:\d+$/, "") + "/" + m[2]
+        return base + (host === "github" ? "/tree/" : "/src/") + encodeURI(branch)
     }
 
     // A full stop or comma after an address is the sentence's. A closing
@@ -1298,6 +1317,15 @@ Rectangle {
         // The url of that repository's remote (sidebar.repoUrlOf), on a
         // line of its own under the place while the card shows all it has.
         property string repoUrl: ""
+        // The branch's page on its host (sidebar.branchPageUrl): empty when
+        // not known, and the branch is then not a link.
+        readonly property string branchPage: sidebar.branchPageUrl(repoUrl, branchHost, branch)
+        // A tab card's tab, whose pane a web link opens beside (openCardLink);
+        // a pane's card opens it beside `leaf`.
+        property Item linkRoot: null
+        // The note's links (sidebar.noteLinks), and the one under the pointer.
+        readonly property var _noteLinks: sidebar.noteLinks(note)
+        property int _hoveredNoteLink: -1
         property string paneCount: ""
         property bool disclosureShown: false
         property bool disclosureOpen: false
@@ -1534,7 +1562,15 @@ Rectangle {
                 if (card._moving) sidebar._dragMove(card.mapToItem(list, mouse.x, mouse.y).y)
                 else card._extendSelection(mouse.x, mouse.y)
             }
-            onClicked: if (!dragged) card.leftClicked()
+            onClicked: function(mouse) {
+                if (dragged) return
+                // The branch and the repository's url open the branch's page.
+                if (card.branchPage !== "" && (_pressField === branchText || _pressField === repoLine)) {
+                    sidebar.openCardLink(card, card.branchPage)
+                    return
+                }
+                card.leftClicked()
+            }
             onDoubleClicked: card.leftDoubleClicked()
             onReleased: {
                 _stopHold()
@@ -1821,7 +1857,9 @@ Rectangle {
                 visible: card.note.trim() !== ""
                 Layout.fillWidth: true
                 textFormat: Text.StyledText
-                text: sidebar.linkified(card.note)
+                // Only the link under the pointer underlined: StyledText
+                // underlines every link, so the others are only coloured.
+                text: sidebar.noteMarkup(card.note, card._noteLinks, card._hoveredNoteLink, linkColor)
                 wrapMode: Text.Wrap
                 maximumLineCount: card._showAll ? 6 : 1
                 elide: Text.ElideRight
@@ -1830,13 +1868,34 @@ Rectangle {
                 font.pixelSize: 11
                 color: card.theme ? card.theme.summaryColor : "white"
                 linkColor: card.theme ? card.theme.linkColor : "white"
-                onLinkActivated: function(link) { Qt.openUrlExternally(link) }
 
-                MouseArea {
+                // The same text, unseen, every link in it a link: it finds
+                // the link under the pointer, and takes a click on it.
+                Text {
+                    id: summaryLinks
+                    objectName: "noteLinks"
                     anchors.fill: parent
-                    acceptedButtons: Qt.NoButton
-                    cursorShape: card._grabbed ? Qt.ClosedHandCursor
-                               : summary.hoveredLink !== "" ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    opacity: 0
+                    textFormat: Text.StyledText
+                    text: sidebar.noteMarkup(card.note, card._noteLinks, "index", "")
+                    wrapMode: summary.wrapMode
+                    maximumLineCount: summary.maximumLineCount
+                    elide: summary.elide
+                    lineHeightMode: summary.lineHeightMode
+                    lineHeight: summary.lineHeight
+                    font: summary.font
+                    onHoveredLinkChanged: card._hoveredNoteLink = hoveredLink === "" ? -1 : parseInt(hoveredLink)
+                    onLinkActivated: function(link) {
+                        var l = card._noteLinks[parseInt(link)]
+                        if (l) sidebar.openCardLink(card, l.href)
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        acceptedButtons: Qt.NoButton
+                        cursorShape: card._grabbed ? Qt.ClosedHandCursor
+                                   : summaryLinks.hoveredLink !== "" ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    }
                 }
             }
 
@@ -1880,8 +1939,17 @@ Rectangle {
                     text: card.branch
                     elide: Text.ElideRight
                     maximumLineCount: 1
-                    font: placeLine.font
+                    font.family: placeLine.font.family
+                    font.pixelSize: placeLine.font.pixelSize
+                    // A link to its page on its host: underlined under the
+                    // pointer, and a click opens it (cardMouse).
+                    font.underline: card.branchPage !== "" && branchHover.hovered
                     color: placeLine.color
+                    HoverHandler {
+                        id: branchHover
+                        enabled: card.branchPage !== ""
+                        cursorShape: card._grabbed ? Qt.ClosedHandCursor : Qt.PointingHandCursor
+                    }
                 }
                 Text {
                     id: branchSep
@@ -1916,8 +1984,16 @@ Rectangle {
                 textFormat: Text.PlainText
                 text: card.repoUrl
                 wrapMode: Text.WrapAnywhere
-                font: placeLine.font
+                font.family: placeLine.font.family
+                font.pixelSize: placeLine.font.pixelSize
+                // A link to the branch's page, as the branch is.
+                font.underline: card.branchPage !== "" && repoHover.hovered
                 color: placeLine.color
+                HoverHandler {
+                    id: repoHover
+                    enabled: card.branchPage !== ""
+                    cursorShape: card._grabbed ? Qt.ClosedHandCursor : Qt.PointingHandCursor
+                }
             }
 
             // A split tab: how many panes it has.
@@ -2000,10 +2076,31 @@ Rectangle {
         anchors.rightMargin: 8 + sidebar.frameSide
         anchors.topMargin: sidebar.frameTopBottom
         anchors.bottomMargin: sidebar.frameTopBottom
-        topMargin: 8
-        bottomMargin: 8
+        // At the ends, room for the frame's rounded corners: at rest the
+        // first and last cards clear them, and scrolled, the cards pass
+        // under them (cut by the layer below).
+        topMargin: 8 + _cornerClearance
+        bottomMargin: 8 + _cornerClearance
+        // How far down from the inside's top a card (its own corners 8, the
+        // list 8 in from the inside's sides) must start to lie within the
+        // frame's corner arc: none while the arc stays within the side margin.
+        readonly property real _cornerClearance: {
+            var r = sidebarFrame.innerRadius, d = 8, rc = 8
+            var dx = r - d - rc
+            if (dx <= 0) return 0
+            return Math.ceil(r - rc - Math.sqrt((r - rc) * (r - rc) - dx * dx))
+        }
         spacing: 8
         clip: true
+        // Cut to the frame's rounded inside, where its corners reach past the
+        // list's side margins, so that no card is drawn over them.
+        layer.enabled: sidebarFrame.innerRadius > 8
+        layer.effect: MultiEffect {
+            maskEnabled: true
+            maskSource: listMask
+            maskThresholdMin: 0.5
+            maskSpreadAtMin: 1.0
+        }
         boundsBehavior: Flickable.StopAtBounds
         model: sidebar.tabs ? sidebar.tabs.tabsModel : null
         ScrollBar.vertical: ScrollBar { focusPolicy: Qt.NoFocus }
@@ -2197,9 +2294,10 @@ Rectangle {
 
             // A click on the chevron: the panes listed or folded, the tab
             // selected.
+            // The chevron only folds the panes away or lists them: the tab
+            // and the pane in focus stay as they are.
             function _toggle() {
                 if (split) sidebar.setExpanded(tabUuid, !expanded)
-                _select()
             }
 
             function _paneClick(card) {
@@ -2260,6 +2358,7 @@ Rectangle {
                     branch: row.leaves.length === 1 ? sidebar.branchOf(row.leaves[0]) : ""
                     branchHost: row.leaves.length === 1 ? sidebar.branchHostOf(row.leaves[0]) : ""
                     repoUrl: row.leaves.length === 1 ? sidebar.repoUrlOf(row.leaves[0]) : ""
+                    linkRoot: row.rootPane
                     paneCount: row.split ? qsTr("%1 panes").arg(row.leaves.length) : ""
                     disclosureShown: row.split
                     disclosureOpen: row.expanded
@@ -2372,6 +2471,24 @@ Rectangle {
                     }
                 }
             }
+        }
+    }
+
+    // The frame's inside over the list (list's layer.effect): the list is
+    // the inside less its side margins.
+    Item {
+        id: listMask
+        x: list.x
+        y: list.y
+        width: list.width
+        height: list.height
+        visible: false
+        layer.enabled: list.layer.enabled
+        Rectangle {
+            x: -8
+            width: parent.width + 16
+            height: parent.height
+            radius: sidebarFrame.innerRadius
         }
     }
 

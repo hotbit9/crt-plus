@@ -25,6 +25,7 @@
 #include <QGuiApplication>
 #include <QPointer>
 #include <QSet>
+#include <QUrl>
 #include <QWindow>
 #include <QtDebug>
 #include <cmath>
@@ -291,6 +292,32 @@ static quint8 closedTabKind(const QString &name)
     return 0;
 }
 
+// A MSG_REMOTE_BROWSER_REQ action as QML hears it; one the protocol does not
+// have has no name.
+static QString remoteBrowserActionName(quint8 action)
+{
+    switch (action) {
+    case REMOTE_BROWSER_OPEN:     return QStringLiteral("open");
+    case REMOTE_BROWSER_NAVIGATE: return QStringLiteral("navigate");
+    case REMOTE_BROWSER_CLOSE:    return QStringLiteral("close");
+    default:                      return QString();
+    }
+}
+
+// `address` as remote clients are sent it: percent-encoded, its host in
+// ASCII, when that is a remote_browser_url_ok() address; empty for any other
+// kind, and for one longer than REMOTE_BROWSER_URL_MAX.
+static QByteArray remoteBrowserUrlBytes(const QString &address)
+{
+    if (address.isEmpty()) return {};
+    const QUrl url(address);
+    if (!url.isValid()) return {};
+    const QByteArray bytes = url.toEncoded(QUrl::FullyEncoded);
+    if (!remote_browser_url_ok(reinterpret_cast<const uint8_t *>(bytes.constData()), static_cast<size_t>(bytes.size())))
+        return {};
+    return bytes;
+}
+
 SessionManagerBackend::SessionManagerBackend(QObject *parent)
     : QObject(parent)
 {
@@ -377,6 +404,12 @@ SessionManagerBackend::SessionManagerBackend(QObject *parent)
                                   op == PANE_ARRANGE_SWAP ? otherSessionId : QString(), expectedTabId,
                                   size ? int(percent) : 0, along);
     }, Qt::QueuedConnection);
+    // Queued for the same reason: naming a tab sends every pane's META.
+    connect(DaemonClient::instance(), &DaemonClient::tabActionRequested,
+            this, [this](quint32 requestId, const QString &requester, const QString &target, const QString &tabId,
+                         int facts, const QStringList &paneIds, int action, int timeoutMs, const QVariantMap &args) {
+        emit tabActionRequested(requestId, requester, target, tabId, facts, paneIds, action, timeoutMs, args);
+    }, Qt::QueuedConnection);
     // Queued for the same reason. A request this app cannot take as it came is
     // refused here, saying why.
     connect(DaemonClient::instance(), &DaemonClient::profileRequested,
@@ -390,6 +423,12 @@ SessionManagerBackend::SessionManagerBackend(QObject *parent)
         }
         emit profileRequested(requestId, profileOpName(op), profileScopeName(scope), tabId, paneId, paneIds,
                               QString::fromUtf8(name), QString::fromUtf8(other), QString::fromUtf8(settings));
+    }, Qt::QueuedConnection);
+    // Queued for the same reason: opening a browser pane splits a pane.
+    connect(DaemonClient::instance(), &DaemonClient::browserRequested,
+            this, [this](quint32 requestId, const QString &requester, const QString &browserId, int action,
+                         int timeoutMs, const QVariantMap &args) {
+        emit browserRequested(requestId, requester, browserId, action, timeoutMs, args);
     }, Qt::QueuedConnection);
     // A remote client's requests about what publishPaneAiSession(),
     // publishPaneAiAsk() and publishClosedTabs() showed it. Queued for the same
@@ -407,6 +446,15 @@ SessionManagerBackend::SessionManagerBackend(QObject *parent)
             this, &SessionManagerBackend::closedTabReopenRequested, Qt::QueuedConnection);
     connect(DaemonClient::instance(), &DaemonClient::closedTabDeleteRequested,
             this, &SessionManagerBackend::closedTabDeleteRequested, Qt::QueuedConnection);
+    // And about what publishBrowserPanes() showed it. Queued for the same
+    // reason: opening a browser pane splits a pane.
+    connect(DaemonClient::instance(), &DaemonClient::remoteBrowserRequested,
+            this, [this](quint32 requestId, quint8 action, const QString &sessionId, const QString &browserId,
+                         const QString &url) {
+        const QString name = remoteBrowserActionName(action);
+        if (!name.isEmpty())
+            emit remoteBrowserRequested(requestId, name, sessionId, browserId, url);
+    }, Qt::QueuedConnection);
 
     // Tab notes. Only scope TAB is ours: a session or window note with the
     // same id belongs to that pane's KSession.
@@ -600,7 +648,7 @@ QVariantList SessionManagerBackend::tabAnswerDefaultRules() const
     return out;
 }
 
-void SessionManagerBackend::sendTabAnswerRules(const QVariantList &rules)
+void SessionManagerBackend::sendTabAnswerRules(const QVariantList &rules, bool answerMcp)
 {
     // [2B count] count x { [2B len][question][2B len][answer][1B flags] }, ticked rows only.
     // A row the wire cannot carry is left out rather than cut short: half a
@@ -621,6 +669,7 @@ void SessionManagerBackend::sendTabAnswerRules(const QVariantList &rules)
         rows.append(answer);
         quint8 flags = tabRuleAiFlags(m.value(QStringLiteral("id")).toString());
         if (m.value(QStringLiteral("setApart")).toBool()) flags |= TAB_RULE_SET_APART;
+        if (!answerMcp) flags |= TAB_RULE_NOT_MCP;
         rows.append(static_cast<char>(flags));
         ++count;
     }
@@ -690,10 +739,100 @@ void SessionManagerBackend::answerPaneArrange(uint requestId, int status)
                                                       static_cast<quint8>(status));
 }
 
+bool SessionManagerBackend::answerTabAction(uint requestId, int status, const QVariantMap &result)
+{
+    // Out of a byte's range is no status: DaemonClient sends it as TAB_ACTION_FAILED.
+    const quint8 wire = status >= 0 && status <= 0xff ? static_cast<quint8>(status) : quint8(0xff);
+    return DaemonClient::instance()->sendTabActionResponse(static_cast<quint32>(requestId), wire, result);
+}
+
+QVariantMap SessionManagerBackend::tabActionValues() const
+{
+    return {
+        {QStringLiteral("actions"), QVariantMap{
+            {QStringLiteral("renameTab"), int(TAB_ACTION_RENAME_TAB)},
+            {QStringLiteral("renamePane"), int(TAB_ACTION_RENAME_PANE)},
+        }},
+        {QStringLiteral("facts"), QVariantMap{
+            {QStringLiteral("ownsPane"), int(TAB_ACTION_FACT_OWNS_PANE)},
+            {QStringLiteral("ownsTab"), int(TAB_ACTION_FACT_OWNS_TAB)},
+            {QStringLiteral("ownPane"), int(TAB_ACTION_FACT_OWN_PANE)},
+            {QStringLiteral("ownTab"), int(TAB_ACTION_FACT_OWN_TAB)},
+        }},
+        {QStringLiteral("statuses"), QVariantMap{
+            {QStringLiteral("ok"), int(TAB_ACTION_OK)},
+            {QStringLiteral("noSession"), int(TAB_ACTION_NO_SESSION)},
+            {QStringLiteral("tabChanged"), int(TAB_ACTION_TAB_CHANGED)},
+            {QStringLiteral("notYours"), int(TAB_ACTION_NOT_YOURS)},
+            {QStringLiteral("notAllowed"), int(TAB_ACTION_NOT_ALLOWED)},
+            {QStringLiteral("failed"), int(TAB_ACTION_FAILED)},
+            {QStringLiteral("refused"), int(TAB_ACTION_REFUSED)},
+        }},
+        {QStringLiteral("limits"), QVariantMap{
+            {QStringLiteral("nameMax"), int(TAB_OPEN_MAX_TITLE)},
+        }},
+    };
+}
+
 void SessionManagerBackend::answerProfile(uint requestId, int status, const QString &text)
 {
     DaemonClient::instance()->sendProfileResponse(static_cast<quint32>(requestId), static_cast<quint8>(status),
                                                   text);
+}
+
+bool SessionManagerBackend::answerBrowser(uint requestId, int status, const QVariantMap &result)
+{
+    // Out of a byte's range is no status: DaemonClient sends it as BROWSER_FAILED.
+    const quint8 wire = status >= 0 && status <= 0xff ? static_cast<quint8>(status) : quint8(0xff);
+    return DaemonClient::instance()->sendBrowserResponse(static_cast<quint32>(requestId), wire, result);
+}
+
+QVariantMap SessionManagerBackend::browserActions() const
+{
+    return {
+        {QStringLiteral("open"), int(BROWSER_OPEN)},
+        {QStringLiteral("list"), int(BROWSER_LIST)},
+        {QStringLiteral("navigate"), int(BROWSER_NAVIGATE)},
+        {QStringLiteral("read"), int(BROWSER_READ)},
+        {QStringLiteral("click"), int(BROWSER_CLICK)},
+        {QStringLiteral("type"), int(BROWSER_TYPE)},
+        {QStringLiteral("press"), int(BROWSER_PRESS)},
+        {QStringLiteral("wait"), int(BROWSER_WAIT)},
+        {QStringLiteral("eval"), int(BROWSER_EVAL)},
+        {QStringLiteral("console"), int(BROWSER_CONSOLE)},
+        {QStringLiteral("screenshot"), int(BROWSER_SCREENSHOT)},
+        {QStringLiteral("scroll"), int(BROWSER_SCROLL)},
+        {QStringLiteral("viewport"), int(BROWSER_VIEWPORT)},
+        {QStringLiteral("select"), int(BROWSER_SELECT)},
+        {QStringLiteral("close"), int(BROWSER_CLOSE)},
+        {QStringLiteral("ask"), int(BROWSER_ASK)},
+        {QStringLiteral("dialog"), int(BROWSER_DIALOG)},
+        {QStringLiteral("upload"), int(BROWSER_UPLOAD)},
+        {QStringLiteral("link"), int(BROWSER_LINK)},
+    };
+}
+
+QVariantMap SessionManagerBackend::browserAskLimits() const
+{
+    return {
+        {QStringLiteral("reasonMax"), int(TAB_HANDOVER_REASON_MAX)},
+        {QStringLiteral("cooldownMs"), TAB_HANDOVER_DENY_COOLDOWN_MS},
+    };
+}
+
+QVariantMap SessionManagerBackend::browserStatuses() const
+{
+    return {
+        {QStringLiteral("ok"), int(BROWSER_OK)},
+        {QStringLiteral("noApp"), int(BROWSER_NO_APP)},
+        {QStringLiteral("noOrigin"), int(BROWSER_NO_ORIGIN)},
+        {QStringLiteral("noPane"), int(BROWSER_NO_PANE)},
+        {QStringLiteral("notHandedOver"), int(BROWSER_NOT_HANDED_OVER)},
+        {QStringLiteral("notAllowed"), int(BROWSER_NOT_ALLOWED)},
+        {QStringLiteral("failed"), int(BROWSER_FAILED)},
+        {QStringLiteral("timeout"), int(BROWSER_TIMEOUT)},
+        {QStringLiteral("refused"), int(BROWSER_REFUSED)},
+    };
 }
 
 void SessionManagerBackend::refusePaneClose(const QString &sessionId)
@@ -789,6 +928,73 @@ void SessionManagerBackend::publishClosedTabs(const QVariantList &entries)
     appendU16(payload, count);
     payload.append(rows);
     DaemonClient::instance()->sendClosedTabs(payload);
+}
+
+void SessionManagerBackend::publishBrowserPanes(const QVariantList &panes)
+{
+    // [2B count] count x { [36B browser_id][36B tab_id][36B session_id]
+    //                      [1B flags][2B len][url][2B len][title] }
+    // Left out, as publishClosedTabs() leaves rows out: a pane without a
+    // lowercase uuid id, or with the id of a pane before it, since a remote
+    // client names a pane by its id; one without a lowercase uuid tab; every
+    // pane past the first BROWSER_PANES_MAX carried.
+    QByteArray rows;
+    quint16 count = 0;
+    QSet<QString> ids;
+    for (const QVariant &v : panes) {
+        if (count == BROWSER_PANES_MAX) break;
+        const QVariantMap m = v.toMap();
+        const QString id = m.value(QStringLiteral("browserId")).toString();
+        const QString tabId = m.value(QStringLiteral("tabId")).toString();
+        if (!DaemonClient::isLowercaseUuid(id) || ids.contains(id) || !DaemonClient::isLowercaseUuid(tabId))
+            continue;
+        ids.insert(id);
+        const QString sessionId = m.value(QStringLiteral("sessionId")).toString();
+        const QByteArray url = remoteBrowserUrlBytes(m.value(QStringLiteral("url")).toString());
+        const QByteArray title = appTextForWire(m.value(QStringLiteral("title")).toString(),
+                                                static_cast<int>(TAB_LIST_TEXT_MAX));
+        rows.append(id.toLatin1());
+        rows.append(tabId.toLatin1());
+        rows.append(DaemonClient::isLowercaseUuid(sessionId) ? sessionId.toLatin1()
+                                                             : QByteArray(static_cast<int>(SESSION_ID_LEN), '\0'));
+        rows.append(static_cast<char>(m.value(QStringLiteral("ai")).toBool() ? BROWSER_PANE_AI : 0));
+        appendU16(rows, static_cast<quint16>(url.size()));
+        rows.append(url);
+        appendU16(rows, static_cast<quint16>(title.size()));
+        rows.append(title);
+        ++count;
+    }
+    QByteArray payload;
+    appendU16(payload, count);
+    payload.append(rows);
+    DaemonClient::instance()->sendBrowserPanes(payload);
+}
+
+void SessionManagerBackend::publishWebSettings(const QString &homePage, const QString &searchEngine,
+                                               int zoomPercent, bool blockAds)
+{
+    // [2B len][home_page][1B len][search_engine][2B zoom_percent][1B flags]
+    const QByteArray home = remoteBrowserUrlBytes(homePage);
+    // In UTF-8 a character past ASCII is bytes of 0x80 and up, which no key holds.
+    QByteArray engine = searchEngine.toUtf8();
+    if (!web_search_engine_ok(reinterpret_cast<const uint8_t *>(engine.constData()),
+                              static_cast<size_t>(engine.size())))
+        engine = QByteArrayLiteral("duckduckgo");
+    const int zoom = qBound(static_cast<int>(WEB_ZOOM_MIN_PERCENT), zoomPercent,
+                            static_cast<int>(WEB_ZOOM_MAX_PERCENT));
+    QByteArray payload;
+    appendU16(payload, static_cast<quint16>(home.size()));
+    payload.append(home);
+    payload.append(static_cast<char>(engine.size()));
+    payload.append(engine);
+    appendU16(payload, static_cast<quint16>(zoom));
+    payload.append(static_cast<char>(blockAds ? WEB_SETTINGS_BLOCK_ADS : 0));
+    DaemonClient::instance()->sendWebSettings(payload);
+}
+
+QString SessionManagerBackend::remoteBrowserUrl(const QString &address) const
+{
+    return QString::fromLatin1(remoteBrowserUrlBytes(address));
 }
 
 void SessionManagerBackend::answerRemoteAction(uint requestId, int status)
@@ -1273,4 +1479,9 @@ void SessionManagerBackend::setAutoAnswerPhrases(const QVariantList &phrases)
     }
     // Namespace-qualified: the unqualified name would resolve to this method.
     Konsole::setAutoAnswerPhrases(out);
+}
+
+void SessionManagerBackend::setAutoAnswerMcp(bool on)
+{
+    Konsole::setAutoAnswerMcp(on);
 }

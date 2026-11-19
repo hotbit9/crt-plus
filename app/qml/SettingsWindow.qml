@@ -26,7 +26,7 @@ import QtQuick.Layouts 1.3
 ApplicationWindow {
     id: settings_window
     title: qsTr("Settings")
-    width: 640
+    width: 700
     height: 720
 
     onVisibleChanged: if (!visible) appRoot.settingsOwnerWindow = null
@@ -44,9 +44,10 @@ ApplicationWindow {
     property int currentTab: 0
     property var remoteAccessBackend: null
 
-    // The "AI" entry of tabModel, and its page in the StackLayout below, which
-    // has the pages in tabModel's order.
+    // The "AI" and "Web" entries of tabModel, and their pages in the
+    // StackLayout below, which has the pages in tabModel's order.
     readonly property int aiTab: tabModel.findIndex(function(tab) { return tab.key === "ai" })
+    readonly property int webTab: tabModel.findIndex(function(tab) { return tab.key === "web" })
 
     // Each tab's icon: a character, or an SF Symbol (`symbol`). A tab that
     // code opens has a `key` to find it by.
@@ -56,6 +57,7 @@ ApplicationWindow {
         { icon: "\u2738", label: qsTr("Effects") },
         { icon: ">_",     label: qsTr("Terminal") },
         { icon: "",       symbol: "sidebar.left", label: qsTr("Sidebar") },
+        { icon: "",       symbol: "globe", label: qsTr("Web"), key: "web" },
         { icon: "\u2726", label: qsTr("AI"), key: "ai" },
         { icon: "\u21C4", label: qsTr("Remote") }
     ]
@@ -191,6 +193,14 @@ ApplicationWindow {
             }
             Item {
                 SettingsSidebarTab {
+                    anchors {
+                        fill: parent
+                        margins: 20
+                    }
+                }
+            }
+            Item {
+                SettingsWebTab {
                     anchors {
                         fill: parent
                         margins: 20

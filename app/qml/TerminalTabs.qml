@@ -915,6 +915,138 @@ Item {
         _runAfterAppend()
     }
 
+    /// Split the pane running `paneSessionId` for an AI tool with a browser
+    /// pane opening `url`, below it or to its right. The page is `openedBy`'s,
+    /// that tool's session, and the `openedOrder`th an AI tool opened. The
+    /// focus stays where it is. Calls `done(outcome, page, tabId)` once: "ok"
+    /// with the new page and its tab's id, "no pane" when no pane of this
+    /// window runs that session, "refused" when it cannot be split now, and
+    /// "failed" when the split gave no page. A page waits for nothing, but the
+    /// split still takes its turn after an append, as splitPaneForAgent's
+    /// does: the tabs are not changed while one is being built.
+    function splitBrowserForAgent(paneSessionId, below, url, openedBy, openedOrder, done) {
+        if (_appending) {
+            _afterAppend = _afterAppend.concat([function() {
+                splitBrowserForAgent(paneSessionId, below, url, openedBy, openedOrder, done)
+            }])
+            return
+        }
+        var leaf = _leafOfTerminal(_terminalForSession(paneSessionId))
+        if (!leaf) {
+            done("no pane", null, "")
+            return
+        }
+        if (terminalWindow._restoreMode || !leaf.isLeaf || leaf._splitting) {
+            done("refused", null, "")
+            return
+        }
+        var made = leaf.split(below ? Qt.Vertical : Qt.Horizontal,
+                              { paneKind: "browser", url: url, openedBy: openedBy, openedOrder: openedOrder }, true)
+        if (!made || !made.browser) {
+            done("failed", null, "")
+            return
+        }
+        broadcastAllTabMetadata()
+        done("ok", made.browser, tabIdOfSession(paneSessionId) || "")
+    }
+
+    /// Open `url` for the pane running `paneSessionId` as a click on a link
+    /// in its terminal does (SplitPane._openWebLink): a sign-in page an AI
+    /// tool running there opened. The page is the person's. Calls
+    /// `done(outcome)` once: "ok", "no pane", "late" or "failed". Takes its
+    /// turn after an append, as splitBrowserForAgent does, and shows nothing
+    /// once Date.now() is past `deadline` ("late"): the tool is then told it
+    /// timed out, and opens the page in the default browser itself.
+    function openLinkForAgent(paneSessionId, url, deadline, done) {
+        if (_appending) {
+            _afterAppend = _afterAppend.concat([function() { openLinkForAgent(paneSessionId, url, deadline, done) }])
+            return
+        }
+        if (Date.now() > deadline) {
+            done("late")
+            return
+        }
+        var leaf = _leafOfTerminal(_terminalForSession(paneSessionId))
+        if (!leaf || !leaf._alive) {
+            done("no pane")
+            return
+        }
+        done(leaf._openWebLink(url) ? "ok" : "failed")
+    }
+
+    /// Every browser pane of this window's tabs, in tab and pane order, as
+    /// [{ leaf, tabIndex, leafCount }]: its SplitPane, its tab's row, and how
+    /// many panes that tab has. None of a tab closing now, and none of a pane
+    /// closing.
+    function _browserLeaves() {
+        var out = []
+        for (var i = 0; i < tabsModel.count; i++) {
+            var rootPane = tabRepeater.itemAt(i)
+            if (!rootPane || !rootPane._alive) continue
+            var leaves = rootPane.allLeaves()
+            for (var j = 0; j < leaves.length; j++)
+                if (leaves[j].isBrowser && leaves[j].browser && leaves[j]._alive)
+                    out.push({ leaf: leaves[j], tabIndex: i, leafCount: leaves.length })
+        }
+        return out
+    }
+
+    /// Every browser pane of this window's tabs, in tab and pane order, as
+    /// [{ page, tabId }]: for AI tools and remote clients (main.qml
+    /// _browserPanes).
+    function browserPanes() {
+        return _browserLeaves().map(function(found) {
+            return { page: found.leaf.browser, tabId: tabsModel.get(found.tabIndex).tabUuid || "" }
+        })
+    }
+
+    /// Close the browser pane showing `page` for an AI tool, as
+    /// closePaneBySessionId closes a terminal pane for one: the only pane of
+    /// a tab closes as its tab, but never the last tab of the last window.
+    /// Calls `done(outcome)` once: "pane", "tab", "last window", or "gone"
+    /// when no pane of this window shows the page now. Takes its turn after
+    /// an append, as splitBrowserForAgent does.
+    function closeBrowserForAgent(page, done) {
+        if (_appending) {
+            _afterAppend = _afterAppend.concat([function() { closeBrowserForAgent(page, done) }])
+            return
+        }
+        var found = page ? _browserLeaves().filter(function(b) { return b.leaf.browser === page })[0] : null
+        if (!found) {
+            done("gone")
+            return
+        }
+        var leaf = found.leaf
+        if (found.leafCount === 1) {
+            if (tabsModel.count <= 1 && appRoot.windows.length <= 1) {
+                done("last window")
+                return
+            }
+            closeTab(found.tabIndex, true)
+            done("tab")
+        } else if (leaf.parentSplitPane) {
+            // Kept for Reopen Closed Tab, as the person's close of it is.
+            rememberClosedPane(leaf)
+            leaf.parentSplitPane.removeChild(leaf)
+            broadcastAllTabMetadata()
+            done("pane")
+        } else {
+            done("gone")
+        }
+    }
+
+    /// The title of the tab whose pane runs `sessionId`, and the program in
+    /// the foreground there, as { title, program }, for the person's
+    /// hand-over dialog; null when no pane of this window runs it.
+    function askerOfSession(sessionId) {
+        var found = sessionId ? _findSessionLeaf(sessionId) : null
+        if (!found || !found.terminal) return null
+        var entry = tabsModel.get(found.tabIndex)
+        return { title: displayTitle(entry.customTitle, entry.title, entry.currentDir, entry.foregroundProcess,
+                                     entry.foregroundProcessLabel),
+                 program: found.terminal.foregroundProcessName || "" }
+    }
+
     /// Split the pane running `paneSessionId` for a remote client
     /// (MSG_PANE_SPLIT), the new pane below it or to its right: a split for an
     /// AI tool with no command and no name, so the focus stays where it is,
@@ -2433,6 +2565,8 @@ Item {
                 }
             }
         }
+        // Which terminal pane each browser pane belongs to may have changed.
+        appRoot.publishBrowserPanesSoon()
     }
 
     /// Right after a split, every pane of the tab sends its META at once,
@@ -2645,6 +2779,51 @@ Item {
         broadcastAllTabMetadata()
     }
 
+    /// An AI tool names tab `tabId` (MSG_TAB_ACTION_REQ), as Rename Tab does,
+    /// an empty name as Reset Tab Title. With `paneIds`, only while the tab's
+    /// panes with a session are exactly those. Returns "ok", "tab changed" for
+    /// a tab not here or whose panes changed, or "busy" while this window
+    /// cannot change (_canRearrange).
+    function renameTabForAgent(tabId, paneIds, name) {
+        var tabIndex = _rowForListedTab(tabId)
+        var rootPane = tabIndex >= 0 ? tabRepeater.itemAt(tabIndex) : null
+        if (!rootPane) return "tab changed"
+        if (paneIds) {
+            var held = []
+            var leaves = rootPane.allLeaves()
+            for (var i = 0; i < leaves.length; i++)
+                if (leaves[i].terminal) held.push(leaves[i].terminal.getDaemonSessionId())
+            if (held.sort().join(",") !== paneIds.slice().sort().join(",")) return "tab changed"
+        }
+        if (!_canRearrange()) return "busy"
+        if (name === "") {
+            resetCustomTitle(tabIndex)
+        } else {
+            tabsModel.setProperty(tabIndex, "customTitle", name)
+            broadcastAllTabMetadata()
+        }
+        return "ok"
+    }
+
+    /// An AI tool names the pane running `paneSessionId` in tab `tabId`
+    /// (MSG_TAB_ACTION_REQ), as Rename Pane does: only a pane of a split tab;
+    /// an empty name, as Reset Pane Name, any pane. Returns "ok", "gone",
+    /// "tab changed", "not split" or "busy".
+    function renamePaneForAgent(tabId, paneSessionId, name) {
+        var leaf = _leafOfTerminal(_terminalForSession(paneSessionId))
+        if (!leaf) return "gone"
+        var tabIndex = _rowForListedTab(tabId)
+        if (tabIndex < 0 || _tabIndexForSession(paneSessionId) !== tabIndex) return "tab changed"
+        if (name !== "" && !leaf.parentSplitPane) return "not split"
+        if (!_canRearrange()) return "busy"
+        if (name === "") resetPaneName(leaf)
+        else {
+            leaf.paneName = name
+            broadcastAllTabMetadata()
+        }
+        return "ok"
+    }
+
     /// A remote client named the pane showing terminal `t` (MSG_PANE_RENAME):
     /// applied as the dialog applies a name, so only to a pane of a split tab,
     /// and an empty name as resetPaneName. broadcastAllTabMetadata() hands the
@@ -2670,14 +2849,17 @@ Item {
     // panes (SplitPane._browserFrozen).
 
     /// Whether something is drawn over this window's panes now: the tab
-    /// strip's menu, the browser button's menu, a terminal's menu, the sidebar's pane menu, the dim
-    /// popup, Split with Browser's dialog, or the sidebar sliding in or out
-    /// (it moves the panes without moving the page).
+    /// strip's menu, the browser button's menu, a page's site menu, a
+    /// terminal's menu, the sidebar's pane menu, the dim popup, Split with
+    /// Browser's dialog or Clear Browsing Data's question (_askingForPage), or
+    /// the sidebar sliding in or out (it moves the panes without moving the
+    /// page).
     readonly property bool browsersFrozen: tabContextMenu.visible || paneDimPopup.visible || _askingForPage
-                                           || browserMenu.visible
+                                           || browserMenu.visible || siteMenu.visible
                                            || !!_paneMenuShown
                                            || (!!sidebarLoader.item && !!sidebarLoader.item.paneMenuShown)
                                            || sidebarSlide._animation.running
+    // Split with Browser's dialog or Clear Browsing Data's question is up.
     property bool _askingForPage: false
     // The terminal's menu (FullContextMenu) open now, or null: each terminal
     // has its own, which tells of itself through paneMenuShown().
@@ -2687,24 +2869,29 @@ Item {
         else if (_paneMenuShown === menu) _paneMenuShown = null
     }
 
-    /// Split with Browser: ask for an address, then split the current tab's
-    /// focused pane `orientation` with a browser pane opening it. The
-    /// address offered is on this computer, at the port used last.
+    /// Split with Browser: split the current tab's focused pane
+    /// `orientation` with a browser pane opening Settings > Web > Home Page;
+    /// without one, ask for an address first. The address offered is on this
+    /// computer, at the port used last; text that is no address is searched
+    /// for.
     function openBrowserSplit(orientation) {
         var leaf = paneMenuLeaf(currentIndex)
         if (!leaf || leaf._splitting) return
-        _askingForPage = true
-        var text = ""
-        try {
-            text = nativeAlert.prompt(qsTr("Split with Browser"), qsTr("Address:"),
-                                      "http://localhost:" + appSettings.browserLastPort)
-        } finally {
-            _askingForPage = false
+        var url = appSettings.webHomePage
+        if (url === "") {
+            _askingForPage = true
+            var text = ""
+            try {
+                text = nativeAlert.prompt(qsTr("Split with Browser"), qsTr("Address:"),
+                                          "http://localhost:" + appSettings.browserLastPort)
+            } finally {
+                _askingForPage = false
+            }
+            url = Utils.browserUrl(text, appSettings.webSearchEngine)
         }
-        var url = Utils.browserUrl(text)
         if (url === "") return
-        // The prompt ran a nested event loop: the pane can have closed, been
-        // split, or gone with its tab meanwhile.
+        // A prompt, when there was one, ran a nested event loop: the pane can
+        // have closed, been split, or gone with its tab meanwhile.
         if (!leaf._alive || !leaf.isLeaf || _indexOfRootPane(leaf._rootPane()) < 0) return
         rememberBrowserPort(url)
         if (leaf.split(orientation, { paneKind: "browser", url: url }))
@@ -3903,33 +4090,74 @@ Item {
     // full screen, the sidebar's top bar.
     Menu {
         id: browserMenu
-        MenuItem {
-            text: qsTr("Block Ads and Trackers")
-            checkable: true
-            checked: appSettings.browserBlockAds
-            onTriggered: appSettings.browserBlockAds = checked
-        }
+        BlockAdsMenuItem { }
         MenuSeparator { }
-        MenuItem {
-            text: qsTr("Clear Browsing Data…")
-            onTriggered: Qt.callLater(tabsRoot.clearBrowsingData)
-        }
+        ClearBrowsingDataMenuItem { }
     }
-    /// Asks first: it signs every site out.
+    // The items both browser menus have (browserMenu, siteMenu).
+    component BlockAdsMenuItem: MenuItem {
+        text: qsTr("Block Ads and Trackers")
+        checkable: true
+        // A Binding, not a plain one, which a click would break: Settings >
+        // Web changes it too.
+        Binding on checked { value: appSettings.browserBlockAds }
+        onTriggered: appSettings.browserBlockAds = checked
+    }
+    // Asks once the click that closes the menu is done (Qt.callLater).
+    component ClearBrowsingDataMenuItem: MenuItem {
+        text: qsTr("Clear Browsing Data…")
+        onTriggered: Qt.callLater(tabsRoot.clearBrowsingData)
+    }
+    /// Clear Browsing Data from a browser menu (appRoot.clearBrowsingData,
+    /// which asks first), with the pages frozen while it asks.
     function clearBrowsingData() {
         _askingForPage = true
-        var ok = false
         try {
-            ok = nativeAlert.confirm(qsTr("Clear Browsing Data?"),
-                qsTr("Browser panes forget their cookies, caches and site data. Every site you are signed in to signs you out."),
-                qsTr("Clear"))
+            appRoot.clearBrowsingData()
         } finally {
             _askingForPage = false
         }
-        if (ok) browserData.clear()
     }
+    /// The browser button's menu, under `button` (TitleBar).
     function showBrowserMenu(button) {
         browserMenu.popup(button, 0, button.height)
+    }
+
+    // A browser pane's site button's, at the start of its address field: the
+    // page's connection, then what can be done about the site.
+    Menu {
+        id: siteMenu
+        property string address: ""
+        readonly property bool secure: /^https:/i.test(address)
+        MenuItem {
+            enabled: false
+            text: siteMenu.secure ? qsTr("Connection Is Secure") : qsTr("Connection Is Not Secure")
+        }
+        MenuSeparator { }
+        BlockAdsMenuItem { }
+        MenuItem {
+            text: qsTr("Copy Address")
+            enabled: siteMenu.address !== ""
+            onTriggered: fileIO.setClipboardText(siteMenu.address)
+        }
+        MenuSeparator { }
+        ClearBrowsingDataMenuItem { }
+        MenuItem {
+            text: qsTr("Web Settings…")
+            onTriggered: {
+                appRoot.settingsOwnerWindow = terminalWindow
+                appRoot.settingsWindow.currentTab = appRoot.settingsWindow.webTab
+                appRoot.settingsWindow.show()
+                appRoot.settingsWindow.requestActivate()
+                appRoot.settingsWindow.raise()
+            }
+        }
+    }
+    /// The site menu of the page at `address`, under `button`, the site
+    /// button of its toolbar (SplitPane).
+    function showSiteMenu(button, address) {
+        siteMenu.address = address || ""
+        siteMenu.popup(button, 0, button.height + 4)
     }
 
     // A child of the window's tabs rather than of the strip: the sidebar opens
@@ -4485,6 +4713,16 @@ Item {
                     initialCommand: model.initialCommand || ""
                     openedInBackground: model.openedInBackground || false
                     shouldHaveFocus: terminalWindow.active && StackLayout.isCurrentItem
+                    // StackLayout sizes only the current tab and leaves the
+                    // others at 0x0, so a tab opened in the background had no
+                    // terminal size until it was shown and its program ran at
+                    // the PTY's 24x80. Every tab gets the stack's size (the
+                    // layout's own sizing of the current one keeps these
+                    // bindings), and a hidden tab sets its session's size from
+                    // it, once the window is not being rebuilt.
+                    width: stack.width
+                    height: stack.height
+                    inBackgroundTab: !StackLayout.isCurrentItem && !terminalWindow._restoreMode
                     onShouldHaveFocusChanged: {
                         if (shouldHaveFocus) {
                             activateFocused()

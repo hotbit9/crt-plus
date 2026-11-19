@@ -178,6 +178,9 @@ Flickable {
             onNewFrameSize: function(value) { appSettings.sidebarFrameSize = value }
             topBottom: appSettings.sidebarFrameTopBottom
             onNewTopBottom: function(value) { appSettings.sidebarFrameTopBottom = value }
+            hasRadius: true
+            radius: appSettings.sidebarFrameRadius
+            onNewRadius: function(value) { appSettings.sidebarFrameRadius = value }
             shininess: appSettings.sidebarFrameShininess
             onNewShininess: function(value) { appSettings.sidebarFrameShininess = value }
             frameColor: appSettings.sidebarFrameColor

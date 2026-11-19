@@ -65,17 +65,16 @@ Rectangle {
         onDoubleClicked: windowChrome.titleBarDoubleClicked(terminalWindow)
     }
 
-    // Centred like the native title, over the part of the bar right of the
-    // sidebar, and kept clear of the buttons on both sides so that it stays
-    // centred there. Without a sidebar, that is the whole bar.
+    // Centred on the window's width, like the native title, while it fits
+    // between the sidebar (or the buttons on the left) and the buttons on
+    // the right; else moved over as far as it needs, then cut short.
     Text {
-        readonly property real _centre: (titleBar._sidebarWidth + titleBar.width) / 2
         readonly property real _left: Math.max(sidebarButton.x + sidebarButton.width,
                                                titleBar._sidebarWidth) + 8
         readonly property real _right: trailingButtons.x - 8
         anchors.verticalCenter: parent.verticalCenter
-        width: Math.min(implicitWidth, Math.max(0, 2 * Math.min(_centre - _left, _right - _centre)))
-        x: _centre - width / 2
+        width: Math.min(implicitWidth, Math.max(0, _right - _left))
+        x: Math.max(_left, Math.min((titleBar.width - width) / 2, _right - width))
         text: terminalWindow.title
         textFormat: Text.PlainText
         elide: Text.ElideRight

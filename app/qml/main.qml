@@ -21,11 +21,16 @@ import QtQuick 2.2
 
 import "menus"
 import "ProfileTools.js" as ProfileTools
+import "TabActions.js" as TabActions
+import "BrowserTools.js" as BrowserTools
+import "RemoteBrowser.js" as RemoteBrowser
 
 QtObject {
     id: appRoot
 
     property var windows: []
+    // A window opening or closing opens or closes its browser panes.
+    onWindowsChanged: publishBrowserPanesSoon()
     property var activeTerminalWindow: null
     property var settingsOwnerWindow: null
     property var aboutOwnerWindow: null
@@ -48,6 +53,15 @@ QtObject {
     readonly property int _closedTabsKept: 20
     // Every change assigns a new array: sent once this turn's changes are done.
     on_ClosedTabsChanged: Qt.callLater(_publishClosedTabs)
+
+    /// Clear Browsing Data, from a browser menu (TerminalTabs.clearBrowsingData)
+    /// or Settings > Web: asked first, as every site signs out.
+    function clearBrowsingData() {
+        if (nativeAlert.confirm(qsTr("Clear Browsing Data?"),
+                qsTr("Browser panes forget their cookies, caches and site data. Every site you are signed in to signs you out."),
+                qsTr("Clear")))
+            browserData.clear()
+    }
 
     /// Push `record`, dropping the oldest beyond _closedTabsKept. A new array
     /// each time, so that bindings on the stack see it change. A record kept
@@ -112,6 +126,53 @@ QtObject {
             rows.push(_closedTabSummary(_closedTabs[i]))
         sessionManager.publishClosedTabs(rows)
     }
+
+    /// Show remote clients every window's browser panes (RemoteBrowser.rows):
+    /// an empty list when there are none. The backend sends only a change.
+    function _publishBrowserPanes() {
+        sessionManager.publishBrowserPanes(RemoteBrowser.rows(_browserPanes(), _paneTree))
+    }
+
+    /// _publishBrowserPanes once this turn's changes are done: when a page
+    /// opens or closes or its address, title or AI tool changes, a tab's panes
+    /// are rearranged, a terminal pane's session comes, or a window opens or
+    /// closes.
+    function publishBrowserPanesSoon() {
+        Qt.callLater(_publishBrowserPanes)
+    }
+
+    /// Show remote clients the web settings their pages follow, from
+    /// Settings > Web and the window bar's browser button.
+    function _publishWebSettings() {
+        sessionManager.publishWebSettings(appSettings.webHomePage, appSettings.webSearchEngine,
+                                          appSettings.webDefaultZoom, appSettings.browserBlockAds)
+    }
+
+    /// Every window's browser panes, in window, tab and pane order, as
+    /// [{ page, tabId, leaf, window }] (TerminalTabs.browserPanes): `leaf` is
+    /// the SplitPane showing the page, `window` the window it is in. For AI
+    /// tools (_browserEnv) and remote clients (_remoteBrowserEnv).
+    function _browserPanes() {
+        var out = []
+        for (var w = 0; w < windows.length; w++) {
+            var found = windows[w].browserPanes()
+            for (var i = 0; i < found.length; i++)
+                out.push({ page: found[i].page, tabId: found[i].tabId, leaf: found[i].page._owningPane,
+                           window: windows[w] })
+        }
+        return out
+    }
+
+    // A tab's split tree as RemoteBrowser reads it, from its SplitPanes.
+    readonly property var _paneTree: ({
+        parent: function(pane) { return pane.parentSplitPane || null },
+        children: function(pane) {
+            return pane.isLeaf ? [] : [pane.child1, pane.child2].filter(function(child) { return !!child })
+        },
+        session: function(pane) {
+            return pane.isLeaf && !pane.isBrowser && pane.terminal ? (pane.terminal.sessionId || "") : ""
+        }
+    })
 
     /// The newest closed tab's record, or null when there is none.
     function peekClosedTab() {
@@ -434,6 +495,10 @@ QtObject {
             if (!appSettings.aiToolsSetupOffered)
                 _aiToolsSetupOfferTimer.start()
         }
+        onWebHomePageChanged: Qt.callLater(appRoot._publishWebSettings)
+        onWebSearchEngineChanged: Qt.callLater(appRoot._publishWebSettings)
+        onWebDefaultZoomChanged: Qt.callLater(appRoot._publishWebSettings)
+        onBrowserBlockAdsChanged: Qt.callLater(appRoot._publishWebSettings)
     }
 
     function _defaultProfile() {
@@ -818,11 +883,25 @@ QtObject {
                 appRoot.deleteClosedTabById(closedId, answer)
             })
         }
+        function onTabActionRequested(requestId, requester, target, tabId, facts, paneIds, action, timeoutMs, args) {
+            appRoot.carryOutTabAction(requestId, target, tabId, facts, paneIds, action, args)
+        }
         function onPaneArrangeRequested(requestId, op, paneSessionId, otherSessionId, expectedTabId, percent, axis) {
             appRoot.arrangePanesForAgent(requestId, op, paneSessionId, otherSessionId, expectedTabId, percent, axis)
         }
         function onProfileRequested(requestId, op, scope, tabId, paneId, paneIds, name, other, settings) {
             appRoot.answerProfileRequest(requestId, op, scope, tabId, paneId, paneIds, name, other, settings)
+        }
+        function onBrowserRequested(requestId, requester, browserId, action, timeoutMs, args) {
+            appRoot.carryOutBrowserRequest(requestId, requester, browserId, action, timeoutMs, args)
+        }
+        // A remote client's open, navigate or close of a browser pane
+        // (RemoteBrowser.carryOut), answered exactly once.
+        function onRemoteBrowserRequested(requestId, action, sessionId, browserId, url) {
+            appRoot._carryOutRemoteAction(requestId, function(answer) {
+                RemoteBrowser.carryOut({ action: action, sessionId: sessionId, browserId: browserId, url: url },
+                                       appRoot._remoteBrowserEnv(), answer)
+            })
         }
         // The daemon resets each session's auto_answer_enabled to false on a
         // fresh connection, so re-push the whole policy tree on reconnect.
@@ -830,10 +909,14 @@ QtObject {
             appRoot.refreshAllAutoAnswer()
         }
         // Every connection, the first one included, has heard nothing of
-        // Recently Closed. Each window's tabs publish their panes' AI
-        // sessions themselves (TerminalTabs).
+        // Recently Closed, the web settings or the browser panes: the list
+        // goes even when empty, as only the app that sent one is asked to
+        // carry out a remote client's request. Each window's tabs publish
+        // their panes' AI sessions themselves (TerminalTabs).
         function onDaemonConnected() {
             appRoot._publishClosedTabs()
+            appRoot._publishWebSettings()
+            appRoot._publishBrowserPanes()
         }
         function onSessionsListed(sessions) {
             _daemonQueryTimeout.stop()
@@ -1112,6 +1195,161 @@ QtObject {
                    : outcome === "tab changed" ? sessionManager.paneArrangeTabChanged()
                    : sessionManager.paneArrangeRefused()
         sessionManager.answerPaneArrange(requestId, status)
+    }
+
+    /// An AI tool's action in a browser pane (MSG_BROWSER_REQ): decided by
+    /// BrowserTools.carryOut and answered exactly once (BrowserTools.answerOnce),
+    /// also when the pane closes while its page is at it. One whose handling
+    /// throws is answered at once, rather than at the daemon's deadline, and
+    /// the error still reported.
+    function carryOutBrowserRequest(requestId, requester, browserId, action, timeoutMs, args) {
+        var answer = BrowserTools.answerOnce(function(status, result) {
+            sessionManager.answerBrowser(requestId, status, result)
+        })
+        var env = _browserEnv(answer)
+        try {
+            BrowserTools.carryOut({ requester: requester, browserId: browserId || "", action: action,
+                                    timeoutMs: timeoutMs, args: args || {} }, env)
+        } catch (e) {
+            answer(env.statuses.failed, { error: "CRT Plus could not carry that out" })
+            throw e
+        }
+    }
+
+    // How many browser panes AI tools have opened: the order of the next.
+    property int _browserPanesOpened: 0
+    // The person's hand-over asks for browser panes (BrowserTools' env.asks):
+    // those waiting, by ask id, and the no's that still stand.
+    property var _browserAsks: ({ waiting: {}, denials: [], count: 0 })
+
+    /// What BrowserTools.carryOut reads and does (its env, as described
+    /// there): every window's browser panes, the tab a session runs in, a
+    /// split with a new page, a link opened as a click in a terminal opens
+    /// it, a pane closed as an AI tool's close of one, the person's hand-over
+    /// dialog, and the Settings > AI switches that allow them.
+    function _browserEnv(answer) {
+        return {
+            actions: sessionManager.browserActions(),
+            statuses: sessionManager.browserStatuses(),
+            answer: answer,
+            panes: function() {
+                return _browserPanes().map(function(p) { return BrowserTools.paneOf(p.page, p.tabId) })
+            },
+            tabOf: function(sessionId) {
+                for (var w = 0; w < windows.length; w++) {
+                    var tabId = windows[w].tabIdOfSession(sessionId)
+                    if (tabId !== null) return tabId
+                }
+                return null
+            },
+            open: function(paneSessionId, below, url, openedBy, done) {
+                var target = findWindowBySessionId(paneSessionId)
+                if (!target) {
+                    done("no pane", null)
+                    return
+                }
+                target.openBrowserForAgent(paneSessionId, below, url, openedBy, ++_browserPanesOpened,
+                                           function(outcome, page, tabId) {
+                    done(outcome, page ? BrowserTools.paneOf(page, tabId) : null)
+                })
+            },
+            opensLinks: appSettings.browserOpensLinks,
+            link: function(paneSessionId, url, deadline, done) {
+                var target = findWindowBySessionId(paneSessionId)
+                if (!target) {
+                    done("no pane")
+                    return
+                }
+                target.openLinkForAgent(paneSessionId, url, deadline, done)
+            },
+            maySend: appSettings.aiMaySendToTabs,
+            switchLabel: appSettings.aiSwitchLabel("aiMaySendToTabs"),
+            mayClose: appSettings.aiMayCloseTabs,
+            mayCloseAny: appSettings.aiMayCloseTabs && appSettings.aiMayCloseAnyTab,
+            closeLabel: appSettings.aiSwitchLabel("aiMayCloseTabs"),
+            closeAnyLabel: appSettings.aiSwitchLabel("aiMayCloseAnyTab"),
+            close: function(page, done) {
+                var found = _browserPanes().filter(function(p) { return p.page === page })[0]
+                if (found) found.window.closeBrowserForAgent(page, done)
+                else done("gone")
+            },
+            asker: function(sessionId) {
+                for (var w = 0; w < windows.length; w++) {
+                    var asker = windows[w].askerOfSession(sessionId)
+                    if (asker) return asker
+                }
+                return null
+            },
+            show: function(ask) { handoverDialog.enqueue(ask) },
+            drop: function(askId) { handoverDialog.drop(askId) },
+            askLimits: sessionManager.browserAskLimits(),
+            nextOrder: function() { return ++_browserPanesOpened },
+            asks: _browserAsks
+        }
+    }
+
+    /// What RemoteBrowser.carryOut reads and does for a remote client: the
+    /// windows' browser panes, a split with a new page, which is the
+    /// person's, opening an address or the home page (about:blank when it has
+    /// none remote clients are shown), and closing a pane as an AI tool's
+    /// close does.
+    function _remoteBrowserEnv() {
+        return {
+            tree: _paneTree,
+            panes: function() { return _browserPanes() },
+            home: function() {
+                return sessionManager.remoteBrowserUrl(appSettings.webHomePage) !== "" ? appSettings.webHomePage
+                                                                                       : "about:blank"
+            },
+            open: function(sessionId, url, done) {
+                var target = findWindowBySessionId(sessionId)
+                if (!target) {
+                    done("no pane")
+                    return
+                }
+                target.openBrowserForAgent(sessionId, false, url, "", 0, function(outcome) { done(outcome) })
+            },
+            navigate: function(page, url) { page.openAddress(url) },
+            close: function(pane, done) { pane.window.closeBrowserForAgent(pane.page, done) },
+            publish: function() { _publishBrowserPanes() }
+        }
+    }
+
+    /// An AI tool's action on a tab or a pane (MSG_TAB_ACTION_REQ): decided by
+    /// TabActions.carryOut, carried out by the window holding the tab the way
+    /// the person's own menu item does it, and answered exactly once. One whose
+    /// handling throws is answered at once rather than at the daemon's deadline.
+    function carryOutTabAction(requestId, target, tabId, facts, paneIds, action, args) {
+        var values = sessionManager.tabActionValues()
+        var ids = []
+        for (var i = 0; i < (paneIds ? paneIds.length : 0); i++) ids.push(String(paneIds[i]))
+        var req = { target: target || "", tabId: tabId || "", facts: facts, paneIds: ids, args: args }
+        var windowOf = function(id) {
+            for (var w = 0; w < windows.length; w++)
+                if (windows[w].holdsTab(id)) return windows[w]
+            return null
+        }
+        var env = {
+            values: values,
+            mayRenameAny: appSettings.aiMayRenameAny,
+            switchLabel: appSettings.aiSwitchLabel("aiMayRenameAny"),
+            renameTab: function(id, checkIds, name) {
+                var win = windowOf(id)
+                return win ? win.renameTabForAgent(id, checkIds, name) : "tab changed"
+            },
+            renamePane: function(id, pane, name) {
+                var win = windowOf(id)
+                return win ? win.renamePaneForAgent(id, pane, name) : "tab changed"
+            }
+        }
+        var r
+        try {
+            r = TabActions.carryOut(action, req, env)
+        } catch (e) {
+            // The AI tool is told it failed; there is no one else to tell.
+            r = { status: values.statuses.failed, result: { error: "CRT Plus could not carry that out" } }
+        }
+        sessionManager.answerTabAction(requestId, r.status, r.result)
     }
 
     /// An AI tool's profile request (MSG_PROFILE_REQ), once the daemon has

@@ -52,13 +52,23 @@ Item {
     // in pixels and gives the second whatever is left, so a ratio applied while the
     // window is still reaching its size, or to a tab not shown yet, would drift.
     property real _restoredRatio: 0
-    onWidthChanged: if (_restoredRatio > 0) _applySplitRatio(_restoredRatio)
-    onHeightChanged: if (_restoredRatio > 0) _applySplitRatio(_restoredRatio)
+    onWidthChanged: {
+        if (_restoredRatio > 0) _applySplitRatio(_restoredRatio)
+        if (!parentSplitPane && inBackgroundTab) Qt.callLater(_placeHiddenPanes)
+    }
+    onHeightChanged: {
+        if (_restoredRatio > 0) _applySplitRatio(_restoredRatio)
+        if (!parentSplitPane && inBackgroundTab) Qt.callLater(_placeHiddenPanes)
+    }
+    onInBackgroundTabChanged: if (inBackgroundTab) Qt.callLater(_placeHiddenPanes)
     property Item child1: null
     property Item child2: null
     property Item parentSplitPane: null
     property bool isFocused: true
     property bool shouldHaveFocus: false
+    // Set on the root pane of a tab that is not shown (TerminalTabs): its
+    // terminals set their sessions' size while hidden.
+    property bool inBackgroundTab: false
     property bool _skipAutoCreate: false
     property bool _alive: true
     property string initialWorkDir: ""
@@ -103,8 +113,8 @@ Item {
     // neither has a promoted survivor's wrapper (it has no parent pane). A
     // browser pane always has one: it is the page's toolbar.
     readonly property bool paneHeaderVisible: isLeaf && _alive && (!!parentSplitPane || !!browser)
-    // A toolbar is a little taller, for its buttons and address field.
-    readonly property int _paneHeaderBarHeight: Math.max(browser ? 26 : 20, Math.ceil(paneHeaderLabel.implicitHeight) + 8)
+    // A browser's toolbar is taller, for its buttons and address field.
+    readonly property int _paneHeaderBarHeight: browser ? 36 : Math.max(20, Math.ceil(paneHeaderLabel.implicitHeight) + 8)
     // The top border of the pane's screen frame. The header sits on it, so the
     // frame stays as thick at the top as at the bottom; only a border thinner
     // than the header makes room for the rest. Worked out from the pane's own
@@ -182,10 +192,18 @@ Item {
     readonly property Component _profileSettingsComponent: profileSettingsComponent
 
     /// A browser pane's page, made by the root as terminals are, opening
-    /// `url` ("" opens nothing).
-    function _createBrowser(parentItem, url) {
-        return _rootPane()._browserComponent.createObject(parentItem,
-                                                          url ? { url: url, _requestedUrl: url } : {})
+    /// `url` ("" opens nothing). `openedBy` and `openedOrder`: the AI tool
+    /// that opened it and when (see browserComponent); none for the person's.
+    /// Private when Settings > Web > Private browsing is on as it is made: a
+    /// page keeps the data store it was made with (BrowserData).
+    function _createBrowser(parentItem, url, openedBy, openedOrder) {
+        var props = url ? { url: url, _requestedUrl: url } : {}
+        if (openedBy) {
+            props.openedBy = openedBy
+            props.openedOrder = openedOrder || 0
+        }
+        browserData.privateBrowsing = appSettings.webPrivate
+        return _rootPane()._browserComponent.createObject(parentItem, props)
     }
     readonly property Component _browserComponent: browserComponent
 
@@ -209,16 +227,18 @@ Item {
 
     /// A web link opened in this pane's terminal: in its tab's browser pane,
     /// the first if it has more, or else in a new one beside this pane.
+    /// False when it could be opened in neither.
     function _openWebLink(url) {
         var leaves = _rootPane().allLeaves()
         for (var i = 0; i < leaves.length; i++) {
             if (leaves[i].isBrowser && leaves[i].browser) {
                 leaves[i].browser.openAddress(url)
-                return
+                return true
             }
         }
-        if (split(Qt.Horizontal, { paneKind: "browser", url: url }))
-            terminalTabs.broadcastAllTabMetadata()
+        if (!split(Qt.Horizontal, { paneKind: "browser", url: url })) return false
+        terminalTabs.broadcastAllTabMetadata()
+        return true
     }
 
     function _getSplitPaneComponent() {
@@ -564,7 +584,7 @@ Item {
             c2.paneName = (typeof termProps.paneName === "string") ? termProps.paneName : ""
             c2.paneDim = paneDim
             c2.paneHeaderShown = headerShown
-            c2.browser = _createBrowser(c2, termProps.url || "")
+            c2.browser = _createBrowser(c2, termProps.url || "", termProps.openedBy || "", termProps.openedOrder || 0)
             _rootPane()._connectBrowserToPane(c2.browser, c2)
         } else {
             // The new pane takes this one's profile, unless it comes with one of
@@ -1060,6 +1080,41 @@ Item {
         }
     }
 
+    // The size of a split's handle (splitViewComponent).
+    readonly property int _splitHandleSize: 4
+
+    /// SplitView places only items that are visible, so the panes of a split
+    /// in a tab that is not shown stayed 0x0, and their terminals had no size
+    /// to give their sessions. While the tab is hidden, place them as SplitView
+    /// will once it is shown: the first pane at its preferred size, the last
+    /// filling the rest past the handle. Called on the root.
+    function _placeHiddenPanes() {
+        if (inBackgroundTab) _placeHiddenSplit(splitPaneRoot)
+    }
+    function _placeHiddenSplit(node) {
+        if (!node || node.isLeaf || !node.splitView || !node.child1 || !node.child2) return
+        var sv = node.splitView
+        if (sv.visible) return      // shown: SplitView places them
+        var horizontal = node.splitOrientation === Qt.Horizontal
+        var total = horizontal ? sv.width : sv.height
+        var room = Math.max(0, total - _splitHandleSize)
+        var preferred = horizontal ? node.child1.SplitView.preferredWidth : node.child1.SplitView.preferredHeight
+        var first = Math.min(room, preferred >= 0 ? preferred : room / 2)
+        if (horizontal) {
+            node.child1.width = first
+            node.child2.width = room - first
+            node.child1.height = sv.height
+            node.child2.height = sv.height
+        } else {
+            node.child1.height = first
+            node.child2.height = room - first
+            node.child1.width = sv.width
+            node.child2.width = sv.width
+        }
+        _placeHiddenSplit(node.child1)
+        _placeHiddenSplit(node.child2)
+    }
+
     /// Move terminal `t` into leaf `leaf`, as _splitNow() moves the one it
     /// keeps: straight from wherever it is, never off the window.
     function _moveTerminalInto(t, leaf) {
@@ -1088,12 +1143,20 @@ Item {
     function captureSplitTree() {
         if (isLeaf && browser) {
             // A web page: its address and what is the pane's own; no session.
+            // An AI tool's page also keeps whose it is and the viewport size
+            // the tool fixed (_restoreBrowserLeaf).
             var page = {
                 "type": "leaf",
                 "kind": "browser",
                 "url": browser.address,
                 "isFocused": isFocused
             }
+            if (browser.openedBy !== "") {
+                page.openedBy = browser.openedBy
+                page.openedOrder = browser.openedOrder
+            }
+            if (browser.fixedViewport.width > 0 && browser.fixedViewport.height > 0)
+                page.viewport = { "width": browser.fixedViewport.width, "height": browser.fixedViewport.height }
             if (paneName !== "")
                 page.paneName = paneName
             page.paneDim = paneDim
@@ -1575,11 +1638,20 @@ Item {
         readonly property QtObject ps: splitPaneRoot.effectiveProfile
         // Null-safe: while a window closes, its profile can go before its panes.
         readonly property color fg: ps ? ps.fontColor : "white"
-        readonly property color barColor: ps ? ps.frameTopColor : "black"
-        readonly property bool darkBackground: Utils.isDark(barColor)
+        readonly property color frameColor: ps ? ps.frameTopColor : "black"
+        // Dark or light as the frame is. A browser's toolbar, drawn in a
+        // browser's own greys, as Settings > Web > Toolbar says: Dark, Light,
+        // or Automatic, as macOS's appearance is.
+        readonly property bool darkBackground: !splitPaneRoot.browser ? Utils.isDark(frameColor)
+            : appSettings.webToolbarTheme === "dark" ? true
+            : appSettings.webToolbarTheme === "light" ? false
+            : Qt.styleHints.colorScheme === Qt.ColorScheme.Dark
+        readonly property color barColor: splitPaneRoot.browser ? (darkBackground ? "#39393b" : "#ffffff") : frameColor
         // The screen's text colour, unless the frame is too close to it to
-        // read: then plain white or near black.
-        readonly property color textColor: darkBackground
+        // read: then plain white or near black. A browser's, its own.
+        readonly property color textColor: splitPaneRoot.browser
+            ? (darkBackground ? "#e8e8ea" : "#1c1c1e")
+            : darkBackground
             ? (Utils.luma(fg) >= 0.45 ? fg : "white")
             : "#1c1c1e"
         // The title: the profile's pane header title colour as chosen, or,
@@ -1604,21 +1676,21 @@ Item {
         // On the frame, the frame itself shows through.
         color: splitPaneRoot._paneHeaderOnFrame ? "transparent" : barColor
 
-        // A browser pane's title follows its address field.
+        // A browser pane shows no title: its address field takes the room.
         Text {
             id: paneHeaderLabel
-            anchors.left: splitPaneRoot.browser ? addressBox.right : parent.left
+            visible: !splitPaneRoot.browser
+            anchors.left: parent.left
             anchors.right: paneHeaderRepo.visible ? paneHeaderRepo.left : paneHeaderGlyphs.left
-            anchors.leftMargin: splitPaneRoot.browser ? 8 : splitPaneRoot._paneHeaderTitleInset
+            anchors.leftMargin: splitPaneRoot._paneHeaderTitleInset
             anchors.rightMargin: 8
             anchors.verticalCenter: parent.verticalCenter
             textFormat: Text.PlainText
-            // A page that could not be opened says why, where its title goes.
-            text: splitPaneRoot._browserError !== "" ? splitPaneRoot._browserError : splitPaneRoot.paneHeaderTitle
+            text: splitPaneRoot.paneHeaderTitle
             elide: Text.ElideRight
             font.family: "Menlo"
             font.pixelSize: 11
-            color: splitPaneRoot._browserError !== "" ? "#FF3B30" : paneHeader.titleColor
+            color: paneHeader.titleColor
             opacity: splitPaneRoot.isFocused || paneHeaderMouse.containsMouse ? 1.0 : 0.6
         }
 
@@ -1773,15 +1845,17 @@ Item {
             }
         }
 
-        // A browser pane's toolbar: back, forward, and reload (stop while the
-        // page loads), then the page's address, which Return opens. Above the
+        // A browser pane's toolbar, laid out as a browser's: back, forward,
+        // reload (stop while the page loads) and, with a home page set, home,
+        // then a rounded address field, which Return opens. Above the
         // header's MouseArea, so it gets its own clicks.
         Row {
             id: browserNav
             visible: !!splitPaneRoot.browser
             anchors.left: parent.left
-            anchors.leftMargin: 4
+            anchors.leftMargin: 6
             anchors.verticalCenter: parent.verticalCenter
+            spacing: 2
             BrowserButton {
                 symbol: "chevron.left"
                 label: qsTr("Back")
@@ -1804,54 +1878,112 @@ Item {
                 enabled: !!splitPaneRoot.browser
                 onClicked: splitPaneRoot._browserButton(function(b) { if (b.loading) b.stop(); else b.reload() })
             }
+            // Settings > Web > Home Page, shown while there is one.
+            BrowserButton {
+                symbol: "house"
+                label: qsTr("Home")
+                dark: paneHeader.darkBackground
+                visible: appSettings.webHomePage !== ""
+                enabled: !!splitPaneRoot.browser
+                onClicked: splitPaneRoot._browserButton(function(b) { b.openAddress(appSettings.webHomePage) })
+            }
         }
 
         Rectangle {
             id: addressBox
             visible: !!splitPaneRoot.browser
             anchors.left: browserNav.right
-            anchors.leftMargin: 4
+            anchors.leftMargin: 8
+            anchors.right: paneHeaderGlyphs.left
+            anchors.rightMargin: 10
             anchors.verticalCenter: parent.verticalCenter
-            // Most of what the buttons and the glyphs leave; the title has the rest.
-            width: Math.max(80, Math.round((paneHeader.width - browserNav.width - paneHeaderGlyphs.width - 24) * 0.6))
-            height: Math.max(12, parent.height - 8)
-            radius: 4
-            readonly property color tint: paneHeader.textColor
-            color: Qt.rgba(tint.r, tint.g, tint.b, addressInput.activeFocus ? 0.16 : 0.08)
-            // Red while the address in it could not be opened.
-            border.width: addressInput.activeFocus || splitPaneRoot._browserError !== "" ? 1 : 0
-            border.color: splitPaneRoot._browserError !== "" ? "#FF3B30" : Qt.rgba(tint.r, tint.g, tint.b, 0.4)
+            height: 28
+            radius: 9
+            readonly property bool dark: paneHeader.darkBackground
+            color: dark ? "#1c1c1d" : "#ececef"
+            // Red while the address in it could not be opened; the accent's
+            // ring while it is typed in.
+            border.width: addressInput.activeFocus || splitPaneRoot._browserError !== "" ? 2 : 0
+            border.color: splitPaneRoot._browserError !== "" ? "#FF3B30" : "#0a84ff"
+
+            // The site button, as a browser's: its menu tells whether the
+            // connection is secure and offers what can be done about the site.
+            Item {
+                id: addressSiteGlyph
+                anchors.left: parent.left
+                anchors.leftMargin: 4
+                anchors.verticalCenter: parent.verticalCenter
+                width: 22
+                height: 22
+                Accessible.role: Accessible.Button
+                Accessible.name: qsTr("Site Settings")
+                Rectangle {
+                    anchors.fill: parent
+                    radius: 6
+                    color: addressBox.dark ? "#ffffff" : "#000000"
+                    opacity: siteMouse.pressed ? 0.16 : siteMouse.containsMouse ? 0.09 : 0
+                }
+                Image {
+                    anchors.centerIn: parent
+                    source: "image://sfsymbol/switch.2?size=14&mono=1&dark=" + (addressBox.dark ? "1" : "0")
+                    sourceSize: Qt.size(28, 28)
+                    width: 14
+                    height: 14
+                    fillMode: Image.PreserveAspectFit
+                    opacity: siteMouse.containsMouse ? 1.0 : 0.7
+                }
+                MouseArea {
+                    id: siteMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        splitPaneRoot._rootPane().focusPane(splitPaneRoot)
+                        terminalTabs.showSiteMenu(addressSiteGlyph,
+                                                  splitPaneRoot.browser ? splitPaneRoot.browser.address : "")
+                    }
+                }
+            }
 
             TextInput {
                 id: addressInput
-                anchors.fill: parent
+                anchors.left: addressSiteGlyph.right
                 anchors.leftMargin: 6
-                anchors.rightMargin: 6
+                anchors.right: addressErrorText.visible ? addressErrorText.left
+                             : addressFillButton.visible ? addressFillButton.left : parent.right
+                anchors.rightMargin: !addressErrorText.visible && addressFillButton.visible ? 4 : 10
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
                 verticalAlignment: TextInput.AlignVCenter
                 clip: true
-                font.family: "Menlo"
-                font.pixelSize: 11
+                font.pixelSize: 13
                 color: paneHeader.textColor
-                selectionColor: Qt.rgba(addressBox.tint.r, addressBox.tint.g, addressBox.tint.b, 0.35)
+                selectionColor: addressBox.dark ? "#3f638b" : "#b3d7ff"
                 selectedTextColor: paneHeader.textColor
                 selectByMouse: true
                 Accessible.role: Accessible.EditableText
                 Accessible.name: qsTr("Address")
-                // The page's address, shown while nothing is being typed in.
+                // The page's address, shown while nothing is being typed in:
+                // without "https://", "www." and a lone trailing "/", as a
+                // browser shows it. Typing in starts from the whole address.
                 readonly property string pageUrl: splitPaneRoot.browser ? splitPaneRoot.browser.address : ""
-                onPageUrlChanged: if (!activeFocus) text = pageUrl
+                readonly property string shownUrl: pageUrl.replace(/^https:\/\/(www\.)?/i, "").replace(/^([^\/?#]+)\/$/, "$1")
+                onShownUrlChanged: if (!activeFocus) text = shownUrl
+                Component.onCompleted: text = shownUrl
                 onActiveFocusChanged: {
                     if (activeFocus) {
+                        text = pageUrl
                         // All of it, to type over; once the click that
                         // focused it has placed the cursor.
                         Qt.callLater(addressInput.selectAll)
                         splitPaneRoot._rootPane().focusPane(splitPaneRoot)
                     } else {
-                        text = pageUrl
+                        text = shownUrl
                     }
                 }
                 onAccepted: {
-                    var url = Utils.browserUrl(text)
+                    // Text that is no address is searched for.
+                    var url = Utils.browserUrl(text, appSettings.webSearchEngine)
                     if (url === "" || !splitPaneRoot.browser) return
                     terminalTabs.rememberBrowserPort(url)
                     splitPaneRoot.browser.openAddress(url)
@@ -1861,8 +1993,48 @@ Item {
                     text = url
                 }
                 Keys.onEscapePressed: {
-                    text = pageUrl
+                    text = shownUrl
                     if (splitPaneRoot.browser) splitPaneRoot.browser.forceActiveFocus()
+                }
+            }
+
+            // Why the page could not be opened, at the field's end.
+            Text {
+                id: addressErrorText
+                visible: splitPaneRoot._browserError !== ""
+                anchors.right: addressFillButton.visible ? addressFillButton.left : parent.right
+                anchors.rightMargin: addressFillButton.visible ? 4 : 10
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.min(implicitWidth, Math.round(addressBox.width * 0.45))
+                textFormat: Text.PlainText
+                text: splitPaneRoot._browserError
+                elide: Text.ElideRight
+                font.pixelSize: 12
+                color: "#FF3B30"
+            }
+
+            // The person's saved passwords for the page, as Edit > AutoFill >
+            // Passwords… offers them, at the field's end: shown while the page
+            // has a field to sign in with.
+            BrowserButton {
+                id: addressFillButton
+                visible: !!splitPaneRoot.browser && splitPaneRoot.browser.loginFieldShown
+                         && splitPaneRoot.browser.canFillPasswords
+                anchors.right: parent.right
+                anchors.rightMargin: 4
+                anchors.verticalCenter: parent.verticalCenter
+                width: 22
+                height: 22
+                symbol: "key.fill"
+                symbolSize: 14
+                label: qsTr("Fill Password")
+                dark: addressBox.dark
+                onClicked: splitPaneRoot._browserButton(function(b) { b.fillPasswords() })
+                StyledToolTip {
+                    visible: addressFillButton.hovered && !addressFillButton.pressed
+                    delay: 700
+                    text: addressFillButton.label
+                    dark: addressBox.dark
                 }
             }
         }
@@ -1879,26 +2051,39 @@ Item {
         }
     }
 
-    // A browser pane's toolbar button: an SF Symbol, faint while it can do
-    // nothing. A disabled one leaves its clicks to the header (focus the pane).
+    // A browser pane's toolbar button: an SF Symbol in a round hover spot,
+    // faint while it can do nothing. A disabled one leaves its clicks to the
+    // header (focus the pane).
     component BrowserButton: Item {
         id: button
         property string symbol
         property string label
         property bool dark: true
+        // The symbol's size in points: smaller in the address field.
+        property int symbolSize: 16
+        // The pointer over it, and the button held down: for a tooltip.
+        readonly property bool hovered: buttonMouse.containsMouse
+        readonly property bool pressed: buttonMouse.pressed
         signal clicked()
-        width: 20
-        height: 20
+        width: 28
+        height: 28
         Accessible.role: Accessible.Button
         Accessible.name: label
+        Rectangle {
+            anchors.fill: parent
+            radius: width / 2
+            color: button.dark ? "#ffffff" : "#000000"
+            opacity: !button.enabled ? 0 : button.pressed ? 0.16 : button.hovered ? 0.09 : 0
+        }
         Image {
             anchors.centerIn: parent
-            source: "image://sfsymbol/" + button.symbol + "?size=12&mono=1&dark=" + (button.dark ? "1" : "0")
-            sourceSize: Qt.size(24, 24)
-            width: 12
-            height: 12
+            source: "image://sfsymbol/" + button.symbol + "?size=" + button.symbolSize + "&mono=1&dark="
+                    + (button.dark ? "1" : "0")
+            sourceSize: Qt.size(button.symbolSize * 2, button.symbolSize * 2)
+            width: button.symbolSize
+            height: button.symbolSize
             fillMode: Image.PreserveAspectFit
-            opacity: !button.enabled ? 0.25 : (buttonMouse.containsMouse ? 1.0 : 0.7)
+            opacity: !button.enabled ? 0.3 : 0.9
         }
         MouseArea {
             id: buttonMouse
@@ -1937,6 +2122,10 @@ Item {
     }
 
     function _validDim(v) { return typeof v === "number" && v >= 0 && v <= 0.8 }
+    // A daemon session id: a lower-case uuid, as the daemon mints them.
+    function _validSessionId(v) {
+        return typeof v === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v)
+    }
 
     // Dim unfocused panes with a dark overlay. How much of it shows, eased
     // when focusPane is asked to fade. Gone, as the window's dim is, while
@@ -1967,6 +2156,38 @@ Item {
         z: -1
         visible: !!splitPaneRoot.browser
     }
+    // The Web Frame's borders and inner corners, which the page goes inside
+    // (browserComponent): 0 for a terminal pane, whose frame is at Size 0.
+    readonly property real _webFrameSide: webFrame.frameSide
+    readonly property real _webFrameTopBottom: webFrame.frameTopBottom
+    readonly property real _webFrameRadius: webFrame.innerRadius
+    // Settings > Web > Web Frame: a frame round a browser pane's page, under
+    // its toolbar and inside the focus border, where the page was; the page
+    // goes inside it (browserComponent). Off at Size 0. The page is a native
+    // view over the window, so the frame is never under it. The dim overlay
+    // covers the toolbar alone: the frame is dimmed as the page is, by its
+    // opacity over the black above.
+    PanelFrame {
+        id: webFrame
+        // The focus border's width, which a pane in a split has.
+        readonly property real _inset: splitPaneRoot.parentSplitPane ? 1 : 0
+        x: _inset
+        y: splitPaneRoot.paneHeaderHeight
+        width: splitPaneRoot.width - 2 * _inset
+        height: splitPaneRoot.height - splitPaneRoot.paneHeaderHeight - _inset
+        visible: !!splitPaneRoot.browser
+        opacity: splitPaneRoot._browserOpacity
+        frameSizeSetting: splitPaneRoot.browser ? appSettings.webFrameSize : 0
+        topBottomSetting: appSettings.webFrameTopBottom
+        frameColor: appSettings.webFrameColor || appSettings.defaultWebFrameColor
+        shininessSetting: appSettings.webFrameShininess
+        solid: appSettings.webFrameSolid
+        flat: appSettings.webFrameFlat
+        panelColor: paneHeader.barColor
+        panelDark: paneHeader.darkBackground
+        // The page's corners are cut to its inner corners (browserComponent).
+        radiusSetting: appSettings.webFrameRadius
+    }
 
     // Focus border — flashes on focus then fades out
     Rectangle {
@@ -1975,8 +2196,9 @@ Item {
         color: "transparent"
         border.width: splitPaneRoot.isLeaf && splitPaneRoot.parentSplitPane ? 1 : 0
         border.color: {
+            // No profile while a closing pane is torn down.
             var ps = splitPaneRoot.effectiveProfile
-            return Qt.rgba(ps.fontColor.r, ps.fontColor.g, ps.fontColor.b, 0.8)
+            return ps ? Qt.rgba(ps.fontColor.r, ps.fontColor.g, ps.fontColor.b, 0.8) : "transparent"
         }
         z: 101
         opacity: 0
@@ -1999,8 +2221,8 @@ Item {
             onResizingChanged: if (resizing && ownerPane) ownerPane._restoredRatio = 0
             anchors.fill: parent
             handle: Rectangle {
-                implicitWidth: 4
-                implicitHeight: 4
+                implicitWidth: splitPaneRoot._splitHandleSize
+                implicitHeight: splitPaneRoot._splitHandleSize
                 color: SplitHandle.pressed ? "#666666" : (SplitHandle.hovered ? "#555555" : "#444444")
             }
         }
@@ -2020,6 +2242,9 @@ Item {
             // the PTY. Hidden StackLayout pages can see transient widths while
             // restoring or switching tabs, but they still repaint locally.
             sessionSizeActive: splitPaneRoot._rootPane().shouldHaveFocus
+            // A tab in the background has the shown tab's size, not a
+            // transient one, so it sets the PTY size while hidden.
+            backgroundSizeActive: splitPaneRoot._rootPane().inBackgroundTab
         }
     }
 
@@ -2029,6 +2254,33 @@ Item {
             // The pane showing this page, as a terminal's (terminalComponent).
             property Item _owningPane: null
             property var _connectionToken: null
+            // The page as AI tools know it (main.qml carryOutBrowserRequest).
+            // Its id, minted once as the page is made: the page goes with its
+            // pane through splits, promotions and swaps, so the id does too.
+            // The binding reads nothing that changes, so it never runs again.
+            readonly property string browserId: terminalTabs._mintWindowUuid()
+            // The session of the AI tool that opened it, which alone may act
+            // in it, and how many pages AI tools had opened by then, so that
+            // the one a tool opened last is found; "" and 0 for a page the
+            // person opened. Saved with the layout (captureSplitTree), so a
+            // page put back is still its tool's.
+            property string openedBy: ""
+            property int openedOrder: 0
+            // The page is going with its pane or tab: an AI tool's action
+            // still running in it is answered then, not at the daemon's
+            // deadline.
+            signal gone()
+            // Remote clients are shown each page: its address, title and AI
+            // tool (main.qml _publishBrowserPanes).
+            Component.onCompleted: appRoot.publishBrowserPanesSoon()
+            Component.onDestruction: {
+                gone()
+                if (typeof appRoot !== "undefined")
+                    appRoot.publishBrowserPanesSoon()
+            }
+            onAddressChanged: appRoot.publishBrowserPanesSoon()
+            onTitleChanged: appRoot.publishBrowserPanesSoon()
+            onOpenedByChanged: appRoot.publishBrowserPanesSoon()
             // Below the pane's toolbar, and inside the focus border of a pane
             // of a split: the page is drawn over anything there.
             readonly property real _inset: _owningPane && _owningPane.parentSplitPane ? 1 : 0
@@ -2044,13 +2296,18 @@ Item {
             onLoadFailed: function(failedUrl, error) { _loadError = error || qsTr("The page could not be opened.") }
             onLoadingChanged: if (loading) _loadError = ""
             anchors.fill: parent
-            anchors.topMargin: _owningPane ? _owningPane.paneHeaderHeight : 0
-            anchors.leftMargin: _inset
-            anchors.rightMargin: _inset
-            anchors.bottomMargin: _inset
+            // Inside the pane's Web Frame, when it has one.
+            readonly property real _frameSide: _owningPane ? _owningPane._webFrameSide : 0
+            readonly property real _frameTopBottom: _owningPane ? _owningPane._webFrameTopBottom : 0
+            anchors.topMargin: (_owningPane ? _owningPane.paneHeaderHeight : 0) + _frameTopBottom
+            anchors.leftMargin: _inset + _frameSide
+            anchors.rightMargin: _inset + _frameSide
+            anchors.bottomMargin: _inset + _frameTopBottom
+            cornerRadius: _owningPane ? _owningPane._webFrameRadius : 0
             frozen: !!_owningPane && _owningPane._browserFrozen
             nativeOpacity: _owningPane ? _owningPane._browserOpacity : 1
             contentBlocking: appSettings.browserBlockAds
+            defaultZoom: appSettings.webDefaultZoom / 100
         }
     }
 
@@ -2184,7 +2441,13 @@ Item {
     }
 
     /// A saved browser pane: its page opens again at its address. No
-    /// profile, session or shell, and nothing waits for a daemon.
+    /// profile, session or shell, and nothing waits for a daemon. A page an
+    /// AI tool opened or was handed over stays that tool's session's, at the
+    /// viewport size the tool fixed. A session gone since, as after the
+    /// daemon restarted, is never minted again (session ids are random
+    /// uuids), so no tool may act in that page; the person still can, and
+    /// can close it. Fields missing or not what captureSplitTree writes are
+    /// ignored: the page is then the person's, or follows its pane.
     function _restoreBrowserLeaf(leafData) {
         paneKind = "browser"
         paneName = (typeof leafData.paneName === "string") ? leafData.paneName : ""
@@ -2192,14 +2455,34 @@ Item {
         paneHeaderShown = typeof leafData.paneHeaderShown === "boolean"
                 ? leafData.paneHeaderShown : appSettings.paneHeadersShown
         isMainPane = leafData.isMainPane === true
-        var b = _createBrowser(splitPaneRoot, typeof leafData.url === "string" ? leafData.url : "")
+        var openedBy = _validSessionId(leafData.openedBy) ? leafData.openedBy : ""
+        var openedOrder = 0
+        // At most what an int property holds (browserComponent.openedOrder).
+        if (openedBy !== "" && Number.isInteger(leafData.openedOrder) && leafData.openedOrder > 0
+                && leafData.openedOrder <= 2147483647) {
+            openedOrder = leafData.openedOrder
+            // Pages AI tools open from now on come after it (main.qml
+            // _browserPanesOpened), so a tool's last one is still found.
+            if (openedOrder > appRoot._browserPanesOpened)
+                appRoot._browserPanesOpened = openedOrder
+        }
+        var b = _createBrowser(splitPaneRoot, typeof leafData.url === "string" ? leafData.url : "",
+                               openedBy, openedOrder)
+        // Whole numbers; the page itself takes only sizes within
+        // BROWSER_VIEWPORT_MIN_SIDE..MAX_SIDE (NativeWebView.fixedViewport).
+        var v = leafData.viewport
+        if (v !== null && typeof v === "object" && Number.isInteger(v.width) && Number.isInteger(v.height))
+            b.fixedViewport = Qt.size(v.width, v.height)
         browser = b
         _rootPane()._connectBrowserToPane(b, splitPaneRoot)
         isFocused = leafData.isFocused || false
     }
 
     // Only the root emits it.
-    onPaneLayoutChanged: if (!parentSplitPane) _ensureMainPane()
+    onPaneLayoutChanged: if (!parentSplitPane) {
+        _ensureMainPane()
+        if (inBackgroundTab) Qt.callLater(_placeHiddenPanes)
+    }
 
     // Auto-create the initial terminal when instantiated as a leaf
     // (skipped for children created by split(), which manage their own terminals)

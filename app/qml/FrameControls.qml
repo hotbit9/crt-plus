@@ -25,10 +25,11 @@ import QtQuick.Layouts 1.1
 import "Components"
 
 // A frame's controls, for a profile's frame (Settings > Appearance > Frame)
-// and the sidebar's (Settings > Sidebar > Sidebar Frame): Size, Top/bottom
-// (only with a frame), Solid color and Flat (only solid). Shininess and the
-// colour are rows here only where the page asks for them: a profile has them
-// in Settings > Effects and Appearance > Colors.
+// and the panels' (Settings > Sidebar > Sidebar Frame, Web > Web Frame): Size,
+// Top/bottom (only with a frame), Solid color and Flat (only solid). Radius,
+// Shininess and the colour are rows here only where the page asks for them: a
+// profile has them in Settings > Appearance > Screen, Effects and Appearance >
+// Colors.
 //
 // The caller binds each value to its setting, and writes the setting from the
 // matching new… signal. Every change is sent, also one that came in from the
@@ -39,16 +40,19 @@ GridLayout {
 
     property real frameSize
     property real topBottom
+    property real radius
     property real shininess
     property color frameColor
     property bool solid
     property bool flat
 
+    property bool hasRadius: false
     property bool hasShininess: false
     property bool hasColor: false
 
     signal newFrameSize(real value)
     signal newTopBottom(real value)
+    signal newRadius(real value)
     signal newShininess(real value)
     signal newFrameColor(color value)
     signal newSolid(bool value)
@@ -72,6 +76,17 @@ GridLayout {
         enabled: controls.frameSize > 0
         onValueChanged: controls.newTopBottom(value)
         Binding on value { value: controls.topBottom }
+    }
+    Label {
+        visible: controls.hasRadius
+        text: qsTr("Radius")
+    }
+    SimpleSlider {
+        visible: controls.hasRadius
+        Layout.fillWidth: true
+        enabled: controls.frameSize > 0
+        onValueChanged: controls.newRadius(value)
+        Binding on value { value: controls.radius }
     }
     Label {
         visible: controls.hasShininess

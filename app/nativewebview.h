@@ -8,16 +8,22 @@
 #include <QDateTime>
 #include <QImage>
 #include <QJSValue>
+#include <QJsonObject>
 #include <QList>
 #include <QQuickItem>
 #include <QUrl>
 #include <QVariant>
 
 #include <atomic>
+#include <functional>
+#include <map>
 #include <memory>
+
+class QTimer;
 
 Q_FORWARD_DECLARE_OBJC_CLASS(CRTWebView);
 Q_FORWARD_DECLARE_OBJC_CLASS(CRTWebViewBridge);
+Q_FORWARD_DECLARE_OBJC_CLASS(WKNavigation);
 Q_FORWARD_DECLARE_OBJC_CLASS(WKUserContentController);
 
 /// A web page in a pane: a QML item that owns a WKWebView and keeps it over
@@ -36,7 +42,21 @@ Q_FORWARD_DECLARE_OBJC_CLASS(WKUserContentController);
 /// focus. When active focus moves to another item, typing goes back to Qt;
 /// when this item gains active focus, typing goes to the page. A click in the
 /// page gives it the keyboard at once and emits `pageFocused`; the pane should
-/// answer with forceActiveFocus() on this item.
+/// answer with forceActiveFocus() on this item. fillPasswords() gives this
+/// item active focus itself.
+///
+/// The page's JavaScript dialogs (alert, confirm, prompt) and file chooser are
+/// shown as sheets on the window, only while the page has the keyboard: a
+/// dialog opened by a page in the background waits, the page stopped, until
+/// the page has the keyboard (the person clicks in it, or this item gains
+/// active focus), and a file chooser it asks for meanwhile is answered as
+/// cancelled. From a page's second dialog on, the sheet offers to answer
+/// that page's further dialogs as cancelled, until it navigates. An AI tool
+/// answers a dialog with runAction's DIALOG. Setting `url`, goBack(),
+/// goForward() and reload() answer a waiting dialog as cancelled first, as
+/// the load would otherwise wait for it; so do a load held back for the block
+/// list, once it goes ahead, and the reloads that switching `contentBlocking`
+/// and BrowserData::clear() make.
 class NativeWebView : public QQuickItem
 {
     Q_OBJECT
@@ -49,6 +69,11 @@ class NativeWebView : public QQuickItem
     Q_PROPERTY(bool inspectable READ inspectable WRITE setInspectable NOTIFY inspectableChanged)
     Q_PROPERTY(qreal nativeOpacity READ nativeOpacity WRITE setNativeOpacity NOTIFY nativeOpacityChanged)
     Q_PROPERTY(bool contentBlocking READ contentBlocking WRITE setContentBlocking NOTIFY contentBlockingChanged)
+    Q_PROPERTY(QSize fixedViewport READ fixedViewport WRITE setFixedViewport NOTIFY fixedViewportChanged)
+    Q_PROPERTY(qreal defaultZoom READ defaultZoom WRITE setDefaultZoom NOTIFY defaultZoomChanged)
+    Q_PROPERTY(qreal cornerRadius READ cornerRadius WRITE setCornerRadius NOTIFY cornerRadiusChanged)
+    Q_PROPERTY(bool loginFieldShown READ loginFieldShown NOTIFY loginFieldShownChanged)
+    Q_PROPERTY(bool canFillPasswords READ canFillPasswords NOTIFY canFillPasswordsChanged)
 
 public:
     explicit NativeWebView(QQuickItem *parent = nullptr);
@@ -88,6 +113,50 @@ public:
     bool contentBlocking() const { return m_contentBlocking; }
     void setContentBlocking(bool on);
 
+    /// The fixed size in CSS pixels runAction's VIEWPORT gave the page, or an
+    /// invalid QSize while the page follows the item. Setting it does what
+    /// VIEWPORT does, at once and with no answer, so that a pane put back
+    /// keeps the size an AI tool chose: a size with both sides from
+    /// BROWSER_VIEWPORT_MIN_SIDE to BROWSER_VIEWPORT_MAX_SIDE fixes the
+    /// viewport, one with both sides negative (QSize()) makes the page follow
+    /// the item again, and anything else is ignored.
+    QSize fixedViewport() const { return m_viewport; }
+    void setFixedViewport(const QSize &size);
+
+    /// The page's zoom while it follows the item (Settings > Web > Page
+    /// Zoom), 0.5 to 2. A fixed viewport (fixedViewport) sets its own zoom,
+    /// which puts the page at the size in CSS pixels an AI tool asked for, and
+    /// this one then waits until the page follows the item again.
+    qreal defaultZoom() const { return m_defaultZoom; }
+    void setDefaultZoom(qreal zoom);
+
+    /// The radius of the page's corners in the item's pixels, 0 (square, the
+    /// default) or more: the page is cut to it, and so is the frozen picture
+    /// taken while it is set. Screenshots of the page keep their corners.
+    qreal cornerRadius() const { return m_cornerRadius; }
+    void setCornerRadius(qreal radius);
+
+    /// Whether the page shows a field to sign in with: a password field, or
+    /// one whose autocomplete names a user name or a password, shown and open
+    /// to typing. The main frame's own fields only. Follows the page as it
+    /// changes, within about half a second, and is false again as another
+    /// page opens.
+    bool loginFieldShown() const { return m_loginFieldShown; }
+
+    /// Whether fillPasswords() can offer anything: the menu bar has the Edit >
+    /// AutoFill > Passwords… item AppKit adds to it. Looked for again each
+    /// time the page tells its login fields, and as another page opens.
+    bool canFillPasswords() const { return m_canFillPasswords; }
+
+    /// Offers the person's saved passwords for the page, as Edit > AutoFill >
+    /// Passwords… does: the page takes the keyboard and its first login field
+    /// the focus (the user name's while it is empty, else the password's),
+    /// then that item is performed, once WebKit has made the field the
+    /// window's text input (given up after two seconds). Does nothing when the
+    /// item is in no window or the menu bar has no such item; when the page
+    /// shows no such field, the page only takes the keyboard.
+    Q_INVOKABLE void fillPasswords();
+
     Q_INVOKABLE void goBack();
     Q_INVOKABLE void goForward();
     Q_INVOKABLE void reload();
@@ -111,22 +180,93 @@ public:
     /// heightPixels, bytes)`.
     Q_INVOKABLE void snapshot(const QString &path, const QJSValue &callback = QJSValue());
 
-    /// The console messages and page errors since the last call, oldest first,
-    /// as a list of {level, text, time}. Calling it clears them. `level` is one
-    /// of log, info, warn, error and debug; uncaught errors and unhandled
-    /// promise rejections are errors. Only the newest 1000 are kept between
-    /// calls.
+    /// The console messages, page errors and failed network requests since
+    /// the last call, oldest first, as a list of {level, text, time}. Calling
+    /// it clears them. `level` is one of log, info, warn, error and debug;
+    /// uncaught errors and unhandled promise rejections are errors. A request
+    /// that failed or was answered with a status of 400 or more has level
+    /// "network", a one-line text, and as known: method, url, status or error,
+    /// and type (document, iframe, fetch, xmlhttprequest, or the element that
+    /// asked for it, such as script, img or link). Only the newest 1000 are
+    /// kept between calls.
     Q_INVOKABLE QVariantList consoleMessages();
 
     /// Gives the keyboard back to Qt now, if the page has it. The page gets it
     /// again when it is clicked or this item gains active focus anew.
     Q_INVOKABLE void releaseKeyboard();
 
+    /// Does one of the page actions an AI tool asks for: `action` is a
+    /// BrowserAction from daemon/protocol.h (NAVIGATE, READ, CLICK, TYPE,
+    /// PRESS, WAIT, EVAL, CONSOLE, SCREENSHOT, SCROLL, VIEWPORT, SELECT,
+    /// DIALOG or UPLOAD) and `args` its members as the contract there gives
+    /// them; other members are ignored.
+    /// Takes at most `timeoutMs`, from 1 to BROWSER_MAX_TIMEOUT_MS (0 or less
+    /// means BROWSER_DEFAULT_TIMEOUT_MS, more means the maximum).
+    ///
+    /// Then calls `callback(status, result)` exactly once, from the event loop
+    /// and never from within this call. `status` is a BrowserStatus; `result`
+    /// is the action's result object on BROWSER_OK, else {error: "<why>"}.
+    /// BROWSER_REFUSED: an action this item does not do, or args it does not
+    /// take (an invalid CSS selector, or a NAVIGATE address that is not http,
+    /// https, file, data or about, among them). BROWSER_FAILED: the page did
+    /// not do it, as when no element matches or a script threw. BROWSER_TIMEOUT:
+    /// not done in time; the page may still do it later, but the callback is
+    /// not called again. BROWSER_NO_PANE: the item was destroyed first; that
+    /// answer comes only while the QML engine lives.
+    ///
+    /// The page-side actions (READ, CLICK, TYPE, PRESS, SCROLL, SELECT, WAIT's selector
+    /// and text) act on the main frame, from a script world of their own, so
+    /// the page's scripts can neither see nor change the code that does them.
+    /// EVAL runs in the page's own world. WAIT given more than one of selector,
+    /// text and load waits for all of them. SCROLL moves the page at once,
+    /// whatever its own CSS scroll-behavior, and answers once scrollY has held
+    /// for a frame. READ given a selector reads the element CLICK would take
+    /// (the first shown match, else the first) and the controls within it, and
+    /// given html its outerHTML, or the page's, in place of the text, cut at
+    /// max_chars all the same. VIEWPORT gives the page a fixed size in CSS
+    /// pixels, which the item keeps through navigations and its own resizes
+    /// until a reset or its end: the native view is that size, centred in the
+    /// item, or scaled down with pageZoom to fit it, so devicePixelRatio is
+    /// scaled with it. It answers the page's innerWidth and innerHeight once
+    /// they show the change, or after a second whatever they are. SELECT sets
+    /// the options through HTMLOptionElement's own setter and answers what is
+    /// selected once the page's input and change handlers have run. SCREENSHOT
+    /// is in CSS pixels at the screen's density, whatever the scale. While a
+    /// JavaScript dialog waits, every action but DIALOG and CONSOLE is
+    /// answered BROWSER_FAILED with the dialog named, at once, and so is each
+    /// one under way when the dialog opened. UPLOAD reads the files off the
+    /// main thread, and only reads them. Who may do what is the caller's to
+    /// check.
+    Q_INVOKABLE void runAction(int action, const QVariantMap &args, int timeoutMs, const QJSValue &callback);
+
     // Called by the web view's Objective-C delegate.
+    // How a load ended: done, failed, stopped or replaced by a newer load
+    // (Cancelled), or WebKit declined to show what the address sent (NotShown).
+    enum class NavigationEnd { Finished, Failed, Cancelled, NotShown };
     void nativeStateChanged();
     void nativeConsoleMessage(const QString &level, const QString &text);
+    // A request that failed, or was answered with `status` 400 or more. Empty
+    // strings and a 0 status are what is not known.
+    void nativeNetworkFailure(const QString &method, const QString &url, int status, const QString &error,
+                              const QString &type);
     void nativeLoadFailed(const QUrl &url, const QString &error);
+    // A load of the main frame began, and one ended: NAVIGATE waits for them.
+    void nativeNavigationStarted(WKNavigation *navigation);
+    void nativeNavigationEnded(WKNavigation *navigation, NavigationEnd end, const QString &error);
     void nativeBecameFirstResponder();
+    // A JavaScript dialog the page opened, and a file chooser it asked for,
+    // each holding WebKit's completion handler (defined in the .mm). These
+    // take it over: it is called exactly once, at the latest as the item goes.
+    struct PageDialog;
+    struct FileChooser;
+    void nativeDialogOpened(PageDialog *dialog);
+    void nativeFileChooserOpened(FileChooser *chooser);
+    // A click or key the person gave the page itself.
+    void nativePersonInput();
+    // Whether the page shows a login field, as its script reports it; false
+    // as a new page replaces it. Each call also looks for the AutoFill item
+    // again (canFillPasswords).
+    void nativeLoginFieldShown(bool shown);
 
 signals:
     void urlChanged();
@@ -138,6 +278,11 @@ signals:
     void inspectableChanged();
     void contentBlockingChanged();
     void nativeOpacityChanged();
+    void fixedViewportChanged();
+    void defaultZoomChanged();
+    void cornerRadiusChanged();
+    void loginFieldShownChanged();
+    void canFillPasswordsChanged();
     /// A page could not be loaded, as when its address cannot be reached. The
     /// view keeps showing what it showed before. Not emitted when a load is
     /// ended on purpose: by stop(), by a newer load replacing it, or by WebKit
@@ -165,7 +310,16 @@ private:
         QString level;
         QString text;
         QDateTime time;
+        // Level "network" alone; empty or 0 when not known.
+        QString method;
+        QString url;
+        int status = 0;
+        QString error;
+        QString type;
     };
+    // Keeps `entry`, timed now, for consoleMessages(), dropping the oldest
+    // past the most kept.
+    void addConsoleEntry(ConsoleEntry entry);
 
     void attachToWindow(QQuickWindow *window);
     void reconnectAncestors();
@@ -175,12 +329,83 @@ private:
     bool pageHasKeyboard() const;
     void scheduleKeyboardSync();
     void syncKeyboard();
+    void fillPasswordsWhenReady(quint64 serial, qint64 deadlineMs);
     void deliver(const QJSValue &callback, const QVariantList &args);
-    void load(const QUrl &url);
+    // Both return the load's navigation retained, for the caller to release.
+    WKNavigation *startLoad(const QUrl &url);
+    WKNavigation *load(const QUrl &url);
+    void loadDeferredUrl();
     void applyContentBlocking();
     static void compileBlockList();
     static void blockListSettled();
     friend class BrowserData;
+
+    // `scale`: below 1 when writePageSnapshot scaled the picture down to fit.
+    using SnapshotDone = std::function<void(NativeWebView *self, bool ok, const QString &error,
+                                            int width, int height, qint64 bytes, double scale)>;
+    void writeSnapshot(const QString &path, const SnapshotDone &done);
+    void writePageSnapshot(const QString &path, const QRectF &rect, const SnapshotDone &done);
+
+    // runAction's work in progress, by action id.
+    struct PendingAction;
+    using PageAnswer = std::function<void(NativeWebView *self, const QJsonObject &answer)>;
+    PendingAction *pendingAction(quint64 id) const;
+    void finishAction(quint64 id, int status, const QJsonObject &result);
+    void finishActionLater(quint64 id, int status, const QJsonObject &result);
+    void actionTimedOut(quint64 id);
+    void abandonActions();
+    void startNavigate(quint64 id, const QVariantMap &args);
+    void finishNavigate(quint64 id);
+    void startPageAction(quint64 id, int action, const QVariantMap &args);
+    void startWait(quint64 id, const QVariantMap &args);
+    void startEval(quint64 id, const QVariantMap &args);
+    void startConsole(quint64 id);
+    void startScreenshot(quint64 id, const QVariantMap &args);
+    void startViewport(quint64 id, const QVariantMap &args);
+    void startDialog(quint64 id, const QVariantMap &args);
+    void startUpload(quint64 id, const QVariantMap &args);
+    struct UploadFile;
+    void uploadFilesRead(quint64 id, const QString &selector, const QList<UploadFile> &files, const QString &error);
+    void captureScreenshot(quint64 id, const QRectF &rect, bool page);
+    // `blobs`: base64 text the page script reads as its `blobs` argument.
+    void runPageHelper(quint64 id, const QJsonObject &request, bool tolerateScriptErrors, const PageAnswer &then,
+                       const QList<QByteArray> &blobs = {});
+    void pollActions();
+    void updateActionTimer();
+
+    // The page's dialog and file chooser (nativeDialogOpened,
+    // nativeFileChooserOpened).
+    void showDialogSheet();
+    void endDialogSheet();
+    void answerDialog(bool accept, const QString *text, bool fromSheet);
+    void dismissDialog();
+    QJsonObject dialogInfo() const;
+    QJsonObject dialogResult(bool underway) const;
+    void failActionsForDialog(quint64 dialogSerial, const QList<quint64> &ids);
+    void cancelFileChooser();
+    bool aiGesture() const;
+
+    std::map<quint64, std::unique_ptr<PendingAction>> m_actions;
+    quint64 m_lastActionId = 0;   // ids are never reused, so a late answer finds nothing
+    QTimer *m_actionTimer = nullptr;   // polls WAIT and NAVIGATE while one runs
+    // When an AI tool's last action that runs the page's own code ended, and
+    // when the person last clicked or typed in the page (ms, monotonic; -1:
+    // never), to tell whose doing a file chooser the page asks for is.
+    qint64 m_lastAiGestureMs = -1;
+    qint64 m_lastPersonInputMs = -1;
+
+    // The page's dialog and file chooser waiting for an answer, or null; owned.
+    PageDialog *m_dialog = nullptr;
+    FileChooser *m_fileChooser = nullptr;
+    // Numbers each dialog, so that work queued for one can tell it still waits.
+    quint64 m_lastDialogSerial = 0;
+    // Numbers each sheet shown, so that its completion handler can tell it was
+    // ended in code and must answer nothing.
+    quint64 m_lastSheetSerial = 0;
+    // The page's dialogs since it last navigated, and whether the person asked
+    // for its further ones to be answered as cancelled.
+    int m_pageDialogs = 0;
+    bool m_suppressDialogs = false;
 
     CRTWebView *m_webView = nullptr;
     CRTWebViewBridge *m_bridge = nullptr;
@@ -202,6 +427,10 @@ private:
     bool m_loading = false;
     bool m_canGoBack = false;
     bool m_canGoForward = false;
+    bool m_loginFieldShown = false;
+    bool m_canFillPasswords = false;
+    // Numbers each fillPasswords(), so that only the newest one fills.
+    quint64 m_lastFillSerial = 0;
 
     qreal m_nativeOpacity = 1.0;
 
@@ -212,6 +441,18 @@ private:
     QList<ConsoleEntry> m_console;
 
     bool m_frozen = false;
+    // The page's size the last time it was shown, which it keeps while
+    // hidden (syncNativeFrame).
+    QSizeF m_shownSize;
+    // VIEWPORT's size in CSS pixels; empty while the page follows the item.
+    QSize m_viewport;
+    qreal m_defaultZoom = 1.0;
+    qreal m_cornerRadius = 0.0;
+    // Made with the private data store (BrowserData::privateBrowsing).
+    bool m_private = false;
+    // Where the native view is in the item, which the frozen picture covers:
+    // all of it, unless m_viewport centres a smaller view.
+    QRectF m_pageRect;
     QImage m_snapshot;            // read in updatePaintNode, with the GUI thread blocked
     bool m_snapshotDirty = false;
     quint64 m_freezeGeneration = 0;
@@ -223,16 +464,28 @@ private:
 
 /// The browsing data browser panes keep: cookies, so sites stay signed in,
 /// caches and site storage. WebKit keeps it on disk for all pages and across
-/// launches. QML reaches it as `browserData`.
+/// launches; private pages keep theirs in memory alone. QML reaches it as
+/// `browserData`.
 class BrowserData : public QObject
 {
     Q_OBJECT
+    Q_PROPERTY(bool privateBrowsing READ privateBrowsing WRITE setPrivateBrowsing NOTIFY privateBrowsingChanged)
 public:
     explicit BrowserData(QObject *parent = nullptr) : QObject(parent) {}
 
-    /// Removes all of it, signing every site out, then reloads the pages shown
-    /// and calls `callback()`.
+    /// Removes all of it, the private pages' too, signing every site out,
+    /// then reloads the pages shown and calls `callback()`.
     Q_INVOKABLE void clear(const QJSValue &callback = QJSValue());
+
+    /// Whether the pages made from now on are private: they share one data
+    /// store kept in memory, never on disk, which goes once the last private
+    /// page has closed, and with the app. A page keeps the store it was made
+    /// with: set it before making one.
+    bool privateBrowsing() const;
+    void setPrivateBrowsing(bool on);
+
+signals:
+    void privateBrowsingChanged();
 };
 
 #endif // NATIVEWEBVIEW_H

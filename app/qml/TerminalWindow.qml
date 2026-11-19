@@ -119,6 +119,37 @@ ApplicationWindow {
         terminalTabs.splitPaneForAgent(paneSessionId, below, folder, command, name, answer, expectedTabId)
     }
 
+    /// Split the pane running `paneSessionId` with a browser pane for an AI
+    /// tool, and call `done(outcome, page, tabId)` once (see
+    /// TerminalTabs.splitBrowserForAgent).
+    function openBrowserForAgent(paneSessionId, below, url, openedBy, openedOrder, done) {
+        terminalTabs.splitBrowserForAgent(paneSessionId, below, url, openedBy, openedOrder, done)
+    }
+
+    /// Open a link for the pane running `paneSessionId` as a click in its
+    /// terminal would, unless `deadline` has passed by then, and call
+    /// `done(outcome)` once (see TerminalTabs.openLinkForAgent).
+    function openLinkForAgent(paneSessionId, url, deadline, done) {
+        terminalTabs.openLinkForAgent(paneSessionId, url, deadline, done)
+    }
+
+    /// This window's browser panes (see TerminalTabs.browserPanes).
+    function browserPanes() {
+        return terminalTabs.browserPanes()
+    }
+
+    /// Close the browser pane showing `page` for an AI tool, and call
+    /// `done(outcome)` once (see TerminalTabs.closeBrowserForAgent).
+    function closeBrowserForAgent(page, done) {
+        terminalTabs.closeBrowserForAgent(page, done)
+    }
+
+    /// The tab and program of the pane running `sessionId`, or null (see
+    /// TerminalTabs.askerOfSession).
+    function askerOfSession(sessionId) {
+        return terminalTabs.askerOfSession(sessionId)
+    }
+
     /// Split the pane running `paneSessionId` for a remote client (see
     /// TerminalTabs.splitPaneForRemote).
     function splitPaneForRemote(paneSessionId, below) {
@@ -139,6 +170,15 @@ ApplicationWindow {
     /// outcome (see TerminalTabs.arrangePanesForAgent).
     function arrangePanesForAgent(op, paneSessionId, otherSessionId, expectedTabId, percent, axis) {
         return terminalTabs.arrangePanesForAgent(op, paneSessionId, otherSessionId, expectedTabId, percent, axis)
+    }
+
+    /// Name a tab, or a pane, of this window for an AI tool, and return the
+    /// outcome (see TerminalTabs.renameTabForAgent and renamePaneForAgent).
+    function renameTabForAgent(tabId, paneIds, name) {
+        return terminalTabs.renameTabForAgent(tabId, paneIds, name)
+    }
+    function renamePaneForAgent(tabId, paneSessionId, name) {
+        return terminalTabs.renamePaneForAgent(tabId, paneSessionId, name)
     }
 
     function holdsTab(tabId) {
