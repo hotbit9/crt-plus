@@ -102,6 +102,27 @@ static const int FillPollMs = 20;
 static NSString *const ConsoleHandlerName = @"crtConsole";
 static void *const KVOContext = (void *)&KVOContext;
 
+// The bookmarks manager (NativeWebView::bookmarksPageUrl): the address
+// CRTBookmarksScheme serves its page at, and the script world its script
+// (:/bookmarks-page.js) runs in, the one world that has the handler the
+// script posts its requests to; the script names the world's handler too.
+static NSString *const BookmarksAddress = @"crtplus://bookmarks/";
+static NSString *const BookmarksScheme = @"crtplus";
+static NSString *const BookmarksHost = @"bookmarks";
+static NSString *const BookmarksWorldName = @"CRTPlusBookmarks";
+static NSString *const BookmarksHandlerName = @"crtBookmarks";
+// The manager's page runs no script of its own and loads nothing, and no
+// page may show it in a frame. Its page says so too, but for the frames.
+static NSString *const BookmarksPagePolicy =
+    @"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+// The longest string a request of the manager's script may hold, and the
+// largest place among a folder's children it may name.
+static const int MaxBookmarksText = 4096;
+static const double MaxBookmarksIndex = 1000000;
+// The farthest, in CSS pixels along each axis, the manager may ask to move
+// the pointer by (NativeWebView::movePointerBy).
+static const double MaxPointerShift = 4000;
+
 // The block list, shared by every page. Compiled once, on first use; WebKit
 // calls back on the main thread.
 enum class BlockListState { NotStarted, Compiling, Ready, Failed };
@@ -220,6 +241,89 @@ static NSString *userAgentApplicationName()
     [super keyDown:event];
 }
 @end
+
+// Whether `url` is the bookmarks manager's: its address exactly, nothing
+// added (no query, fragment, port or user).
+static bool isBookmarksUrl(NSURL *url)
+{
+    return [url.absoluteString isEqualToString:BookmarksAddress];
+}
+
+// Whether `url` is of the bookmarks manager's scheme, at whatever address.
+static bool isBookmarksScheme(NSURL *url)
+{
+    return [url.scheme.lowercaseString isEqualToString:BookmarksScheme];
+}
+
+// A file of the app's resources; empty when it is not there.
+static QByteArray resourceBytes(const QString &path)
+{
+    QFile f(path);
+    return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+}
+
+// The bookmarks manager's page and script, read once and kept for the app's
+// life; nil when they are not there.
+static NSData *bookmarksPage()
+{
+    static NSData *const page = []() -> NSData * {
+        const QByteArray bytes = resourceBytes(QStringLiteral(":/bookmarks-page.html"));
+        return bytes.isEmpty() ? nil : [[NSData alloc] initWithBytes:bytes.constData()
+                                                              length:NSUInteger(bytes.size())];   // never released
+    }();
+    return page;
+}
+
+static NSString *bookmarksScript()
+{
+    static NSString *const script = []() -> NSString * {
+        const QString text = QString::fromUtf8(resourceBytes(QStringLiteral(":/bookmarks-page.js")));
+        return text.isEmpty() ? nil : [text.toNSString() retain];   // never released
+    }();
+    return script;
+}
+
+// Serves the bookmarks manager's page at its address alone, and only as the
+// page itself, the main document's address its own too: a frame of it, or
+// anything else of the scheme a page asks for, fails as an address that is
+// not supported. Every task is answered as it starts. One for every view,
+// kept for the app's life (bookmarksScheme). Which navigations to the scheme
+// get this far is the bridge's decidePolicyForNavigationAction.
+@interface CRTBookmarksScheme : NSObject <WKURLSchemeHandler>
+@end
+
+@implementation CRTBookmarksScheme
+- (void)webView:(WKWebView *)view startURLSchemeTask:(id<WKURLSchemeTask>)task
+{
+    NSURLRequest *request = task.request;
+    NSData *page = isBookmarksUrl(request.URL) && isBookmarksUrl(request.mainDocumentURL) ? bookmarksPage() : nil;
+    if (!page) {
+        NSMutableDictionary *info = [NSMutableDictionary dictionaryWithObject:@"unsupported URL"
+                                                                       forKey:NSLocalizedDescriptionKey];
+        if (request.URL)
+            info[NSURLErrorFailingURLErrorKey] = request.URL;
+        [task didFailWithError:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorUnsupportedURL userInfo:info]];
+        return;
+    }
+    NSDictionary *headers = @{@"Content-Type": @"text/html; charset=utf-8",
+                              @"Content-Security-Policy": BookmarksPagePolicy,
+                              @"X-Frame-Options": @"DENY"};
+    [task didReceiveResponse:[[[NSHTTPURLResponse alloc] initWithURL:request.URL statusCode:200
+                                                         HTTPVersion:@"HTTP/1.1" headerFields:headers] autorelease]];
+    [task didReceiveData:page];
+    [task didFinish];
+}
+
+- (void)webView:(WKWebView *)view stopURLSchemeTask:(id<WKURLSchemeTask>)task
+{
+}
+@end
+
+static CRTBookmarksScheme *bookmarksScheme()
+{
+    static CRTBookmarksScheme *const scheme = [[CRTBookmarksScheme alloc] init];   // never released
+    return scheme;
+}
 
 // WebKit's "frame load interrupted by policy change". Its named constants
 // belong to the old WebView API, which is deprecated.
@@ -344,10 +448,16 @@ static NativeWebView::PageDialog *newPageDialog(NativeWebView::PageDialog::Kind 
     return dialog;
 }
 
-// The web view's delegate, and the receiver of the console script's messages.
-// The user content controller retains it as a script message handler, so it
-// must not retain the web view, or neither would ever be freed.
-@interface CRTWebViewBridge : NSObject <WKNavigationDelegate, WKScriptMessageHandler, WKUIDelegate>
+// Defined with the item's helpers, below.
+static QVariant toVariant(id obj);
+static id fromVariant(const QVariant &value);
+
+// The web view's delegate, and the receiver of the console script's messages
+// and the bookmarks manager's requests. The user content controller retains
+// it as a script message handler, so it must not retain the web view, or
+// neither would ever be freed.
+@interface CRTWebViewBridge : NSObject <WKNavigationDelegate, WKScriptMessageHandler, WKScriptMessageHandlerWithReply,
+                                        WKUIDelegate>
 {
 @public
     NativeWebView *owner;   // assign; cleared by -detach
@@ -394,8 +504,10 @@ static NativeWebView::PageDialog *newPageDialog(NativeWebView::PageDialog::Kind 
       didReceiveScriptMessage:(WKScriptMessage *)message
 {
     // The page itself can post here too, so take nothing on trust: a member
-    // that should be a string and is not reads as empty.
-    if (!owner || ![message.body isKindOfClass:[NSDictionary class]])
+    // that should be a string and is not reads as empty. Nothing from the
+    // bookmarks manager's page: AI tools read the console.
+    if (!owner || ![message.body isKindOfClass:[NSDictionary class]]
+        || [message.frameInfo.request.URL.scheme.lowercaseString isEqualToString:BookmarksScheme])
         return;
     NSDictionary *body = (NSDictionary *)message.body;
     auto string = [body](NSString *key) {
@@ -421,18 +533,84 @@ static NativeWebView::PageDialog *newPageDialog(NativeWebView::PageDialog::Kind 
     owner->nativeConsoleMessage(level, string(@"text"));
 }
 
+// The bookmarks manager's requests. Its handler is in the manager's script
+// world alone, which no page's script reaches; still, a request is refused
+// unread unless it comes from that world, in this view's main frame, from
+// the manager's page at its origin, while the view's address is the
+// manager's. Each is answered once, as it comes.
+- (void)userContentController:(WKUserContentController *)controller
+      didReceiveScriptMessage:(WKScriptMessage *)message
+                 replyHandler:(void (^)(id reply, NSString *errorMessage))replyHandler
+{
+    WKFrameInfo *frame = message.frameInfo;
+    WKSecurityOrigin *origin = frame.securityOrigin;
+    if (!owner || !webView || message.webView != webView || ![message.world.name isEqualToString:BookmarksWorldName]
+        || !frame.isMainFrame || !isBookmarksUrl(frame.request.URL) || !isBookmarksUrl(webView.URL)
+        || ![origin.protocol isEqualToString:BookmarksScheme] || ![origin.host isEqualToString:BookmarksHost]
+        || origin.port != 0) {
+        replyHandler(nil, @"refused");
+        return;
+    }
+    QString error;
+    const QVariant answer = owner->nativeBookmarksRequest(toVariant(message.body), &error);
+    if (error.isEmpty())
+        replyHandler(fromVariant(answer), nil);
+    else
+        replyHandler(nil, error.toNSString());
+}
+
 - (void)webView:(WKWebView *)view didStartProvisionalNavigation:(WKNavigation *)navigation
 {
     if (owner)
         owner->nativeNavigationStarted(navigation);
 }
 
-// A new page replaced the one shown, and with it the login fields: the new
-// page's script tells its own.
+// A new page replaced the one shown, and with it the login fields (the new
+// page's script tells its own) and the bookmarks manager, unless it is the
+// manager again.
 - (void)webView:(WKWebView *)view didCommitNavigation:(WKNavigation *)navigation
 {
-    if (owner)
+    if (owner) {
+        owner->nativePageCommitted();   // emits nothing: the item is still there after it
         owner->nativeLoginFieldShown(false);
+    }
+}
+
+// Every navigation, the page's own, its frames' and a new window's (which,
+// let through, comes to createWebViewWithConfiguration). One to the bookmarks
+// manager's scheme goes ahead only in the page itself, not a frame, and only
+// as the navigation the item has just started there, of the same kind
+// (NativeWebView::nativeMayShowBookmarks). Every other is refused: a page's
+// link, form, script or refresh to it, a redirect to it, a page's move in its
+// history onto it, a frame of it, a new window on it. A navigation elsewhere
+// is decided as WebKit decides it when no delegate takes it (its
+// NavigationState.mm): a new window's goes ahead; an address WebKit loads
+// itself (http, https, file, data, about, blob) goes ahead, or is downloaded
+// when the page asks for that; any other, as mailto:, is refused and given to
+// the app that opens it, never a file's. WebKit lets a scheme with a handler
+// go ahead too: the one here is the manager's, decided first.
+- (void)webView:(WKWebView *)view decidePolicyForNavigationAction:(WKNavigationAction *)action
+    decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler
+{
+    NSURLRequest *request = action.request;
+    NSURL *url = request.URL;
+    if (isBookmarksScheme(url)) {
+        const bool byItem = owner && view == webView && action.targetFrame.isMainFrame
+                            && owner->nativeMayShowBookmarks(action.navigationType);
+        decisionHandler(byItem ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
+        return;
+    }
+    if (!action.targetFrame) {
+        decisionHandler(WKNavigationActionPolicyAllow);
+        return;
+    }
+    if ((url && [NSURLConnection canHandleRequest:request]) || [url.scheme isEqualToString:@"blob"]) {
+        decisionHandler(action.shouldPerformDownload ? WKNavigationActionPolicyDownload : WKNavigationActionPolicyAllow);
+        return;
+    }
+    if (url && !url.isFileURL)
+        [[NSWorkspace sharedWorkspace] openURL:url];
+    decisionHandler(WKNavigationActionPolicyCancel);
 }
 
 // Every response a frame is to show, the page's own and its frames': one with
@@ -489,11 +667,12 @@ static NativeWebView::PageDialog *newPageDialog(NativeWebView::PageDialog::Kind 
 }
 
 // A link with target=_blank, or window.open: the pane has one page, so load it
-// here instead of in a new window.
+// here instead of in a new window. Never the bookmarks manager, which no page
+// brings up (decidePolicyForNavigationAction).
 - (WKWebView *)webView:(WKWebView *)view createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration
    forNavigationAction:(WKNavigationAction *)action windowFeatures:(WKWindowFeatures *)features
 {
-    if (!action.targetFrame)
+    if (!action.targetFrame && !isBookmarksScheme(action.request.URL))
         [view loadRequest:action.request];
     return nil;
 }
@@ -1415,6 +1594,9 @@ function upload(req) {
 
 function run(req) {
   try {
+    // The bookmarks manager (crtplus:) gives NAVIGATE its title and nothing
+    // more, whatever the item believes the page is.
+    if (location.protocol === 'crtplus:' && req.op !== 'title') throw new Refusal('the page is the bookmarks manager');
     switch (req.op) {
     case 'read': return read(req);
     case 'click': return click(req);
@@ -1581,6 +1763,7 @@ NativeWebView::NativeWebView(QQuickItem *parent)
                                                        injectionTime:WKUserScriptInjectionTimeAtDocumentStart
                                                     forMainFrameOnly:NO] autorelease];
         [m_contentController addUserScript:script];
+        [config setURLSchemeHandler:bookmarksScheme() forURLScheme:BookmarksScheme];
 
         m_webView = [[CRTWebView alloc] initWithFrame:NSMakeRect(0, 0, 100, 100) configuration:config];
         m_webView->owner = this;
@@ -1589,6 +1772,9 @@ NativeWebView::NativeWebView(QQuickItem *parent)
         m_webView.inspectable = YES;
         m_bridge = [[CRTWebViewBridge alloc] initWithOwner:this webView:m_webView];
         [m_contentController addScriptMessageHandler:m_bridge name:ConsoleHandlerName];   // retains m_bridge
+        [m_contentController addScriptMessageHandlerWithReply:m_bridge
+                                                 contentWorld:[WKContentWorld worldWithName:BookmarksWorldName]
+                                                         name:BookmarksHandlerName];   // retains m_bridge
         m_webView.navigationDelegate = m_bridge;
         m_webView.UIDelegate = m_bridge;
     }
@@ -1616,7 +1802,7 @@ NativeWebView::~NativeWebView()
             disconnect(c);
 
         m_webView->owner = nullptr;
-        [m_contentController removeScriptMessageHandlerForName:ConsoleHandlerName];
+        [m_contentController removeAllScriptMessageHandlers];
         [m_contentController removeAllUserScripts];
         [m_contentController removeAllContentRuleLists];
         [m_bridge detach];
@@ -1671,6 +1857,7 @@ WKNavigation *NativeWebView::startLoad(const QUrl &url)
 WKNavigation *NativeWebView::load(const QUrl &url)
 {
     @autoreleasepool {
+        willNavigate(BookmarksNavigation::Load, isBookmarksScheme(url.toNSURL()));
         WKNavigation *navigation;
         if (url.isLocalFile()) {
             NSURL *file = url.toNSURL();
@@ -1859,7 +2046,17 @@ void NativeWebView::nativeStateChanged()
     const QUrl u = QUrl::fromNSURL(m_webView.URL);
     const QString t = QString::fromNSString(m_webView.title ? m_webView.title : @"");
     const bool l = m_webView.loading, b = m_webView.canGoBack, f = m_webView.canGoForward;
-    if (u != m_url) { m_url = u; emit urlChanged(); }
+    // The bookmarks manager named: shown, or soon may be. Its script runs as
+    // `url` comes to name it, so that a manager still shown after a load
+    // meant to replace it ended without doing so asks for the bookmarks
+    // again, which may have changed meanwhile.
+    const bool bookmarks = isBookmarksUrl(m_webView.URL);
+    if (bookmarks) {
+        bookmarksMayShow();
+        if (!m_bookmarksShown)
+            runBookmarksScript();
+    }
+    if (u != m_url || bookmarks != m_bookmarksShown) { m_url = u; m_bookmarksShown = bookmarks; emit urlChanged(); }
     if (t != m_title) { m_title = t; emit titleChanged(); }
     if (l != m_loading) { m_loading = l; emit loadingChanged(); }
     if (b != m_canGoBack) { m_canGoBack = b; emit canGoBackChanged(); }
@@ -2146,6 +2343,7 @@ void NativeWebView::goBack()
     @autoreleasepool {
         if (m_webView.canGoBack)
             dismissDialog();
+        willNavigate(BookmarksNavigation::History, isBookmarksScheme(m_webView.backForwardList.backItem.URL));
         [m_webView goBack];
     }
 }
@@ -2155,27 +2353,48 @@ void NativeWebView::goForward()
     @autoreleasepool {
         if (m_webView.canGoForward)
             dismissDialog();
+        willNavigate(BookmarksNavigation::History, isBookmarksScheme(m_webView.backForwardList.forwardItem.URL));
         [m_webView goForward];
     }
 }
 
+// A reload is of the page shown, the history's current item, not of a page
+// still loading.
 void NativeWebView::reload()
 {
     @autoreleasepool {
         if (m_webView.URL)
             dismissDialog();
+        willNavigate(BookmarksNavigation::Reload, isBookmarksScheme(m_webView.backForwardList.currentItem.URL));
         [m_webView reload];
     }
 }
 
-void NativeWebView::stop() { @autoreleasepool { [m_webView stopLoading]; } }
+void NativeWebView::stop()
+{
+    @autoreleasepool {
+        willNavigate(BookmarksNavigation::None, false);   // what it started, it stops
+        [m_webView stopLoading];
+    }
+}
+
+// Just before the item starts a navigation of the page, `kind` of it: whether
+// it is to the manager's scheme, which nativeMayShowBookmarks then lets go
+// ahead once. Each replaces the one before, as in WebKit the newer
+// navigation replaces the older.
+void NativeWebView::willNavigate(BookmarksNavigation kind, bool toBookmarks)
+{
+    m_bookmarksNavigation = toBookmarks ? kind : BookmarksNavigation::None;
+}
 
 // Calls a QML callback, and warns of what it throws, which nothing else sees.
-static void callQml(const QJSValue &callback, const QJSValueList &args)
+// Returns what it returned.
+static QJSValue callQml(const QJSValue &callback, const QJSValueList &args)
 {
     const QJSValue result = callback.call(args);
     if (result.isError())
         qWarning().noquote() << "NativeWebView: a callback threw:" << result.toString();
+    return result;
 }
 
 // Calls a QML callback with the item still alive, so its engine is too.
@@ -2394,6 +2613,204 @@ void NativeWebView::writePageSnapshot(const QString &path, const QRectF &rect, c
     }
 }
 
+// ---- the bookmarks manager ---------------------------------------------------
+
+QString NativeWebView::bookmarksPageUrl() const
+{
+    return QString::fromNSString(BookmarksAddress);
+}
+
+void NativeWebView::setBookmarksHandler(const QJSValue &handler)
+{
+    if (handler.strictlyEquals(m_bookmarksHandler))
+        return;
+    m_bookmarksHandler = handler;
+    emit bookmarksHandlerChanged();
+}
+
+// The page shows the manager, or soon may: from now on until another page
+// has taken its place (nativePageCommitted), runAction refuses, and answers
+// an action under way as refused.
+void NativeWebView::bookmarksMayShow()
+{
+    if (m_bookmarksMayShow)
+        return;
+    m_bookmarksMayShow = true;
+    ++m_bookmarksVisits;
+}
+
+// The manager's script, in its world: the first time in the manager, it
+// shows the bookmarks; any later time, it asks for them again; in any other
+// page, it does nothing.
+void NativeWebView::runBookmarksScript()
+{
+    @autoreleasepool {
+        if (NSString *script = bookmarksScript())
+            [m_webView evaluateJavaScript:script inFrame:nil
+                           inContentWorld:[WKContentWorld worldWithName:BookmarksWorldName] completionHandler:nil];
+    }
+}
+
+void NativeWebView::refreshBookmarks()
+{
+    if (m_bookmarksShown && !m_answeringBookmarks && !m_tearingDown)
+        runBookmarksScript();
+}
+
+// `url` names the page just shown, or one that started to load after it: the
+// manager is gone, unless that is the manager. A manager shown while `url`
+// names another page has asked for nothing, as a request then is refused,
+// so it shows no bookmarks.
+void NativeWebView::nativePageCommitted()
+{
+    if (!isBookmarksUrl(m_webView.URL)) {
+        m_bookmarksMayShow = false;
+        return;
+    }
+    bookmarksMayShow();
+    runBookmarksScript();
+}
+
+// A navigation of the page to the manager's scheme, of `navigationType` (a
+// WKNavigationType): it goes ahead only as the one the item has just started
+// (willNavigate), of the same kind, which spends that leave. Any other is
+// refused and spends nothing: a page's link or form while the item's own
+// load of the manager waits does not keep that load from going ahead.
+bool NativeWebView::nativeMayShowBookmarks(long navigationType)
+{
+    bool started = false;
+    switch (m_bookmarksNavigation) {
+    case BookmarksNavigation::None:
+        break;
+    case BookmarksNavigation::Load:
+        started = navigationType == WKNavigationTypeOther;
+        break;
+    case BookmarksNavigation::History:
+        started = navigationType == WKNavigationTypeBackForward;
+        break;
+    case BookmarksNavigation::Reload:
+        started = navigationType == WKNavigationTypeReload;
+        break;
+    }
+    if (started)
+        m_bookmarksNavigation = BookmarksNavigation::None;
+    return started;
+}
+
+// A request of the manager's script as bookmarksHandler takes it: {op} and
+// that op's members alone, each as bookmarksHandler's documentation gives
+// it. Empty, with `error` set, for anything else.
+static QVariantMap bookmarksRequest(const QVariant &body, QString *error)
+{
+    static const QHash<QString, QStringList> membersOf = {
+        {QStringLiteral("load"), {}},
+        {QStringLiteral("close"), {}},
+        {QStringLiteral("open"), {QStringLiteral("id")}},
+        {QStringLiteral("edit"), {QStringLiteral("id"), QStringLiteral("title"), QStringLiteral("url")}},
+        {QStringLiteral("delete"), {QStringLiteral("id")}},
+        {QStringLiteral("addFolder"), {QStringLiteral("parentId"), QStringLiteral("name")}},
+        {QStringLiteral("renameFolder"), {QStringLiteral("id"), QStringLiteral("name")}},
+        {QStringLiteral("move"), {QStringLiteral("id"), QStringLiteral("folderId"), QStringLiteral("index")}},
+        {QStringLiteral("pointer"), {QStringLiteral("dx"), QStringLiteral("dy")}},
+    };
+    static const QStringList ids = {QStringLiteral("id"), QStringLiteral("parentId"), QStringLiteral("folderId")};
+    const QVariantMap in = body.typeId() == QMetaType::QVariantMap ? body.toMap() : QVariantMap();
+    const QVariant op = in.value(QStringLiteral("op"));
+    const auto members = op.typeId() == QMetaType::QString ? membersOf.constFind(op.toString()) : membersOf.cend();
+    bool ok = members != membersOf.cend();
+    for (auto it = in.cbegin(); ok && it != in.cend(); ++it) {
+        const QVariant &v = it.value();
+        if (it.key() == QLatin1String("op")) {
+            continue;
+        } else if (!members->contains(it.key())) {
+            ok = false;
+        } else if (it.key() == QLatin1String("index")) {
+            const double d = v.toDouble();
+            ok = v.typeId() == QMetaType::Double && d >= 0 && d <= MaxBookmarksIndex && d == std::floor(d);
+        } else if (it.key() == QLatin1String("dx") || it.key() == QLatin1String("dy")) {
+            const double d = v.toDouble();
+            ok = v.typeId() == QMetaType::Double && std::abs(d) <= MaxPointerShift && d == std::floor(d);
+        } else {
+            ok = v.typeId() == QMetaType::QString && v.toString().size() <= MaxBookmarksText
+              && !(ids.contains(it.key()) && v.toString().isEmpty());
+        }
+    }
+    for (qsizetype i = 0; ok && i < members->size(); ++i)
+        ok = members->at(i) == QLatin1String("index") || in.contains(members->at(i));
+    if (!ok) {
+        *error = QStringLiteral("not a request the bookmarks manager makes");
+        return QVariantMap();
+    }
+    return in;
+}
+
+// Moves the pointer by (dx, dy) CSS pixels, as the manager asks once a row
+// moved by its arrows has been shown in its new place: so that the arrow
+// clicked is under the pointer again. Only while the pointer is over this
+// view, and never out of it.
+void NativeWebView::movePointerBy(double dx, double dy)
+{
+    NSWindow *window = m_webView.window;
+    if (!window)
+        return;
+    const NSRect bounds = m_webView.bounds;
+    const NSPoint from = [m_webView convertPoint:[window mouseLocationOutsideOfEventStream] fromView:nil];
+    if (!NSPointInRect(from, bounds))
+        return;
+    const CGFloat scale = pageZoomOf(m_webView) * (m_webView.magnification > 0 ? m_webView.magnification : 1);
+    NSPoint to;
+    to.x = std::clamp(from.x + dx * scale, NSMinX(bounds) + 1, NSMaxX(bounds) - 1);
+    to.y = std::clamp(from.y + (m_webView.isFlipped ? dy : -dy) * scale, NSMinY(bounds) + 1, NSMaxY(bounds) - 1);
+    const NSPoint inWindow = [m_webView convertPoint:to toView:nil];
+    const NSPoint onScreen = [window convertPointToScreen:inWindow];
+    // The display space's origin is the main display's top left corner,
+    // AppKit's its bottom left.
+    const CGFloat mainTop = NSMaxY(NSScreen.screens.firstObject.frame);
+    CGWarpMouseCursorPosition(CGPointMake(onScreen.x, mainTop - onScreen.y));
+    // Without it the pointer stays put for a moment after the move.
+    CGAssociateMouseAndMouseCursorPosition(true);
+    // A move of the pointer's own makes no event, so the page would keep
+    // its hover where the pointer was: tell it the pointer is here now.
+    NSEvent *moved = [NSEvent mouseEventWithType:NSEventTypeMouseMoved location:inWindow modifierFlags:0
+                                       timestamp:NSProcessInfo.processInfo.systemUptime
+                                    windowNumber:window.windowNumber context:nil eventNumber:0
+                                      clickCount:0 pressure:0];
+    if (moved)
+        [m_webView mouseMoved:moved];
+}
+
+QVariant NativeWebView::nativeBookmarksRequest(const QVariant &body, QString *error)
+{
+    const QVariantMap request = bookmarksRequest(body, error);
+    if (!error->isEmpty())
+        return QVariant();
+    // The pointer's move is the view's own business: no bookmark changes.
+    if (request.value(QStringLiteral("op")).toString() == QLatin1String("pointer")) {
+        movePointerBy(request.value(QStringLiteral("dx")).toDouble(), request.value(QStringLiteral("dy")).toDouble());
+        return QVariantMap{{QStringLiteral("error"), QString()}};
+    }
+    QJSEngine *engine = qjsEngine(this);
+    const QJSValue handler = m_bookmarksHandler;
+    if (m_tearingDown || !engine || !handler.isCallable()) {
+        *error = QStringLiteral("the bookmarks cannot be reached");
+        return QVariant();
+    }
+    // The bridge answers only while `url` names the manager, which has set
+    // this already; set here too, so that no answer can come before it.
+    bookmarksMayShow();
+    // The handler may take the item away.
+    QPointer<NativeWebView> self(this);
+    m_answeringBookmarks = true;
+    const QJSValue answer = callQml(handler, {engine->toScriptValue(request)});
+    if (self)
+        m_answeringBookmarks = false;
+    if (answer.isError() || !answer.isObject()) {
+        *error = QStringLiteral("the bookmarks could not be read");
+        return QVariant();
+    }
+    return answer.toVariant();
+}
+
 // ---- page actions for AI tools (runAction) ----------------------------------
 
 struct NativeWebView::PendingAction
@@ -2436,11 +2853,21 @@ struct NativeWebView::PendingAction
     // The page asked for a file chooser while it ran, answered with nothing
     // chosen (nativeFileChooserOpened); its result says so.
     bool fileChooserCancelled = false;
+    // m_bookmarksVisits as it started.
+    quint64 bookmarksVisits = 0;
 };
 
 static QJsonObject errorResult(const QString &why)
 {
     return QJsonObject{{QStringLiteral("error"), why}};
+}
+
+// The answer to an action other than NAVIGATE where the bookmarks manager is
+// shown, or came up as it ran.
+static QJsonObject bookmarksRefusal()
+{
+    return errorResult(QStringLiteral("the page is the bookmarks manager, which is the person's alone: "
+                                      "only NAVIGATE is done there"));
 }
 
 // A value WebKit returned from a script, as JSON: dates as ISO 8601 text, as
@@ -2589,6 +3016,7 @@ void NativeWebView::runAction(int action, const QVariantMap &args, int timeoutMs
     pending->callback = callback;
     pending->clock.start();
     pending->timeoutMs = timeoutMs;
+    pending->bookmarksVisits = m_bookmarksVisits;
     m_actions.emplace(id, std::move(pending));
     QTimer::singleShot(timeoutMs, this, [this, id] { actionTimedOut(id); });
 
@@ -2597,7 +3025,9 @@ void NativeWebView::runAction(int action, const QVariantMap &args, int timeoutMs
     static const QSet<int> waitForPage = {BROWSER_NAVIGATE, BROWSER_READ, BROWSER_CLICK, BROWSER_TYPE,
                                           BROWSER_PRESS, BROWSER_SCROLL, BROWSER_SELECT, BROWSER_WAIT,
                                           BROWSER_EVAL, BROWSER_SCREENSHOT, BROWSER_VIEWPORT, BROWSER_UPLOAD};
-    if (m_dialog && waitForPage.contains(action)) {
+    if (m_bookmarksMayShow && action != BROWSER_NAVIGATE) {
+        finishAction(id, BROWSER_REFUSED, bookmarksRefusal());
+    } else if (m_dialog && waitForPage.contains(action)) {
         finishAction(id, BROWSER_FAILED, dialogResult(false));
     } else {
         switch (action) {
@@ -2664,6 +3094,8 @@ void NativeWebView::finishAction(quint64 id, int status, const QJsonObject &resu
     }
     const QJSValue callback = it->second->callback;
     const bool fileChooserCancelled = it->second->fileChooserCancelled;
+    const bool inBookmarks = it->second->action != BROWSER_NAVIGATE
+                            && (m_bookmarksMayShow || it->second->bookmarksVisits != m_bookmarksVisits);
     if (runsPageCode(it->second->action))
         m_lastAiGestureMs = monotonicMs();
     m_actions.erase(it);
@@ -2675,6 +3107,11 @@ void NativeWebView::finishAction(quint64 id, int status, const QJsonObject &resu
                       QStringLiteral("the page asked for a file chooser while this ran; none was shown, and the page "
                                      "was told nothing was chosen. To give the page files, upload them to its file "
                                      "input"));
+    // Nothing an action found or did in the bookmarks manager is told.
+    if (inBookmarks) {
+        status = BROWSER_REFUSED;
+        answer = bookmarksRefusal();
+    }
     if (status == BROWSER_OK) {
         const qsizetype bytes = QJsonDocument(answer).toJson(QJsonDocument::Compact).size();
         if (bytes > qsizetype(BROWSER_MAX_RESULT) - ResultSizeMargin) {
@@ -2828,22 +3265,28 @@ void NativeWebView::startNavigate(quint64 id, const QVariantMap &args)
             if (!navigation && !following)
                 failure = QStringLiteral("WebKit did not start loading %1").arg(url.toString());
         } else if (go == QLatin1String("back")) {
-            if (!m_webView.canGoBack)
+            if (!m_webView.canGoBack) {
                 failure = QStringLiteral("there is no earlier page to go back to");
-            else
+            } else {
+                willNavigate(BookmarksNavigation::History, isBookmarksScheme(m_webView.backForwardList.backItem.URL));
                 navigation = [[m_webView goBack] retain];
+            }
         } else if (go == QLatin1String("forward")) {
-            if (!m_webView.canGoForward)
+            if (!m_webView.canGoForward) {
                 failure = QStringLiteral("there is no later page to go forward to");
-            else
+            } else {
+                willNavigate(BookmarksNavigation::History, isBookmarksScheme(m_webView.backForwardList.forwardItem.URL));
                 navigation = [[m_webView goForward] retain];
+            }
         } else {
-            if (m_webView.URL)
+            if (m_webView.URL) {
+                willNavigate(BookmarksNavigation::Reload, isBookmarksScheme(m_webView.backForwardList.currentItem.URL));
                 navigation = [[m_webView reload] retain];
-            else if (m_deferredUrl.isValid())
+            } else if (m_deferredUrl.isValid()) {
                 following = true;   // the held-back load is the reload
-            else
+            } else {
                 failure = QStringLiteral("there is no page to reload");
+            }
         }
     }
     if (!failure.isEmpty()) {

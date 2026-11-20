@@ -202,6 +202,7 @@ Item {
             props.openedBy = openedBy
             props.openedOrder = openedOrder || 0
         }
+        props.privatePage = appSettings.webPrivate
         browserData.privateBrowsing = appSettings.webPrivate
         return _rootPane()._browserComponent.createObject(parentItem, props)
     }
@@ -1643,9 +1644,7 @@ Item {
         // browser's own greys, as Settings > Web > Toolbar says: Dark, Light,
         // or Automatic, as macOS's appearance is.
         readonly property bool darkBackground: !splitPaneRoot.browser ? Utils.isDark(frameColor)
-            : appSettings.webToolbarTheme === "dark" ? true
-            : appSettings.webToolbarTheme === "light" ? false
-            : Qt.styleHints.colorScheme === Qt.ColorScheme.Dark
+                                                                      : appRoot.browserDark
         readonly property color barColor: splitPaneRoot.browser ? (darkBackground ? "#39393b" : "#ffffff") : frameColor
         // The screen's text colour, unless the frame is too close to it to
         // read: then plain white or near black. A browser's, its own.
@@ -1846,9 +1845,10 @@ Item {
         }
 
         // A browser pane's toolbar, laid out as a browser's: back, forward,
-        // reload (stop while the page loads) and, with a home page set, home,
-        // then a rounded address field, which Return opens. Above the
-        // header's MouseArea, so it gets its own clicks.
+        // reload (stop while the page loads), with a home page set, home,
+        // then history and bookmarks, then a rounded address field, which
+        // Return opens. Above the header's MouseArea, so it gets its own
+        // clicks.
         Row {
             id: browserNav
             visible: !!splitPaneRoot.browser
@@ -1885,7 +1885,31 @@ Item {
                 dark: paneHeader.darkBackground
                 visible: appSettings.webHomePage !== ""
                 enabled: !!splitPaneRoot.browser
-                onClicked: splitPaneRoot._browserButton(function(b) { b.openAddress(appSettings.webHomePage) })
+                onClicked: splitPaneRoot.openBrowserAddress(appSettings.webHomePage)
+            }
+            // The pages opened last and the bookmarks, in menus with the other
+            // browser menus (TerminalTabs).
+            BrowserButton {
+                id: historyButton
+                symbol: "clock"
+                label: qsTr("History")
+                dark: paneHeader.darkBackground
+                enabled: !!splitPaneRoot.browser
+                onClicked: {
+                    splitPaneRoot._rootPane().focusPane(splitPaneRoot)
+                    terminalTabs.showHistoryMenu(historyButton, splitPaneRoot)
+                }
+            }
+            BrowserButton {
+                id: bookmarksButton
+                symbol: "book"
+                label: qsTr("Bookmarks")
+                dark: paneHeader.darkBackground
+                enabled: !!splitPaneRoot.browser
+                onClicked: {
+                    splitPaneRoot._rootPane().focusPane(splitPaneRoot)
+                    terminalTabs.showBookmarksMenu(bookmarksButton, splitPaneRoot)
+                }
             }
         }
 
@@ -1965,12 +1989,51 @@ Item {
                 Accessible.name: qsTr("Address")
                 // The page's address, shown while nothing is being typed in:
                 // without "https://", "www." and a lone trailing "/", as a
-                // browser shows it. Typing in starts from the whole address.
+                // browser shows it, and the bookmarks manager's as its name.
+                // Typing in starts from the whole address.
                 readonly property string pageUrl: splitPaneRoot.browser ? splitPaneRoot.browser.address : ""
-                readonly property string shownUrl: pageUrl.replace(/^https:\/\/(www\.)?/i, "").replace(/^([^\/?#]+)\/$/, "$1")
+                readonly property string shownUrl: splitPaneRoot.browser && splitPaneRoot.browser.bookmarksShown
+                                                   ? qsTr("Bookmarks")
+                                                   : pageUrl.replace(/^https:\/\/(www\.)?/i, "").replace(/^([^\/?#]+)\/$/, "$1")
                 onShownUrlChanged: if (!activeFocus) text = shownUrl
                 Component.onCompleted: text = shownUrl
+                // Inline completion, as a browser's: a key typed at the end of
+                // the field adds the rest of an address opened or bookmarked
+                // before (BrowsingStore.completion), selected, so that the
+                // next key types over it. Return opens that address; Escape,
+                // Backspace and Delete take the rest away. `_typed` is what
+                // the person typed, `_completedText` the field's text with
+                // the rest, and `_completedUrl` the address it opens.
+                property string _typed: ""
+                property string _completedText: ""
+                property string _completedUrl: ""
+                // The key typed last takes text away: nothing is completed.
+                property bool _deleting: false
+                function _dropCompletion() {
+                    _typed = ""
+                    _completedText = ""
+                    _completedUrl = ""
+                }
+                Keys.onPressed: function(event) {
+                    _deleting = event.key === Qt.Key_Backspace || event.key === Qt.Key_Delete
+                                || event.matches(StandardKey.Cut)
+                    event.accepted = false
+                }
+                onTextEdited: {
+                    _dropCompletion()
+                    _typed = text
+                    // Only at the end of the field, as it is typed.
+                    if (_deleting || inputMethodComposing || selectedText !== "" || cursorPosition !== text.length)
+                        return
+                    var c = browsingStore.completion(text)
+                    if (!c) return
+                    _completedText = c.text
+                    _completedUrl = c.url
+                    text = c.text
+                    select(_typed.length, text.length)
+                }
                 onActiveFocusChanged: {
+                    _dropCompletion()
                     if (activeFocus) {
                         text = pageUrl
                         // All of it, to type over; once the click that
@@ -1982,8 +2045,10 @@ Item {
                     }
                 }
                 onAccepted: {
-                    // Text that is no address is searched for.
-                    var url = Utils.browserUrl(text, appSettings.webSearchEngine)
+                    // The address completed, while the field still reads it;
+                    // else text that is no address is searched for.
+                    var url = _completedUrl !== "" && text === _completedText ? _completedUrl
+                            : Utils.browserUrl(text, appSettings.webSearchEngine)
                     if (url === "" || !splitPaneRoot.browser) return
                     terminalTabs.rememberBrowserPort(url)
                     splitPaneRoot.browser.openAddress(url)
@@ -1993,6 +2058,13 @@ Item {
                     text = url
                 }
                 Keys.onEscapePressed: {
+                    // A completion goes first, leaving what was typed.
+                    if (_completedText !== "" && text === _completedText) {
+                        text = _typed
+                        cursorPosition = text.length
+                        _dropCompletion()
+                        return
+                    }
                     text = shownUrl
                     if (splitPaneRoot.browser) splitPaneRoot.browser.forceActiveFocus()
                 }
@@ -2101,6 +2173,20 @@ Item {
         browser.forceActiveFocus()
         _rootPane().focusPane(splitPaneRoot)
         act(browser)
+    }
+
+    /// Open `url` in this browser pane's page, as its Home button does, and
+    /// its History and Bookmarks menus (TerminalTabs).
+    function openBrowserAddress(url) {
+        if (url) _browserButton(function(b) { b.openAddress(url) })
+    }
+
+    /// Bookmarks > Manage… (TerminalTabs.showBookmarksMenu): `page`, this
+    /// pane's web view, shows the bookmarks manager (NativeWebView's
+    /// bookmarksPageUrl), where the bookmarks are opened and arranged
+    /// (browserComponent's bookmarksHandler).
+    function openBookmarksManager(page) {
+        if (page) openBrowserAddress(page.bookmarksPageUrl)
     }
 
     // The pointer over this pane, for a hidden header. Passive: the terminal
@@ -2251,6 +2337,7 @@ Item {
     Component {
         id: browserComponent
         NativeWebView {
+            id: webPage
             // The pane showing this page, as a terminal's (terminalComponent).
             property Item _owningPane: null
             property var _connectionToken: null
@@ -2272,15 +2359,52 @@ Item {
             signal gone()
             // Remote clients are shown each page: its address, title and AI
             // tool (main.qml _publishBrowserPanes).
-            Component.onCompleted: appRoot.publishBrowserPanesSoon()
+            Component.onCompleted: {
+                _keepWebPage()
+                appRoot.publishBrowserPanesSoon()
+            }
             Component.onDestruction: {
                 gone()
                 if (typeof appRoot !== "undefined")
                     appRoot.publishBrowserPanesSoon()
             }
-            onAddressChanged: appRoot.publishBrowserPanesSoon()
-            onTitleChanged: appRoot.publishBrowserPanesSoon()
+            onAddressChanged: {
+                _keepWebPage()
+                appRoot.publishBrowserPanesSoon()
+            }
+            onTitleChanged: {
+                _keepWebPage()
+                appRoot.publishBrowserPanesSoon()
+                recordTimer.restart()
+            }
             onOpenedByChanged: appRoot.publishBrowserPanesSoon()
+            // Made while Settings > Web > Private browsing was on, so kept in
+            // memory alone (BrowserData): such a page adds nothing to the
+            // history, even once the setting is off.
+            property bool privatePage: false
+            // The history (BrowsingStore): each page this one opens, once it
+            // has loaded, and each address a site moves it to without loading
+            // another page, with its title, and the title the page has later.
+            // Looked at once the page has told all of a change: it tells the
+            // new address of a page it starts to load before it tells that it
+            // is loading.
+            property string _recordedUrl: ""
+            onUrlChanged: recordTimer.restart()
+            Timer {
+                id: recordTimer
+                interval: 0
+                onTriggered: webPage._recordVisit()
+            }
+            function _recordVisit() {
+                if (loading || privatePage) return
+                var u = String(url)
+                if (u === _recordedUrl) {
+                    browsingStore.setTitle(u, title)
+                    return
+                }
+                _recordedUrl = u
+                browsingStore.recordVisit(u, title)
+            }
             // Below the pane's toolbar, and inside the focus border of a pane
             // of a split: the page is drawn over anything there.
             readonly property real _inset: _owningPane && _owningPane.parentSplitPane ? 1 : 0
@@ -2288,13 +2412,99 @@ Item {
             // before the first one has, the address asked for stands for it.
             property string _requestedUrl: ""
             readonly property string address: String(url) || _requestedUrl
+            // The address and title remote clients are shown (main.qml
+            // _publishBrowserPanes): while the bookmarks manager is shown,
+            // the page's it was opened over, where Close goes back to, so
+            // that a paired device stays on that page; opening the manager
+            // is each side's own. AI tools are shown `url` and `title`.
+            readonly property string remoteAddress: _isManager() ? _webAddress : address
+            readonly property string remoteTitle: _isManager() ? _webTitle : (title || "")
+            property string _webAddress: ""
+            property string _webTitle: ""
+            // Whether the page is the bookmarks manager. A function, read
+            // afresh when the address or title changes: a property bound to
+            // it may not have followed yet.
+            function _isManager() {
+                return bookmarksShown || address === bookmarksPageUrl
+            }
+            function _keepWebPage() {
+                if (_isManager()) return
+                _webAddress = address
+                _webTitle = title || ""
+            }
             function openAddress(a) {
                 _requestedUrl = a
                 url = a
             }
             property string _loadError: ""
             onLoadFailed: function(failedUrl, error) { _loadError = error || qsTr("The page could not be opened.") }
-            onLoadingChanged: if (loading) _loadError = ""
+            onLoadingChanged: {
+                if (loading) _loadError = ""
+                else recordTimer.restart()
+            }
+            // The bookmarks manager's requests (NativeWebView.bookmarksHandler),
+            // each carried out on the app's bookmarks (BrowsingStore), which
+            // the answer brings back as they are then. A bookmark opens here,
+            // and only a web page's address does.
+            bookmarksHandler: function(request) { return webPage._bookmarksRequest(request) }
+            function _bookmarksRequest(r) {
+                var error = ""
+                switch (r.op) {
+                // Back to the page the manager was opened from; with none,
+                // to the home page, or a blank page.
+                case "close":
+                    if (canGoBack) goBack()
+                    else openAddress(appSettings.webHomePage || "about:blank")
+                    break
+                case "open":
+                    var u = browsingStore.bookmarkUrl(r.id)
+                    if (browsingStore.canBookmark(u)) openAddress(u)
+                    else error = qsTr("The bookmark is no longer there.")
+                    break
+                case "edit":
+                    if (browsingStore.bookmarkUrl(r.id) === "")
+                        error = qsTr("The bookmark is no longer there.")
+                    else if (!browsingStore.editBookmark(r.id, r.title, Utils.browserUrl(r.url, "")))
+                        error = qsTr("The bookmark was not saved: its address must be a web page's, starting with http:// or https://.")
+                    break
+                case "delete":
+                    if (!browsingStore.deleteBookmark(r.id) && !browsingStore.deleteFolder(r.id))
+                        error = qsTr("It is no longer there.")
+                    break
+                // The page sends no empty name: a folder gone meanwhile, as
+                // deleted in another pane's manager, is what fails.
+                case "addFolder":
+                    if (browsingStore.addFolder(r.name, r.parentId) === "")
+                        error = r.name.trim() === "" ? qsTr("The folder was not made: give it a name.")
+                                                     : qsTr("The folder was not made: the folder to hold it is no longer there.")
+                    break
+                case "renameFolder":
+                    if (!browsingStore.renameFolder(r.id, r.name))
+                        error = r.name.trim() === "" ? qsTr("The folder was not renamed: give it a name.")
+                                                     : qsTr("The folder is no longer there.")
+                    break
+                case "move":
+                    if (!browsingStore.moveNode(r.id, r.folderId, r.index))
+                        error = qsTr("It cannot go there.")
+                    break
+                }
+                return { tree: browsingStore.bookmarkTree(), error: error, dark: appRoot.browserDark,
+                         rootName: browsingStore.rootName, nameMax: browsingStore.titleKept,
+                         urlMax: browsingStore.urlKept }
+            }
+            // A change made elsewhere, as by another pane's Bookmarks menu,
+            // shows in the manager at once.
+            Connections {
+                target: browsingStore
+                enabled: webPage.bookmarksShown
+                function onBookmarksChanged() { webPage.refreshBookmarks() }
+            }
+            // So does a change of the toolbar's theme: the answer brings it.
+            Connections {
+                target: appRoot
+                enabled: webPage.bookmarksShown
+                function onBrowserDarkChanged() { webPage.refreshBookmarks() }
+            }
             anchors.fill: parent
             // Inside the pane's Web Frame, when it has one.
             readonly property real _frameSide: _owningPane ? _owningPane._webFrameSide : 0

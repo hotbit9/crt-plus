@@ -57,6 +57,17 @@ Q_FORWARD_DECLARE_OBJC_CLASS(WKUserContentController);
 /// the load would otherwise wait for it; so do a load held back for the block
 /// list, once it goes ahead, and the reloads that switching `contentBlocking`
 /// and BrowserData::clear() make.
+///
+/// The bookmarks manager (bookmarksPageUrl) is a page of the app's own. Its
+/// script runs in a script world of its own, and asks bookmarksHandler for
+/// the bookmarks and for each change the person makes; nothing else, no page
+/// nor a frame in one, can reach that handler. Only the item itself brings
+/// the manager up, and only as the page, never in a frame: `url` set to its
+/// address, goBack(), goForward() or reload() onto it, or runAction's
+/// NAVIGATE going back, forward or reloading onto it. A navigation to its
+/// scheme that is not the one the item has just started, of that kind, is
+/// refused: a page's link, form, script or refresh to it, a redirect to it,
+/// a page's move in its history onto it, a frame of it, a new window on it.
 class NativeWebView : public QQuickItem
 {
     Q_OBJECT
@@ -74,6 +85,9 @@ class NativeWebView : public QQuickItem
     Q_PROPERTY(qreal cornerRadius READ cornerRadius WRITE setCornerRadius NOTIFY cornerRadiusChanged)
     Q_PROPERTY(bool loginFieldShown READ loginFieldShown NOTIFY loginFieldShownChanged)
     Q_PROPERTY(bool canFillPasswords READ canFillPasswords NOTIFY canFillPasswordsChanged)
+    Q_PROPERTY(QString bookmarksPageUrl READ bookmarksPageUrl CONSTANT)
+    Q_PROPERTY(bool bookmarksShown READ bookmarksShown NOTIFY urlChanged)
+    Q_PROPERTY(QJSValue bookmarksHandler READ bookmarksHandler WRITE setBookmarksHandler NOTIFY bookmarksHandlerChanged)
 
 public:
     explicit NativeWebView(QQuickItem *parent = nullptr);
@@ -157,6 +171,47 @@ public:
     /// shows no such field, the page only takes the keyboard.
     Q_INVOKABLE void fillPasswords();
 
+    /// The bookmarks manager's address, crtplus://bookmarks/. Set as `url`,
+    /// the page shows the bookmarks, to open, edit, move, arrange in folders
+    /// and delete. It is served at that address alone, and only as the
+    /// page itself, never in a frame; no page can go to it (see the class).
+    QString bookmarksPageUrl() const;
+    /// Whether `url` is the bookmarks manager's. From then until another page
+    /// has taken the manager's place, runAction refuses every action but
+    /// NAVIGATE, and answers one under way as the manager came up as refused
+    /// too: the bookmarks are the person's alone.
+    bool bookmarksShown() const { return m_bookmarksShown; }
+    /// Carries out the bookmarks manager's requests: called with one, it
+    /// returns the answer, which goes back to the manager as it is. A request
+    /// reaches it only from the manager's own script, in the main frame of
+    /// this page while it shows the manager, and only as {op} and that op's
+    /// members, each a string of at most 4096 characters (an id, parentId or
+    /// folderId not empty), index a whole number from 0 to 1000000:
+    ///   load
+    ///   close
+    ///   open          {id}
+    ///   edit          {id, title, url}
+    ///   delete        {id}
+    ///   addFolder     {parentId, name}
+    ///   renameFolder  {id, name}
+    ///   move          {id, folderId, index?}
+    /// and, carried out here rather than by the handler, pointer {dx, dy}:
+    /// whole numbers of CSS pixels, at most 4000 either way, to move the
+    /// pointer by while it is over the page (movePointerBy).
+    /// The manager expects {tree: the root folder, as
+    /// BrowsingStore.bookmarkTree() gives it, error: "" or why it was not
+    /// done, dark: whether to show itself dark, rootName: the name it shows
+    /// for the root folder, nameMax and urlMax: the most characters its
+    /// fields take for a title or folder name, and for an address}. A
+    /// request it throws on, or answers with no object, is answered as
+    /// failed.
+    QJSValue bookmarksHandler() const { return m_bookmarksHandler; }
+    void setBookmarksHandler(const QJSValue &handler);
+    /// Tells the bookmarks manager, when the page shows it, that the
+    /// bookmarks have changed, so that it asks for them again. Not needed for
+    /// a change it asked for itself: its answer has them.
+    Q_INVOKABLE void refreshBookmarks();
+
     Q_INVOKABLE void goBack();
     Q_INVOKABLE void goForward();
     Q_INVOKABLE void reload();
@@ -208,7 +263,8 @@ public:
     /// is the action's result object on BROWSER_OK, else {error: "<why>"}.
     /// BROWSER_REFUSED: an action this item does not do, or args it does not
     /// take (an invalid CSS selector, or a NAVIGATE address that is not http,
-    /// https, file, data or about, among them). BROWSER_FAILED: the page did
+    /// https, file, data or about, among them), or any but NAVIGATE where the
+    /// bookmarks manager is shown (bookmarksShown). BROWSER_FAILED: the page did
     /// not do it, as when no element matches or a script threw. BROWSER_TIMEOUT:
     /// not done in time; the page may still do it later, but the callback is
     /// not called again. BROWSER_NO_PANE: the item was destroyed first; that
@@ -267,6 +323,16 @@ public:
     // as a new page replaces it. Each call also looks for the AutoFill item
     // again (canFillPasswords).
     void nativeLoginFieldShown(bool shown);
+    // A new page took the place of the one shown.
+    void nativePageCommitted();
+    // Whether a navigation of the page to the bookmarks manager's scheme, of
+    // `navigationType` (a WKNavigationType), may go ahead: only as the one
+    // the item has just started itself (willNavigate).
+    bool nativeMayShowBookmarks(long navigationType);
+    // A request of the bookmarks manager's script, its sender checked: the
+    // answer to send back, or, with `error` set, none.
+    QVariant nativeBookmarksRequest(const QVariant &body, QString *error);
+    void movePointerBy(double dx, double dy);
 
 signals:
     void urlChanged();
@@ -283,6 +349,7 @@ signals:
     void cornerRadiusChanged();
     void loginFieldShownChanged();
     void canFillPasswordsChanged();
+    void bookmarksHandlerChanged();
     /// A page could not be loaded, as when its address cannot be reached. The
     /// view keeps showing what it showed before. Not emitted when a load is
     /// ended on purpose: by stop(), by a newer load replacing it, or by WebKit
@@ -373,6 +440,13 @@ private:
     void pollActions();
     void updateActionTimer();
 
+    void bookmarksMayShow();
+    void runBookmarksScript();
+    // The kinds of navigation the item starts itself, as WebKit tells them
+    // apart (WKNavigationType): a load, a move in the history, a reload.
+    enum class BookmarksNavigation { None, Load, History, Reload };
+    void willNavigate(BookmarksNavigation kind, bool toBookmarks);
+
     // The page's dialog and file chooser (nativeDialogOpened,
     // nativeFileChooserOpened).
     void showDialogSheet();
@@ -431,6 +505,23 @@ private:
     bool m_canFillPasswords = false;
     // Numbers each fillPasswords(), so that only the newest one fills.
     quint64 m_lastFillSerial = 0;
+
+    // Whether `url` is the bookmarks manager's (bookmarksShown); whether the
+    // page shown may be the manager, which it is from when `url` names it
+    // until another page has taken its place, `url` naming that page while
+    // it loads; and how many times that has begun, so that an action under
+    // way as it did is refused.
+    bool m_bookmarksShown = false;
+    bool m_bookmarksMayShow = false;
+    quint64 m_bookmarksVisits = 0;
+    // The navigation to the manager's scheme the item has just started, of
+    // that kind, if it has (willNavigate): the one such navigation let go
+    // ahead (nativeMayShowBookmarks), once.
+    BookmarksNavigation m_bookmarksNavigation = BookmarksNavigation::None;
+    QJSValue m_bookmarksHandler;
+    // Set while the handler runs: the answer carries the bookmarks, so the
+    // change it makes need not be told (refreshBookmarks).
+    bool m_answeringBookmarks = false;
 
     qreal m_nativeOpacity = 1.0;
 

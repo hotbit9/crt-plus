@@ -24,6 +24,7 @@ import "ProfileTools.js" as ProfileTools
 import "TabActions.js" as TabActions
 import "BrowserTools.js" as BrowserTools
 import "RemoteBrowser.js" as RemoteBrowser
+import "RemoteBrowsing.js" as RemoteBrowsing
 
 QtObject {
     id: appRoot
@@ -55,12 +56,15 @@ QtObject {
     on_ClosedTabsChanged: Qt.callLater(_publishClosedTabs)
 
     /// Clear Browsing Data, from a browser menu (TerminalTabs.clearBrowsingData)
-    /// or Settings > Web: asked first, as every site signs out.
+    /// or Settings > Web: asked first, as every site signs out. The history
+    /// goes too; the bookmarks stay (BrowsingStore).
     function clearBrowsingData() {
         if (nativeAlert.confirm(qsTr("Clear Browsing Data?"),
-                qsTr("Browser panes forget their cookies, caches and site data. Every site you are signed in to signs you out."),
-                qsTr("Clear")))
+                qsTr("Browser panes forget their history, cookies, caches and site data, and keep their bookmarks. Every site you are signed in to signs you out."),
+                qsTr("Clear"))) {
+            browsingStore.clearHistory()
             browserData.clear()
+        }
     }
 
     /// Push `record`, dropping the oldest beyond _closedTabsKept. A new array
@@ -139,6 +143,13 @@ QtObject {
     /// closes.
     function publishBrowserPanesSoon() {
         Qt.callLater(_publishBrowserPanes)
+    }
+
+    /// Show remote clients the browser panes' history and bookmarks
+    /// (BrowsingStore). The backend sends only a change.
+    function _publishBrowsingData() {
+        sessionManager.publishBrowsingData(browsingStore.recentVisits(sessionManager.browsingHistoryMax()),
+                                           browsingStore.bookmarkTree())
     }
 
     /// Show remote clients the web settings their pages follow, from
@@ -487,6 +498,22 @@ QtObject {
     }
 
     property var _savedState: null
+
+    // The browser panes' history and bookmarks, every window's.
+    property BrowsingStore browsingStore: BrowsingStore {
+        // A bookmark a remote client made has the address it was sent.
+        addressForm: function(address) { return sessionManager.remoteBrowserUrl(address) }
+        // Every change, to the history or the bookmarks, once this turn's
+        // changes are done.
+        onChanged: Qt.callLater(appRoot._publishBrowsingData)
+    }
+
+    /// Whether browser panes' toolbars are dark, as Settings > Web > Toolbar
+    /// says: Dark, Light, or Automatic, as macOS's appearance is. The
+    /// bookmarks manager follows it too (SplitPane).
+    readonly property bool browserDark: appSettings.webToolbarTheme === "dark" ? true
+                                      : appSettings.webToolbarTheme === "light" ? false
+                                      : Qt.styleHints.colorScheme === Qt.ColorScheme.Dark
 
     property ApplicationSettings appSettings: ApplicationSettings {
         onInitializedSettings: {
@@ -903,20 +930,31 @@ QtObject {
                                        appRoot._remoteBrowserEnv(), answer)
             })
         }
+        // A remote client's change to the bookmarks (RemoteBrowsing.carryOut),
+        // answered exactly once.
+        function onRemoteBrowsingRequested(requestId, op, id, folderId, index, text, url) {
+            appRoot._carryOutRemoteAction(requestId, function(answer) {
+                RemoteBrowsing.carryOut({ op: op, id: id, folderId: folderId, index: index, text: text, url: url },
+                                        browsingStore, { publish: function() { appRoot._publishBrowsingData() } },
+                                        answer)
+            })
+        }
         // The daemon resets each session's auto_answer_enabled to false on a
         // fresh connection, so re-push the whole policy tree on reconnect.
         function onDaemonReconnected() {
             appRoot.refreshAllAutoAnswer()
         }
         // Every connection, the first one included, has heard nothing of
-        // Recently Closed, the web settings or the browser panes: the list
-        // goes even when empty, as only the app that sent one is asked to
-        // carry out a remote client's request. Each window's tabs publish
-        // their panes' AI sessions themselves (TerminalTabs).
+        // Recently Closed, the web settings, the browser panes or the history
+        // and bookmarks: each list goes even when empty, as only the app that
+        // sent one is asked to carry out a remote client's request. Each
+        // window's tabs publish their panes' AI sessions themselves
+        // (TerminalTabs).
         function onDaemonConnected() {
             appRoot._publishClosedTabs()
             appRoot._publishWebSettings()
             appRoot._publishBrowserPanes()
+            appRoot._publishBrowsingData()
         }
         function onSessionsListed(sessions) {
             _daemonQueryTimeout.stop()
@@ -1783,6 +1821,7 @@ QtObject {
         // storeSettings() only ran via markQuitting()/close(). Kept before the
         // no-window early return so settings always flush.
         appSettings.storeSettings()
+        browsingStore.flush()
         if (windows.length === 0) return
         var state = captureAllState()
         appSettings.storage.setSetting("_SESSION_STATE", JSON.stringify(state))

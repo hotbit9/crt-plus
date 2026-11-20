@@ -262,15 +262,31 @@ public:
     /// nearer end.
     Q_INVOKABLE void publishWebSettings(const QString &homePage, const QString &searchEngine, int zoomPercent,
                                         bool blockAds);
+    /// The browser panes' history and bookmarks remote clients are shown
+    /// (BrowsingStore). `history`: the pages opened, newest first, as
+    /// [{url, title}]; the first BROWSING_HISTORY_MAX whose url
+    /// remoteBrowserUrl() gives an address for are sent. `bookmarks`: the
+    /// root folder as BrowsingStore.bookmarkTree() gives it, which is not
+    /// itself sent; its folders and bookmarks go in pre-order, each with the
+    /// place in the list of the folder holding it, the first
+    /// BROWSING_NODES_MAX of them. Left out: a node whose id is not 1 to
+    /// BROWSING_ID_MAX of [0-9A-Za-z_-] or is an earlier node's, with all a
+    /// folder holds, and a bookmark whose url remoteBrowserUrl() gives "" for.
+    /// Titles and names as publishClosedTabs() sends a title. Kept within
+    /// BROWSING_DATA_MAX bytes: the oldest pages are left out first, then
+    /// the last nodes.
+    Q_INVOKABLE void publishBrowsingData(const QVariantList &history, const QVariantMap &bookmarks);
+    /// How many history entries publishBrowsingData() sends at most.
+    Q_INVOKABLE int browsingHistoryMax() const;
     /// `address` as remote clients are sent it: percent-encoded, its host in
     /// ASCII, when that is an http, https or about:blank address of at most
     /// REMOTE_BROWSER_URL_MAX bytes; "" for any other.
     Q_INVOKABLE QString remoteBrowserUrl(const QString &address) const;
     /// Answer a paneAiResumeRequested(), paneAiAnswerRequested(),
-    /// closedTabReopenRequested(), closedTabDeleteRequested() or
-    /// remoteBrowserRequested() with one of the remote action statuses below.
-    /// Every request is answered exactly once; another status goes as
-    /// remoteActionUnknown().
+    /// closedTabReopenRequested(), closedTabDeleteRequested(),
+    /// remoteBrowserRequested() or remoteBrowsingRequested() with one of the
+    /// remote action statuses below. Every request is answered exactly once;
+    /// another status goes as remoteActionUnknown().
     Q_INVOKABLE void answerRemoteAction(uint requestId, int status);
 
     /// The TabOpenStatus values QML answers with, so the QML never spells the
@@ -413,6 +429,19 @@ signals:
     /// answerRemoteAction(), after publishing the list that shows the outcome.
     void remoteBrowserRequested(uint requestId, const QString &action, const QString &sessionId,
                                 const QString &browserId, const QString &url);
+    /// A remote client asked to change the bookmarks publishBrowsingData()
+    /// showed it: `op` "addBookmark" (`url`, titled `text`, last in folder
+    /// `folderId`), "removeBookmark" (every bookmark of `url`), "rename" (node
+    /// `id` named `text`), "addFolder" (named `text`, last in folder
+    /// `folderId`), "delete" (node `id`, a folder with all it holds) or "move"
+    /// (node `id` into folder `folderId` at `index`). `folderId` "" is the top
+    /// level, `index` -1 the end. A field the op does not take is "" (`index`
+    /// 0); `id` and `folderId` are ids as publishBrowsingData() sends them,
+    /// `url` an http, https or about:blank address in the wire form
+    /// remoteBrowserUrl() gives. Answer with answerRemoteAction(), after
+    /// publishing the data that shows the outcome.
+    void remoteBrowsingRequested(uint requestId, const QString &op, const QString &id, const QString &folderId,
+                                 int index, const QString &text, const QString &url);
     /// An AI tool asked, by `op`, to "swap" the panes running `paneSessionId`
     /// and `otherSessionId`, to "rotate" the parent split of the pane running
     /// `paneSessionId`, or to "size" a split around that pane: its side gets

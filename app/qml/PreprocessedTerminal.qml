@@ -1841,12 +1841,6 @@ Item{
         return path.startsWith("/") ? path : terminalContainer.currentDir + "/" + path
     }
 
-    // file:// URL of an absolute path, each part percent-encoded, so spaces,
-    // #, ? and % reach Finder intact
-    function _localFileUrl(absPath) {
-        return "file://" + absPath.split("/").map(encodeURIComponent).join("/")
-    }
-
     function _looksLikeDirectory(path) {
         // Heuristic for paths we can't stat (remote sessions, unresolved hotspots):
         // 1. Trailing slash → always a directory
@@ -1999,7 +1993,7 @@ Item{
         if (_isRemoteSession()) {
             ksession.sendText("cd " + _shellQuotePath(folderPath) + "\n")
         } else {
-            Qt.openUrlExternally(_localFileUrl(_localAbsPath(folderPath)))
+            Qt.openUrlExternally(Utils.localFileUrl(_localAbsPath(folderPath)))
         }
     }
 

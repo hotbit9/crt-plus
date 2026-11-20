@@ -32,27 +32,43 @@ bool NativeAlert::confirm(const QString &title, const QString &text,
 }
 
 QString NativeAlert::prompt(const QString &title, const QString &label,
-                             const QString &defaultValue)
+                             const QString &defaultValue, bool needsText)
 {
     @autoreleasepool {
         NSAlert *alert = [[[NSAlert alloc] init] autorelease];
         alert.alertStyle = NSAlertStyleInformational;
         alert.messageText = title.toNSString();
         alert.informativeText = label.toNSString();
-        [alert addButtonWithTitle:@"OK"];
+        NSButton *ok = [alert addButtonWithTitle:@"OK"];
         [alert addButtonWithTitle:@"Cancel"];
 
         NSTextField *input = [[[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 280, 24)] autorelease];
         input.stringValue = defaultValue.toNSString();
         alert.accessoryView = input;
 
+        // OK follows the field as it is typed in: enabled only while it holds
+        // more than spaces.
+        id textObserver = nil;
+        if (needsText) {
+            void (^followText)(void) = ^{
+                ok.enabled = [input.stringValue stringByTrimmingCharactersInSet:
+                                 NSCharacterSet.whitespaceAndNewlineCharacterSet].length > 0;
+            };
+            followText();
+            textObserver = [NSNotificationCenter.defaultCenter
+                addObserverForName:NSControlTextDidChangeNotification object:input queue:nil
+                        usingBlock:^(NSNotification *) { followText(); }];
+        }
+
         [alert layout];
         [alert.window makeFirstResponder:input];
         [input selectText:nil];
 
-        if ([alert runModal] == NSAlertFirstButtonReturn) {
+        const NSModalResponse response = [alert runModal];
+        if (textObserver)
+            [NSNotificationCenter.defaultCenter removeObserver:textObserver];
+        if (response == NSAlertFirstButtonReturn)
             return QString::fromNSString(input.stringValue);
-        }
         return QString();
     }
 }

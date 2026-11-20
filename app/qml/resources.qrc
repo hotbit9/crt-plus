@@ -29,6 +29,7 @@
         <file>fonts/apple2/PrintChar21.ttf</file>
         <file>fonts/ibm-3278/3270NerdFontMono-Regular.ttf</file>
         <file>Storage.qml</file>
+        <file>BrowsingStore.qml</file>
         <file>Components/SectionHeader.qml</file>
         <file>Components/GitHostIcon.qml</file>
         <file>ProfileSettings.qml</file>
@@ -38,11 +39,14 @@
         <file>TabActions.js</file>
         <file>images/crt256.png</file>
         <file>browser-blocklist.txt</file>
+        <file>bookmarks-page.html</file>
+        <file>bookmarks-page.js</file>
         <file>utils.js</file>
         <file>AiCatalog.js</file>
         <file>ProfileTools.js</file>
         <file>BrowserTools.js</file>
         <file>RemoteBrowser.js</file>
+        <file>RemoteBrowsing.js</file>
         <file>images/allNoise512.png</file>
         <file>fonts/fixedsys-excelsior/FSEX301-L2.ttf</file>
         <file>fonts/cozette/CozetteVector.ttf</file>

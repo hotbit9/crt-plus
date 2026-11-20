@@ -52,7 +52,10 @@ import "utils.js" as Utils
 // has been held still a moment, moves the tab up or down the list, with its
 // panes' cards (_startMove); a pane's card does not move. View > Next Card
 // and Previous Card (⌃⌘↓, ⌃⌘↑) select the card under or over the selected
-// one, as a click on it does (selectAdjacentCard).
+// one, as a click on it does (selectAdjacentCard). A card's links -- in
+// its note, its branch, its repository's url and its folder -- are links
+// only while Cmd is held (commandHeld): a Cmd-click opens one, in the
+// default browser or, for a folder, in a new tab with Option held too.
 //
 // Each card is in its own terminal profile's colours (CardTheme): a tab's in
 // its focused pane's, the profile the tab follows, a pane's in its own; or,
@@ -92,6 +95,21 @@ Rectangle {
 
     function _clampedWidth(w) {
         return Utils.clamp(w, minimumWidth, maximumWidth)
+    }
+
+    // A card's links are links only while Cmd is held: underlined under the
+    // pointer and taking a click, which is otherwise the card's, so a click
+    // meant to select a card never opens one. No key reaches the sidebar
+    // while a terminal has the focus, so Cmd is looked at while the pointer
+    // is over the sidebar.
+    property bool commandHeld: false
+    HoverHandler { id: sidebarHover }
+    Timer {
+        interval: 80
+        repeat: true
+        running: sidebarHover.hovered
+        onTriggered: sidebar.commandHeld = fileIO.isCommandPressed()
+        onRunningChanged: if (!running) sidebar.commandHeld = false
     }
 
     implicitWidth: _clampedWidth(terminalWindow.sidebarWidth)
@@ -209,13 +227,13 @@ Rectangle {
         return noteMarkup(text, noteLinks(text), "all", "")
     }
 
-    /// Opens a link from a card: a file or folder as Finder opens it; a web
-    /// address in the browser pane of the card's tab, or a new one beside
-    /// its pane, as a terminal's links open (Settings > Web), and in the
-    /// default browser with Cmd held.
+    /// Opens a link Cmd-clicked on a card: a file or folder as Finder opens
+    /// it; a web address in the browser pane of the card's tab, or a new one
+    /// beside its pane, as a terminal's links open (Settings > Web), and in
+    /// the default browser with Option held too.
     function openCardLink(card, href) {
         var web = /^https?:/i.test(href)
-        if (!web || !appSettings.browserOpensLinks || fileIO.isCommandPressed()) {
+        if (!web || !appSettings.browserOpensLinks || fileIO.isOptionPressed()) {
             Qt.openUrlExternally(href)
             return
         }
@@ -268,6 +286,22 @@ Rectangle {
         if (tabs.isRemoteProcess(t.foregroundProcessName))
             return t.foregroundProcessLabel || t.foregroundProcessName
         return tabs.shortDir(t.currentDir)
+    }
+
+    /// The local folder a pane's place shows, whole: empty for a browser
+    /// pane or a remote one, whose place is no folder here.
+    function folderOf(leaf) {
+        var t = leaf && !leaf.browser ? leaf.terminal : null
+        if (!t || tabs.isRemoteProcess(t.foregroundProcessName)) return ""
+        return t.currentDir || ""
+    }
+
+    /// A card's folder Cmd-clicked: shown in Finder, or with Option held too
+    /// a new tab opened in it.
+    function openCardFolder(folder) {
+        if (!folder) return
+        if (fileIO.isOptionPressed()) tabs.addTabWithWorkDir(folder)
+        else Qt.openUrlExternally(Utils.localFileUrl(folder))
     }
 
     /// The git branch of a pane's folder, shown before it, with a * while
@@ -1288,7 +1322,7 @@ Rectangle {
         readonly property real _compactHeight: Math.ceil(titleRow.implicitHeight) + 2 * _padding
             + (_compactLine === "" ? 0 : body.spacing + Math.ceil(
                    _compactLine === "note" ? noteLine.implicitHeight
-                   : _compactLine === "place" ? placeLine.implicitHeight : paneCountLine.implicitHeight))
+                   : _compactLine === "place" ? placeOneLine.implicitHeight : paneCountLine.implicitHeight))
 
         property QtObject theme: null
         property bool selected: false
@@ -1310,6 +1344,8 @@ Rectangle {
         property var handedOver: []
         property string note: ""
         property string place: ""
+        // The local folder the place shows (sidebar.folderOf): a link to it.
+        property string folder: ""
         // The git branch, before the place, and where its repository is
         // hosted (sidebar.branchHostOf), for the icon before it.
         property string branch: ""
@@ -1564,9 +1600,16 @@ Rectangle {
             }
             onClicked: function(mouse) {
                 if (dragged) return
-                // The branch and the repository's url open the branch's page.
-                if (card.branchPage !== "" && (_pressField === branchText || _pressField === repoLine)) {
+                // With Cmd (sidebar.commandHeld), the branch and the
+                // repository's url open the branch's page, and the folder
+                // opens in Finder, or in a new tab with Option too.
+                var link = fileIO.isCommandPressed()
+                if (link && card.branchPage !== "" && (_pressField === branchText || _pressField === repoLine)) {
                     sidebar.openCardLink(card, card.branchPage)
+                    return
+                }
+                if (link && card.folder !== "" && _pressField === placeLine) {
+                    sidebar.openCardFolder(card.folder)
                     return
                 }
                 card.leftClicked()
@@ -1850,16 +1893,18 @@ Rectangle {
                 }
             }
 
-            // The note. A click on a link in it opens the link and nothing
-            // else; anywhere else it is the card's.
+            // The note. A Cmd-click on a link in it opens the link and
+            // nothing else; any other click is the card's.
             Text {
                 id: summary
                 visible: card.note.trim() !== ""
                 Layout.fillWidth: true
                 textFormat: Text.StyledText
-                // Only the link under the pointer underlined: StyledText
-                // underlines every link, so the others are only coloured.
-                text: sidebar.noteMarkup(card.note, card._noteLinks, card._hoveredNoteLink, linkColor)
+                // Only the link under the pointer underlined, with Cmd held:
+                // StyledText underlines every link, so the others are only
+                // coloured.
+                text: sidebar.noteMarkup(card.note, card._noteLinks,
+                                         sidebar.commandHeld ? card._hoveredNoteLink : -1, linkColor)
                 wrapMode: Text.Wrap
                 maximumLineCount: card._showAll ? 6 : 1
                 elide: Text.ElideRight
@@ -1869,15 +1914,18 @@ Rectangle {
                 color: card.theme ? card.theme.summaryColor : "white"
                 linkColor: card.theme ? card.theme.linkColor : "white"
 
-                // The same text, unseen, every link in it a link: it finds
-                // the link under the pointer, and takes a click on it.
+                // The same text, unseen, every link in it a link while Cmd is
+                // held: it finds the link under the pointer, and takes a
+                // click on it. Without Cmd it has none, and a click on a
+                // link is the card's.
                 Text {
                     id: summaryLinks
                     objectName: "noteLinks"
                     anchors.fill: parent
                     opacity: 0
                     textFormat: Text.StyledText
-                    text: sidebar.noteMarkup(card.note, card._noteLinks, "index", "")
+                    text: sidebar.commandHeld ? sidebar.noteMarkup(card.note, card._noteLinks, "index", "")
+                                              : sidebar.noteMarkup(card.note, [], "index", "")
                     wrapMode: summary.wrapMode
                     maximumLineCount: summary.maximumLineCount
                     elide: summary.elide
@@ -1901,37 +1949,46 @@ Rectangle {
 
             // The place, after the branch when there is one: "branch • folder",
             // the branch after an icon for where its repository is hosted.
-            // Short of room, the branch is cut short first, down to 2/5 of
-            // the line less the bullet, and then the place, in its middle.
+            // Folded, on one line: short of room, the branch is cut short
+            // first, down to 2/5 of the line less the bullet, and then the
+            // place, in its middle. On a card showing all it has, the place
+            // whole, wrapped anywhere (a path has few spaces), on lines of its
+            // own under the branch when the two do not fit on one.
             // The branch and the place are selected apart, each a line of its
             // own.
             Item {
                 id: placeRow
                 visible: card.place !== "" && (card._showAll || card._compactLine === "place")
                 Layout.fillWidth: true
-                implicitHeight: placeLine.implicitHeight
+                implicitHeight: (_stacked ? branchText.implicitHeight : 0) + placeLine.implicitHeight
                 readonly property bool _branchShown: card.branch !== ""
+                // The branch on a line of its own, the place under it.
+                readonly property bool _stacked: card._showAll && _branchShown
+                    && branchIcon.width + _iconGap + branchText.implicitWidth + branchSep.implicitWidth
+                       + placeOneLine.implicitWidth > width
                 readonly property real _room: Math.max(0, width
-                    - (_branchShown ? branchIcon.width + _iconGap + branchSep.implicitWidth : 0))
+                    - (_branchShown ? branchIcon.width + _iconGap + (_stacked ? 0 : branchSep.implicitWidth) : 0))
                 readonly property real _iconGap: 4
                 // Whole pixels when cut short, so that the place, then as
                 // wide as it needs, is not cut short as well.
                 readonly property real _branchWidth: !_branchShown ? 0
+                    : _stacked ? Math.min(branchText.implicitWidth, Math.floor(_room))
                     : Math.min(branchText.implicitWidth,
-                               Math.floor(Math.max(_room - placeLine.implicitWidth, _room * 0.4)))
+                               Math.floor(Math.max(_room - placeOneLine.implicitWidth, _room * 0.4)))
 
                 // In the place's colour, as high as its capitals, centred on
-                // the line.
+                // the first line.
                 GitHostIcon {
                     id: branchIcon
                     host: card.branchHost
                     visible: placeRow._branchShown
                     width: Math.round(placeLine.font.pixelSize * 0.9)
-                    y: Math.round((placeLine.implicitHeight - height) / 2)
+                    y: Math.round((placeOneLine.implicitHeight - height) / 2)
                     color: placeLine.color
                 }
                 Text {
                     id: branchText
+                    objectName: "branchText"
                     visible: placeRow._branchShown
                     x: branchIcon.width + placeRow._iconGap
                     width: placeRow._branchWidth
@@ -1942,18 +1999,20 @@ Rectangle {
                     font.family: placeLine.font.family
                     font.pixelSize: placeLine.font.pixelSize
                     // A link to its page on its host: underlined under the
-                    // pointer, and a click opens it (cardMouse).
-                    font.underline: card.branchPage !== "" && branchHover.hovered
+                    // pointer while Cmd is held, and a Cmd-click opens it
+                    // (cardMouse).
+                    font.underline: card.branchPage !== "" && branchHover.hovered && sidebar.commandHeld
                     color: placeLine.color
                     HoverHandler {
                         id: branchHover
                         enabled: card.branchPage !== ""
-                        cursorShape: card._grabbed ? Qt.ClosedHandCursor : Qt.PointingHandCursor
+                        cursorShape: card._grabbed ? Qt.ClosedHandCursor
+                                   : sidebar.commandHeld ? Qt.PointingHandCursor : Qt.ArrowCursor
                     }
                 }
                 Text {
                     id: branchSep
-                    visible: placeRow._branchShown
+                    visible: placeRow._branchShown && !placeRow._stacked
                     x: branchText.x + branchText.width
                     textFormat: Text.PlainText
                     text: " \u2022 "
@@ -1963,15 +2022,35 @@ Rectangle {
                 // The folder, or user@host.
                 Text {
                     id: placeLine
-                    x: placeRow._branchShown ? branchSep.x + branchSep.implicitWidth : 0
+                    objectName: "placeLine"
+                    x: placeRow._branchShown && !placeRow._stacked ? branchSep.x + branchSep.implicitWidth : 0
+                    y: placeRow._stacked ? branchText.implicitHeight : 0
                     width: placeRow.width - x
                     textFormat: Text.PlainText
                     text: card.place
-                    elide: Text.ElideMiddle
-                    maximumLineCount: 1
+                    wrapMode: card._showAll ? Text.WrapAnywhere : Text.NoWrap
+                    elide: card._showAll ? Text.ElideNone : Text.ElideMiddle
+                    maximumLineCount: card._showAll ? undefined : 1
                     font.family: "Menlo"
                     font.pixelSize: 11
+                    // A link to the folder, as the branch is to its page.
+                    font.underline: card.folder !== "" && placeHover.hovered && sidebar.commandHeld
                     color: card.theme ? card.theme.placeColor : "white"
+                    HoverHandler {
+                        id: placeHover
+                        enabled: card.folder !== ""
+                        cursorShape: card._grabbed ? Qt.ClosedHandCursor
+                                   : sidebar.commandHeld ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    }
+                }
+                // The place on one line, whole: how wide and high it is
+                // unwrapped.
+                Text {
+                    id: placeOneLine
+                    visible: false
+                    textFormat: Text.PlainText
+                    text: card.place
+                    font: placeLine.font
                 }
             }
 
@@ -1979,6 +2058,7 @@ Rectangle {
             // has few spaces), only on a card showing all it has.
             Text {
                 id: repoLine
+                objectName: "repoLine"
                 visible: card.repoUrl !== "" && card.branch !== "" && placeRow.visible && card._showAll
                 Layout.fillWidth: true
                 textFormat: Text.PlainText
@@ -1987,12 +2067,13 @@ Rectangle {
                 font.family: placeLine.font.family
                 font.pixelSize: placeLine.font.pixelSize
                 // A link to the branch's page, as the branch is.
-                font.underline: card.branchPage !== "" && repoHover.hovered
+                font.underline: card.branchPage !== "" && repoHover.hovered && sidebar.commandHeld
                 color: placeLine.color
                 HoverHandler {
                     id: repoHover
                     enabled: card.branchPage !== ""
-                    cursorShape: card._grabbed ? Qt.ClosedHandCursor : Qt.PointingHandCursor
+                    cursorShape: card._grabbed ? Qt.ClosedHandCursor
+                               : sidebar.commandHeld ? Qt.PointingHandCursor : Qt.ArrowCursor
                 }
             }
 
@@ -2355,6 +2436,7 @@ Rectangle {
                     note: row.note
                     // A split tab's places are on its panes' cards.
                     place: row.leaves.length === 1 ? sidebar.placeOf(row.leaves[0]) : ""
+                    folder: row.leaves.length === 1 ? sidebar.folderOf(row.leaves[0]) : ""
                     branch: row.leaves.length === 1 ? sidebar.branchOf(row.leaves[0]) : ""
                     branchHost: row.leaves.length === 1 ? sidebar.branchHostOf(row.leaves[0]) : ""
                     repoUrl: row.leaves.length === 1 ? sidebar.repoUrlOf(row.leaves[0]) : ""
@@ -2432,6 +2514,7 @@ Rectangle {
                                 handedOver: leaf ? leaf.handedOver : []
                                 note: paneNote
                                 place: sidebar.placeOf(leaf)
+                                folder: sidebar.folderOf(leaf)
                                 branch: sidebar.branchOf(leaf)
                                 branchHost: sidebar.branchHostOf(leaf)
                                 repoUrl: sidebar.repoUrlOf(leaf)

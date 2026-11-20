@@ -50,14 +50,15 @@ function ownerOf(leaf, openedBy, tree) {
 
 /// The rows sessionManager.publishBrowserPanes sends for `found`, the
 /// windows' browser panes as [{ page, tabId, leaf }] in window, tab and pane
-/// order: `leaf` is the node of `tree` showing the page.
+/// order: `leaf` is the node of `tree` showing the page, whose url and
+/// title are the page's remoteAddress and remoteTitle.
 function rows(found, tree) {
     var out = []
     for (var i = 0; i < found.length; i++) {
         var page = found[i].page
         out.push({ browserId: page.browserId, tabId: found[i].tabId,
                    sessionId: ownerOf(found[i].leaf, page.openedBy, tree), ai: page.openedBy !== "",
-                   url: page.address, title: page.title || "" })
+                   url: page.remoteAddress, title: page.remoteTitle })
     }
     return out
 }

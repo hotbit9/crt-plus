@@ -307,3 +307,10 @@ function urlPort(url) {
 function isLocalHost(host) {
     return host === "localhost" || /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.charAt(0) === "[";
 }
+
+/* The file:// URL of `absPath`, an absolute path, each part percent-encoded,
+ * so that spaces, #, ? and % reach Finder intact.
+ */
+function localFileUrl(absPath) {
+    return "file://" + String(absPath).split("/").map(encodeURIComponent).join("/");
+}

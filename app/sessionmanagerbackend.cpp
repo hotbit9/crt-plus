@@ -304,6 +304,21 @@ static QString remoteBrowserActionName(quint8 action)
     }
 }
 
+// A MSG_REMOTE_BROWSING_REQ op as QML hears it; one the protocol does not
+// have has no name.
+static QString remoteBrowsingOpName(quint8 op)
+{
+    switch (op) {
+    case BROWSING_ADD_BOOKMARK:    return QStringLiteral("addBookmark");
+    case BROWSING_REMOVE_BOOKMARK: return QStringLiteral("removeBookmark");
+    case BROWSING_RENAME:          return QStringLiteral("rename");
+    case BROWSING_ADD_FOLDER:      return QStringLiteral("addFolder");
+    case BROWSING_DELETE:          return QStringLiteral("delete");
+    case BROWSING_MOVE:            return QStringLiteral("move");
+    default:                       return QString();
+    }
+}
+
 // `address` as remote clients are sent it: percent-encoded, its host in
 // ASCII, when that is a remote_browser_url_ok() address; empty for any other
 // kind, and for one longer than REMOTE_BROWSER_URL_MAX.
@@ -454,6 +469,15 @@ SessionManagerBackend::SessionManagerBackend(QObject *parent)
         const QString name = remoteBrowserActionName(action);
         if (!name.isEmpty())
             emit remoteBrowserRequested(requestId, name, sessionId, browserId, url);
+    }, Qt::QueuedConnection);
+    // And about what publishBrowsingData() showed it, queued as the others.
+    connect(DaemonClient::instance(), &DaemonClient::remoteBrowsingRequested,
+            this, [this](quint32 requestId, quint8 op, const QString &id, const QString &folderId, quint16 index,
+                         const QString &text, const QString &url) {
+        const QString name = remoteBrowsingOpName(op);
+        if (!name.isEmpty())
+            emit remoteBrowsingRequested(requestId, name, id, folderId,
+                                         index == BROWSING_INDEX_END ? -1 : static_cast<int>(index), text, url);
     }, Qt::QueuedConnection);
 
     // Tab notes. Only scope TAB is ours: a session or window note with the
@@ -968,6 +992,93 @@ void SessionManagerBackend::publishBrowserPanes(const QVariantList &panes)
     appendU16(payload, count);
     payload.append(rows);
     DaemonClient::instance()->sendBrowserPanes(payload);
+}
+
+// The nodes of `folder`'s children, in pre-order, each after the folder
+// holding it, as publishBrowsingData() sends them, one entry each; `parent`
+// is the folder's place in the list, BROWSING_TOP_LEVEL for the root's
+// children. A folder left out leaves out all it holds.
+static void appendBrowsingNodes(QList<QByteArray> &nodes, QSet<QByteArray> &ids, const QVariantMap &folder,
+                                quint16 parent)
+{
+    const QVariantList children = folder.value(QStringLiteral("children")).toList();
+    for (const QVariant &v : children) {
+        if (static_cast<size_t>(nodes.size()) == BROWSING_NODES_MAX) return;
+        const QVariantMap m = v.toMap();
+        // A character past Latin-1 becomes '?', which no id holds.
+        const QByteArray id = m.value(QStringLiteral("id")).toString().toLatin1();
+        const QString type = m.value(QStringLiteral("type")).toString();
+        const bool isFolder = type == QLatin1String("folder");
+        if (!browsing_id_ok(reinterpret_cast<const uint8_t *>(id.constData()), static_cast<size_t>(id.size()))
+                || ids.contains(id) || (!isFolder && type != QLatin1String("bookmark")))
+            continue;
+        const QByteArray url = isFolder ? QByteArray()
+                                        : remoteBrowserUrlBytes(m.value(QStringLiteral("url")).toString());
+        if (!isFolder && url.isEmpty()) continue;
+        ids.insert(id);
+        const QByteArray text = appTextForWire(m.value(isFolder ? QStringLiteral("name")
+                                                                : QStringLiteral("title")).toString(),
+                                               static_cast<int>(TAB_LIST_TEXT_MAX));
+        QByteArray node;
+        node.append(static_cast<char>(isFolder ? BROWSING_NODE_FOLDER : BROWSING_NODE_BOOKMARK));
+        appendU16(node, parent);
+        node.append(static_cast<char>(id.size()));
+        node.append(id);
+        appendU16(node, static_cast<quint16>(text.size()));
+        node.append(text);
+        appendU16(node, static_cast<quint16>(url.size()));
+        node.append(url);
+        const quint16 place = static_cast<quint16>(nodes.size());
+        nodes.append(node);
+        if (isFolder) appendBrowsingNodes(nodes, ids, m, place);
+    }
+}
+
+void SessionManagerBackend::publishBrowsingData(const QVariantList &history, const QVariantMap &bookmarks)
+{
+    // [2B history_count] history_count x { [2B len][url][2B len][title] }
+    // [2B node_count] node_count x { [1B kind][2B parent][1B len][id]
+    //                                [2B len][text][2B len][url] }
+    QList<QByteArray> visits;
+    qsizetype size = 2 + 2;
+    for (const QVariant &v : history) {
+        if (static_cast<size_t>(visits.size()) == BROWSING_HISTORY_MAX) break;
+        const QVariantMap m = v.toMap();
+        const QByteArray url = remoteBrowserUrlBytes(m.value(QStringLiteral("url")).toString());
+        if (url.isEmpty()) continue;
+        const QByteArray title = appTextForWire(m.value(QStringLiteral("title")).toString(),
+                                                static_cast<int>(TAB_LIST_TEXT_MAX));
+        QByteArray visit;
+        appendU16(visit, static_cast<quint16>(url.size()));
+        visit.append(url);
+        appendU16(visit, static_cast<quint16>(title.size()));
+        visit.append(title);
+        size += visit.size();
+        visits.append(visit);
+    }
+    QList<QByteArray> nodes;
+    QSet<QByteArray> ids;
+    appendBrowsingNodes(nodes, ids, bookmarks, BROWSING_TOP_LEVEL);
+    for (const QByteArray &node : std::as_const(nodes)) size += node.size();
+    // At most BROWSING_DATA_MAX bytes, which the daemon drops past: the
+    // oldest pages go first, then the last nodes. Each node's folder comes
+    // before it, so taking from the end never leaves one without its folder.
+    while (size > static_cast<qsizetype>(BROWSING_DATA_MAX) && !visits.isEmpty())
+        size -= visits.takeLast().size();
+    while (size > static_cast<qsizetype>(BROWSING_DATA_MAX) && !nodes.isEmpty())
+        size -= nodes.takeLast().size();
+    QByteArray payload;
+    payload.reserve(size);
+    appendU16(payload, static_cast<quint16>(visits.size()));
+    for (const QByteArray &visit : std::as_const(visits)) payload.append(visit);
+    appendU16(payload, static_cast<quint16>(nodes.size()));
+    for (const QByteArray &node : std::as_const(nodes)) payload.append(node);
+    DaemonClient::instance()->sendBrowsingData(payload);
+}
+
+int SessionManagerBackend::browsingHistoryMax() const
+{
+    return static_cast<int>(BROWSING_HISTORY_MAX);
 }
 
 void SessionManagerBackend::publishWebSettings(const QString &homePage, const QString &searchEngine,

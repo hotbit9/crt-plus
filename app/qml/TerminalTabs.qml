@@ -2849,17 +2849,19 @@ Item {
     // panes (SplitPane._browserFrozen).
 
     /// Whether something is drawn over this window's panes now: the tab
-    /// strip's menu, the browser button's menu, a page's site menu, a
-    /// terminal's menu, the sidebar's pane menu, the dim popup, Split with
-    /// Browser's dialog or Clear Browsing Data's question (_askingForPage), or
-    /// the sidebar sliding in or out (it moves the panes without moving the
-    /// page).
+    /// strip's menu, the browser button's menu, a page's site, history or
+    /// bookmarks menu, a terminal's menu, the sidebar's pane menu, the dim
+    /// popup, Split with Browser's dialog, Clear Browsing Data's question or
+    /// New Folder's (_askingForPage), or the sidebar sliding in or out (it
+    /// moves the panes without moving the page).
     readonly property bool browsersFrozen: tabContextMenu.visible || paneDimPopup.visible || _askingForPage
                                            || browserMenu.visible || siteMenu.visible
+                                           || historyMenu.visible || bookmarksMenu.visible || bookmarkItemMenu.visible
                                            || !!_paneMenuShown
                                            || (!!sidebarLoader.item && !!sidebarLoader.item.paneMenuShown)
                                            || sidebarSlide._animation.running
-    // Split with Browser's dialog or Clear Browsing Data's question is up.
+    // Split with Browser's dialog, Clear Browsing Data's question or a new
+    // bookmarks folder's (_bookmarkInNewFolder) is up.
     property bool _askingForPage: false
     // The terminal's menu (FullContextMenu) open now, or null: each terminal
     // has its own, which tells of itself through paneMenuShown().
@@ -4158,6 +4160,285 @@ Item {
     function showSiteMenu(button, address) {
         siteMenu.address = address || ""
         siteMenu.popup(button, 0, button.height + 4)
+    }
+
+    // A browser pane's History button's (SplitPane): the pages opened last,
+    // in any browser pane, newest first (BrowsingStore.history). One chosen
+    // opens in the pane.
+    Menu {
+        id: historyMenu
+        // The pane whose button opened it.
+        property Item pane: null
+        MenuItem {
+            text: qsTr("No History")
+            enabled: false
+            visible: browsingStore.history.length === 0
+            height: visible ? implicitHeight : 0
+        }
+        Repeater {
+            model: browsingStore.history
+            PageMenuItem {
+                required property var modelData
+                pane: historyMenu.pane
+                pageUrl: modelData.url
+                pageTitle: modelData.title
+            }
+        }
+    }
+    /// The history menu of browser pane `pane`, under `button`, its History
+    /// button (SplitPane).
+    function showHistoryMenu(button, pane) {
+        historyMenu.pane = pane
+        _fitMenuWidth(historyMenu, pane ? pane.width : historyMenu.implicitWidth)
+        historyMenu.popup(button, 0, button.height + 4)
+    }
+
+    // A browser pane's Bookmarks button's (SplitPane): Add Bookmark, a
+    // submenu of the folders to add the page to (disabled for a page that is
+    // no web page, which cannot be bookmarked), or Remove Bookmark and Rename
+    // Bookmark… when the page is one; Manage…; then the bookmarks
+    // (BrowsingStore), folders as
+    // submenus. One chosen opens in the pane. Made again each time it opens
+    // (showBookmarksMenu), from the page and the bookmarks as they are then.
+    Menu {
+        id: bookmarksMenu
+        // The pane whose button opened it, and the address its page had then.
+        property Item pane: null
+        property string address: ""
+    }
+    // A page in the History or Bookmarks menu: its title, else its address;
+    // it opens in `pane`.
+    component PageMenuItem: MenuItem {
+        id: pageItem
+        property Item pane: null
+        property string pageUrl
+        property string pageTitle
+        // A bookmark's id, in the Bookmarks menu: a right click then offers
+        // to rename or remove it (bookmarkItemMenu).
+        property string bookmarkId: ""
+        text: tabsRoot._menuText(pageTitle || pageUrl)
+        onTriggered: if (pane) pane.openBrowserAddress(pageUrl)
+        // Right button alone: a left click still reaches the item.
+        MouseArea {
+            anchors.fill: parent
+            enabled: pageItem.bookmarkId !== ""
+            acceptedButtons: Qt.RightButton
+            onClicked: tabsRoot._showBookmarkItemMenu(pageItem.bookmarkId, pageItem.pageTitle || pageItem.pageUrl)
+        }
+    }
+
+    // A bookmark's in the Bookmarks menu, right clicked: rename or remove it.
+    // The Bookmarks menu closes with it, as what it shows changes.
+    Menu {
+        id: bookmarkItemMenu
+        property string bookmarkId: ""
+        property string bookmarkTitle: ""
+        onClosed: bookmarksMenu.close()
+        MenuItem {
+            text: qsTr("Rename…")
+            // Asks once the click that closes the menu is done.
+            onTriggered: {
+                var id = bookmarkItemMenu.bookmarkId, title = bookmarkItemMenu.bookmarkTitle
+                Qt.callLater(function() { tabsRoot._renameBookmarkItem(id, title) })
+            }
+        }
+        MenuItem {
+            text: qsTr("Remove")
+            onTriggered: browsingStore.deleteBookmark(bookmarkItemMenu.bookmarkId)
+        }
+    }
+    function _showBookmarkItemMenu(id, title) {
+        bookmarkItemMenu.bookmarkId = id
+        bookmarkItemMenu.bookmarkTitle = title
+        bookmarkItemMenu.popup()
+    }
+    // What the Bookmarks menu is made of.
+    Component { id: menuItemComponent; MenuItem { } }
+    Component { id: pageMenuItemComponent; PageMenuItem { } }
+    Component { id: submenuComponent; Menu { } }
+    Component { id: menuSeparatorComponent; MenuSeparator { } }
+
+    /// The bookmarks menu of browser pane `pane`, under `button`, its
+    /// Bookmarks button (SplitPane).
+    function showBookmarksMenu(button, pane) {
+        var page = pane ? pane.browser : null
+        if (!page) return
+        bookmarksMenu.close()
+        _clearMenu(bookmarksMenu)
+        bookmarksMenu.pane = pane
+        bookmarksMenu.address = page.address
+        if (!browsingStore.canBookmark(page.address)) {
+            _addMenuItem(bookmarksMenu, qsTr("Add Bookmark"), null)
+        } else if (browsingStore.isBookmarked(page.address)) {
+            _addMenuItem(bookmarksMenu, qsTr("Remove Bookmark"), function() {
+                browsingStore.removeBookmark(bookmarksMenu.address)
+            })
+            // Asks once the click that closes the menu is done.
+            _addMenuItem(bookmarksMenu, qsTr("Rename Bookmark…"), function() {
+                Qt.callLater(tabsRoot._renameBookmark)
+            })
+        } else {
+            // The root first, then every folder, each under the one holding
+            // it and set in by its depth.
+            var add = _addSubmenu(bookmarksMenu, qsTr("Add Bookmark"))
+            _addFolderItem(add, browsingStore.rootName, browsingStore.rootId)
+            var folders = browsingStore.folders()
+            for (var i = 0; i < folders.length; i++)
+                _addFolderItem(add, "\u2003".repeat(folders[i].depth - 1) + _menuText(folders[i].name), folders[i].id)
+            _addSeparator(add)
+            // Asks once the click that closes the menu is done.
+            _addMenuItem(add, qsTr("New Folder…"), function() { Qt.callLater(tabsRoot._bookmarkInNewFolder) })
+        }
+        _addMenuItem(bookmarksMenu, qsTr("Manage…"), function() {
+            var p = bookmarksMenu.pane
+            if (p && p.browser) p.openBookmarksManager(p.browser)
+        })
+        var tree = browsingStore.bookmarkTree()
+        if (tree.children.length > 0) {
+            _addSeparator(bookmarksMenu)
+            _addBookmarkNodes(bookmarksMenu, tree.children)
+        }
+        _fitMenuWidth(bookmarksMenu, pane.width)
+        bookmarksMenu.popup(button, 0, button.height + 4)
+    }
+
+    /// Rename Bookmark… of the Bookmarks menu: asks for the bookmark's new
+    /// title, starting from the one it has, with the pages frozen while it
+    /// asks. Cancel leaves it.
+    function _renameBookmark() {
+        var url = bookmarksMenu.address
+        var title = browsingStore.bookmarkTitle(url)
+        if (title === null) return
+        var name = _askName(qsTr("Rename Bookmark"), qsTr("Enter a name for the bookmark:"), title || url)
+        if (name !== "") browsingStore.renameBookmark(url, name)
+    }
+
+    /// Rename… of a bookmark right clicked in the Bookmarks menu: the one
+    /// with id `id`, shown as `title`, as _renameBookmark.
+    function _renameBookmarkItem(id, title) {
+        var url = browsingStore.bookmarkUrl(id)
+        if (url === "") return
+        var name = _askName(qsTr("Rename Bookmark"), qsTr("Enter a name for the bookmark:"), title || url)
+        if (name !== "") browsingStore.editBookmark(id, name, url)
+    }
+
+    // A name asked for in a dialog titled `title`, saying `label`, starting
+    // from `current`, with the pages frozen while it asks; "" for Cancel or
+    // a blank name.
+    function _askName(title, label, current) {
+        var name = ""
+        _askingForPage = true
+        try {
+            name = nativeAlert.prompt(title, label, current, true)
+        } finally {
+            _askingForPage = false
+        }
+        return name.trim() === "" ? "" : name
+    }
+
+    // `menu` and its submenus as wide as their widest item, so that a page's
+    // title or address shows whole, but no wider than `maxWidth` (the pane),
+    // where an item's text is cut off; never narrower than the style's menu.
+    function _fitMenuWidth(menu, maxWidth) {
+        var widest = 0
+        for (var i = 0; i < menu.count; i++) {
+            var item = menu.itemAt(i)
+            if (!item) continue
+            widest = Math.max(widest, item.implicitWidth)
+            if (item.subMenu) _fitMenuWidth(item.subMenu, maxWidth)
+        }
+        var fit = Math.max(menu.implicitBackgroundWidth + menu.leftInset + menu.rightInset,
+                           widest + menu.leftPadding + menu.rightPadding)
+        menu.width = Math.max(1, Math.min(fit, maxWidth))
+    }
+
+    // The page the Bookmarks menu was opened for, as a bookmark of it is made:
+    // the address it had then, and its title while it still shows that
+    // address and has loaded it. A page starting to load another address
+    // still has the old one's title: none is better.
+    function _bookmarkedPage() {
+        var pane = bookmarksMenu.pane
+        var page = pane ? pane.browser : null
+        var title = page && page.address === bookmarksMenu.address && !page.loading ? page.title : ""
+        return { url: bookmarksMenu.address, title: title }
+    }
+
+    /// Bookmark the page the Bookmarks menu was opened for in folder
+    /// `folderId`.
+    function _bookmarkPage(folderId) {
+        var p = _bookmarkedPage()
+        if (p.url !== "") browsingStore.addBookmark(p.url, p.title, folderId)
+    }
+
+    /// New Folder… of Add Bookmark: asks for the folder's name, with the
+    /// pages frozen while it asks, then makes the folder in the root and
+    /// bookmarks the page there. Cancel does neither.
+    function _bookmarkInNewFolder() {
+        var p = _bookmarkedPage()
+        if (p.url === "") return
+        var name = _askName(qsTr("New Folder"), qsTr("Enter a name for the folder:"), "")
+        if (name === "") return
+        var id = browsingStore.addFolder(name, browsingStore.rootId)
+        if (id !== "") browsingStore.addBookmark(p.url, p.title, id)
+    }
+
+    // The bookmarks `nodes` (BrowsingStore.bookmarkTree) into `menu`: a
+    // folder as a submenu, an empty one saying so, a bookmark as an item.
+    function _addBookmarkNodes(menu, nodes) {
+        for (var i = 0; i < nodes.length; i++) {
+            var n = nodes[i]
+            if (n.type === "folder") {
+                var sub = _addSubmenu(menu, _menuText(n.name))
+                if (n.children.length > 0) _addBookmarkNodes(sub, n.children)
+                else _addMenuItem(sub, qsTr("Empty"), null)
+            } else {
+                menu.addItem(pageMenuItemComponent.createObject(menu.contentItem, {
+                    pane: bookmarksMenu.pane, pageUrl: n.url, pageTitle: n.title, bookmarkId: n.id }))
+            }
+        }
+    }
+
+    // An Add Bookmark item, `text`, bookmarking the page in folder `folderId`.
+    function _addFolderItem(menu, text, folderId) {
+        _addMenuItem(menu, text, function() { tabsRoot._bookmarkPage(folderId) })
+    }
+
+    // An item `text` at the end of `menu`, doing `action` when chosen;
+    // disabled without one.
+    function _addMenuItem(menu, text, action) {
+        var item = menuItemComponent.createObject(menu.contentItem, { text: text, enabled: !!action })
+        if (action) item.triggered.connect(action)
+        menu.addItem(item)
+    }
+
+    // A submenu titled `title` at the end of `menu`, returned to be filled.
+    function _addSubmenu(menu, title) {
+        var sub = submenuComponent.createObject(menu, { title: title })
+        menu.addMenu(sub)
+        return sub
+    }
+
+    function _addSeparator(menu) {
+        menu.addItem(menuSeparatorComponent.createObject(menu.contentItem))
+    }
+
+    // Empty `menu`: its items, and its submenus with all they hold, go.
+    function _clearMenu(menu) {
+        while (menu.count > 0) {
+            var item = menu.itemAt(0)
+            if (item.subMenu) menu.removeMenu(item.subMenu)
+            else menu.removeItem(item)
+        }
+    }
+
+    /// `s` as a browser menu item shows it: on one line, at most 300
+    /// characters, the rest cut off with "…" (the menu, no wider than its
+    /// pane, cuts it off sooner, _fitMenuWidth), and a "&" doubled, as a
+    /// lone one marks the item's shortcut letter and is not drawn.
+    function _menuText(s) {
+        s = String(s || "").replace(/\s+/g, " ").trim()
+        if (s.length > 300) s = s.substring(0, 299) + "…"
+        return s.replace(/&/g, "&&")
     }
 
     // A child of the window's tabs rather than of the strip: the sidebar opens

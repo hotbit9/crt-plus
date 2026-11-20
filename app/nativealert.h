@@ -17,8 +17,13 @@ public:
     Q_INVOKABLE void message(const QString &title, const QString &text);
     Q_INVOKABLE bool confirm(const QString &title, const QString &text,
                               const QString &okLabel = QStringLiteral("OK"));
+    /// A text field under `label`, with OK and Cancel: Return answers OK,
+    /// Escape Cancel. Returns the text OK closed it with, "" for Cancel.
+    /// With `needsText`, OK is disabled while the field holds nothing but
+    /// spaces.
     Q_INVOKABLE QString prompt(const QString &title, const QString &label,
-                                const QString &defaultValue = QString());
+                                const QString &defaultValue = QString(),
+                                bool needsText = false);
 
     /// A question the app asks on its own, with both answers named, in
     /// confirm()'s style. Returns 1 for the first button (the default, on
