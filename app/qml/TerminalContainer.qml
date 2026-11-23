@@ -193,6 +193,11 @@ ShaderTerminal {
         terminal.refreshAiSession()
         return terminal.aiRunning
     }
+    // Whether an AI program was in the foreground at the last look, and when the
+    // session last drew anything (PreprocessedTerminal.lastActivityMs).
+    function aiActivity() {
+        return { running: terminal.aiRunning, lastOutputMs: terminal.lastActivityMs }
+    }
     // Offer its question about a new AI session, if it has one (PreprocessedTerminal.aiSessionChange).
     function offerAiSessionChange() { terminal.offerAiSessionChange() }
     // Answer that question; whether it was taken (PreprocessedTerminal.answerAiSessionChange).
@@ -233,7 +238,6 @@ ShaderTerminal {
     }
     function deleteNote(windowScope) { terminal.deleteNote(windowScope) }
     function pendingNoteLineage() { return terminal.pendingNoteLineage() }
-    function paneBlockSent() { return terminal.paneBlockSent() }
     /// Send this pane's META now instead of on the next turn (see
     /// TerminalTabs.sendTabPaneMetas). Unchanged META is still not sent twice.
     function sendMetaNow() { terminal._sendMeta() }

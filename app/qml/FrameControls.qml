@@ -25,7 +25,8 @@ import QtQuick.Layouts 1.1
 import "Components"
 
 // A frame's controls, for a profile's frame (Settings > Appearance > Frame)
-// and the panels' (Settings > Sidebar > Sidebar Frame, Web > Web Frame): Size,
+// and the panels' (Settings > Sidebar > Sidebar Frame, Web > Web Frame,
+// Simulator > Simulator Frame): Size,
 // Top/bottom (only with a frame), Solid color and Flat (only solid). Radius,
 // Shininess and the colour are rows here only where the page asks for them: a
 // profile has them in Settings > Appearance > Screen, Effects and Appearance >

@@ -54,6 +54,12 @@ QtObject {
         "sidebarCardTextColor": "#aeaeb2",
         "sidebarFrameColor": "#ffffff"
     })
+    // The cards' Unselected Text Opacity and Selected Border Width as they
+    // start (Settings > Sidebar).
+    readonly property real defaultSidebarUnselectedTextOpacity: 0.6
+    readonly property int defaultSidebarSelectedBorderWidth: 1
+    // Whether the selected group's border starts in its profile's colour.
+    readonly property bool defaultSidebarGroupSelectedBorderProfile: true
     // The least Settings > Terminal > Terminal Opacity goes to: its slider
     // stops there, and a lower value saved is drawn at it (TerminalWindow).
     readonly property real minimumInactiveTerminalOpacity: 0.1
@@ -293,6 +299,32 @@ QtObject {
     // The port of the last address on this computer or an IP address opened
     // in a browser pane: Split with Browser offers "http://localhost:" and it.
     property int browserLastPort: 3000
+    // The simulated device a simulator pane showed last, by its identifier:
+    // the window bar's simulator button opens it again. Empty until one is
+    // shown.
+    property string simulatorLastDevice: ""
+    // A simulator pane's background and header: "dark", "light", or "auto",
+    // dark or light as macOS's appearance is (SplitPane). Never the simulated
+    // device's own appearance, which each pane sets (its header's button).
+    property string simulatorPaneTheme: "auto"
+    // After how many minutes a booted device that simulator panes showed and
+    // left unused is shut down (SimulatorIdle), one of
+    // simulatorIdleShutdownSteps; 0 for never.
+    readonly property var simulatorIdleShutdownSteps: [0, 15, 30, 60, 120]
+    property int simulatorIdleShutdownMinutes: 0
+    // A frame round each simulator pane's screen, between its header and its
+    // footer, as webFrame* round a browser pane's page, with the same
+    // defaults (Size, Top/bottom, Radius, colour, Shininess, Solid color,
+    // Flat): off at size 0 (SplitPane, PanelFrame).
+    readonly property string defaultSimulatorFrameColor: "#ffffff"
+    property real simulatorFrameSize: 0
+    property real simulatorFrameTopBottom: 1.0
+    property string simulatorFrameColor: defaultSimulatorFrameColor
+    property real simulatorFrameShininess: 0.2
+    property bool simulatorFrameSolid: false
+    property bool simulatorFrameFlat: false
+    // The inner corners' radius, as webFrameRadius: square by default.
+    property real simulatorFrameRadius: 0
     // Whether browser panes block loads from known ad and tracker hosts
     // (NativeWebView.contentBlocking). Turned on and off in Settings > Web,
     // and in the browser menus: the window bar's browser button, held, and a
@@ -354,10 +386,30 @@ QtObject {
     property string sidebarCardSelectedBorderColor: defaultSidebarColors.sidebarCardSelectedBorderColor
     property string sidebarCardTitleColor: defaultSidebarColors.sidebarCardTitleColor
     property string sidebarCardTextColor: defaultSidebarColors.sidebarCardTextColor
+    // The selected card's fill, a pane's card's at rest, and a split tab's
+    // group's fill and edge, on another tab and on the tab shown: empty, as
+    // they start, for the ones mixed or taken from the colours above.
+    property string sidebarCardSelectedColor: ""
+    property string sidebarPaneCardColor: ""
+    property string sidebarGroupColor: ""
+    property string sidebarGroupSelectedColor: ""
+    property string sidebarGroupBorderColor: ""
+    property string sidebarGroupSelectedBorderColor: ""
+    // The tab shown's group's edge in its tab's profile's text colour, with
+    // either colour source, over the one above (TabSidebar's CardTheme).
+    property bool sidebarGroupSelectedBorderProfile: defaultSidebarGroupSelectedBorderProfile
     // How far the selected card's fill goes from its card colour toward its
-    // title colour, with either colour source; a card under the mouse goes
-    // half as far (TabSidebar's CardTheme).
+    // title colour, with either colour source, unless one is picked for it;
+    // a card under the mouse goes half as far, and a split tab's cards a
+    // quarter as far apart (TabSidebar's CardTheme).
     property real sidebarSelectionStrength: 0.16
+    // How strongly the text of a card not selected shows, from its colour
+    // toward its card's, though never past what stays readable on the card
+    // (TabSidebar's CardTheme.dimmed); 1 for full.
+    property real sidebarUnselectedTextOpacity: defaultSidebarUnselectedTextOpacity
+    // The selected card's edge and the tab shown's group's, in pixels, 1 to
+    // 4 (TabSidebar's CardTheme.selectedEdgeWidth).
+    property int sidebarSelectedBorderWidth: defaultSidebarSelectedBorderWidth
     // An icon beside each card's title: its session's terminal, in its
     // profile's colours (TabSidebar's CardIcon).
     property bool sidebarShowSessionIcons: true
@@ -613,6 +665,16 @@ QtObject {
             "unfocusedPaneDim": unfocusedPaneDim,
             "paneHeadersShown": paneHeadersShown,
             "browserLastPort": browserLastPort,
+            "simulatorLastDevice": simulatorLastDevice,
+            "simulatorPaneTheme": simulatorPaneTheme,
+            "simulatorIdleShutdownMinutes": simulatorIdleShutdownMinutes,
+            "simulatorFrameSize": simulatorFrameSize,
+            "simulatorFrameTopBottom": simulatorFrameTopBottom,
+            "simulatorFrameColor": simulatorFrameColor,
+            "simulatorFrameShininess": simulatorFrameShininess,
+            "simulatorFrameSolid": simulatorFrameSolid,
+            "simulatorFrameFlat": simulatorFrameFlat,
+            "simulatorFrameRadius": simulatorFrameRadius,
             "browserBlockAds": browserBlockAds,
             "browserOpensLinks": browserOpensLinks,
             "webFrameSize": webFrameSize,
@@ -637,8 +699,17 @@ QtObject {
             "sidebarCardBorderColor": sidebarCardBorderColor,
             "sidebarCardSelectedBorderColor": sidebarCardSelectedBorderColor,
             "sidebarSelectionStrength": sidebarSelectionStrength,
+            "sidebarUnselectedTextOpacity": sidebarUnselectedTextOpacity,
+            "sidebarSelectedBorderWidth": sidebarSelectedBorderWidth,
             "sidebarCardTitleColor": sidebarCardTitleColor,
             "sidebarCardTextColor": sidebarCardTextColor,
+            "sidebarCardSelectedColor": sidebarCardSelectedColor,
+            "sidebarPaneCardColor": sidebarPaneCardColor,
+            "sidebarGroupColor": sidebarGroupColor,
+            "sidebarGroupSelectedColor": sidebarGroupSelectedColor,
+            "sidebarGroupBorderColor": sidebarGroupBorderColor,
+            "sidebarGroupSelectedBorderColor": sidebarGroupSelectedBorderColor,
+            "sidebarGroupSelectedBorderProfile": sidebarGroupSelectedBorderProfile,
             "sidebarShowSessionIcons": sidebarShowSessionIcons,
             "sidebarFrameSize": sidebarFrameSize,
             "sidebarFrameTopBottom": sidebarFrameTopBottom,
@@ -819,7 +890,21 @@ QtObject {
         paneHeadersShown = settings.paneHeadersShown !== undefined ? settings.paneHeadersShown : paneHeadersShown
         if (settings.browserLastPort > 0 && settings.browserLastPort <= 65535)
             browserLastPort = settings.browserLastPort
-        browserBlockAds = settings.browserBlockAds !== undefined ? settings.browserBlockAds : browserBlockAds
+        if (typeof settings.simulatorLastDevice === "string")
+            simulatorLastDevice = settings.simulatorLastDevice
+        if (["auto", "dark", "light"].indexOf(settings.simulatorPaneTheme) !== -1)
+            simulatorPaneTheme = settings.simulatorPaneTheme
+        if (simulatorIdleShutdownSteps.indexOf(settings.simulatorIdleShutdownMinutes) !== -1)
+            simulatorIdleShutdownMinutes = settings.simulatorIdleShutdownMinutes
+        simulatorFrameSize = settings.simulatorFrameSize !== undefined ? settings.simulatorFrameSize : simulatorFrameSize
+        simulatorFrameTopBottom = settings.simulatorFrameTopBottom !== undefined ? settings.simulatorFrameTopBottom : simulatorFrameTopBottom
+        simulatorFrameColor = settings.simulatorFrameColor !== undefined ? settings.simulatorFrameColor : simulatorFrameColor
+        simulatorFrameShininess = settings.simulatorFrameShininess !== undefined ? settings.simulatorFrameShininess : simulatorFrameShininess
+        simulatorFrameSolid = settings.simulatorFrameSolid !== undefined ? settings.simulatorFrameSolid : simulatorFrameSolid
+        simulatorFrameFlat = settings.simulatorFrameFlat !== undefined ? settings.simulatorFrameFlat : simulatorFrameFlat
+        if (typeof settings.simulatorFrameRadius === "number" && isFinite(settings.simulatorFrameRadius))
+            simulatorFrameRadius = Utils.clamp(settings.simulatorFrameRadius, 0, 1)
+        browserBlockAds =settings.browserBlockAds !== undefined ? settings.browserBlockAds : browserBlockAds
         browserOpensLinks = settings.browserOpensLinks !== undefined ? settings.browserOpensLinks : browserOpensLinks
         webFrameSize = settings.webFrameSize !== undefined ? settings.webFrameSize : webFrameSize
         webFrameTopBottom = settings.webFrameTopBottom !== undefined ? settings.webFrameTopBottom : webFrameTopBottom
@@ -848,8 +933,17 @@ QtObject {
         sidebarCardBorderColor = settings.sidebarCardBorderColor !== undefined ? settings.sidebarCardBorderColor : sidebarCardBorderColor
         sidebarCardSelectedBorderColor = settings.sidebarCardSelectedBorderColor !== undefined ? settings.sidebarCardSelectedBorderColor : sidebarCardSelectedBorderColor
         sidebarSelectionStrength = settings.sidebarSelectionStrength !== undefined ? settings.sidebarSelectionStrength : sidebarSelectionStrength
+        sidebarUnselectedTextOpacity = settings.sidebarUnselectedTextOpacity !== undefined ? settings.sidebarUnselectedTextOpacity : sidebarUnselectedTextOpacity
+        sidebarSelectedBorderWidth = settings.sidebarSelectedBorderWidth !== undefined ? settings.sidebarSelectedBorderWidth : sidebarSelectedBorderWidth
         sidebarCardTitleColor = settings.sidebarCardTitleColor !== undefined ? settings.sidebarCardTitleColor : sidebarCardTitleColor
         sidebarCardTextColor = settings.sidebarCardTextColor !== undefined ? settings.sidebarCardTextColor : sidebarCardTextColor
+        sidebarCardSelectedColor = settings.sidebarCardSelectedColor !== undefined ? settings.sidebarCardSelectedColor : sidebarCardSelectedColor
+        sidebarPaneCardColor = settings.sidebarPaneCardColor !== undefined ? settings.sidebarPaneCardColor : sidebarPaneCardColor
+        sidebarGroupColor = settings.sidebarGroupColor !== undefined ? settings.sidebarGroupColor : sidebarGroupColor
+        sidebarGroupSelectedColor = settings.sidebarGroupSelectedColor !== undefined ? settings.sidebarGroupSelectedColor : sidebarGroupSelectedColor
+        sidebarGroupBorderColor = settings.sidebarGroupBorderColor !== undefined ? settings.sidebarGroupBorderColor : sidebarGroupBorderColor
+        sidebarGroupSelectedBorderColor = settings.sidebarGroupSelectedBorderColor !== undefined ? settings.sidebarGroupSelectedBorderColor : sidebarGroupSelectedBorderColor
+        sidebarGroupSelectedBorderProfile = settings.sidebarGroupSelectedBorderProfile !== undefined ? settings.sidebarGroupSelectedBorderProfile : sidebarGroupSelectedBorderProfile
         sidebarShowSessionIcons = settings.sidebarShowSessionIcons !== undefined ? settings.sidebarShowSessionIcons : sidebarShowSessionIcons
         sidebarFrameSize = settings.sidebarFrameSize !== undefined ? settings.sidebarFrameSize : sidebarFrameSize
         sidebarFrameTopBottom = settings.sidebarFrameTopBottom !== undefined ? settings.sidebarFrameTopBottom : sidebarFrameTopBottom
@@ -2078,10 +2172,15 @@ QtObject {
             "aiMayChangeProfiles", "aiMayRenameAny", "autoAnswerPermissions", "autoAnswerMcp", "scrollSpeed", "unfocusedPaneDim", "paneHeadersShown",
             "sidebarShown", "sidebarWidth", "tabBarWithSidebar", "sidebarColor", "sidebarOpacity",
             "sidebarUseProfileColors", "sidebarCardColor", "sidebarCardBorderColor",
-            "sidebarCardSelectedBorderColor", "sidebarCardTitleColor", "sidebarCardTextColor", "sidebarSelectionStrength", "sidebarShowSessionIcons",
+            "sidebarCardSelectedBorderColor", "sidebarCardTitleColor", "sidebarCardTextColor", "sidebarSelectionStrength", "sidebarUnselectedTextOpacity", "sidebarSelectedBorderWidth", "sidebarShowSessionIcons",
+            "sidebarCardSelectedColor", "sidebarPaneCardColor", "sidebarGroupColor", "sidebarGroupSelectedColor",
+            "sidebarGroupBorderColor", "sidebarGroupSelectedBorderColor", "sidebarGroupSelectedBorderProfile",
             "sidebarFrameSize", "sidebarFrameTopBottom", "sidebarFrameColor", "sidebarFrameShininess",
             "sidebarFrameSolid", "sidebarFrameFlat", "sidebarFrameRadius", "translucentWhenInactive", "inactiveTerminalOpacity",
-            "browserLastPort", "browserBlockAds", "browserOpensLinks",
+            "browserLastPort", "simulatorLastDevice", "simulatorPaneTheme", "simulatorIdleShutdownMinutes",
+            "simulatorFrameSize", "simulatorFrameTopBottom", "simulatorFrameColor", "simulatorFrameShininess",
+            "simulatorFrameSolid", "simulatorFrameFlat", "simulatorFrameRadius",
+            "browserBlockAds", "browserOpensLinks",
             "webFrameSize", "webFrameTopBottom", "webFrameColor", "webFrameShininess",
             "webFrameSolid", "webFrameFlat", "webFrameRadius", "webToolbarTheme", "webHomePage", "webDefaultZoom",
             "webSearchEngine", "webPrivate",

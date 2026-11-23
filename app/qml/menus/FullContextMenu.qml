@@ -243,6 +243,8 @@ Menu {
         MenuItem { action: splitVerticalAction }
         MenuItem { action: splitBrowserRightAction }
         MenuItem { action: splitBrowserDownAction }
+        MenuItem { action: splitSimulatorRightAction }
+        MenuItem { action: splitSimulatorDownAction }
         MenuItem { action: swapPanesAction }
         MenuItem { action: rotateSplitAction }
         MenuItem { action: dimPanesAction }

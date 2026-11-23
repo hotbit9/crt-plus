@@ -23,6 +23,8 @@ import "menus"
 import "ProfileTools.js" as ProfileTools
 import "TabActions.js" as TabActions
 import "BrowserTools.js" as BrowserTools
+import "SimulatorTools.js" as SimulatorTools
+import "SimulatorSharing.js" as SimulatorSharing
 import "RemoteBrowser.js" as RemoteBrowser
 import "RemoteBrowsing.js" as RemoteBrowsing
 
@@ -488,10 +490,14 @@ QtObject {
     }
 
     // On cold launch, replace the default tab with one at the requested folder.
+    // Never a restored window's tab, nor the -e/--workdir window's: the tab
+    // replaced leaves its session to the next CREATE, which ends it
+    // (purge_orphan_sessions_for_create in daemon/event_loop.cpp).
     function _replaceFreshWindow(workDir) {
         var justLaunched = (Date.now() - _launchTime) < 5000
-        if (justLaunched && windows.length === 1 && windows[0].tabCount === 1) {
-            windows[0].replaceFirstTab(workDir)
+        var win = windows.length === 1 ? windows[0] : null
+        if (justLaunched && win && win.tabCount === 1 && !win._restoringFrom && !win.commandLineWindow) {
+            win.replaceFirstTab(workDir)
             return true
         }
         return false
@@ -514,6 +520,62 @@ QtObject {
     readonly property bool browserDark: appSettings.webToolbarTheme === "dark" ? true
                                       : appSettings.webToolbarTheme === "light" ? false
                                       : Qt.styleHints.colorScheme === Qt.ColorScheme.Dark
+
+    /// Whether simulator panes' backgrounds and headers are dark, as
+    /// Settings > Simulator > Pane says: Dark, Light, or Automatic, as
+    /// macOS's appearance is (SplitPane).
+    readonly property bool simulatorPaneDark: appSettings.simulatorPaneTheme === "dark" ? true
+                                            : appSettings.simulatorPaneTheme === "light" ? false
+                                            : Qt.styleHints.colorScheme === Qt.ColorScheme.Dark
+
+    // Devices a simulator pane let go of while booting them, to shut down
+    // (shutDownSimulatorUnlessShown).
+    property var _simulatorsLeft: []
+
+    /// Shut device `udid` down, whose boot a simulator pane started and let
+    /// go of before Apple's tool was done, unless a simulator pane of any
+    /// window shows it. Looked at once the pane has moved on: after the
+    /// device it shows now is set, or the pane, its tab or its window is
+    /// gone, and the panes it closed with are not counted.
+    function shutDownSimulatorUnlessShown(udid) {
+        if (udid === "" || _simulatorsLeft.indexOf(udid) !== -1) return
+        _simulatorsLeft = _simulatorsLeft.concat([udid])
+        Qt.callLater(_shutDownSimulatorsLeft)
+    }
+    function _shutDownSimulatorsLeft() {
+        var left = _simulatorsLeft
+        _simulatorsLeft = []
+        var shown = {}
+        for (var w = 0; w < windows.length; w++) {
+            var panes = windows[w].simulatorPanes()
+            for (var i = 0; i < panes.length; i++)
+                shown[panes[i].udid] = true
+        }
+        for (var j = 0; j < left.length; j++)
+            if (!shown[left[j]]) simulatorDevices.shutdown(left[j])
+    }
+
+    /// Device `udid` is being shut down, by shutDownSimulator: the simulator
+    /// panes showing it say so until Apple's tool is done.
+    signal simulatorShuttingDown(string udid)
+
+    /// Shut device `udid` down: from a simulator pane's device menu, or idle
+    /// (simulatorIdle). Every simulator pane showing it then shows it shut
+    /// down, with its Boot button.
+    function shutDownSimulator(udid) {
+        if (udid === "") return
+        simulatorShuttingDown(udid)
+        simulatorDevices.shutdown(udid)
+    }
+
+    /// The devices simulator panes used, shut down once left idle for
+    /// Settings > Simulator's time. A pane tells it of each use
+    /// (simulatorComponent's _noteUse).
+    property SimulatorIdle simulatorIdle: SimulatorIdle {
+        idleMinutes: appSettings.simulatorIdleShutdownMinutes
+        simulators: simulatorDevices
+        onIdle: function(udid) { appRoot.shutDownSimulator(udid) }
+    }
 
     property ApplicationSettings appSettings: ApplicationSettings {
         onInitializedSettings: {
@@ -540,28 +602,50 @@ QtObject {
 
     function _startFresh() {
         _savedState = null
+        // Nothing is being restored, so an app ending from here on is not
+        // one ending in a restore (_tryRestore).
+        appSettings.storage.setSetting("_SESSION_RESTORES_UNFINISHED", "")
         // Destroy orphan daemon sessions left over from a previous launch
         // (e.g. the app crashed before saving state, or state was cleared).
         // Without this, remote clients would show phantom sessions alongside
         // the newly created one.
         sessionManager.destroyOrphanSessions()
-        createWindow(_defaultProfile())
+        if (!_openCommandLineWindow())
+            createWindow(_defaultProfile())
+        _settleLaunch()
+    }
+
+    /// Open the window for the command (-e) and the folder (--workdir) this
+    /// launch was given, if it was given either: its new shells run that
+    /// command, in that folder (TerminalWindow.commandLineWindow). False when
+    /// there is none to open.
+    ///
+    /// It is opened after the saved layout is restored (_performRestore), or
+    /// as the window a fresh start opens (_startFresh) -- never in place of
+    /// the restore or of its question. Starting fresh in their place ended
+    /// every saved shell: _startFresh destroys each session no window has, and
+    /// so does the daemon at the new window's first CREATE
+    /// (purge_orphan_sessions_for_create in daemon/event_loop.cpp).
+    function _openCommandLineWindow() {
+        var args = Qt.application.arguments
+        if (args.indexOf("-e") < 0 && args.indexOf("--workdir") < 0) return false
+        _createWindow(_defaultProfile(), "", true, true)
+        return true
     }
 
     function _tryRestore() {
-        // Skip restore when launched with -e (explicit command) or --workdir
-        var args = Qt.application.arguments
-        if (args.indexOf("-e") >= 0 || args.indexOf("--workdir") >= 0) {
-            _startFresh()
-            return
-        }
-
         var stateJson = appSettings.storage.getSetting("_SESSION_STATE")
         if (!stateJson) { _startFresh(); return }
 
         try { _savedState = JSON.parse(stateJson) } catch(e) { _startFresh(); return }
         if (_savedState.windows) _savedState = _dropUnrestorableTabs(_savedState)
         if (!_savedState.windows || _savedState.windows.length === 0) { _startFresh(); return }
+
+        // The last two launches each ended while restoring this layout
+        // (_performRestore): ask before a third try, also with automatic
+        // restore on, so a layout whose restore ends the app does not end
+        // every launch.
+        if (_restoresUnfinished() >= 2) { _showRestoreDialog(); return }
 
         if (appSettings.autoRestoreSessions) {
             _performRestore()
@@ -600,19 +684,38 @@ QtObject {
         return state
     }
 
+    /// Build the saved layout's windows. The layout stays saved while they
+    /// are built, and a save meanwhile keeps each window still being built as
+    /// it was saved (captureAllState): an app that ends before the restore is
+    /// done -- a crash, or an install replacing it -- finds the whole layout
+    /// at its next launch, which attaches the same sessions again. Clearing
+    /// it here lost every tab and its shell when a launch ended mid-restore:
+    /// the next one found nothing and started fresh (_startFresh), which ends
+    /// every session no window has. The restore is counted as unfinished
+    /// until it is done (_saveRestoredState).
     function _performRestore() {
         var state = _savedState; _savedState = null
-        appSettings.storage.setSetting("_SESSION_STATE", "")
+        appSettings.storage.setSetting("_SESSION_RESTORES_UNFINISHED", String(_restoresUnfinished() + 1))
         for (var w = 0; w < state.windows.length; w++)
             _restoreWindow(state.windows[w])
-        // Whatever this layout did not bring back cannot come back later.
-        _collectOrphanNotesSoon()
+        // Once the restoring windows hold new shells back, so the command
+        // line's window starts its shell only after they have attached theirs
+        // (startShellWhenAllowed).
+        _openCommandLineWindow()
+    }
+
+    /// How many launches in a row began restoring the saved layout and ended
+    /// before the restore was done, other than by a quit (markQuitting).
+    function _restoresUnfinished() {
+        var n = parseInt(appSettings.storage.getSetting("_SESSION_RESTORES_UNFINISHED"), 10)
+        return n > 0 ? n : 0
     }
 
     function _restoreWindow(winState) {
         var win = windowComponent.createObject(appRoot, {
             "defaultProfileString": winState.defaultProfileString || "",
-            "_restoreMode": true
+            "_restoreMode": true,
+            "_restoringFrom": winState
         })
         // Before anything in it can try to start a shell; released by the
         // window's restore once its attaches are done.
@@ -719,16 +822,19 @@ QtObject {
     }
 
     /// The restore is done: every window has attached what it could and the
-    /// shells that waited have started. _performRestore() cleared the saved
-    /// layout before building, and the periodic save comes a minute later; an
-    /// app ending in between found nothing to restore, and the next launch
-    /// destroyed every session (_startFresh). Not while a window is still
-    /// being built, which only the watchdog lets happen: that window's own
-    /// release saves.
+    /// shells that waited have started. It no longer counts as unfinished,
+    /// and the layout is saved as the windows now show it, with the sessions
+    /// panes got in place of ones that were gone, rather than a minute later
+    /// by the periodic save. Not while a window is still being built, which
+    /// only the watchdog lets happen: that window's own release comes here
+    /// again.
     function _saveRestoredState() {
         if (_isQuitting || windows.length === 0) return
         for (var i = 0; i < windows.length; i++)
-            if (windows[i]._restoreMode) return
+            if (windows[i]._holdsShellCreation) return
+        appSettings.storage.setSetting("_SESSION_RESTORES_UNFINISHED", "")
+        for (var j = 0; j < windows.length; j++)
+            if (windows[j]._restoreMode) return
         saveSessionState()
     }
 
@@ -751,6 +857,9 @@ QtObject {
         for (var i = 0; i < pending.length; i++) {
             try { pending[i]() } catch (e) {}
         }
+        // The restore is done, or the watchdog gave up on it: the folders
+        // opened from outside meanwhile go now.
+        _settleLaunch()
     }
 
     // Last resort, so a restore that never reports back cannot leave panes without
@@ -774,9 +883,6 @@ QtObject {
         }
         appSettings.storage.setSetting("_SESSION_STATE", "")
         _startFresh()
-        // Every record from that layout is unreachable now, and nothing is
-        // pending that could make it reachable again.
-        _collectOrphanNotesSoon()
     }
 
     function _destroySplitTreeSessions(tree) {
@@ -796,74 +902,15 @@ QtObject {
     // forever, starving the GUI thread under CPU contention. See TimeManager.qml.
     property TimeManager timeManager: TimeManager {}
 
-    // Periodic save for crash protection
+    // Periodic save for crash protection. It drops no note, and no kept AI
+    // session, that no window shows: a launch that started fresh shows none
+    // of them, and they are still the person's. Only closing a tab, pane or
+    // window for good drops them (deleteTabNotes,
+    // PreprocessedTerminal._forgetAiSession).
     property Timer _periodicSaveTimer: Timer {
         interval: 60000; repeat: true
         running: windows.length > 0
-        onTriggered: {
-            saveSessionState()
-            _collectOrphanNotes()
-        }
-    }
-
-    /// Drop note records nothing can reach any more, and the AI sessions kept
-    /// for panes (AiSessionLookup) that no pane took.
-    ///
-    /// Timing is the whole difficulty: a record whose session has not been
-    /// restored YET is indistinguishable from one whose session is gone for
-    /// good. So this runs only on the periodic tick -- a minute after launch at
-    /// the earliest -- and only once no restore is staged and no pane still owes
-    /// a note migration. Getting it wrong deletes notes that were coming back.
-    /// Returns true when it actually swept; false when it is still too early to
-    /// tell an orphan from a record whose session is on its way back.
-    function _collectOrphanNotes() {
-        if (_savedState) return false    // a restore is still staged
-        if (windows.length === 0) return false
-        // EVERY window must be fully settled -- built, with every pane holding a
-        // real session id and owing no migration. _savedState alone is not a
-        // barrier: _performRestore() nulls it before it builds anything, and the
-        // build then continues across nested event loops for as long as the
-        // attaches take. A single unaccounted pane means a record that is about
-        // to be migrated could be swept as an orphan first.
-        for (var i = 0; i < windows.length; i++)
-            if (!windows[i].notesSettled()) return false
-        sessionManager.collectOrphanNotes()
-        // A pane's AI session goes where its note goes
-        // (PreprocessedTerminal._takeSavedAiSession): by now every pane has
-        // taken its own.
-        aiSessions.forgetUnclaimedSessions()
-        return true
-    }
-
-    /// Collect as soon as the answer is certain, rather than on the next tick.
-    ///
-    /// Discarding a restore, and finishing one, are the two moments when an
-    /// unreachable record stops being ambiguous -- until then a record whose
-    /// session has not been restored YET looks exactly like one that is gone.
-    /// Waiting out the periodic minute keeps notes nobody can reach, which is
-    /// the opposite of what the store promises.
-    ///
-    /// It retries because a restore settles over several event loop turns: panes
-    /// take their session ids asynchronously, and _collectOrphanNotes() refuses
-    /// while any of them still owes a migration. The cap keeps this from
-    /// spinning on a window that never settles; the periodic tick remains the
-    /// backstop either way.
-    property Timer _collectNotesSoonTimer: Timer {
-        property int attempts: 0
-        interval: 2000
-        repeat: true
-        onTriggered: {
-            attempts++
-            if (appRoot._collectOrphanNotes() || attempts >= 15) {
-                stop()
-                attempts = 0
-            }
-        }
-    }
-
-    function _collectOrphanNotesSoon() {
-        _collectNotesSoonTimer.attempts = 0
-        _collectNotesSoonTimer.restart()
+        onTriggered: saveSessionState()
     }
 
     property Timer _daemonQueryTimeout: Timer {
@@ -922,6 +969,10 @@ QtObject {
         function onBrowserRequested(requestId, requester, browserId, action, timeoutMs, args) {
             appRoot.carryOutBrowserRequest(requestId, requester, browserId, action, timeoutMs, args)
         }
+        // A turn hooks report, which tells Simulator Sharing a borrower is done.
+        function onSessionTurn(sessionId, busy) {
+            SimulatorSharing.noteTurn(appRoot._simulatorSharing(), sessionId, busy)
+        }
         // A remote client's open, navigate or close of a browser pane
         // (RemoteBrowser.carryOut), answered exactly once.
         function onRemoteBrowserRequested(requestId, action, sessionId, browserId, url) {
@@ -951,6 +1002,8 @@ QtObject {
         // window's tabs publish their panes' AI sessions themselves
         // (TerminalTabs).
         function onDaemonConnected() {
+            // The daemon sends the turns under way again, after this.
+            if (appRoot._sharing) SimulatorSharing.forgetTurns(appRoot._sharing)
             appRoot._publishClosedTabs()
             appRoot._publishWebSettings()
             appRoot._publishBrowserPanes()
@@ -993,6 +1046,10 @@ QtObject {
             }
             onDiscardRequested: {
                 restoreDialogLoader.active = false
+                // Closed by a quit -- an install replacing the app quits it
+                // too -- not by the person: the layout and its sessions stay
+                // for the next launch, which asks again.
+                if (_isQuitting) return
                 _discardAndStartFresh()
             }
             onAlwaysRestoreRequested: {
@@ -1237,17 +1294,21 @@ QtObject {
 
     /// An AI tool's action in a browser pane (MSG_BROWSER_REQ): decided by
     /// BrowserTools.carryOut and answered exactly once (BrowserTools.answerOnce),
-    /// also when the pane closes while its page is at it. One whose handling
-    /// throws is answered at once, rather than at the daemon's deadline, and
-    /// the error still reported.
+    /// also when the pane closes while its page is at it. A simulator pane's
+    /// actions come the same way (SIMULATOR_*), and SimulatorTools.carryOut
+    /// decides them. One whose handling throws is answered at once, rather
+    /// than at the daemon's deadline, and the error still reported.
     function carryOutBrowserRequest(requestId, requester, browserId, action, timeoutMs, args) {
         var answer = BrowserTools.answerOnce(function(status, result) {
             sessionManager.answerBrowser(requestId, status, result)
         })
-        var env = _browserEnv(answer)
+        var simulator = SimulatorTools.isAction(sessionManager.simulatorActions(), action)
+        var env = simulator ? _simulatorEnv(answer) : _browserEnv(answer)
+        var req = { requester: requester, browserId: browserId || "", action: action, timeoutMs: timeoutMs,
+                    args: args || {} }
         try {
-            BrowserTools.carryOut({ requester: requester, browserId: browserId || "", action: action,
-                                    timeoutMs: timeoutMs, args: args || {} }, env)
+            if (simulator) SimulatorTools.carryOut(req, env)
+            else BrowserTools.carryOut(req, env)
         } catch (e) {
             answer(env.statuses.failed, { error: "CRT Plus could not carry that out" })
             throw e
@@ -1323,6 +1384,123 @@ QtObject {
             askLimits: sessionManager.browserAskLimits(),
             nextOrder: function() { return ++_browserPanesOpened },
             asks: _browserAsks
+        }
+    }
+
+    // How many simulator panes AI tools have opened: the order of the next.
+    property int _simulatorPanesOpened: 0
+    // The person's hand-over asks for simulator panes (SimulatorTools' env.asks).
+    property var _simulatorAsks: ({ waiting: {}, denials: [], count: 0 })
+
+    /// Every window's simulator panes, in window, tab and pane order, as
+    /// [{ simulator, tabId, window }] (TerminalTabs.simulatorPanesWithTabs).
+    function _simulatorPanes() {
+        var out = []
+        for (var w = 0; w < windows.length; w++) {
+            var found = windows[w].simulatorPanesWithTabs()
+            for (var i = 0; i < found.length; i++)
+                out.push({ simulator: found[i].simulator, tabId: found[i].tabId, window: windows[w] })
+        }
+        return out
+    }
+
+    /// What SimulatorTools.carryOut reads and does (its env, as described
+    /// there): the browser panes' rules for asking and closing, with the
+    /// switches that allow them (_browserEnv), and the simulator panes', the
+    /// devices there are, a split with a new simulator pane and a close of
+    /// one.
+    function _simulatorEnv(answer) {
+        var env = _browserEnv(answer)
+        env.actions = sessionManager.simulatorActions()
+        env.limits = sessionManager.simulatorLimits()
+        env.panes = _simulatorPaneList
+        env.devices = _lookUpSimulatorDevices
+        env.lastDevice = appSettings.simulatorLastDevice
+        env.open = _openSimulatorPane
+        env.close = _closeSimulatorPane
+        env.nextOrder = function() { return ++_simulatorPanesOpened }
+        env.asks = _simulatorAsks
+        env.sharing = _simulatorSharing()
+        return env
+    }
+
+    /// Every simulator pane, as SimulatorTools.paneOf gives it.
+    function _simulatorPaneList() {
+        return _simulatorPanes().map(function(p) { return SimulatorTools.paneOf(p.simulator, p.tabId) })
+    }
+
+    /// Look the simulated devices up again, then done(devices, error) once
+    /// with SimulatorDevices' devices and error.
+    function _lookUpSimulatorDevices(done) {
+        var finished = function() {
+            simulatorDevices.devicesChanged.disconnect(finished)
+            done(simulatorDevices.devices, simulatorDevices.error)
+        }
+        simulatorDevices.devicesChanged.connect(finished)
+        simulatorDevices.refresh()
+    }
+
+    /// Split the pane running `paneSessionId` with a simulator pane showing
+    /// `udid`, opened by `openedBy`; done(outcome, pane) once, the pane as
+    /// SimulatorTools.paneOf gives it.
+    function _openSimulatorPane(paneSessionId, below, udid, openedBy, done) {
+        var target = findWindowBySessionId(paneSessionId)
+        if (!target) {
+            done("no pane", null)
+            return
+        }
+        target.openSimulatorForAgent(paneSessionId, below, udid, openedBy, ++_simulatorPanesOpened,
+                                     function(outcome, simulator, tabId) {
+            done(outcome, simulator ? SimulatorTools.paneOf(simulator, tabId) : null)
+        })
+    }
+
+    /// Close the simulator pane `simulator` as an AI tool's close does.
+    function _closeSimulatorPane(simulator, done) {
+        var found = _simulatorPanes().filter(function(p) { return p.simulator === simulator })[0]
+        if (found) found.window.closeSimulatorForAgent(simulator, done)
+        else done("gone")
+    }
+
+    // Simulator Sharing's state (SimulatorSharing.create): the devices AI tools
+    // lend, borrow and wait for. Made when first wanted.
+    property var _sharing: null
+    function _simulatorSharing() {
+        if (!_sharing) _sharing = SimulatorSharing.create(_sharingEnv())
+        return _sharing
+    }
+
+    /// What SimulatorSharing reads and does (its env, as described there).
+    function _sharingEnv() {
+        return {
+            now: function() { return Date.now() },
+            supported: function() { return sessionManager.noticesSupported },
+            notice: function(sessionId, text) { return sessionManager.sendCrtPlusNotice(sessionId, text) },
+            panes: _simulatorPaneList,
+            devices: _lookUpSimulatorDevices,
+            open: _openSimulatorPane,
+            close: _closeSimulatorPane,
+            show: function(ask) { handoverDialog.enqueue(ask) },
+            drop: function(askId) { handoverDialog.drop(askId) },
+            who: function(sessionId) {
+                for (var w = 0; w < windows.length; w++) {
+                    var found = windows[w].aiActivityOfSession(sessionId)
+                    if (found) return found
+                }
+                return null
+            },
+            wake: function() { _sharingTimer.start() }
+        }
+    }
+
+    // Moves Simulator Sharing on (SimulatorSharing.tick) while anything is
+    // lent or waited for.
+    property Timer _sharingTimer: Timer {
+        interval: 1000
+        repeat: true
+        onTriggered: {
+            if (appRoot._sharing) SimulatorSharing.tick(appRoot._sharing)
+            if (!appRoot._sharing || SimulatorSharing.idle(appRoot._sharing)) stop()
         }
     }
 
@@ -1528,12 +1706,17 @@ QtObject {
     /// window a remote client put back -- the window that has the keyboard
     /// gets it back once the new one is shown, and with the app in the
     /// background nothing is activated, which would bring the app forward.
-    function _createWindow(profileString, workDir, inFront) {
+    /// `commandLine`: the window for the launch's -e and --workdir
+    /// (_openCommandLineWindow).
+    function _createWindow(profileString, workDir, inFront, commandLine) {
         var props = {}
         if (profileString && profileString !== "")
             props.defaultProfileString = profileString
         if (workDir && workDir !== "")
             props.initialWorkDir = workDir
+        // At creation: the window's first shell starts while it is built.
+        if (commandLine)
+            props.commandLineWindow = true
         var win = windowComponent.createObject(appRoot, props)
 
         // Cascade position from the last window
@@ -1647,26 +1830,92 @@ QtObject {
         activeTerminalWindow.resetWindowTitle()
     }
 
+    // ---- Folders opened from outside the app ----------------------------------
+    //
+    // A folder dropped on the Dock icon or opened with `open -a` (QEvent::FileOpen
+    // in main.cpp) and Finder's Services (macutils.mm) open a window or a tab,
+    // whose shell's CREATE makes the daemon destroy every session no client is
+    // attached to (purge_orphan_sessions_for_create in daemon/event_loop.cpp).
+    // Until the launch has done what it does with the saved layout, the saved
+    // shells are such sessions: no window has them while the daemon is asked
+    // which are alive, while the restore dialog asks, or before Restore builds
+    // the windows. A window opened then ended every saved shell.
+    //
+    // So these requests wait, in the order they came, until a fresh start has
+    // opened its window (_startFresh) or a restore is done: every restored
+    // window has attached its sessions, or the watchdog gave up waiting
+    // (_flushDeferredShellStarts). Waiting for the whole restore, not only for
+    // its windows' holds, also keeps a tab from being added to a window whose
+    // saved tabs are still to come. A quit meanwhile drops them, as nobody
+    // would see what they open.
+    property bool _launchSettled: false
+    property var _launchRequests: []
+
+    /// Carry out `request` once the launch has settled (above), at once when it
+    /// has.
+    function _afterLaunchSettles(request) {
+        if (_launchSettled) {
+            request()
+            return
+        }
+        _launchRequests = _launchRequests.concat([request])
+    }
+
+    /// The launch has settled. The requests that waited are carried out on a
+    /// later turn: never inside a window's restore step or its destruction,
+    /// where a restore ends (releaseShellCreation).
+    function _settleLaunch() {
+        Qt.callLater(_carryOutLaunchRequests)
+    }
+
+    function _carryOutLaunchRequests() {
+        // One at a time: each opens a shell, whose CREATE waits in a nested
+        // event loop, and a request arriving meanwhile goes behind the rest.
+        while (_launchRequests.length > 0 && !_isQuitting) {
+            var request = _launchRequests[0]
+            _launchRequests = _launchRequests.slice(1)
+            try { request() } catch (e) {}
+        }
+        _launchSettled = true
+    }
+
+    // Called from main.cpp for the Dock menu's New Window and New Window
+    // with Profile, and a paired client's new window: a new window, once the
+    // launch has settled.
+    function createWindowWhenSettled(profileString, workDir) {
+        _afterLaunchSettles(function() { appRoot.createWindow(profileString, workDir) })
+    }
+
+    // Called from main.cpp for a folder dropped on the Dock icon or opened
+    // with `open -a`: a new window at it.
+    function createWindowForOpenedFolder(workDir) {
+        _afterLaunchSettles(function() { appRoot.createWindow("", workDir) })
+    }
+
     // Called from Finder Services: "New CRT Plus at Folder"
     function createWindowAtFolder(workDir) {
-        if (!_replaceFreshWindow(workDir))
-            createWindow("", workDir)
+        _afterLaunchSettles(function() {
+            if (!appRoot._replaceFreshWindow(workDir))
+                appRoot.createWindow("", workDir)
+        })
     }
 
     // Called from Finder Services: "New CRT Plus Tab at Folder"
     function createTabInActiveWindow(workDir) {
-        if (_replaceFreshWindow(workDir))
-            return
+        _afterLaunchSettles(function() {
+            if (appRoot._replaceFreshWindow(workDir))
+                return
 
-        var target = activeTerminalWindow
-        if (!target && windows.length > 0)
-            target = windows[windows.length - 1]
+            var target = appRoot.activeTerminalWindow
+            if (!target && appRoot.windows.length > 0)
+                target = appRoot.windows[appRoot.windows.length - 1]
 
-        if (target) {
-            target.addTabWithWorkDir(workDir)
-        } else {
-            createWindow("", workDir)
-        }
+            if (target) {
+                target.addTabWithWorkDir(workDir)
+            } else {
+                appRoot.createWindow("", workDir)
+            }
+        })
     }
 
     // ---- Setting up AI tools --------------------------------------------------
@@ -1804,10 +2053,17 @@ QtObject {
         return activeTerminalWindow.customWindowTitle !== ""
     }
 
+    /// The layout to save. A window a launch restore is still building is
+    /// saved as the layout it is built from (_restoringFrom): what it shows
+    /// so far leaves out every tab still to come, and a launch after this
+    /// save would bring back only those.
     function captureAllState() {
         var state = {"version": 1, "timestamp": Date.now(), "windows": []}
-        for (var i = 0; i < windows.length; i++)
-            state.windows.push(windows[i].captureWindowState())
+        for (var i = 0; i < windows.length; i++) {
+            var win = windows[i]
+            state.windows.push(win._holdsShellCreation && win._restoringFrom ? win._restoringFrom
+                                                                             : win.captureWindowState())
+        }
         return state
     }
 
@@ -1850,6 +2106,12 @@ QtObject {
     function markQuitting() {
         _isQuitting = true
         saveSessionState()          // also persists settings (storeSettings)
+        // A quit, also one in a restore, is not a restore ending the app
+        // (_tryRestore): what it saved holds every window's tabs. One with no
+        // window, as while the restore dialog asks, saved no layout, and
+        // leaves the count as it is.
+        if (windows.length > 0)
+            appSettings.storage.setSetting("_SESSION_RESTORES_UNFINISHED", "")
         appSettings.storeCustomProfiles()
     }
 

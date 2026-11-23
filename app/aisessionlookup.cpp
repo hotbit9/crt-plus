@@ -108,24 +108,31 @@ QString resumeCommandOf(const QString &program, const QString &id)
     return QString();
 }
 
-// Each pane's last session, kept across app restarts (savedSession()):
+// Each pane's last session, and each tab's, kept across app restarts
+// (saveSession(), saveTabSession()):
 //   {"format": "crt-plus-pane-ai-sessions", "version": 1,
 //    "panes": {"<daemon session id>": {"program": "claude", "sessionId": "<id>",
-//                                      "folder": "/Users/me/project", "savedAt": <ms>}}}
-// No resume command is written: savedSession() makes it again.
+//                                      "folder": "/Users/me/project", "savedAt": <ms>,
+//                                      "superseded": true}},
+//    "tabs": {"<tab id>": {"program": "claude", "sessionId": "<id>",
+//                          "folder": "/Users/me/project", "savedAt": <ms>}}}
+// "superseded" is written only when true (supersedeSession()). No resume
+// command is written: savedSession() makes it again. A file without "tabs",
+// as one written before tabs had theirs, is read as one with none kept.
 const char kSavedFormat[] = "crt-plus-pane-ai-sessions";
 constexpr int kSavedVersion = 1;
 
-// At most this many panes' sessions are kept; past it, the one kept longest
-// ago goes.
+// At most this many panes' sessions are kept, and as many tabs'; past it, a
+// superseded one goes first, the one kept longest ago before the others.
 constexpr qsizetype kMaxSavedSessions = 512;
 
 // The longest folder kept, in bytes: macOS's PATH_MAX less its closing NUL.
 constexpr qsizetype kMaxSavedFolderBytes = 1023;
 
-// The largest file read. 512 sessions with the longest folders come to about
-// 600 KB; a larger file is not one this app wrote, and is not read.
-constexpr qint64 kMaxSavedFileBytes = 1024 * 1024;
+// The largest file read. 512 panes' and 512 tabs' sessions with the longest
+// folders come to about 1.2 MB; a larger file is not one this app wrote, and
+// is not read.
+constexpr qint64 kMaxSavedFileBytes = 2 * 1024 * 1024;
 
 QString savedSessionsPath()
 {
@@ -739,18 +746,21 @@ bool AiSessionLookup::quitAi(int processGroup, const QString &program,
     return killpg(group, SIGTERM) == 0;
 }
 
+QVariantMap AiSessionLookup::savedMap(const SavedSession &saved) const
+{
+    // A Codex session can be resumed only once its first message is saved,
+    // which recheck() looks for.
+    if (saved.program == QLatin1String("codex"))
+        return recheck(sessionMap(saved.program, saved.sessionId, saved.folder, QString()));
+    return sessionMap(saved.program, saved.sessionId, saved.folder,
+                      resumeCommandOf(saved.program, saved.sessionId));
+}
+
 QVariantMap AiSessionLookup::savedSession(const QString &paneSessionId)
 {
     loadSaved();
     const auto it = m_saved.constFind(paneSessionId);
-    if (it == m_saved.cend())
-        return {};
-    // A Codex session can be resumed only once its first message is saved,
-    // which recheck() looks for.
-    if (it->program == QLatin1String("codex"))
-        return recheck(sessionMap(it->program, it->sessionId, it->folder, QString()));
-    return sessionMap(it->program, it->sessionId, it->folder,
-                      resumeCommandOf(it->program, it->sessionId));
+    return it == m_saved.cend() ? QVariantMap() : savedMap(*it);
 }
 
 double AiSessionLookup::savedAtMs(const QString &paneSessionId)
@@ -762,7 +772,38 @@ double AiSessionLookup::savedAtMs(const QString &paneSessionId)
 
 bool AiSessionLookup::saveSession(const QString &paneSessionId, const QVariantMap &session)
 {
-    if (!isUuid(paneSessionId))
+    return keepSaved(m_saved, paneSessionId, session);
+}
+
+void AiSessionLookup::forgetSession(const QString &paneSessionId)
+{
+    forgetSaved(m_saved, paneSessionId);
+}
+
+void AiSessionLookup::supersedeSession(const QString &paneSessionId)
+{
+    loadSaved();
+    const auto it = m_saved.find(paneSessionId);
+    if (it == m_saved.end() || it->superseded)
+        return;
+    it->superseded = true;
+    writeSaved();
+}
+
+bool AiSessionLookup::saveTabSession(const QString &tabId, const QVariantMap &session)
+{
+    return keepSaved(m_savedTabs, tabId, session);
+}
+
+void AiSessionLookup::forgetTabSession(const QString &tabId)
+{
+    forgetSaved(m_savedTabs, tabId);
+}
+
+// saveSession() and saveTabSession(): `session` kept in `store` under `key`.
+bool AiSessionLookup::keepSaved(SavedSessions &store, const QString &key, const QVariantMap &session)
+{
+    if (!isUuid(key))
         return false;
     loadSaved();
     SavedSession saved;
@@ -770,58 +811,47 @@ bool AiSessionLookup::saveSession(const QString &paneSessionId, const QVariantMa
     saved.sessionId = session.value(QStringLiteral("sessionId")).toString();
     saved.folder = session.value(QStringLiteral("folder")).toString();
     if (resumeCommandOf(saved.program, saved.sessionId).isEmpty() || !isKeepableFolder(saved.folder)) {
-        forgetSession(paneSessionId);
+        forgetSaved(store, key);
         return false;
     }
 
-    const auto it = m_saved.find(paneSessionId);
-    if (it != m_saved.end() && it->program == saved.program && it->sessionId == saved.sessionId
+    const auto it = store.find(key);
+    if (it != store.end() && it->program == saved.program && it->sessionId == saved.sessionId
             && it->folder == saved.folder) {
-        it->fromFile = false;
-        return m_savedUnwritten ? writeSaved() : true;
+        if (!it->superseded)
+            return m_savedUnwritten ? writeSaved() : true;
+        it->superseded = false;
+        return writeSaved();
     }
     saved.savedAtMs = QDateTime::currentMSecsSinceEpoch();
-    m_saved.insert(paneSessionId, saved);
-    while (m_saved.size() > kMaxSavedSessions) {
-        auto oldest = m_saved.end();
-        for (auto other = m_saved.begin(); other != m_saved.end(); ++other) {
-            if (other.key() != paneSessionId
-                    && (oldest == m_saved.end() || other->savedAtMs < oldest->savedAtMs))
-                oldest = other;
+    store.insert(key, saved);
+    while (store.size() > kMaxSavedSessions) {
+        auto first = store.end();
+        for (auto other = store.begin(); other != store.end(); ++other) {
+            if (other.key() == key)
+                continue;
+            if (first == store.end() || (other->superseded && !first->superseded)
+                    || (other->superseded == first->superseded && other->savedAtMs < first->savedAtMs))
+                first = other;
         }
-        if (oldest == m_saved.end())
+        if (first == store.end())
             break;
-        m_saved.erase(oldest);
+        store.erase(first);
     }
     return writeSaved();
 }
 
-void AiSessionLookup::forgetSession(const QString &paneSessionId)
+void AiSessionLookup::forgetSaved(SavedSessions &store, const QString &key)
 {
     loadSaved();
-    if (m_saved.remove(paneSessionId) > 0)
-        writeSaved();
-}
-
-void AiSessionLookup::forgetUnclaimedSessions()
-{
-    loadSaved();
-    bool dropped = false;
-    for (auto it = m_saved.begin(); it != m_saved.end();) {
-        if (it->fromFile) {
-            it = m_saved.erase(it);
-            dropped = true;
-        } else {
-            ++it;
-        }
-    }
-    if (dropped)
+    if (store.remove(key) > 0)
         writeSaved();
 }
 
 // Read once, at the first use. Whatever does not pass the checks
-// saveSession() makes is left out, and with more than kMaxSavedSessions the
-// ones kept most recently are taken.
+// saveSession() makes is left out, and with more than kMaxSavedSessions panes'
+// or tabs' sessions the ones the cap would keep are taken: superseded ones
+// last, the ones kept most recently first.
 void AiSessionLookup::loadSaved()
 {
     if (m_savedLoaded)
@@ -839,54 +869,66 @@ void AiSessionLookup::loadSaved()
             || root.value(QStringLiteral("version")).toInt() != kSavedVersion)
         return;
 
-    std::vector<std::pair<QString, SavedSession>> found;
-    const QJsonObject panes = root.value(QStringLiteral("panes")).toObject();
-    for (auto it = panes.constBegin(); it != panes.constEnd(); ++it) {
-        const QJsonObject record = it.value().toObject();
-        if (!record.value(QStringLiteral("program")).isString()
-                || !record.value(QStringLiteral("sessionId")).isString()
-                || !record.value(QStringLiteral("folder")).isString())
-            continue;
-        SavedSession saved;
-        saved.program = record.value(QStringLiteral("program")).toString();
-        saved.sessionId = record.value(QStringLiteral("sessionId")).toString();
-        saved.folder = record.value(QStringLiteral("folder")).toString();
-        const double savedAt = record.value(QStringLiteral("savedAt")).toDouble();
-        saved.savedAtMs = savedAt > 0 && savedAt < 1e15 ? qint64(savedAt) : 0;
-        saved.fromFile = true;
-        if (!isUuid(it.key()) || resumeCommandOf(saved.program, saved.sessionId).isEmpty()
-                || !isKeepableFolder(saved.folder))
-            continue;
-        found.emplace_back(it.key(), saved);
-    }
-    std::stable_sort(found.begin(), found.end(), [](const auto &a, const auto &b) {
-        return a.second.savedAtMs > b.second.savedAtMs;
-    });
-    if (found.size() > size_t(kMaxSavedSessions))
-        found.resize(size_t(kMaxSavedSessions));
-    for (const auto &entry : found)
-        m_saved.insert(entry.first, entry.second);
+    const auto read = [](const QJsonObject &records, SavedSessions &store) {
+        std::vector<std::pair<QString, SavedSession>> found;
+        for (auto it = records.constBegin(); it != records.constEnd(); ++it) {
+            const QJsonObject record = it.value().toObject();
+            if (!record.value(QStringLiteral("program")).isString()
+                    || !record.value(QStringLiteral("sessionId")).isString()
+                    || !record.value(QStringLiteral("folder")).isString())
+                continue;
+            SavedSession saved;
+            saved.program = record.value(QStringLiteral("program")).toString();
+            saved.sessionId = record.value(QStringLiteral("sessionId")).toString();
+            saved.folder = record.value(QStringLiteral("folder")).toString();
+            const double savedAt = record.value(QStringLiteral("savedAt")).toDouble();
+            saved.savedAtMs = savedAt > 0 && savedAt < 1e15 ? qint64(savedAt) : 0;
+            saved.superseded = record.value(QStringLiteral("superseded")).toBool();
+            if (!isUuid(it.key()) || resumeCommandOf(saved.program, saved.sessionId).isEmpty()
+                    || !isKeepableFolder(saved.folder))
+                continue;
+            found.emplace_back(it.key(), saved);
+        }
+        std::stable_sort(found.begin(), found.end(), [](const auto &a, const auto &b) {
+            if (a.second.superseded != b.second.superseded)
+                return !a.second.superseded;
+            return a.second.savedAtMs > b.second.savedAtMs;
+        });
+        if (found.size() > size_t(kMaxSavedSessions))
+            found.resize(size_t(kMaxSavedSessions));
+        for (const auto &entry : found)
+            store.insert(entry.first, entry.second);
+    };
+    read(root.value(QStringLiteral("panes")).toObject(), m_saved);
+    read(root.value(QStringLiteral("tabs")).toObject(), m_savedTabs);
 }
 
 // The whole file, written to a new one that then takes its place, so that a
 // crash leaves the old file or the new one, never part of either. A write
-// that failed is made again by the next saveSession(), even one that changes
-// nothing.
+// that failed is made again by the next saveSession() or saveTabSession(),
+// even one that changes nothing.
 bool AiSessionLookup::writeSaved()
 {
-    QJsonObject panes;
-    for (auto it = m_saved.cbegin(); it != m_saved.cend(); ++it) {
-        panes.insert(it.key(), QJsonObject{
-            {QStringLiteral("program"), it->program},
-            {QStringLiteral("sessionId"), it->sessionId},
-            {QStringLiteral("folder"), it->folder},
-            {QStringLiteral("savedAt"), double(it->savedAtMs)},
-        });
-    }
+    const auto records = [](const SavedSessions &store) {
+        QJsonObject out;
+        for (auto it = store.cbegin(); it != store.cend(); ++it) {
+            QJsonObject record{
+                {QStringLiteral("program"), it->program},
+                {QStringLiteral("sessionId"), it->sessionId},
+                {QStringLiteral("folder"), it->folder},
+                {QStringLiteral("savedAt"), double(it->savedAtMs)},
+            };
+            if (it->superseded)
+                record.insert(QStringLiteral("superseded"), true);
+            out.insert(it.key(), record);
+        }
+        return out;
+    };
     const QJsonObject root{
         {QStringLiteral("format"), QLatin1String(kSavedFormat)},
         {QStringLiteral("version"), kSavedVersion},
-        {QStringLiteral("panes"), panes},
+        {QStringLiteral("panes"), records(m_saved)},
+        {QStringLiteral("tabs"), records(m_savedTabs)},
     };
 
     m_savedUnwritten = true;

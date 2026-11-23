@@ -174,15 +174,21 @@ Item{
     // once the person says so (aiSessionChange).
     // It is kept on disk under the pane's daemon session, as the daemon keeps
     // the pane's note, and goes with the note when the pane gets a new
-    // session (_takeSavedAiSession()): it is still there after the app
-    // restarts, also when the daemon restarted meanwhile. It goes from the
-    // disk when the pane closes for good (_forgetAiSession()). Set on a new
-    // pane, it is kept under the session the pane gets. Remote clients are
-    // shown it under that session too, with whether an AI runs here
-    // (_publishAiSession()).
+    // session (_takeSavedAiSession()), staying under the old one as the note
+    // does: it is still there after the app restarts, also when the daemon
+    // restarted meanwhile or the app ended before it saved its layout. In a
+    // tab's main pane it is kept under the tab's id too (_keepTabAiSession()).
+    // It goes from the disk when the pane closes for good (_forgetAiSession()).
+    // Set on a new pane, it is kept under the session the pane gets. Remote
+    // clients are shown it under that session too, with whether an AI runs
+    // here (_publishAiSession()).
     property var aiSession: ({})
     // Whether an AI program is in the foreground, as of the last look.
     property bool aiRunning: false
+    // When the session last drew anything, in ms since the epoch (0: not since
+    // the pane was made). Simulator Sharing reads an AI tool that drew nothing
+    // for a while as idle (SimulatorSharing.js).
+    property double lastActivityMs: 0
     // The daemon session aiSession was last kept under, "" before it was.
     property string _aiSessionKeptUnder: ""
     // Set once the pane's session has ended: nothing is kept for it after.
@@ -298,9 +304,6 @@ Item{
     property bool _pendingRestoreLayoutFix: _attachSessionId !== ""
 
     property string _lastSentMeta: ""
-    // The tab id the last META's pane block carried, or "" when the last META
-    // went without one. See paneBlockSent().
-    property string _paneBlockTab: ""
     property bool _receivingMeta: false  // Guard to prevent echo-loop when applying incoming meta
     // Set when a restore could not reattach and had to CREATE instead: the notes
     // are stored against the OLD uuid and have to be moved once the new one is
@@ -363,15 +366,8 @@ Item{
                                               frR, frG, frB)
         // Only a META that went out stops the next identical one: one that
         // could not be sent is tried again with the next change or poll.
-        if (sent > 0) {
+        if (sent > 0)
             _lastSentMeta = key
-            _paneBlockTab = sent === 2 ? tabUuid : ""
-        }
-    }
-    /// Whether the daemon has been told this pane's tab id, as it now is. Until
-    /// then a tab note of this pane's tab could be collected as an orphan.
-    function paneBlockSent() {
-        return _paneBlockTab !== "" && _paneBlockTab === tabUuid
     }
     /// The META of a pane whose session id has just come, with its tab's.
     /// A pane split off while another window restores starts its shell only
@@ -403,7 +399,12 @@ Item{
     onTabIndexChanged: Qt.callLater(_sendMeta)
     onCustomTitleChanged: Qt.callLater(_sendMeta)
     onCustomWindowTitleChanged: Qt.callLater(_sendMeta)
-    onTabUuidChanged: Qt.callLater(_sendMeta)
+    onTabUuidChanged: {
+        Qt.callLater(_sendMeta)
+        Qt.callLater(_keepTabAiSession)
+    }
+    // A turn later, as for tabUuid: broadcastAllTabMetadata() sets both.
+    onPaneMainChanged: Qt.callLater(_keepTabAiSession)
     onPaneIndexChanged: Qt.callLater(_sendMeta)
     onPaneCountChanged: Qt.callLater(_sendMeta)
     onPanePlaceChanged: Qt.callLater(_sendMeta)
@@ -851,7 +852,10 @@ Item{
                 terminalContainer.sessionFinished()
             }
             onBellRequest: terminalContainer.bellRequested()
-            onActivity: terminalContainer.activityDetected()
+            onActivity: {
+                terminalContainer.lastActivityMs = Date.now()
+                terminalContainer.activityDetected()
+            }
             onTermKeyPressed: terminalContainer.typedInto = true
             onSessionReplaced: terminalContainer.sessionReplaced()
             onAttentionAcknowledged: terminalContainer.attentionAcknowledged()
@@ -885,7 +889,6 @@ Item{
                     Qt.callLater(kterminal._sendAutoAnswerPolicy)
                     Qt.callLater(kterminal._sendAutoAnswerSessionPhrases)
                     terminalContainer._lastSentMeta = ""
-                    terminalContainer._paneBlockTab = ""
                     Qt.callLater(terminalContainer._sendMetaForNewId)
                     if (terminalContainer._pendingNoteMigrationFrom !== "")
                         ksession.migrateNote(terminalContainer._pendingNoteMigrationFrom)
@@ -1114,11 +1117,18 @@ Item{
             // lazy path only knows the compiled-in ids.
             ksession.setAutoAnswerEnabledPhrases(appSettings.autoAnswerEnabledPhraseIds())
 
+            // The launch's -e command and --workdir folder (main.cpp) are for
+            // the new shells of the window opened for them, not for any other
+            // window -- a restored one would run the command in each pane
+            // whose session was gone -- nor for a pane that came to attach a
+            // saved session.
+            var commandLine = terminalWindow.commandLineWindow && terminalContainer._attachSessionId === ""
+
             // Custom command for split pane (e.g. ssh -t user@host)
             if (terminalContainer.shellCommand !== "") {
                 ksession.setShellProgram(terminalContainer.shellCommand);
                 ksession.setArgs(terminalContainer.shellArgs);
-            } else if (defaultCmd) {
+            } else if (commandLine && defaultCmd) {
                 // Retrieve the variable set in main.cpp if arguments are passed.
                 ksession.setShellProgram(defaultCmd);
                 ksession.setArgs(defaultCmdArgs);
@@ -1126,12 +1136,14 @@ Item{
                 var args = Utils.tokenizeCommandLine(profileSettings.customCommand);
                 ksession.setShellProgram(args[0]);
                 ksession.setArgs(args.slice(1));
-            } else if (!defaultCmd) {
+            } else {
                 // Default shell parameters for auto login.
                 ksession.setArgs(Utils.loginShellFlags(sessionManager.loginShell()));
             }
 
-            var wd = terminalContainer.initialWorkDir !== "" ? terminalContainer.initialWorkDir : workdir
+            // "$HOME": main.cpp's workdir when no --workdir is given.
+            var wd = terminalContainer.initialWorkDir !== "" ? terminalContainer.initialWorkDir
+                   : commandLine ? workdir : "$HOME"
             if (wd)
                 ksession.initialWorkingDirectory = wd;
 
@@ -1698,15 +1710,27 @@ Item{
         var id = ksession.sessionId
         if (_aiSessionEnded || id.length === 0) return   // _takeSavedAiSession() keeps it once the id comes
         // A new id for the same pane: its shell was replaced when the daemon
-        // connection was lost, and the old session is no longer this pane's.
+        // connection was lost. What was kept under the old one stays, as the
+        // note it took along stays there (supersedeSession()).
         if (_aiSessionKeptUnder !== "" && _aiSessionKeptUnder !== id)
-            aiSessions.forgetSession(_aiSessionKeptUnder)
+            aiSessions.supersedeSession(_aiSessionKeptUnder)
         _aiSessionKeptUnder = id
         if (aiSession.sessionId)
             aiSessions.saveSession(id, aiSession)
         else
             aiSessions.forgetSession(id)
+        _keepTabAiSession()
         _publishAiSession()
+    }
+
+    /// In the tab's main pane, keep aiSession for the tab too, under the
+    /// tab's id (AiSessionLookup.saveTabSession). Never cleared here: a pane
+    /// with none yet, as a restored one is before it takes its own, leaves
+    /// the tab's as it is. It goes when the tab, or this pane as its main one,
+    /// closes for good (_forgetAiSession()).
+    function _keepTabAiSession() {
+        if (_aiSessionEnded || !paneMain || tabUuid === "" || !aiSession.sessionId) return
+        aiSessions.saveTabSession(tabUuid, aiSession)
     }
 
     /// Show remote clients aiSession, and whether an AI runs here now
@@ -1743,9 +1767,12 @@ Item{
     /// shell replaced. An AI session seen in this pane already is kept under
     /// it. Otherwise the one kept for that session before the app last quit
     /// comes back, or, when there is none, the one kept for the newest of the
-    /// sessions the pane's note comes from (pendingNoteLineage()) moves to it
-    /// with the note: a restore whose session ended when the daemon did gave
-    /// the pane a new one. A live AI the poll finds replaces it as usual.
+    /// sessions the pane's note comes from (pendingNoteLineage()) is copied to
+    /// it with the note: a restore whose session ended when the daemon did
+    /// gave the pane a new one. The copy it comes from stays, as the note's
+    /// does: an app that ends before its layout names the new session brings
+    /// the pane back under the old one, and finds it there again. A live AI
+    /// the poll finds replaces it as usual.
     function _takeSavedAiSession() {
         if (!aiSession.sessionId) {
             var from = [ksession.sessionId].concat(pendingNoteLineage().split(",").reverse())
@@ -1756,7 +1783,7 @@ Item{
                 // onAiSessionChanged keeps it under this session.
                 aiSession = { program: saved.program, tool: ai.name, sessionId: saved.sessionId,
                               folder: saved.folder, resumeCommand: saved.resumeCommand }
-                if (i > 0) aiSessions.forgetSession(from[i])
+                if (i > 0) aiSessions.supersedeSession(from[i])
                 return
             }
         }
@@ -1764,10 +1791,12 @@ Item{
     }
 
     /// The pane's session has ended: closed with its pane or tab, or its shell
-    /// exited. What was kept of its AI session goes: this is the one place a
-    /// pane closed for good drops it, as SplitPane.deleteLeafNotes() drops its
-    /// note. aiSession stays for the pane's last moments, for whatever keeps
-    /// a closed pane's data, and a question about it goes unanswered.
+    /// exited. What was kept of its AI session goes, and in the tab's main
+    /// pane what was kept for the tab: this is the one place a pane closed for
+    /// good drops them, as SplitPane.deleteLeafNotes() drops its note. The
+    /// pane made main after it keeps its own for the tab (_keepTabAiSession()).
+    /// aiSession stays for the pane's last moments, for whatever keeps a
+    /// closed pane's data, and a question about it goes unanswered.
     /// Remote clients hear at once, the first time, that the pane holds none:
     /// closeSession() comes here before its session is closed.
     function _forgetAiSession() {
@@ -1779,6 +1808,8 @@ Item{
         var id = ksession.sessionId
         if (id.length > 0 && id !== _aiSessionKeptUnder)
             aiSessions.forgetSession(id)
+        if (paneMain && tabUuid !== "")
+            aiSessions.forgetTabSession(tabUuid)
         if (first && id.length > 0)
             sessionManager.publishPaneAiSession(id, null, false)
     }

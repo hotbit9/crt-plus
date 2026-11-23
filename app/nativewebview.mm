@@ -97,6 +97,15 @@ static const int AiGestureMs = 5000;
 // moment after the field takes the focus (58 ms, measured).
 static const int FillWaitMs = 2000;
 static const int FillPollMs = 20;
+// A page away from its window's view (a background tab), or in a minimized
+// window, this long is given up (NativeWebView::discardPage): long enough
+// that going back and forth between a few tabs never reloads one, short
+// enough that a pane left in a background tab frees its WebContent process
+// within a working session.
+static const int DiscardAfterMs = 10 * 60 * 1000;
+// A page given up shows again once its new load ends, or once this has
+// passed, its picture standing in until then.
+static const int RestoreCoverMs = 3000;
 
 // The script message handler ConsoleScript posts to; the script names it too.
 static NSString *const ConsoleHandlerName = @"crtConsole";
@@ -464,8 +473,16 @@ static id fromVariant(const QVariant &value);
     WKWebView *webView;     // assign; cleared by -detach
 }
 - (instancetype)initWithOwner:(NativeWebView *)item webView:(WKWebView *)view;
+- (void)moveToWebView:(WKWebView *)view;
 - (void)detach;
 @end
+
+// What a window does that shows its pages or not (NativeWebView::updateActivity).
+static NSArray<NSNotificationName> *windowChanges()
+{
+    return @[NSWindowDidChangeOcclusionStateNotification, NSWindowDidMiniaturizeNotification,
+             NSWindowDidDeminiaturizeNotification];
+}
 
 @implementation CRTWebViewBridge
 - (instancetype)initWithOwner:(NativeWebView *)item webView:(WKWebView *)view
@@ -475,18 +492,39 @@ static id fromVariant(const QVariant &value);
         webView = view;
         for (NSString *key in observedKeys())
             [webView addObserver:self forKeyPath:key options:0 context:KVOContext];
+        // Every window's: the view's window can change, and need not exist yet.
+        for (NSNotificationName name in windowChanges())
+            [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(windowChanged:) name:name
+                                                       object:nil];
     }
     return self;
 }
 
+// The view that replaced the one given up (NativeWebView::releasePage).
+- (void)moveToWebView:(WKWebView *)view
+{
+    for (NSString *key in observedKeys()) {
+        [webView removeObserver:self forKeyPath:key context:KVOContext];
+        [view addObserver:self forKeyPath:key options:0 context:KVOContext];
+    }
+    webView = view;
+}
+
 - (void)detach
 {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
     if (webView) {
         for (NSString *key in observedKeys())
             [webView removeObserver:self forKeyPath:key context:KVOContext];
     }
     webView = nil;
     owner = nullptr;
+}
+
+- (void)windowChanged:(NSNotification *)note
+{
+    if (owner && webView && note.object == webView.window)
+        owner->nativeWindowChanged();
 }
 
 - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
@@ -1813,6 +1851,8 @@ NativeWebView::~NativeWebView()
         [m_webView removeFromSuperview];
         [m_webView release];
         m_webView = nil;
+        [m_discardedState release];
+        m_discardedState = nil;
         [m_contentController release];
         m_contentController = nil;
         [m_bridge release];
@@ -1829,10 +1869,13 @@ NativeWebView::~NativeWebView()
 
 void NativeWebView::setUrl(const QUrl &url)
 {
-    // A waiting dialog is answered as Cancel first, as the load would wait
-    // for it (measured).
-    if (url.isValid() && !url.isEmpty())
+    // A page given up loads again first, so that its history stays. A waiting
+    // dialog is answered as Cancel first, as the load would wait for it
+    // (measured).
+    if (url.isValid() && !url.isEmpty()) {
+        restorePage();
         dismissDialog();
+    }
     [startLoad(url) release];
 }
 
@@ -2025,6 +2068,14 @@ void NativeWebView::setDefaultZoom(qreal zoom)
     emit defaultZoomChanged();
 }
 
+// The native view's corners, cut as the pane's are (cornerRadius).
+static void roundCorners(NSView *view, qreal radius)
+{
+    view.wantsLayer = YES;
+    view.layer.cornerRadius = CGFloat(radius);
+    view.layer.masksToBounds = radius > 0;
+}
+
 void NativeWebView::setCornerRadius(qreal radius)
 {
     if (qIsNaN(radius))
@@ -2034,17 +2085,22 @@ void NativeWebView::setCornerRadius(qreal radius)
         return;
     m_cornerRadius = radius;
     @autoreleasepool {
-        m_webView.wantsLayer = YES;
-        m_webView.layer.cornerRadius = CGFloat(radius);
-        m_webView.layer.masksToBounds = radius > 0;
+        roundCorners(m_webView, radius);
     }
     emit cornerRadiusChanged();
 }
 
 void NativeWebView::nativeStateChanged()
 {
+    // A page given up keeps what it was: the view in its place has no page.
+    if (m_discardedState)
+        return;
     const QUrl u = QUrl::fromNSURL(m_webView.URL);
-    const QString t = QString::fromNSString(m_webView.title ? m_webView.title : @"");
+    QString t = QString::fromNSString(m_webView.title ? m_webView.title : @"");
+    // Loading again, it keeps its title until the load brings it (measured:
+    // empty for its first 87 ms).
+    if (m_restoring && t.isEmpty())
+        t = m_title;
     const bool l = m_webView.loading, b = m_webView.canGoBack, f = m_webView.canGoForward;
     // The bookmarks manager named: shown, or soon may be. Its script runs as
     // `url` comes to name it, so that a manager still shown after a load
@@ -2337,9 +2393,11 @@ void NativeWebView::fillPasswordsWhenReady(quint64 serial, qint64 deadlineMs)
 // ---- navigation and scripting ---------------------------------------------
 
 // The person's: a waiting dialog is answered as Cancel first, as the load
-// would wait for it (measured).
+// would wait for it (measured). A page given up loads again first: its
+// history is that page's.
 void NativeWebView::goBack()
 {
+    restorePage();
     @autoreleasepool {
         if (m_webView.canGoBack)
             dismissDialog();
@@ -2350,6 +2408,7 @@ void NativeWebView::goBack()
 
 void NativeWebView::goForward()
 {
+    restorePage();
     @autoreleasepool {
         if (m_webView.canGoForward)
             dismissDialog();
@@ -2359,9 +2418,13 @@ void NativeWebView::goForward()
 }
 
 // A reload is of the page shown, the history's current item, not of a page
-// still loading.
+// still loading. A page given up reloads as it loads again.
 void NativeWebView::reload()
 {
+    if (m_discardedState) {
+        restorePage();
+        return;
+    }
     @autoreleasepool {
         if (m_webView.URL)
             dismissDialog();
@@ -2855,6 +2918,10 @@ struct NativeWebView::PendingAction
     bool fileChooserCancelled = false;
     // m_bookmarksVisits as it started.
     quint64 bookmarksVisits = 0;
+    // Waiting, with its args, for the page given up to load again
+    // (startParkedActions).
+    bool parked = false;
+    QVariantMap parkedArgs;
 };
 
 static QJsonObject errorResult(const QString &why)
@@ -3020,6 +3087,27 @@ void NativeWebView::runAction(int action, const QVariantMap &args, int timeoutMs
     m_actions.emplace(id, std::move(pending));
     QTimer::singleShot(timeoutMs, this, [this, id] { actionTimedOut(id); });
 
+    // A page given up loads again, and an action that needs the page waits
+    // for that load. CONSOLE and DIALOG need none, and DIALOG answers a
+    // dialog that load may wait on.
+    if ((m_discardedState || m_restoring) && action != BROWSER_CONSOLE && action != BROWSER_DIALOG) {
+        PendingAction *a = pendingAction(id);
+        a->parked = true;
+        a->parkedArgs = args;
+        restorePage();
+    } else {
+        startAction(id, action, args);
+    }
+    // In use: the page is given up only once it has been away as long again.
+    if (m_discardTimer && m_discardTimer->isActive())
+        m_discardTimer->start();
+    if (PendingAction *a = pendingAction(id))
+        a->started = true;
+    updateActionTimer();
+}
+
+void NativeWebView::startAction(quint64 id, int action, const QVariantMap &args)
+{
     // While a dialog waits the page runs no script and loads nothing, so an
     // action that would wait for it is answered at once, the dialog named.
     static const QSet<int> waitForPage = {BROWSER_NAVIGATE, BROWSER_READ, BROWSER_CLICK, BROWSER_TYPE,
@@ -3070,9 +3158,6 @@ void NativeWebView::runAction(int action, const QVariantMap &args, int timeoutMs
             break;
         }
     }
-    if (PendingAction *a = pendingAction(id))
-        a->started = true;
-    updateActionTimer();
 }
 
 NativeWebView::PendingAction *NativeWebView::pendingAction(quint64 id) const
@@ -3100,6 +3185,8 @@ void NativeWebView::finishAction(quint64 id, int status, const QJsonObject &resu
         m_lastAiGestureMs = monotonicMs();
     m_actions.erase(it);
     updateActionTimer();
+    if (m_discardTimer && m_discardTimer->isActive())
+        m_discardTimer->start();   // as runAction
 
     QJsonObject answer = result;
     if (fileChooserCancelled)
@@ -3355,6 +3442,10 @@ void NativeWebView::nativeNavigationEnded(WKNavigation *navigation, NavigationEn
             break;
         }
     }
+    // A page given up and loading again: its load has ended, unless a newer
+    // one replaced it.
+    if (self && m_restoring && (end != NavigationEnd::Cancelled || !m_webView.loading))
+        endRestore();
 }
 
 // NAVIGATE's answer once its load is done. The title is read from the page:
@@ -3531,7 +3622,7 @@ void NativeWebView::pollActions()
         if (!self)
             return;
         PendingAction *a = pendingAction(id);
-        if (!a)
+        if (!a || a->parked)
             continue;
         const qint64 now = a->clock.elapsed();
         if (a->action == BROWSER_NAVIGATE) {
@@ -4258,6 +4349,18 @@ void NativeWebView::cancelFileChooser()
 
 // ---- frozen: a picture of the page in the scene instead of the native view --
 
+// WebKit's snapshot of `view` as the picture in the scene: cut as the page is,
+// in the picture's pixels. Null when there is none.
+static QImage standInPicture(NSImage *image, WKWebView *view, qreal cornerRadius)
+{
+    CGImageRef cg = image ? [image CGImageForProposedRect:nullptr context:nil hints:nil] : nullptr;
+    QImage picture = cg ? imageFromCG(cg) : QImage();
+    const CGFloat pageWidth = NSWidth(view.bounds);
+    if (!picture.isNull() && pageWidth > 0)
+        cutCorners(picture, cornerRadius * picture.width() / pageWidth);
+    return picture;
+}
+
 void NativeWebView::setFrozen(bool on)
 {
     if (m_frozen == on)
@@ -4267,12 +4370,18 @@ void NativeWebView::setFrozen(bool on)
     emit frozenChanged();
 
     if (!on) {
-        m_snapshot = QImage();
-        m_snapshotDirty = true;
+        // A page given up, or loading again, keeps its picture (endCover).
+        if (!pageCovered()) {
+            m_snapshot = QImage();
+            m_snapshotDirty = true;
+        }
         syncNativeFrame();   // shows the native view at once
         update();            // drops the picture on the next frame
         return;
     }
+    // Its picture is in the scene already, the native view hidden.
+    if (pageCovered())
+        return;
 
     // While the page waits on a dialog its picture is not drawn until the
     // dialog is answered (measured): hidden now, the picture stands in once
@@ -4286,12 +4395,7 @@ void NativeWebView::setFrozen(bool on)
             // A later freeze or thaw has taken over.
             if (!self || self->m_tearingDown || !self->m_frozen || self->m_freezeGeneration != generation)
                 return;
-            CGImageRef cg = image ? [image CGImageForProposedRect:nullptr context:nil hints:nil] : nullptr;
-            self->m_snapshot = cg ? imageFromCG(cg) : QImage();
-            // Cut as the page is, in the picture's pixels.
-            const CGFloat pageWidth = NSWidth(self->m_webView.bounds);
-            if (!self->m_snapshot.isNull() && pageWidth > 0)
-                cutCorners(self->m_snapshot, self->m_cornerRadius * self->m_snapshot.width() / pageWidth);
+            self->m_snapshot = standInPicture(image, self->m_webView, self->m_cornerRadius);
             if (self->m_snapshot.isNull()) {
                 // No picture: hide the page anyway, rather than keep it over
                 // the popup that asked for the freeze.
@@ -4308,7 +4412,7 @@ QSGNode *NativeWebView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
 {
     // Runs on the render thread with the GUI thread blocked.
     auto *opacityNode = static_cast<QSGOpacityNode *>(oldNode);
-    if (!m_frozen || m_snapshot.isNull()) {
+    if (!(m_frozen || pageCovered()) || m_snapshot.isNull()) {
         delete opacityNode;
         return nullptr;
     }
@@ -4340,6 +4444,245 @@ void NativeWebView::hideBehindSnapshot()
     @autoreleasepool {
         m_webView.hidden = YES;
     }
+}
+
+// ---- away: the page's media suspended, the page given up and loaded again ---
+
+void NativeWebView::nativeWindowChanged()
+{
+    updateActivity();
+}
+
+// Away: the item not laid out in its window's view, as in a background tab,
+// or its window hidden or minimized. A window covered is not: a locked or
+// sleeping screen covers every window.
+bool NativeWebView::pageAway() const
+{
+    @autoreleasepool {
+        NSWindow *window = m_webView.window;
+        return !m_laidOut || !window || !window.visible || window.miniaturized;
+    }
+}
+
+// WebKit itself stops drawing a page whose view is hidden or whose window is
+// minimized or covered, and runs its timers once a second (measured: 0 frames
+// a second and at most 0.5% CPU, from 60 and 5 to 14% shown). Its media plays
+// on: suspended here while the page is not shown. A page away for
+// DiscardAfterMs is given up; one that comes back loads again.
+void NativeWebView::updateActivity()
+{
+    if (m_tearingDown)
+        return;
+    const bool away = pageAway();
+    if (!away && m_discardedState) {
+        restorePage();   // which comes back here
+        return;
+    }
+    bool shown = false;
+    @autoreleasepool {
+        shown = !away && (m_webView.window.occlusionState & NSWindowOcclusionStateVisible);
+    }
+    if (!away) {
+        if (m_discardTimer)
+            m_discardTimer->stop();
+    } else if (!m_discardedState) {
+        if (!m_discardTimer) {
+            m_discardTimer = new QTimer(this);
+            m_discardTimer->setSingleShot(true);
+            m_discardTimer->setInterval(DiscardAfterMs);
+            connect(m_discardTimer, &QTimer::timeout, this, &NativeWebView::discardPage);
+        }
+        if (!m_discardTimer->isActive())
+            m_discardTimer->start();
+    }
+    suspendMedia(!shown);
+}
+
+// Once each way, as WebKit asks. Whether the page has media playing is asked
+// just before, for mayDiscard: WebKit answers the two in the order sent, and
+// answers Suspended after (measured). Its Playing means media the page has,
+// even paused (measured: an audio element that never played).
+void NativeWebView::suspendMedia(bool on)
+{
+    // A page given up has none, and loads again unsuspended.
+    if (on == m_mediaSuspended || m_discardedState)
+        return;
+    m_mediaSuspended = on;
+    @autoreleasepool {
+        if (on) {
+            QPointer<NativeWebView> self(this);
+            CRTWebView *view = m_webView;
+            [m_webView requestMediaPlaybackStateWithCompletionHandler:^(WKMediaPlaybackState state) {
+                if (self && self->m_webView == view)
+                    self->m_mediaWasPlaying = state == WKMediaPlaybackStatePlaying;
+            }];
+        }
+        [m_webView setAllMediaPlaybackSuspended:on completionHandler:nil];
+    }
+}
+
+// Whether the page may be given up: still away, loaded, and in no use: no
+// media as it was suspended (suspendMedia), no camera or audio capture, no AI
+// tool's action under way, no dialog or file chooser waiting, no freeze, not
+// the bookmarks manager (which loads only as the item asks), and no load
+// held back for the block list.
+bool NativeWebView::mayDiscard() const
+{
+    if (m_tearingDown || m_discardedState || m_restoring || !pageAway() || m_mediaWasPlaying || !m_actions.empty()
+        || m_dialog || m_fileChooser || m_frozen || m_bookmarksMayShow || m_bookmarksShown
+        || m_deferredUrl.isValid())
+        return false;
+    @autoreleasepool {
+        return m_webView.URL && !m_webView.loading && m_webView.cameraCaptureState == WKMediaCaptureStateNone
+            && m_webView.microphoneCaptureState == WKMediaCaptureStateNone;
+    }
+}
+
+// Away for DiscardAfterMs: pictured, then given up (releasePage), unless it is
+// in use, or WebKit gives no picture; then asked again after as long.
+void NativeWebView::discardPage()
+{
+    if (!mayDiscard()) {
+        if (!m_tearingDown && !m_discardedState && pageAway())
+            m_discardTimer->start();
+        return;
+    }
+    QPointer<NativeWebView> self(this);
+    CRTWebView *view = m_webView;
+    @autoreleasepool {
+        WKSnapshotConfiguration *config = [[[WKSnapshotConfiguration alloc] init] autorelease];
+        [m_webView takeSnapshotWithConfiguration:config completionHandler:^(NSImage *image, NSError *) {
+            if (!self || self->m_webView != view)
+                return;
+            const QImage picture = standInPicture(image, view, self->m_cornerRadius);
+            if (picture.isNull() || !self->mayDiscard()) {
+                if (!self->m_tearingDown && !self->m_discardedState && self->pageAway())
+                    self->m_discardTimer->start();
+                return;
+            }
+            self->releasePage(picture);
+        }];
+    }
+}
+
+// Gives the page up, and with it its WebContent process: a new view with no
+// page takes the old one's place and settings, made from its configuration,
+// whose copy shares the content controller, the data store and the bookmarks
+// scheme's handler. What the page was, its history and scroll position among
+// it, is kept to load it again from (restorePage).
+void NativeWebView::releasePage(const QImage &picture)
+{
+    @autoreleasepool {
+        CRTWebView *old = m_webView;
+        NSObject *state = old.interactionState;
+        if (!state)
+            return;
+        m_discardedState = [state retain];
+        CRTWebView *view = [[CRTWebView alloc] initWithFrame:old.frame configuration:old.configuration];
+        view->owner = this;
+        view.hidden = YES;
+        view.inspectable = old.inspectable;
+        view.alphaValue = old.alphaValue;
+        if (m_cornerRadius > 0)
+            roundCorners(view, m_cornerRadius);
+        view.navigationDelegate = m_bridge;
+        view.UIDelegate = m_bridge;
+        [m_bridge moveToWebView:view];
+        releaseKeyboard();
+        old->owner = nullptr;
+        old.navigationDelegate = nil;
+        old.UIDelegate = nil;
+        [old stopLoading];
+        [old.superview addSubview:view positioned:NSWindowAbove relativeTo:old];
+        [old removeFromSuperview];
+        [old release];
+        m_webView = view;
+    }
+    m_snapshot = picture;
+    m_snapshotDirty = true;
+    m_mediaSuspended = false;
+    m_mediaWasPlaying = false;
+    syncNativeFrame();
+    update();
+}
+
+// Loads a page given up again, as it was. Its picture stands in until the
+// load ends (endRestore), or RestoreCoverMs.
+void NativeWebView::restorePage()
+{
+    if (!m_discardedState || m_tearingDown)
+        return;
+    NSObject *state = m_discardedState;
+    m_discardedState = nil;
+    m_restoring = true;
+    m_restoreCover = true;
+    const quint64 serial = ++m_restoreSerial;
+    QTimer::singleShot(RestoreCoverMs, this, [this, serial] {
+        if (serial == m_restoreSerial)
+            endCover();
+    });
+    bool loading = false;
+    @autoreleasepool {
+        m_webView.interactionState = state;
+        [state release];
+        loading = m_webView.loading;
+    }
+    updateActivity();   // suspends its media again, if it is away
+    if (!loading)
+        endRestore();
+}
+
+// The page's new load ended: shown, failed or stopped. The actions waiting
+// for it start from the event loop, as this runs within WebKit's call.
+void NativeWebView::endRestore()
+{
+    if (!m_restoring)
+        return;
+    m_restoring = false;
+    endCover();
+    QMetaObject::invokeMethod(this, &NativeWebView::startParkedActions, Qt::QueuedConnection);
+}
+
+// The picture of a page loaded again stands in no more: as when thawed, the
+// native view shows at once and the picture goes on the next frame. A freeze
+// keeps it until it ends.
+void NativeWebView::endCover()
+{
+    if (!m_restoreCover)
+        return;
+    m_restoreCover = false;
+    if (!m_frozen) {
+        m_snapshot = QImage();
+        m_snapshotDirty = true;
+    }
+    syncNativeFrame();
+    update();
+}
+
+void NativeWebView::startParkedActions()
+{
+    if (m_tearingDown || m_restoring || m_discardedState)
+        return;
+    QList<quint64> ids;
+    for (const auto &entry : m_actions) {
+        if (entry.second->parked)
+            ids << entry.first;
+    }
+    // Starting one can answer it, which runs QML, which may end other
+    // actions, or the item.
+    QPointer<NativeWebView> self(this);
+    for (quint64 id : std::as_const(ids)) {
+        if (!self)
+            return;
+        PendingAction *a = pendingAction(id);
+        if (!a || !a->parked)
+            continue;
+        a->parked = false;
+        const QVariantMap args = std::exchange(a->parkedArgs, QVariantMap());
+        startAction(id, a->action, args);
+    }
+    if (self)
+        updateActionTimer();
 }
 
 // ---- keeping the native view over the item ---------------------------------
@@ -4485,8 +4828,10 @@ void NativeWebView::syncNativeFrame()
             return;
         NSView *host = m_webView.superview;
         const QRectF r = mapRectToScene(boundingRect());
-        const bool snapshotStandsIn = m_frozen && m_webView.hidden;
-        const bool hide = !host || !isVisible() || r.width() < 1 || r.height() < 1 || snapshotStandsIn;
+        m_laidOut = host && isVisible() && r.width() >= 1 && r.height() >= 1;
+        updateActivity();   // a page given up loads again as it comes back
+        const bool snapshotStandsIn = (m_frozen && m_webView.hidden) || pageCovered();
+        const bool hide = !m_laidOut || snapshotStandsIn;
         if (host) {
             // A hidden item's geometry need not be its pane's: a split laid
             // out in a tab that has never been shown leaves the page a few

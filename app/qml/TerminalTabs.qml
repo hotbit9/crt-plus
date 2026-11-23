@@ -81,6 +81,12 @@ Item {
     // (closing a tab, detaching a pane). A selection the user did not make must
     // not clear a badge -- clearing means "you have seen this".
     property bool _structuralSelection: false
+    /// A tab the person selected, once it is shown: from the tab strip, Next
+    /// Tab or Previous Tab, the sidebar, the bell, or a pane focused from
+    /// elsewhere. Not for a selection the code makes (_structuralSelection),
+    /// a tab moved (_dragActive), or the window being rebuilt (_restoreMode).
+    /// The sidebar opens its card (TabSidebar._openSelectedCard).
+    signal tabSelected(int index)
     readonly property bool currentRemoteControlled: {
         var entry = tabsModel.get(currentIndex)
         return entry ? entry.remoteControlled : false
@@ -655,12 +661,11 @@ Item {
                 _pendingDetach = { tabId: tabId, node: node, title: title, sources: sources }
                 // Saved BEFORE the note moves, with the pane in its new tab and
                 // the note's sources (see captureState). Once TAB_ADOPT is done,
-                // only a session whose META carries the new tab id keeps the
-                // note from being collected as an orphan: a crash with the old
-                // layout saved would bring the pane back in its old tab, and the
-                // note would be deleted. From this layout the next launch builds
-                // the new tab and sends the adoption again, which does nothing
-                // once it is done.
+                // the note is the new tab's, and the pane's own is gone: a crash
+                // with the old layout saved would bring the pane back in its old
+                // tab, and no tab or pane would show the note. From this layout
+                // the next launch builds the new tab and sends the adoption
+                // again, which does nothing once it is done.
                 appRoot.saveSessionState()
                 // Before the pane's restore (the timer) can send a note
                 // migration of its own.
@@ -950,6 +955,38 @@ Item {
         done("ok", made.browser, tabIdOfSession(paneSessionId) || "")
     }
 
+    /// Split the pane running `paneSessionId` for an AI tool with a simulator
+    /// pane showing device `udid`, booted if it is shut down, below it or to
+    /// its right. The pane is `openedBy`'s, that tool's session, and the
+    /// `openedOrder`th simulator pane an AI tool opened. Calls
+    /// `done(outcome, simulator, tabId)` once, as splitBrowserForAgent does,
+    /// `simulator` the new pane's simulatorComponent item.
+    function splitSimulatorForAgent(paneSessionId, below, udid, openedBy, openedOrder, done) {
+        if (_appending) {
+            _afterAppend = _afterAppend.concat([function() {
+                splitSimulatorForAgent(paneSessionId, below, udid, openedBy, openedOrder, done)
+            }])
+            return
+        }
+        var leaf = _leafOfTerminal(_terminalForSession(paneSessionId))
+        if (!leaf) {
+            done("no pane", null, "")
+            return
+        }
+        if (terminalWindow._restoreMode || !leaf.isLeaf || leaf._splitting) {
+            done("refused", null, "")
+            return
+        }
+        var made = leaf.split(below ? Qt.Vertical : Qt.Horizontal,
+                              { paneKind: "simulator", udid: udid, openedBy: openedBy, openedOrder: openedOrder }, true)
+        if (!made || !made.simulator) {
+            done("failed", null, "")
+            return
+        }
+        broadcastAllTabMetadata()
+        done("ok", made.simulator, tabIdOfSession(paneSessionId) || "")
+    }
+
     /// Open `url` for the pane running `paneSessionId` as a click on a link
     /// in its terminal does (SplitPane._openWebLink): a sign-in page an AI
     /// tool running there opened. The page is the person's. Calls
@@ -1000,6 +1037,36 @@ Item {
         })
     }
 
+    /// Every simulator pane of this window's tabs, in tab and pane order, as
+    /// _browserLeaves gives the browser panes.
+    function _simulatorLeaves() {
+        var out = []
+        for (var i = 0; i < tabsModel.count; i++) {
+            var rootPane = tabRepeater.itemAt(i)
+            if (!rootPane || !rootPane._alive) continue
+            var leaves = rootPane.allLeaves()
+            for (var j = 0; j < leaves.length; j++)
+                if (leaves[j].isSimulator && leaves[j].simulator && leaves[j]._alive)
+                    out.push({ leaf: leaves[j], tabIndex: i, leafCount: leaves.length })
+        }
+        return out
+    }
+
+    /// The simulator panes' simulatorComponent items (SplitPane) of this
+    /// window's tabs, for main.qml shutDownSimulatorUnlessShown; none of a
+    /// tab or a pane being closed.
+    function simulatorPanes() {
+        return _simulatorLeaves().map(function(found) { return found.leaf.simulator })
+    }
+
+    /// The same as [{ simulator, tabId }], with the id of each one's tab: for
+    /// AI tools (main.qml _simulatorPanes).
+    function simulatorPanesWithTabs() {
+        return _simulatorLeaves().map(function(found) {
+            return { simulator: found.leaf.simulator, tabId: tabsModel.get(found.tabIndex).tabUuid || "" }
+        })
+    }
+
     /// Close the browser pane showing `page` for an AI tool, as
     /// closePaneBySessionId closes a terminal pane for one: the only pane of
     /// a tab closes as its tab, but never the last tab of the last window.
@@ -1035,6 +1102,39 @@ Item {
         }
     }
 
+    /// Close the simulator pane `simulator` (its simulatorComponent item) for
+    /// an AI tool, as closeBrowserForAgent closes a browser pane, with the
+    /// same outcomes.
+    function closeSimulatorForAgent(simulator, done) {
+        if (_appending) {
+            _afterAppend = _afterAppend.concat([function() { closeSimulatorForAgent(simulator, done) }])
+            return
+        }
+        var found = simulator ? _simulatorLeaves().filter(function(d) { return d.leaf.simulator === simulator })[0]
+                              : null
+        if (!found) {
+            done("gone")
+            return
+        }
+        var leaf = found.leaf
+        if (found.leafCount === 1) {
+            if (tabsModel.count <= 1 && appRoot.windows.length <= 1) {
+                done("last window")
+                return
+            }
+            closeTab(found.tabIndex, true)
+            done("tab")
+        } else if (leaf.parentSplitPane) {
+            // Kept for Reopen Closed Tab, as the person's close of it is.
+            rememberClosedPane(leaf)
+            leaf.parentSplitPane.removeChild(leaf)
+            broadcastAllTabMetadata()
+            done("pane")
+        } else {
+            done("gone")
+        }
+    }
+
     /// The title of the tab whose pane runs `sessionId`, and the program in
     /// the foreground there, as { title, program }, for the person's
     /// hand-over dialog; null when no pane of this window runs it.
@@ -1045,6 +1145,19 @@ Item {
         return { title: displayTitle(entry.customTitle, entry.title, entry.currentDir, entry.foregroundProcess,
                                      entry.foregroundProcessLabel),
                  program: found.terminal.foregroundProcessName || "" }
+    }
+
+    /// The pane running `sessionId` as Simulator Sharing sees its AI tool, or
+    /// null when no pane runs it: what askerOfSession gives, with whether an AI
+    /// tool was in its foreground at the last look (running) and when the
+    /// session last drew anything (lastOutputMs, ms since the epoch).
+    function aiActivityOfSession(sessionId) {
+        var asker = askerOfSession(sessionId)
+        if (!asker) return null
+        var activity = _findSessionLeaf(sessionId).terminal.aiActivity()
+        asker.running = activity.running
+        asker.lastOutputMs = activity.lastOutputMs
+        return asker
     }
 
     /// Split the pane running `paneSessionId` for a remote client
@@ -1539,8 +1652,9 @@ Item {
     /// Closed Tab (_closedPaneRecord). Before its note is deleted.
     function rememberClosedPane(leaf) {
         // A browser pane is not kept: it has no session, and its page is
-        // opened again in a moment.
-        if (leaf && leaf.isBrowser) return
+        // opened again in a moment. Nor is a simulator pane, for the same
+        // reason.
+        if (leaf && (leaf.isBrowser || leaf.isSimulator)) return
         var record = _closedPaneRecord(leaf)
         if (record) appRoot.rememberClosedTab(record)
     }
@@ -1623,7 +1737,7 @@ Item {
         if (!rootPane) return reopenClosedTab(_paneTabRecord(record), inFront)
         var target = _leafOfTerminal(_terminalForSession(record.sibling))
         if (!target || target._rootPane() !== rootPane) target = paneMenuLeaf(row)
-        if (!target || !(target.terminal || target.browser) || target._splitting) {
+        if (!target || !(target.terminal || target.browser || target.simulator) || target._splitting) {
             // Not now: kept for the next try.
             appRoot.rememberClosedTab(record)
             return ""
@@ -2114,45 +2228,6 @@ Item {
         }
     }
 
-    /// True only when EVERY pane of this window is fully accounted for, so an
-    /// orphan sweep cannot delete a record that is still coming back.
-    ///
-    /// Every unknown answers FALSE, deliberately: a pane that is still being
-    /// constructed is exactly the one whose migration source is about to be
-    /// read, and _restoreLeaf() assigns `terminal` only AFTER createObject()
-    /// returns, which can sit in a nested event loop for 20 seconds per attach.
-    /// Being invisible must never read as being finished.
-    ///
-    /// With tab notes, a tab's note is collected unless a live session carries
-    /// its tab id, which each pane tells the daemon in its META: so every pane
-    /// must have sent its tab id, and every tab note being adopted have moved.
-    function notesSettled() {
-        if (tabsModel.count === 0) return false        // nothing built yet
-        var panes = sessionManager.panesSupported
-        for (var i = 0; i < tabsModel.count; i++) {
-            if (panes && sessionManager.tabNoteAdoptionPending(tabsModel.get(i).tabUuid)) return false
-            var rootPane = tabRepeater.itemAt(i)
-            if (!rootPane) return false                // delegate not up yet
-            var leaves = rootPane.allLeaves()
-            if (leaves.length === 0) return false
-            // A browser pane has no session to wait for. A tab of browser
-            // panes only has none to carry its tab id, so its note would be
-            // swept as an orphan: nothing is swept while there is one.
-            var sessions = 0
-            for (var j = 0; j < leaves.length; j++) {
-                if (leaves[j].isBrowser) continue
-                sessions++
-                var t = leaves[j].terminal
-                if (!t) return false                   // still constructing
-                if (t.getDaemonSessionId() === "") return false   // CREATE/ATTACH not back
-                if (t.pendingNoteLineage() !== "") return false   // owes a migration
-                if (panes && !t.paneBlockSent()) return false     // tab id not told yet
-            }
-            if (sessions === 0) return false
-        }
-        return true
-    }
-
     /// `fromRemote`: the close was requested by a remote client,
     /// which has already asked the user. Prompting again here would put a modal
     /// on a screen nobody is looking at and leave the close hanging until someone
@@ -2200,6 +2275,8 @@ Item {
                     leaves[i].terminal._connectionToken.valid = false
                 if (leaves[i].browser && leaves[i].browser._connectionToken)
                     leaves[i].browser._connectionToken.valid = false
+                if (leaves[i].simulator && leaves[i].simulator._connectionToken)
+                    leaves[i].simulator._connectionToken.valid = false
             }
             rootPane._alive = false
         }
@@ -2540,12 +2617,13 @@ Item {
             if (!rootPane) continue
             var entry = tabsModel.get(i)
             // The daemon and the AI tools know the panes with a session only:
-            // browser panes are left out of the count, the indexes and the
-            // places, and a browser main pane hands its part to the first other.
-            var leaves = rootPane.allLeaves().filter(function(l) { return !l.isBrowser })
+            // browser and simulator panes are left out of the count, the
+            // indexes and the places, and such a main pane hands its part to
+            // the first other.
+            var leaves = rootPane.allLeaves().filter(function(l) { return !l.isBrowser && !l.isSimulator })
             var places = panePlaceWords(_withoutBrowserPanes(rootPane))
             var mainLeaf = rootPane.mainLeaf()
-            if (mainLeaf && mainLeaf.isBrowser) mainLeaf = leaves.length > 0 ? leaves[0] : null
+            if (mainLeaf && (mainLeaf.isBrowser || mainLeaf.isSimulator)) mainLeaf = leaves.length > 0 ? leaves[0] : null
             for (var j = 0; j < leaves.length; j++) {
                 var term = leaves[j].terminal
                 if (term) {
@@ -2621,11 +2699,11 @@ Item {
     }
 
     /// `node`'s split tree as panePlaceWords walks it, without its browser
-    /// panes: a split with nothing but browser panes on one side is its other
-    /// side alone. Null when only browser panes are left.
+    /// and simulator panes: a split with nothing but such panes on one side
+    /// is its other side alone. Null when only such panes are left.
     function _withoutBrowserPanes(node) {
         if (!node) return null
-        if (node.isLeaf) return node.isBrowser ? null : node
+        if (node.isLeaf) return node.isBrowser || node.isSimulator ? null : node
         var a = _withoutBrowserPanes(node.child1), b = _withoutBrowserPanes(node.child2)
         if (!a || !b) return a || b
         return { isLeaf: false, splitOrientation: node.splitOrientation, child1: a, child2: b }
@@ -2744,7 +2822,8 @@ Item {
     /// A prompt runs a nested event loop, and the pane it was opened for can
     /// close, or become its tab's only pane, before it returns. Its terminal
     /// stays with its session through both, so the pane is found again by it.
-    /// `t` can be a browser pane's page too, which goes with its pane the same way.
+    /// `t` can be a browser pane's page too, or a simulator pane's screen,
+    /// which goes with its pane the same way.
     function _leafOfTerminal(t) {
         if (!t) return null
         for (var i = 0; i < tabsModel.count; i++) {
@@ -2752,7 +2831,8 @@ Item {
             if (!rootPane) continue
             var leaves = rootPane.allLeaves()
             for (var j = 0; j < leaves.length; j++)
-                if (leaves[j].terminal === t || leaves[j].browser === t) return leaves[j]
+                if (leaves[j].terminal === t || leaves[j].browser === t || leaves[j].simulator === t)
+                    return leaves[j]
         }
         return null
     }
@@ -2761,8 +2841,8 @@ Item {
     /// nothing and means the current tab's focused pane.
     function openRenamePaneDialog(leaf) {
         if (!leaf) leaf = paneMenuLeaf(currentIndex)
-        if (!leaf || !leaf.parentSplitPane || !(leaf.terminal || leaf.browser)) return
-        var t = leaf.terminal || leaf.browser
+        if (!leaf || !leaf.parentSplitPane || !(leaf.terminal || leaf.browser || leaf.simulator)) return
+        var t = leaf.terminal || leaf.browser || leaf.simulator
         var current = leaf.paneName !== "" ? leaf.paneName : leaf.paneHeaderTitle
         var name = nativeAlert.prompt(qsTr("Rename selected Pane"), qsTr("Enter new name:"), current)
         if (name === "") return
@@ -2849,13 +2929,13 @@ Item {
     // panes (SplitPane._browserFrozen).
 
     /// Whether something is drawn over this window's panes now: the tab
-    /// strip's menu, the browser button's menu, a page's site, history or
-    /// bookmarks menu, a terminal's menu, the sidebar's pane menu, the dim
-    /// popup, Split with Browser's dialog, Clear Browsing Data's question or
-    /// New Folder's (_askingForPage), or the sidebar sliding in or out (it
-    /// moves the panes without moving the page).
+    /// strip's menu, the browser button's menu, a simulator pane's device
+    /// menu, a page's site, history or bookmarks menu, a terminal's menu, the
+    /// sidebar's pane menu, the dim popup, Split with Browser's dialog, Clear
+    /// Browsing Data's question or New Folder's (_askingForPage), or the
+    /// sidebar sliding in or out (it moves the panes without moving the page).
     readonly property bool browsersFrozen: tabContextMenu.visible || paneDimPopup.visible || _askingForPage
-                                           || browserMenu.visible || siteMenu.visible
+                                           || browserMenu.visible || simulatorMenu.visible || siteMenu.visible
                                            || historyMenu.visible || bookmarksMenu.visible || bookmarkItemMenu.visible
                                            || !!_paneMenuShown
                                            || (!!sidebarLoader.item && !!sidebarLoader.item.paneMenuShown)
@@ -2898,6 +2978,24 @@ Item {
         rememberBrowserPort(url)
         if (leaf.split(orientation, { paneKind: "browser", url: url }))
             broadcastAllTabMetadata()
+    }
+
+    /// Split with Simulator: split the current tab's focused pane
+    /// `orientation` with a simulator pane showing device `udid`; without
+    /// one, the device the pane picks (SplitPane's simulatorComponent).
+    function openSimulatorSplit(orientation, udid) {
+        var leaf = paneMenuLeaf(currentIndex)
+        if (!leaf || leaf._splitting) return
+        if (!leaf._alive || !leaf.isLeaf || _indexOfRootPane(leaf._rootPane()) < 0) return
+        if (leaf.split(orientation, { paneKind: "simulator", udid: udid || "" }))
+            broadcastAllTabMetadata()
+    }
+
+    /// Whether the tab in front has a simulator pane: the window bar's
+    /// simulator button is lit then (TitleBar).
+    readonly property bool simulatorPaneShown: {
+        var shown = tabRepeater.count > 0 ? tabRepeater.itemAt(tabBar.currentIndex) : null
+        return !!shown && shown.hasSimulatorPane
     }
 
     /// Keep the port of `url`, an address opened in a browser pane, for the
@@ -4125,6 +4223,140 @@ Item {
         browserMenu.popup(button, 0, button.height)
     }
 
+    // A simulator pane's device menu, from the device's name in its header
+    // (SplitPane): the simulated devices, by name and system, the booted
+    // ones marked and the one the pane shows checked. One chosen is shown in
+    // the pane, booted if it is shut down, and is the one the window bar's
+    // simulator button opens next (simulatorComponent's showDevice). A
+    // booted or booting device's row ends with an X, which shuts that
+    // device down instead, shown in a pane or not.
+    Menu {
+        id: simulatorMenu
+        // The screen of the pane whose header opened it, which keeps it
+        // should the pane be split or swapped meanwhile.
+        property Item screen: null
+        readonly property string shownUdid: screen ? screen.udid : ""
+        // A press on its own pane's device name closes it before that name's
+        // click arrives; the click then must not open it again
+        // (showSimulatorMenu), so a second click closes it as a toggle does.
+        // Closed by a choice (_chosen, set before it closes), the next click
+        // on the name opens it.
+        property Item _hiddenScreen: null
+        property real _hiddenAt: 0
+        property bool _chosen: false
+        onAboutToHide: {
+            _hiddenScreen = _chosen ? null : screen
+            _hiddenAt = Date.now()
+            _chosen = false
+        }
+        MenuItem {
+            enabled: false
+            visible: !simulatorDevices.loaded || simulatorDevices.devices.length === 0
+            height: visible ? implicitHeight : 0
+            text: !simulatorDevices.loaded ? qsTr("Looking for Devices…")
+                : tabsRoot._menuText(simulatorDevices.error || qsTr("No Devices"))
+        }
+        // Put in place by index, after the item above: a Repeater's items,
+        // once its model changed, went below the items that came after it
+        // (measured, Qt 6.10, with a separator after it then).
+        Instantiator {
+            model: simulatorDevices.devices
+            MenuItem {
+                id: deviceItem
+                required property var modelData
+                readonly property bool shown: modelData.udid === simulatorMenu.shownUdid
+                text: tabsRoot._menuText(modelData.booted
+                                         ? qsTr("%1 · %2 · Booted").arg(modelData.name).arg(modelData.os)
+                                         : qsTr("%1 · %2").arg(modelData.name).arg(modelData.os))
+                // The one the pane shows, in bold: no check boxes.
+                font.bold: shown
+                readonly property bool canShutDown: modelData.booted || modelData.booting
+                // Room for the X after the text.
+                rightPadding: padding + (canShutDown ? shutDownMark.width + spacing : 0)
+                onTriggered: {
+                    if (simulatorMenu.screen) simulatorMenu.screen.showDevice(modelData.udid)
+                    simulatorMenu._chosen = true
+                }
+                // Shuts this device down without showing it, and every
+                // simulator pane showing it shows it shut down (main.qml
+                // shutDownSimulator). Its MouseArea takes the press, so the
+                // row is not chosen.
+                Item {
+                    id: shutDownMark
+                    visible: deviceItem.canShutDown
+                    x: deviceItem.width - width - deviceItem.padding
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 18
+                    height: 18
+                    Accessible.role: Accessible.Button
+                    Accessible.name: qsTr("Shut Down %1").arg(deviceItem.modelData.name)
+                    Accessible.onPressAction: shutDown()
+                    function shutDown() {
+                        appRoot.shutDownSimulator(deviceItem.modelData.udid)
+                        simulatorMenu._chosen = true
+                        simulatorMenu.close()
+                    }
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: width / 2
+                        color: tabsRoot.isDark || deviceItem.highlighted ? "#ffffff" : "#000000"
+                        opacity: shutDownMouse.pressed ? 0.2 : shutDownMouse.containsMouse ? 0.12 : 0
+                    }
+                    Image {
+                        anchors.centerIn: parent
+                        source: shutDownMark.visible
+                                ? "image://sfsymbol/xmark?size=9&mono=1"
+                                  + (deviceItem.highlighted ? "&color=ffffff" : "&dark=" + (tabsRoot.isDark ? "1" : "0"))
+                                : ""
+                        sourceSize: Qt.size(18, 18)
+                        width: 9
+                        height: 9
+                        fillMode: Image.PreserveAspectFit
+                    }
+                    MouseArea {
+                        id: shutDownMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        onClicked: shutDownMark.shutDown()
+                    }
+                    StyledToolTip {
+                        visible: shutDownMouse.containsMouse && !shutDownMouse.pressed
+                        delay: 700
+                        text: shutDownMark.Accessible.name
+                        dark: tabsRoot.isDark
+                    }
+                }
+            }
+            onObjectAdded: function(index, object) { simulatorMenu.insertItem(index + 1, object) }
+            onObjectRemoved: function(index, object) { simulatorMenu.removeItem(object) }
+        }
+        onAboutToShow: tabsRoot._fitMenuWidth(simulatorMenu, 480)
+    }
+    Connections {
+        target: simulatorDevices
+        function onDevicesChanged() {
+            if (simulatorMenu.visible) Qt.callLater(tabsRoot._fitMenuWidth, simulatorMenu, 480)
+        }
+    }
+    /// The device menu of simulator pane `pane`, under `button`, the
+    /// device's name in its header (SplitPane), with the devices looked up
+    /// again; closed instead when it is open, or was closed by the press of
+    /// this same click.
+    function showSimulatorMenu(button, pane) {
+        var screen = pane ? pane.simulator : null
+        if (simulatorMenu.visible) {
+            simulatorMenu.close()
+            return
+        }
+        if (screen && simulatorMenu._hiddenScreen === screen && Date.now() - simulatorMenu._hiddenAt < 500) {
+            simulatorMenu._hiddenScreen = null
+            return
+        }
+        simulatorMenu.screen = screen
+        simulatorDevices.refresh()
+        simulatorMenu.popup(button, 0, button.height + 4)
+    }
+
     // A browser pane's site button's, at the start of its address field: the
     // page's connection, then what can be done about the site.
     Menu {
@@ -4597,6 +4829,8 @@ Item {
 
                             tabsRoot._previousIndex = currentIndex
                             tabsRoot._offerAiSessionChanges()
+                            if (!tabsRoot._structuralSelection && !terminalWindow._restoreMode)
+                                tabsRoot.tabSelected(currentIndex)
                             if (typeof hangProbe !== 'undefined')
                                 hangProbe.note("tabSwitchDone->" + currentIndex)
                         }

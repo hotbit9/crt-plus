@@ -30,6 +30,10 @@ Item {
     // Shown in place of the hex value when set, as for a colour that follows
     // another one.
     property string valueText: ""
+    // A control shown at the button's right end, inside it, such as a check
+    // box: it takes its own clicks, and the rest of the button opens the
+    // colour dialog.
+    property alias accessory: accessoryLoader.sourceComponent
 
     ColorDialog {
         id: colorDialog
@@ -81,6 +85,12 @@ Item {
                     color: palette.text
                 }
             }
+
+            // Room for the accessory, drawn above the mouse area below.
+            Item {
+                visible: accessoryLoader.item !== null
+                Layout.preferredWidth: accessoryLoader.width
+            }
         }
     }
 
@@ -93,5 +103,12 @@ Item {
         hoverEnabled: rootItem.enabled
         cursorShape: rootItem.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
         onClicked: colorDialog.open()
+    }
+
+    Loader {
+        id: accessoryLoader
+        anchors.right: parent.right
+        anchors.rightMargin: 10
+        anchors.verticalCenter: parent.verticalCenter
     }
 }

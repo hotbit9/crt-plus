@@ -51,6 +51,7 @@
 #include "translationpopover.h"
 #include "aisessionlookup.h"
 #include "nativewebview.h"
+#include "simulatorview.h"
 
 #include <QSocketNotifier>
 #include <QTimer>
@@ -89,8 +90,9 @@ extern "C" void crtTerminationSignalHandler(int sig)
 // App-level event filter for two purposes:
 // 1. QEvent::Quit: calls markQuitting() to set _isQuitting and save state
 //    before tryCloseAllWindows() fires onClosing on each window.
-// 2. QEvent::FileOpen (macOS): opens a new window when a folder is dragged
-//    onto the dock icon.
+// 2. QEvent::FileOpen (macOS): a folder dropped on the Dock icon or opened with
+//    `open -a` gets a new window, once the launch has done what it does with
+//    the saved layout (main.qml createWindowForOpenedFolder).
 // 3. QEvent::Show of a window: see raiseRenderThreads.
 class AppEventFilter : public QObject {
 public:
@@ -125,8 +127,7 @@ protected:
             auto *fileEvent = static_cast<QFileOpenEvent *>(event);
             QFileInfo info(fileEvent->file());
             if (info.isDir()) {
-                QMetaObject::invokeMethod(m_rootObject, "createWindow",
-                    Q_ARG(QVariant, QString("")),
+                QMetaObject::invokeMethod(m_rootObject, "createWindowForOpenedFolder",
                     Q_ARG(QVariant, info.absoluteFilePath()));
                 return true;
             }
@@ -263,6 +264,7 @@ int main(int argc, char *argv[])
 
     qmlRegisterType<FontManager>("CoolRetroTerm", 1, 0, "FontManager");
     qmlRegisterType<NativeWebView>("CoolRetroTerm", 1, 0, "NativeWebView");
+    qmlRegisterType<SimulatorView>("CoolRetroTerm", 1, 0, "SimulatorView");
     qmlRegisterUncreatableType<FontListModel>("CoolRetroTerm", 1, 0, "FontListModel", "FontListModel is created by FontManager");
 
     app.setWindowIcon(QIcon(":../icons/32x32/crt-plus.png"));
@@ -309,6 +311,9 @@ int main(int argc, char *argv[])
 
     DropHelper dropHelper;
     engine.rootContext()->setContextProperty("dropHelper", &dropHelper);
+
+    SimulatorDevices simulatorDevices;
+    engine.rootContext()->setContextProperty("simulatorDevices", &simulatorDevices);
 
     TranslationPopover translationPopover;
     engine.rootContext()->setContextProperty("translationPopover", &translationPopover);
@@ -377,7 +382,7 @@ int main(int argc, char *argv[])
                                    const QString &expectedTabId) {
             switch (action) {
             case WINDOW_CONTROL_NEW_WINDOW:
-                QMetaObject::invokeMethod(rootObj, "createWindow",
+                QMetaObject::invokeMethod(rootObj, "createWindowWhenSettled",
                                           Q_ARG(QVariant, QString()),
                                           Q_ARG(QVariant, QString()));
                 break;
@@ -484,7 +489,7 @@ int main(int argc, char *argv[])
         QObject *rootObject = engine.rootObjects().first();
         QMenu *dockMenu = new QMenu(nullptr);
         dockMenu->addAction(QObject::tr("New Window"), [rootObject]() {
-            QMetaObject::invokeMethod(rootObject, "createWindow",
+            QMetaObject::invokeMethod(rootObject, "createWindowWhenSettled",
                                       Q_ARG(QVariant, QString()),
                                       Q_ARG(QVariant, QString()));
         });
@@ -529,7 +534,7 @@ int main(int argc, char *argv[])
             QString name = profile["name"].toString();
             QString profileString = profile["profileString"].toString();
             profilesMenu->addAction(name, [rootObject, profileString]() {
-                QMetaObject::invokeMethod(rootObject, "createWindow",
+                QMetaObject::invokeMethod(rootObject, "createWindowWhenSettled",
                                           Q_ARG(QVariant, profileString),
                                           Q_ARG(QVariant, QString()));
             });

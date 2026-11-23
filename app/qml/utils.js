@@ -151,7 +151,8 @@ function frameGridScale(frameSize, windowScale, width, height, topBottom) {
 }
 
 // A panel frame's inner corner radius in pixels (Settings > Sidebar > Sidebar
-// Frame and Web > Web Frame, Radius), from its setting, 0 to 1 for 0 to 120.
+// Frame, Web > Web Frame and Simulator > Simulator Frame, Radius), from its
+// setting, 0 to 1 for 0 to 120.
 function panelFrameRadius(setting) {
     var t = Number(setting);
     return isFinite(t) ? lint(0, 120, clamp(t, 0, 1)) : 0;
@@ -295,6 +296,13 @@ function urlHost(url) {
     return m ? m[1].toLowerCase() : "";
 }
 
+/* `url` as a browser's address field shows it: without "https://", "www."
+ * and a lone trailing "/", "example.com" for "https://www.example.com/".
+ */
+function shownUrl(url) {
+    return String(url || "").replace(/^https:\/\/(www\.)?/i, "").replace(/^([^\/?#]+)\/$/, "$1");
+}
+
 /* The port `url` names, 0 when it names none. */
 function urlPort(url) {
     var m = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@\/?#]*@)?(?:\[[^\]\/?#]*\]|[^:\/?#]*):(\d+)/i.exec(String(url || ""));
@@ -313,4 +321,26 @@ function isLocalHost(host) {
  */
 function localFileUrl(absPath) {
     return "file://" + String(absPath).split("/").map(encodeURIComponent).join("/");
+}
+
+/* The simulated device the window bar's simulator button opens, from
+ * `devices` (SimulatorDevices.devices, sorted by os, then name): `lastUdid`,
+ * the one shown last, while it is there; else the first booted one; else, of
+ * the handheld ones on the newest system, the first; else none, "".
+ */
+function pickSimulatorDevice(devices, lastUdid) {
+    var list = devices || [];
+    var i;
+    if (lastUdid) {
+        for (i = 0; i < list.length; i++)
+            if (list[i].udid === lastUdid) return lastUdid;
+    }
+    for (i = 0; i < list.length; i++)
+        if (list[i].booted) return list[i].udid;
+    var newest = null;
+    for (i = 0; i < list.length; i++)
+        if (list[i].handheld) newest = list[i].os;
+    for (i = 0; i < list.length; i++)
+        if (list[i].handheld && list[i].os === newest) return list[i].udid;
+    return "";
 }

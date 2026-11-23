@@ -21,6 +21,7 @@
 
 class QTimer;
 
+Q_FORWARD_DECLARE_OBJC_CLASS(NSObject);
 Q_FORWARD_DECLARE_OBJC_CLASS(CRTWebView);
 Q_FORWARD_DECLARE_OBJC_CLASS(CRTWebViewBridge);
 Q_FORWARD_DECLARE_OBJC_CLASS(WKNavigation);
@@ -37,6 +38,18 @@ Q_FORWARD_DECLARE_OBJC_CLASS(WKUserContentController);
 /// QML opacity and clipping do not reach the native view. It follows the
 /// item's effective visibility (its own `visible`, its ancestors' and its
 /// window's), and `nativeOpacity` dims it.
+///
+/// A page away from sight (its item hidden, as in a background tab, or its
+/// window minimized or covered) draws nothing and runs its timers once a
+/// second, as WebKit does by itself, and its media is suspended until it shows
+/// again. One away from the window's view, or in a minimized window, for ten
+/// minutes is given up, its WebContent process with it, unless it has media,
+/// playing or not (WebKit tells no more), a dialog or file chooser waits, or an
+/// AI tool's action ran in that time. Its address, title and history stay, a
+/// picture of it stands in for it, and it loads again as it shows, as it is
+/// navigated, or as an action of runAction's needs it, which waits for that
+/// load. A page shown in a window that is not the key window runs as any
+/// shown page does.
 ///
 /// Keyboard: the page keeps the keyboard only while this item has QML active
 /// focus. When active focus moves to another item, typing goes back to Qt;
@@ -325,6 +338,8 @@ public:
     void nativeLoginFieldShown(bool shown);
     // A new page took the place of the one shown.
     void nativePageCommitted();
+    // A window was minimized or restored, or became covered or uncovered.
+    void nativeWindowChanged();
     // Whether a navigation of the page to the bookmarks manager's scheme, of
     // `navigationType` (a WKNavigationType), may go ahead: only as the one
     // the item has just started itself (willNavigate).
@@ -393,6 +408,18 @@ private:
     void scheduleSync();
     void syncNativeFrame();
     void hideBehindSnapshot();
+    // The page shown, away, given up and loaded again (updateActivity).
+    bool pageAway() const;
+    void updateActivity();
+    void suspendMedia(bool on);
+    bool mayDiscard() const;
+    void discardPage();
+    void releasePage(const QImage &picture);
+    void restorePage();
+    void endRestore();
+    void endCover();
+    void startParkedActions();
+    bool pageCovered() const { return m_discardedState || m_restoreCover; }
     bool pageHasKeyboard() const;
     void scheduleKeyboardSync();
     void syncKeyboard();
@@ -421,6 +448,7 @@ private:
     void finishActionLater(quint64 id, int status, const QJsonObject &result);
     void actionTimedOut(quint64 id);
     void abandonActions();
+    void startAction(quint64 id, int action, const QVariantMap &args);
     void startNavigate(quint64 id, const QVariantMap &args);
     void finishNavigate(quint64 id);
     void startPageAction(quint64 id, int action, const QVariantMap &args);
@@ -551,6 +579,24 @@ private:
     // updatePaintNode and read in frameSwapped, both on the render thread.
     // Shared, so a frameSwapped that runs after the item is gone never reads it.
     std::shared_ptr<std::atomic<quint64>> m_renderedGeneration = std::make_shared<std::atomic<quint64>>(0);
+
+    // Whether the item is laid out in its window's view, as syncNativeFrame
+    // last found it; whether the page's media is suspended, and whether
+    // WebKit said it played as it was (suspendMedia).
+    bool m_laidOut = false;
+    bool m_mediaSuspended = false;
+    bool m_mediaWasPlaying = false;
+    // Runs while the page is away, to give it up (discardPage).
+    QTimer *m_discardTimer = nullptr;
+    // A page given up: its WebKit interaction state, retained, until it loads
+    // again (restorePage).
+    NSObject *m_discardedState = nullptr;
+    // Loading again: the actions waiting for it run once the load ends
+    // (endRestore), and the picture stands in for the page until then, or
+    // RestoreCoverMs. Numbered, so that a late cover timer finds a newer one.
+    bool m_restoring = false;
+    bool m_restoreCover = false;
+    quint64 m_restoreSerial = 0;
 };
 
 /// The browsing data browser panes keep: cookies, so sites stay signed in,

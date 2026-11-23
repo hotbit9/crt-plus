@@ -89,11 +89,13 @@ Rectangle {
     // whatever their widths. `text` is its tooltip, and its
     // name for VoiceOver. `shortcutKeys`, an Action's shortcut as written
     // there ("Meta+Shift+D"), follows the text in the tooltip as the menus
-    // show it: "(⇧⌘D)".
+    // show it: "(⇧⌘D)". `lit` draws the symbol in the system's blue, as for
+    // a thing that is on.
     component BarButton: ToolButton {
         id: barButton
         property string symbol: ""
         property bool dark: false
+        property bool lit: false
         property real glyphOpacity: 1.0
         property string shortcutKeys: ""
         // Modifiers in the order macOS writes them, ⌃⌥⇧⌘. The app keeps Ctrl
@@ -133,8 +135,9 @@ Rectangle {
                 readonly property real _fit: sourceSize.width > 0 && sourceSize.height > 0
                     ? Math.min(36 / sourceSize.width, 30 / sourceSize.height) : 0
                 anchors.centerIn: parent
-                source: "image://sfsymbol/" + barButton.symbol + "?size=15&mono=1&dark="
-                        + (barButton.dark ? "1" : "0")
+                source: "image://sfsymbol/" + barButton.symbol + "?size=15&mono=1"
+                        + (barButton.lit ? "&color=" + (barButton.dark ? "0a84ff" : "007aff")
+                                         : "&dark=" + (barButton.dark ? "1" : "0"))
                 width: sourceSize.width * _fit / 2
                 height: sourceSize.height * _fit / 2
                 fillMode: Image.PreserveAspectFit
@@ -225,8 +228,9 @@ Rectangle {
     // The buttons at the bar's right end: the bell, with the window's unread
     // count, which selects the next tab that shows a badge; the browser,
     // as Pane > Split Right with Browser…, whose menu, held down, turns
-    // Block Ads and Trackers on and off; the split buttons; and the +, as
-    // Shell > New Tab. The tab sidebar's top bar has
+    // Block Ads and Trackers on and off; the simulator, as Pane > Split Right
+    // with Simulator, lit while the tab in front has a simulator pane; the
+    // split buttons; and the +, as Shell > New Tab. The tab sidebar's top bar has
     // them too, in full screen. `tabs` is the window's TerminalTabs.
     // The + shows no shortcut: New Tab's is a standard key, which
     // String(shortcut) gives as a number.
@@ -249,6 +253,14 @@ Rectangle {
             onClicked: splitBrowserRightAction.trigger()
             // Held, the menu instead; the release is then no click.
             onPressAndHold: trailing.tabs.showBrowserMenu(this)
+        }
+        BarButton {
+            symbol: "ipodtouch"
+            dark: trailing.dark
+            lit: !!trailing.tabs && trailing.tabs.simulatorPaneShown
+            text: splitSimulatorRightAction.text
+            enabled: splitSimulatorRightAction.enabled
+            onClicked: splitSimulatorRightAction.trigger()
         }
         SplitButtons {
             dark: trailing.dark

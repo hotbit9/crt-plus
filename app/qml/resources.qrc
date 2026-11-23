@@ -23,13 +23,16 @@
         <file>main.qml</file>
         <file>SettingsTerminalTab.qml</file>
         <file>SettingsSidebarTab.qml</file>
+        <file>SidebarCardsPreview.qml</file>
         <file>SettingsWebTab.qml</file>
+        <file>SettingsSimulatorTab.qml</file>
         <file>SettingsAITab.qml</file>
         <file>SettingsRemoteAccessTab.qml</file>
         <file>fonts/apple2/PrintChar21.ttf</file>
         <file>fonts/ibm-3278/3270NerdFontMono-Regular.ttf</file>
         <file>Storage.qml</file>
         <file>BrowsingStore.qml</file>
+        <file>SimulatorIdle.qml</file>
         <file>Components/SectionHeader.qml</file>
         <file>Components/GitHostIcon.qml</file>
         <file>ProfileSettings.qml</file>
@@ -45,6 +48,8 @@
         <file>AiCatalog.js</file>
         <file>ProfileTools.js</file>
         <file>BrowserTools.js</file>
+        <file>SimulatorTools.js</file>
+        <file>SimulatorSharing.js</file>
         <file>RemoteBrowser.js</file>
         <file>RemoteBrowsing.js</file>
         <file>images/allNoise512.png</file>

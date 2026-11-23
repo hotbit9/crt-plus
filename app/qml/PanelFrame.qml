@@ -25,7 +25,8 @@ import "utils.js" as Utils
 
 // A frame round a panel, drawn by a profile's own TerminalFrame, flat (no
 // screen curvature): Settings > Sidebar > Sidebar Frame round the tab sidebar
-// (TabSidebar), Settings > Web > Web Frame round a browser pane's page
+// (TabSidebar), Settings > Web > Web Frame round a browser pane's page and
+// Settings > Simulator > Simulator Frame round a simulator pane's screen
 // (SplitPane). It fills the item; what it frames goes inside frameSide and
 // frameTopBottom. Off at Size 0.
 // Flat, it is a band of the colour drawn here: TerminalFrame's flat path
@@ -49,10 +50,17 @@ Item {
     // off: its colour, and whether it is dark.
     property color panelColor: "black"
     property bool panelDark: true
-    // The inner corners' radius, as Settings > Sidebar > Sidebar Frame and
-    // Web > Web Frame take it (Radius, Utils.panelFrameRadius): 4 pixels
-    // unless set, as the sidebar's default is.
+    // The inner corners' radius, as Settings > Sidebar > Sidebar Frame,
+    // Web > Web Frame and Simulator > Simulator Frame take it (Radius,
+    // Utils.panelFrameRadius): 4 pixels unless set, as the sidebar's default
+    // is.
     property real radiusSetting: 4 / 120
+    // What the frame is drawn on: its band, and the corners of the inside
+    // past its inner corners, filled with this colour under it. None
+    // (transparent), the default: what is under the item shows there. A
+    // frame drawn over what it frames hides with it what is past its inner
+    // corners.
+    property color backingColor: "transparent"
 
     readonly property real _frameBorder: {
         var size = Utils.clamp(frameSizeSetting || 0, 0, 1)
@@ -102,6 +110,13 @@ Item {
         active: panelFrame.framed
         sourceComponent: frameLook.flatFrame ? flatBand : bevelledFrame
     }
+    // Under the frame.
+    Loader {
+        anchors.fill: parent
+        z: -1
+        active: panelFrame.framed && panelFrame.backingColor.a > 0
+        sourceComponent: backing
+    }
     Component {
         id: bevelledFrame
         TerminalFrame {
@@ -113,24 +128,34 @@ Item {
     }
     Component {
         id: flatBand
-        Shape {
-            preferredRendererType: Shape.CurveRenderer
-            // Its outside a pixel past the item's edges and cut there: the
-            // renderer softens an edge, which let the panel through the
-            // band's outermost pixels.
-            clip: true
-            ShapePath {
-                strokeWidth: -1
-                fillColor: frameLook.frameTint
-                fillRule: ShapePath.OddEvenFill
-                PathRectangle { x: -1; y: -1; width: panelFrame.width + 2; height: panelFrame.height + 2 }
-                PathRectangle {
-                    x: panelFrame.frameSide
-                    y: panelFrame.frameTopBottom
-                    width: panelFrame.width - 2 * panelFrame.frameSide
-                    height: panelFrame.height - 2 * panelFrame.frameTopBottom
-                    radius: panelFrame.innerRadius
-                }
+        Band { fillColor: frameLook.frameTint }
+    }
+    Component {
+        id: backing
+        Band { fillColor: panelFrame.backingColor }
+    }
+    // The band between the item's edges and the inside, its inner corners
+    // rounded to innerRadius, in fillColor: the flat frame, and what a frame
+    // is drawn on (backingColor).
+    component Band: Shape {
+        id: band
+        property color fillColor
+        preferredRendererType: Shape.CurveRenderer
+        // Its outside a pixel past the item's edges and cut there: the
+        // renderer softens an edge, which let the panel through the
+        // band's outermost pixels.
+        clip: true
+        ShapePath {
+            strokeWidth: -1
+            fillColor: band.fillColor
+            fillRule: ShapePath.OddEvenFill
+            PathRectangle { x: -1; y: -1; width: panelFrame.width + 2; height: panelFrame.height + 2 }
+            PathRectangle {
+                x: panelFrame.frameSide
+                y: panelFrame.frameTopBottom
+                width: panelFrame.width - 2 * panelFrame.frameSide
+                height: panelFrame.height - 2 * panelFrame.frameTopBottom
+                radius: panelFrame.innerRadius
             }
         }
     }

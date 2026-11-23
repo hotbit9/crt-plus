@@ -32,8 +32,8 @@ import "utils.js" as Utils
 // note. A tab with one pane shows that pane's folder, after its git branch
 // in a repository (with an icon for where the repository is hosted), or
 // user@host for a remote pane; a split tab shows how many panes it has, and a
-// click on its card lists them under it, a card each with the pane's badge,
-// title, note and place. Its chevron folds them away. Beside each title, an icon: a small terminal window in the
+// click on its card lists them in it, under its lines and indented, a card
+// each with the pane's badge, title, note and place. Its chevron folds them away. Beside each title, an icon: a small terminal window in the
 // profile's colours (CardIcon), unless Settings > Sidebar > Show Session
 // Icons is off.
 //
@@ -277,10 +277,40 @@ Rectangle {
                 .replace(/"/g, "&quot;").replace(/\r/g, "").replace(/\n/g, "<br>")
     }
 
-    /// Where a pane is: its folder, or user@host for a remote one; the host
-    /// of its page for a browser pane.
+    /// What the card of a browser pane or of a simulator pane says, and of a
+    /// tab whose only pane is one: { title, place }, for `name` the pane's
+    /// own name, or the tab's for a tab's only pane ("" for none). null for
+    /// a terminal's pane, whose card has its header's title and placeOf.
+    /// A page: its title, and where it is, its host (its address when it
+    /// has none); with no title, its address, as its address field shows
+    /// it, and nothing under it. A device: the app in front
+    /// on it, by its name, and the device's name; with none, the device's
+    /// name, and its home screen or else what the device is doing, in its
+    /// header's word ("Not Booted"). Named: the name, and what it would
+    /// have had for its title. The place is never the title again.
+    function cardTextOf(leaf, name) {
+        if (!leaf || !(leaf.browser || leaf.simulator)) return null
+        var lines
+        if (leaf.browser) {
+            var b = leaf.browser
+            var shown = b.bookmarksShown ? qsTr("Bookmarks") : Utils.shownUrl(b.address)
+            var host = b.bookmarksShown ? "" : Utils.urlHost(b.address)
+            lines = b.title ? [b.title, host || shown] : [shown]
+        } else {
+            var sim = leaf.simulator
+            lines = sim.frontApp !== "" ? [sim.frontApp, sim.shownName]
+                  : [sim.shownName, sim.homeScreen ? qsTr("Home Screen") : sim.shortStatus]
+        }
+        if (name) lines.unshift(name)
+        var place = ""
+        for (var i = 1; i < lines.length && place === ""; i++)
+            if (lines[i] && lines[i] !== lines[0]) place = lines[i]
+        return { title: lines[0] || "", place: place }
+    }
+
+    /// Where a terminal's pane is: its folder, or user@host for a remote
+    /// one.
     function placeOf(leaf) {
-        if (leaf && leaf.browser) return Utils.urlHost(leaf.browser.address)
         var t = leaf ? leaf.terminal : null
         if (!t) return ""
         if (tabs.isRemoteProcess(t.foregroundProcessName))
@@ -346,6 +376,8 @@ Rectangle {
     readonly property var promptGlyph: ({ kind: "prompt", half: "" })
     // A browser pane, or a tab whose only pane is one: a globe.
     readonly property var globeGlyph: ({ kind: "globe", half: "" })
+    // A simulator pane, or a tab whose only pane is one: a handheld device.
+    readonly property var deviceGlyph: ({ kind: "device", half: "" })
 
     /// How a split tab is divided, from its panes' places as
     /// TerminalTabs.panePlaceWords names them ("left", "top-right",
@@ -634,6 +666,22 @@ Rectangle {
         if (!c) return
         if (c.to.root && panes && panes.itemAt(tabs.currentIndex) === c.to.root) c.from = null
         else _chosen = null
+    }
+
+    // Tab `index` selected other than in the sidebar (TerminalTabs.tabSelected):
+    // from the tab strip, Next Tab or Previous Tab, the bell, or a pane focused
+    // from elsewhere. Its card opens as a click on it opens it (row._click): a
+    // split tab's panes listed, kept in view as they grow in (showCurrentTimer),
+    // and the tab shown before left as it was. A selection the sidebar made
+    // (_chosen, whichever of this and _tabShown runs first) is its own: Next
+    // Card and Previous Card, and a card's note button, list no panes.
+    function _openSelectedCard(index) {
+        if (!tabs || !panes || index < 0 || index >= tabs.tabsModel.count) return
+        var root = panes.itemAt(index)
+        if (!root || (_chosen && _chosen.to.root === root)) return
+        var id = tabs.tabsModel.get(index).tabUuid || ""
+        var live = root.allLeaves().filter(function(l) { return l && l._alive })
+        if (live.length > 1 && !isExpanded(id)) setExpanded(id, true)
     }
 
     /// In row `r`, the tab shown's, the card of the pane last chosen in the
@@ -965,25 +1013,65 @@ Rectangle {
     // background, the title's for the text colour (the hover, pressed and
     // selected cards are mixed from the two as from a profile's), the
     // borders', and the secondary text's for the lines under the title. The
-    // badge still keeps its digits readable.
+    // badge still keeps its digits readable. The selected card's, a pane's
+    // card's and a split tab's group's (its fill and its edge, on the tab
+    // shown and on another) are mixed or taken from those until one is
+    // picked for them too; with profile colours, always.
     component CardTheme: QtObject {
         property QtObject profile: null
 
         // Settings > Sidebar > Use Profile Colors, off. A colour picked there
-        // that is empty is drawn as it starts.
-        readonly property bool picked: !appSettings.sidebarUseProfileColors
+        // that is empty is drawn as it starts. Settings > Sidebar sets it,
+        // to show the colours picked there whatever the setting.
+        property bool picked: !appSettings.sidebarUseProfileColors
         readonly property var _defaults: appSettings.defaultSidebarColors
         readonly property color bg: picked ? (appSettings.sidebarCardColor || _defaults.sidebarCardColor)
                                   : profile ? profile.backgroundColor : "#000000"
         readonly property color fg: picked ? (appSettings.sidebarCardTitleColor || _defaults.sidebarCardTitleColor)
                                   : profile ? profile.fontColor : "#ffffff"
+        // A colour picked for what is otherwise mixed or taken from the
+        // others: empty while none is.
+        function _own(key) { return picked ? appSettings[key] : "" }
         readonly property color cardColor: bg
         readonly property color hoverColor: Utils.mix(bg, fg, appSettings.sidebarSelectionStrength / 2)
-        readonly property color selectedColor: Utils.mix(bg, fg, appSettings.sidebarSelectionStrength)
+        readonly property color selectedColor: _own("sidebarCardSelectedColor")
+                                               || Utils.mix(bg, fg, appSettings.sidebarSelectionStrength)
+        // A split tab's card holding its panes' cards (Card.grouped), and
+        // those cards: the text colour over the card's own, a quarter of
+        // Selection Strength stronger at each step, so that each stands apart
+        // from the one before. The tab's card at rest (groupColor, the card's
+        // own until one is picked), under the pointer; a pane's card at rest,
+        // under the pointer; the focused pane's, selected (selectedColor).
+        // A picked one is a step from its own.
+        readonly property real _groupStep: appSettings.sidebarSelectionStrength / 4
+        readonly property color groupColor: _own("sidebarGroupColor") || bg
+        readonly property color groupHoverColor: Utils.mix(groupColor, fg, _groupStep)
+        // The tab shown's.
+        readonly property color groupSelectedColor: _own("sidebarGroupSelectedColor") || bg
+        readonly property color groupSelectedHoverColor: Utils.mix(groupSelectedColor, fg, _groupStep)
+        readonly property string _ownPane: _own("sidebarPaneCardColor")
+        readonly property color paneColor: _ownPane || Utils.mix(bg, fg, 2 * _groupStep)
+        readonly property color paneHoverColor: _ownPane ? Utils.mix(paneColor, fg, _groupStep)
+                                                         : Utils.mix(bg, fg, 3 * _groupStep)
         // A pressed card is its colour this much nearer the text colour.
         readonly property real pressStrength: 0.05
         readonly property color edgeColor: picked ? (appSettings.sidebarCardBorderColor || _defaults.sidebarCardBorderColor)
                                          : Utils.mix(bg, fg, 0.25)
+        // A split tab's group's edge, on another tab and on the tab shown:
+        // the cards' until one is picked.
+        readonly property color groupEdgeColor: _own("sidebarGroupBorderColor") || edgeColor
+        // Settings > Sidebar > Selected Group Border, Profile Color: the tab
+        // shown's in its profile's text colour, as Use Profile Colors draws
+        // the selected border, whichever colours the cards are in. A tab's
+        // card is in the profile the tab follows, its focused pane's.
+        readonly property color _profileFg: profile ? profile.fontColor : fg
+        readonly property color profileEdgeColor: readable(_profileFg, groupSelectedColor, minContrast)
+        readonly property color groupSelectedEdgeColor: appSettings.sidebarGroupSelectedBorderProfile ? profileEdgeColor
+            : _own("sidebarGroupSelectedBorderColor") || selectedEdgeColor
+        // Settings > Sidebar > Selected Border Width: the selected card's
+        // edge and the tab shown's group's, 1 to 4 px, drawn inside them as
+        // any edge is.
+        readonly property int selectedEdgeWidth: Math.max(1, Math.min(4, Math.round(appSettings.sidebarSelectedBorderWidth)))
         readonly property color tooltipColor: Utils.mix(bg, fg, 0.12)
         readonly property color titleColor: picked ? fg : readable(fg, selectedColor, minContrast)
         // The note, a split tab's pane count and its mark; the folder or
@@ -1033,6 +1121,24 @@ Rectangle {
                 if (contrast(m, on) >= least) return m
             }
             return toward
+        }
+
+        // The text of a card not selected (Card._ink): `c` over `on`, the
+        // card's colour, at Settings > Sidebar > Unselected Text Opacity, or
+        // nearer `c` in steps of 0.05 as far as it takes to stand 4.5:1 on
+        // it (WCAG's for small text), or minContrast where `c` itself stands
+        // less than that; `c` where not even `c` does. dimAmount is how much
+        // of `c` that is, 1 for all of it; a card's icon shows as much as
+        // its title does.
+        function dimAmount(c, on) {
+            var least = contrast(c, on) >= 4.5 ? 4.5 : minContrast
+            for (var a = appSettings.sidebarUnselectedTextOpacity; a < 0.999; a += 0.05)
+                if (contrast(Utils.mix(on, c, a), on) >= least) return a
+            return 1
+        }
+        function dimmed(c, on) {
+            var a = dimAmount(c, on)
+            return a >= 1 ? c : Utils.mix(on, c, a)
         }
 
         // The dimmest mix of the background and text colours, from `alpha` of
@@ -1151,17 +1257,19 @@ Rectangle {
         Accessible.ignored: true
 
         // A browser's: the system's globe, in the card's title colour, as
-        // high as the window drawn for a terminal and centred where it is.
+        // high as the window drawn for a terminal and centred where it is. A
+        // simulator pane's: a handheld device, drawn the same way.
         readonly property bool _globe: !!glyph && glyph.kind === "globe"
+        readonly property bool _device: !!glyph && glyph.kind === "device"
         Image {
-            objectName: "globe"
-            visible: icon._globe
+            objectName: icon._device ? "device" : "globe"
+            visible: icon._globe || icon._device
             anchors.centerIn: parent
             width: icon.height
             height: icon.height
             readonly property color _colour: icon.theme ? icon.theme.titleColor : "white"
-            source: visible ? "image://sfsymbol/globe?size=" + Math.round(icon.height) + "&mono=1&color="
-                              + String(_colour).substring(1) : ""
+            source: visible ? "image://sfsymbol/" + (icon._device ? "ipodtouch" : "globe") + "?size="
+                              + Math.round(icon.height) + "&mono=1&color=" + String(_colour).substring(1) : ""
             sourceSize: Qt.size(2 * Math.round(icon.height), 2 * Math.round(icon.height))
             fillMode: Image.PreserveAspectFit
         }
@@ -1173,10 +1281,11 @@ Rectangle {
         function shadowBlur(softness) { return 2.4 * softness * sizeScale }
         function shadowSpread(softness) { return 0.2 * softness * sizeScale }
 
-        // A terminal's: its window.
+        // A terminal's: its window. None over the globe or the device: it
+        // is drawn after them, and its body would hide them.
         Item {
             anchors.fill: parent
-            visible: !icon._globe
+            visible: !icon._globe && !icon._device
 
             RectangularShadow {
                 anchors.fill: parent
@@ -1305,15 +1414,22 @@ Rectangle {
         property real _fullness: full ? 1 : 0
         Behavior on _fullness { NumberAnimation { duration: Utils.sidebarMotionDuration; easing.type: Easing.OutCubic } }
         readonly property bool _showAll: full || _fullness > 0
+        // A browser pane's card, or a simulator pane's, or a tab's whose
+        // only pane is one (sidebar.cardTextOf): its title and its place
+        // beside the icon, the place under the title (titleSlot), both
+        // whole folded too, on as many lines as they take, at word
+        // boundaries, and within a word too long for a line, such as an
+        // address. Folded, under them it has only the note's first line.
+        property bool whole: false
         // The title whole, on as many lines as it takes. Its row stays as
         // high as with one line, the icon and all in it where they were;
         // the lines past it hang below it, and the lines under the title
         // move down as far, in whole pixels, as the layout has them.
-        readonly property bool _titleWrapped: _showAll
-        readonly property real _titleOverhang: _titleWrapped
+        readonly property bool _titleWrapped: _showAll || whole
+        readonly property real _titleOverhang: _titleWrapped && !whole
             ? Math.max(0, Math.ceil(titleText.implicitHeight) - Math.ceil(titleRow.implicitHeight)) : 0
         readonly property string _compactLine: note.trim() !== "" ? "note"
-                                             : place !== "" ? "place"
+                                             : place !== "" && !whole ? "place"
                                              : paneCount !== "" ? "panes" : ""
         // Above its lines, and below them.
         readonly property real _padding: 8
@@ -1401,6 +1517,17 @@ Rectangle {
         property var iconRegion: null
         property real iconSize: 42
         readonly property bool _iconShown: appSettings.sidebarShowSessionIcons
+        // A split tab's card with its panes' cards listed in it (the row's
+        // groupFill and groupEdge): the row draws its fill under them all
+        // and its edge round them all, in the colours this card has, so the
+        // card draws no edge of its own and lifts with them, not by itself.
+        // Selected, the edge alone marks it: the selected fill is left to
+        // the focused pane's card, in it.
+        property bool grouped: false
+        readonly property int edgeWidth: selected && theme ? theme.selectedEdgeWidth : 1
+        readonly property color edgeColour: !theme ? "transparent"
+            : grouped ? (selected ? theme.groupSelectedEdgeColor : theme.groupEdgeColor)
+            : selected ? theme.selectedEdgeColor : theme.edgeColor
 
         signal leftClicked()
         signal leftDoubleClicked()
@@ -1468,7 +1595,7 @@ Rectangle {
         Component.onDestruction: if (_selField) selectionGone()
 
         function _rawText(f) {
-            return f === titleText ? title : f === summary ? note : f === placeLine ? place
+            return f === titleText ? title : f === summary ? note : f === placeLine || f === wholePlace ? place
                  : f === branchText ? branch : f === repoLine ? repoUrl : paneCount
         }
 
@@ -1484,7 +1611,7 @@ Rectangle {
 
         // The line under (x, y), in the card's coordinates, if any.
         function _fieldAt(x, y) {
-            var fields = [titleText, summary, branchText, placeLine, repoLine, paneCountLine]
+            var fields = [titleText, wholePlace, summary, branchText, placeLine, repoLine, paneCountLine]
             for (var i = 0; i < fields.length; i++) {
                 var f = fields[i]
                 if (!f.visible) continue
@@ -1536,18 +1663,33 @@ Rectangle {
                                  : body.implicitHeight + 2 * _padding
         clip: _fullness > 0 && _fullness < 1
         radius: 8
+        // Its colour away from the pointer. In a split tab's card (pane,
+        // Card.grouped), a step apart from it and from each other
+        // (CardTheme.paneColor).
+        readonly property color _restColour: !theme ? "transparent"
+            : grouped ? (selected ? theme.groupSelectedColor : theme.groupColor)
+            : selected ? theme.selectedColor
+            : pane ? theme.paneColor : theme.cardColor
         color: {
             if (!theme) return "transparent"
-            var base = selected ? theme.selectedColor
-                     : _hovered ? theme.hoverColor : theme.cardColor
+            var base = !_hovered ? _restColour
+                     : grouped ? (selected ? theme.groupSelectedHoverColor : theme.groupHoverColor)
+                     : selected ? theme.selectedColor
+                     : pane ? theme.paneHoverColor : theme.hoverColor
             return cardMouse.pressed && !cardMouse.dragged ? Utils.mix(base, theme.fg, theme.pressStrength) : base
         }
-        border.width: selected ? 2 : 1
+        // Its text, `c`: dimmed on a card neither selected nor under the
+        // pointer (CardTheme.dimmed), on its colour away from the pointer.
+        // The tab shown's card is selected, grouped too; of a split tab's
+        // panes, the focused one's on the tab shown.
+        readonly property bool _dimmed: !selected && !_hovered
+        function _ink(c) { return _dimmed && theme ? theme.dimmed(c, _restColour) : c }
+        border.width: grouped ? 0 : edgeWidth
         // Lifted while it can be moved: once held still (moveHold), so a
         // drag from its text will move it, and while it moves.
-        scale: _grabbed ? 1.03 : 1
+        scale: _grabbed && !grouped ? 1.03 : 1
         Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
-        border.color: theme ? (selected ? theme.selectedEdgeColor : theme.edgeColor) : "transparent"
+        border.color: edgeColour
         Behavior on color { ColorAnimation { duration: 80 } }
 
         HoverHandler { id: cardHover }
@@ -1669,8 +1811,8 @@ Rectangle {
                       : card._selField === summary && !card._selWhole ? card._shownNote(card._selText)
                       : card._selText
                 font: card._selField ? card._selField.font : titleText.font
-                // The note, the full card's title and the repository's url
-                // wrap, the url anywhere.
+                // The note, the full card's title, a whole card's place and
+                // the repository's url wrap, the url anywhere.
                 wrapMode: !card._selField ? TextEdit.NoWrap
                         : card._selField.wrapMode === Text.Wrap ? TextEdit.Wrap
                         : card._selField.wrapMode === Text.WrapAnywhere ? TextEdit.WrapAnywhere
@@ -1716,6 +1858,7 @@ Rectangle {
                     size: card.iconSize
                     glyph: card.iconGlyph
                     region: card.iconRegion
+                    opacity: card._dimmed && card.theme ? card.theme.dimAmount(card.theme.titleColor, card._restColour) : 1
                     Layout.preferredWidth: implicitWidth
                     Layout.preferredHeight: implicitHeight
                     Layout.alignment: Qt.AlignVCenter
@@ -1736,19 +1879,25 @@ Rectangle {
                 // The title, in the row as high as one line of it. A line is
                 // centred in the row, as the layout centres the others; lines
                 // taller than the row start at its top and hang below it
-                // (card._titleOverhang).
+                // (card._titleOverhang). On a whole card, the title and the
+                // place under it, as far in, all their lines in the row: the
+                // row as high as they are, or as the icon, the two of them
+                // centred in it, and the icon centred on them.
                 Item {
                     id: titleSlot
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     implicitWidth: titleText.implicitWidth
-                    implicitHeight: card._titleWrapped ? titleLine.implicitHeight : titleText.implicitHeight
+                    readonly property real _wholeHeight: titleText.height
+                        + (wholePlace.visible ? body.spacing + wholePlace.height : 0)
+                    implicitHeight: card.whole ? _wholeHeight
+                                  : card._titleWrapped ? titleLine.implicitHeight : titleText.implicitHeight
 
                     Text {
                         id: titleText
                         width: parent.width
                         height: Math.ceil(implicitHeight)
-                        y: Math.max(0, Math.round((parent.height - height) / 2))
+                        y: Math.max(0, Math.round((parent.height - (card.whole ? parent._wholeHeight : height)) / 2))
                         textFormat: Text.PlainText
                         text: card.title
                         // At word boundaries, and within a word too long
@@ -1758,7 +1907,23 @@ Rectangle {
                         maximumLineCount: card._titleWrapped ? undefined : 1
                         font.pixelSize: 13
                         font.weight: Font.DemiBold
-                        color: card.theme ? card.theme.titleColor : "white"
+                        color: card.theme ? card._ink(card.theme.titleColor) : "white"
+                    }
+                    // A whole card's place: its page's host, its device's
+                    // name or what the device shows, whole, as the title is.
+                    Text {
+                        id: wholePlace
+                        objectName: "wholePlace"
+                        visible: card.whole && card.place !== ""
+                        y: titleText.y + titleText.height + body.spacing
+                        width: parent.width
+                        height: Math.ceil(implicitHeight)
+                        textFormat: Text.PlainText
+                        text: card.place
+                        wrapMode: Text.Wrap
+                        font.family: placeLine.font.family
+                        font.pixelSize: placeLine.font.pixelSize
+                        color: placeLine.color
                     }
                 }
 
@@ -1868,7 +2033,7 @@ Rectangle {
                                 card._noteShown ? noteButton.y + noteButton.height + 2 : 0)
                     Behavior on y { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
                     source: visible ? "image://sfsymbol/chevron.right?size=11&mono=1&color="
-                                      + String(card.theme ? card.theme.summaryColor : "#ffffff").substring(1) : ""
+                                      + String(card.theme ? card._ink(card.theme.summaryColor) : "#ffffff").substring(1) : ""
                     sourceSize: Qt.size(22, 22)
                     fillMode: Image.PreserveAspectFit
                     rotation: card.disclosureOpen ? 90 : 0
@@ -1911,8 +2076,8 @@ Rectangle {
                 lineHeightMode: Text.ProportionalHeight
                 lineHeight: 1.15
                 font.pixelSize: 11
-                color: card.theme ? card.theme.summaryColor : "white"
-                linkColor: card.theme ? card.theme.linkColor : "white"
+                color: card.theme ? card._ink(card.theme.summaryColor) : "white"
+                linkColor: card.theme ? card._ink(card.theme.linkColor) : "white"
 
                 // The same text, unseen, every link in it a link while Cmd is
                 // held: it finds the link under the pointer, and takes a
@@ -1953,12 +2118,13 @@ Rectangle {
             // first, down to 2/5 of the line less the bullet, and then the
             // place, in its middle. On a card showing all it has, the place
             // whole, wrapped anywhere (a path has few spaces), on lines of its
-            // own under the branch when the two do not fit on one.
+            // own under the branch when the two do not fit on one. A whole
+            // card has its place beside its icon, under its title, instead.
             // The branch and the place are selected apart, each a line of its
             // own.
             Item {
                 id: placeRow
-                visible: card.place !== "" && (card._showAll || card._compactLine === "place")
+                visible: card.place !== "" && !card.whole && (card._showAll || card._compactLine === "place")
                 Layout.fillWidth: true
                 implicitHeight: (_stacked ? branchText.implicitHeight : 0) + placeLine.implicitHeight
                 readonly property bool _branchShown: card.branch !== ""
@@ -2035,7 +2201,7 @@ Rectangle {
                     font.pixelSize: 11
                     // A link to the folder, as the branch is to its page.
                     font.underline: card.folder !== "" && placeHover.hovered && sidebar.commandHeld
-                    color: card.theme ? card.theme.placeColor : "white"
+                    color: card.theme ? card._ink(card.theme.placeColor) : "white"
                     HoverHandler {
                         id: placeHover
                         enabled: card.folder !== ""
@@ -2086,7 +2252,7 @@ Rectangle {
                 text: card.paneCount
                 elide: Text.ElideRight
                 font.pixelSize: 11
-                color: card.theme ? card.theme.summaryColor : "white"
+                color: card.theme ? card._ink(card.theme.summaryColor) : "white"
             }
         }
 
@@ -2203,6 +2369,10 @@ Rectangle {
             readonly property bool isCurrent: !!sidebar.tabs && tabIndex === sidebar.tabs.currentIndex
             readonly property string title: sidebar.tabs.displayTitle(model.customTitle, model.title,
                     model.currentDir, model.foregroundProcess, model.foregroundProcessLabel)
+            // A tab whose only pane is a browser's or a simulator's: what its
+            // card says, named as the tab is (sidebar.cardTextOf); else null.
+            readonly property var shown: leaves.length === 1
+                ? sidebar.cardTextOf(leaves[0], model.customTitle || "") : null
             readonly property var handedOver: {
                 rootPane    // read again once the tab's root pane is known
                 return sidebar.tabs.handedOverPanes(tabIndex, sessionManager.handovers, sidebar.panes.count)
@@ -2260,6 +2430,10 @@ Rectangle {
             }
             // Made while they grow in, and kept while they fold away.
             readonly property bool _panesListed: expanded || _reveal > 0
+            // Meanwhile the tab's card holds them (Card.grouped): they stay
+            // this far in from its right edge and its bottom one, inside its
+            // edge; from its left one, indented further (paneCard).
+            readonly property real _groupInset: 6
             // The current tab's card and its panes' kept in view while they
             // grow in, and once they are (showCurrentTimer).
             on_RevealChanged: if (_settled && expanded && isCurrent) showCurrentTimer.restart()
@@ -2414,11 +2588,32 @@ Rectangle {
                 function onPanesSupportedChanged() { row._scheduleRefresh() }
             }
 
+            // The tab's card while its panes' cards are listed in it
+            // (Card.grouped): its fill under them all, in its colour as it is
+            // drawn, and over them, its edge round them all (groupEdge). From
+            // its top to the bottom of the panes' cards, as far as they have
+            // grown in, so that it folds back to the tab's card alone.
+            Rectangle {
+                id: groupFill
+                objectName: "groupFill"
+                anchors.fill: cards
+                visible: tabCard.grouped
+                scale: cards.scale
+                radius: tabCard.radius
+                color: tabCard.color
+            }
+
             ColumnLayout {
                 id: cards
                 width: parent.width
                 // The gap over the panes' cards grows in with them (paneBox).
                 spacing: 0
+                // Lifted with the panes' cards in it while the tab's card can
+                // be moved (Card._grabbed), as far as the tab's card alone,
+                // or for a tall one 4 pixels each way at most: no further
+                // than halfway to the next tab's card.
+                scale: tabCard.grouped && tabCard._grabbed ? 1 + Math.min(0.03, 8 / Math.max(1, height)) : 1
+                Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
 
                 Card {
                     id: tabCard
@@ -2426,16 +2621,19 @@ Rectangle {
 
                     theme: CardTheme { profile: sidebar.profileOf(row.tabLeaf) }
                     selected: row.isCurrent
+                    grouped: row._panesListed
                     full: row.isCurrent
                     tabIndex: row.tabIndex
                     tabUuid: row.tabUuid
                     settled: row._settled
                     count: model.badgeCount
-                    title: row.title
+                    title: row.shown && row.shown.title !== "" ? row.shown.title : row.title
                     handedOver: row.handedOver
                     note: row.note
                     // A split tab's places are on its panes' cards.
-                    place: row.leaves.length === 1 ? sidebar.placeOf(row.leaves[0]) : ""
+                    place: row.shown ? row.shown.place
+                         : row.leaves.length === 1 ? sidebar.placeOf(row.leaves[0]) : ""
+                    whole: !!row.shown
                     folder: row.leaves.length === 1 ? sidebar.folderOf(row.leaves[0]) : ""
                     branch: row.leaves.length === 1 ? sidebar.branchOf(row.leaves[0]) : ""
                     branchHost: row.leaves.length === 1 ? sidebar.branchHostOf(row.leaves[0]) : ""
@@ -2446,12 +2644,14 @@ Rectangle {
                     disclosureOpen: row.expanded
                     noteActionText: qsTr("Tab Note…")
                     iconGlyph: row.leaves.length === 1 && row.leaves[0] && row.leaves[0].isBrowser
-                               ? sidebar.globeGlyph : row.glyph
+                               ? sidebar.globeGlyph
+                               : row.leaves.length === 1 && row.leaves[0] && row.leaves[0].isSimulator
+                               ? sidebar.deviceGlyph : row.glyph
                     moveItem: row
 
                     Accessible.role: Accessible.ListItem
-                    Accessible.name: row.title
-                    Accessible.description: paneCount
+                    Accessible.name: title
+                    Accessible.description: row.shown ? place : paneCount
                     Accessible.selectable: true
                     Accessible.selected: row.isCurrent
 
@@ -2462,14 +2662,14 @@ Rectangle {
                 }
 
                 // A split tab's panes, in its pane order, while they are
-                // listed: grown in under the tab's card, clipped and fading
-                // in, and folded away the same way (row._reveal). Each follows
-                // its pane by itself; they are made again only when the panes
-                // change.
+                // listed: grown in under the tab's card's lines, inside it
+                // (groupFill), clipped and fading in, and folded away the
+                // same way (row._reveal). Each follows its pane by itself;
+                // they are made again only when the panes change.
                 Item {
                     id: paneBox
                     Layout.fillWidth: true
-                    Layout.preferredHeight: (paneColumn.y + paneColumn.implicitHeight) * row._reveal
+                    Layout.preferredHeight: (paneColumn.y + paneColumn.implicitHeight + row._groupInset) * row._reveal
                     visible: row._reveal > 0
                     opacity: row._reveal
                     clip: row._reveal < 1
@@ -2500,7 +2700,10 @@ Rectangle {
                                 }
 
                                 Layout.fillWidth: true
-                                Layout.leftMargin: 14
+                                // Further in from the group's left edge than from
+                                // its right one: under the tab's lines, indented.
+                                Layout.leftMargin: 24
+                                Layout.rightMargin: row._groupInset
 
                                 theme: CardTheme { profile: sidebar.profileOf(paneCard.leaf) }
                                 selected: focusedHere
@@ -2510,10 +2713,14 @@ Rectangle {
                                 settled: row._settled
                                 count: badgeCount
                                 badgeSize: 14
-                                title: leaf ? leaf.paneHeaderTitle : ""
+                                // A browser's or a simulator's: what it shows,
+                                // named as the pane is (sidebar.cardTextOf).
+                                readonly property var _shown: sidebar.cardTextOf(leaf, leaf ? leaf.paneName : "")
+                                title: _shown ? _shown.title : leaf ? leaf.paneHeaderTitle : ""
                                 handedOver: leaf ? leaf.handedOver : []
                                 note: paneNote
-                                place: sidebar.placeOf(leaf)
+                                place: _shown ? _shown.place : sidebar.placeOf(leaf)
+                                whole: !!_shown
                                 folder: sidebar.folderOf(leaf)
                                 branch: sidebar.branchOf(leaf)
                                 branchHost: sidebar.branchHostOf(leaf)
@@ -2524,9 +2731,11 @@ Rectangle {
                                 // Its tab's division with its own part tinted.
                                 readonly property var region: sidebar.paneRegion(row.places[index], row.glyph)
                                 readonly property bool _browser: !!leaf && leaf.isBrowser
+                                readonly property bool _simulator: !!leaf && leaf.isSimulator
                                 iconGlyph: _browser ? sidebar.globeGlyph
+                                         : _simulator ? sidebar.deviceGlyph
                                          : region ? row.glyph : sidebar.promptGlyph
-                                iconRegion: _browser ? null : region
+                                iconRegion: _browser || _simulator ? null : region
                                 iconSize: 37
 
                                 Accessible.role: Accessible.ListItem
@@ -2553,6 +2762,18 @@ Rectangle {
                         }
                     }
                 }
+            }
+
+            Rectangle {
+                id: groupEdge
+                objectName: "groupEdge"
+                anchors.fill: cards
+                visible: tabCard.grouped
+                scale: cards.scale
+                radius: tabCard.radius
+                color: "transparent"
+                border.width: tabCard.edgeWidth
+                border.color: tabCard.edgeColour
             }
         }
     }
@@ -2605,6 +2826,7 @@ Rectangle {
             sidebar._tabShown()
             showCurrentTimer.restart()
         }
+        function onTabSelected(index) { sidebar._openSelectedCard(index) }
     }
     Component.onCompleted: showCurrentTimer.restart()
 

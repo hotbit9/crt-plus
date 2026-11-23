@@ -23,12 +23,14 @@ import QtQuick.Controls
 import QtQuick.Layouts
 
 // An AI tool in one tab asks for another of the person's tabs, or for one of
-// their browser panes (kind "browser"): Allow or Deny.
+// their browser panes (kind "browser") or simulator panes (kind "simulator"),
+// or to take over a simulated device another AI tool holds (kind "share",
+// SimulatorSharing.js): Allow or Deny.
 // One ask at a time, the others waiting behind it in the order they came --
 // except the asks one AI made together for several tabs (a group), shown and
 // answered as one, Allow All or Deny. An ask also closes when it ends elsewhere -- answered on a paired device, out
-// of time, cancelled -- and when its time runs out here. A browser pane's ask is
-// the app's own, not the daemon's: it carries `settle`, which hears the answer
+// of time, cancelled -- and when its time runs out here. A browser or simulator
+// pane's ask is the app's own, not the daemon's: it carries `settle`, which hears the answer
 // ("allow" or "deny") or that its time ran out ("expired") in place of the
 // backend.
 //
@@ -103,6 +105,9 @@ ApplicationWindow {
             reason: ask.reason || "",
             kind: ask.kind || "tab",
             targetUrl: ask.targetUrl || "",
+            targetDevice: ask.targetDevice || "",
+            holderAi: ask.holderAi || "",
+            holderTitle: ask.holderTitle || "",
             settle: ask.settle || null
         }
         // The same ask again takes its old place, with the time it has now.
@@ -185,9 +190,16 @@ ApplicationWindow {
         var who = ask.askerAi !== "" ? ask.askerAi : "An AI tool"
         var from = ask.askerTitle !== "" ? " in the tab \"" + ask.askerTitle + "\"" : " in another tab"
         if (asks.length > 1) return who + from + " asks to use " + asks.length + " of your tabs:"
+        if (ask.kind === "share")
+            return who + from + " wants to take over " + (ask.targetDevice !== "" ? ask.targetDevice : "a simulated device")
+                   + " from " + (ask.holderAi !== "" ? ask.holderAi : "the AI tool")
+                   + (ask.holderTitle !== "" ? " in the tab \"" + ask.holderTitle + "\"." : " in another tab.")
         if (ask.kind === "browser")
             return who + from + (ask.targetTitle !== "" ? " asks to use your browser pane \"" + ask.targetTitle + "\"."
                                                         : " asks to use one of your browser panes.")
+        if (ask.kind === "simulator")
+            return who + from + (ask.targetTitle !== "" ? " asks to use your simulator pane \"" + ask.targetTitle + "\"."
+                                                        : " asks to use one of your simulator panes.")
         var what = ask.targetTitle !== "" ? " asks to use your tab \"" + ask.targetTitle + "\"."
                                           : " asks to use one of your tabs."
         return who + from + what
@@ -200,6 +212,8 @@ ApplicationWindow {
     function runningText(ask) {
         if (ask && ask.kind === "browser")
             return ask.targetUrl !== "" ? "Showing there now: " + ask.targetUrl : ""
+        if (ask && ask.kind === "simulator")
+            return ask.targetDevice !== "" ? "Showing there now: " + ask.targetDevice : ""
         if (!ask || ask.targetCommand === "") return ""
         return "Running there now: " + ask.targetCommand
                + (ask.targetFolder !== "" ? " — in " + ask.targetFolder : "")
@@ -248,8 +262,10 @@ ApplicationWindow {
             wrapMode: Text.WordWrap
             font.bold: true
             textFormat: Text.PlainText
-            text: dialog.current && dialog.current.kind === "browser" ? qsTr("Hand a browser pane to an AI tool?")
-                                                                     : qsTr("Hand a tab to an AI tool?")
+            text: dialog.current && dialog.current.kind === "share" ? qsTr("Lend a simulated device to another AI tool?")
+                  : dialog.current && dialog.current.kind === "browser" ? qsTr("Hand a browser pane to an AI tool?")
+                  : dialog.current && dialog.current.kind === "simulator" ? qsTr("Hand a simulator pane to an AI tool?")
+                  : qsTr("Hand a tab to an AI tool?")
         }
 
         // The tabs' titles, the AI's name, the command and folder, and the
@@ -313,8 +329,12 @@ ApplicationWindow {
             textFormat: Text.PlainText
             text: dialog.shown.length > 1
                   ? qsTr("If you allow it, it may type commands in those tabs and run them, start AI tools there, read them and close them, until its own tab closes or you take them back.")
+                  : dialog.current && dialog.current.kind === "share"
+                  ? qsTr("If you allow it, it uses the device now, and the other AI tool's simulator tools wait until it comes back, when this one's task ends. If you deny it, it gets another device if one is free, or waits in line. If you do not answer, CRT Plus asks the AI tool that has it.")
                   : dialog.current && dialog.current.kind === "browser"
                   ? qsTr("If you allow it, it may read the page, click, scroll, take screenshots and go to other pages there, and, as Settings > AI allows, type, run scripts and close the pane. The page may be signed in to your accounts.")
+                  : dialog.current && dialog.current.kind === "simulator"
+                  ? qsTr("If you allow it, it may take screenshots of the device there, touch its screen, press its buttons, turn, fold and shake it, boot it, shut it down, show another device in the pane, and, as Settings > AI allows, type and close the pane. The device's apps may be signed in to your accounts.")
                   : qsTr("If you allow it, it may type commands in that tab and run them, start AI tools there, read it and close it, until its own tab closes or you take the tab back.")
         }
 

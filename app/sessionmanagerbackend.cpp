@@ -439,6 +439,7 @@ SessionManagerBackend::SessionManagerBackend(QObject *parent)
         emit profileRequested(requestId, profileOpName(op), profileScopeName(scope), tabId, paneId, paneIds,
                               QString::fromUtf8(name), QString::fromUtf8(other), QString::fromUtf8(settings));
     }, Qt::QueuedConnection);
+    connect(DaemonClient::instance(), &DaemonClient::sessionTurn, this, &SessionManagerBackend::sessionTurn);
     // Queued for the same reason: opening a browser pane splits a pane.
     connect(DaemonClient::instance(), &DaemonClient::browserRequested,
             this, [this](quint32 requestId, const QString &requester, const QString &browserId, int action,
@@ -844,6 +845,44 @@ QVariantMap SessionManagerBackend::browserAskLimits() const
     };
 }
 
+QVariantMap SessionManagerBackend::simulatorActions() const
+{
+    return {
+        {QStringLiteral("open"), int(SIMULATOR_OPEN)},
+        {QStringLiteral("list"), int(SIMULATOR_LIST)},
+        {QStringLiteral("close"), int(SIMULATOR_CLOSE)},
+        {QStringLiteral("ask"), int(SIMULATOR_ASK)},
+        {QStringLiteral("screenshot"), int(SIMULATOR_SCREENSHOT)},
+        {QStringLiteral("tap"), int(SIMULATOR_TAP)},
+        {QStringLiteral("swipe"), int(SIMULATOR_SWIPE)},
+        {QStringLiteral("longPress"), int(SIMULATOR_LONG_PRESS)},
+        {QStringLiteral("appearance"), int(SIMULATOR_APPEARANCE)},
+        {QStringLiteral("type"), int(SIMULATOR_TYPE)},
+        {QStringLiteral("press"), int(SIMULATOR_PRESS)},
+        {QStringLiteral("device"), int(SIMULATOR_DEVICE)},
+        {QStringLiteral("show"), int(SIMULATOR_SHOW)},
+        {QStringLiteral("borrow"), int(SIMULATOR_BORROW)},
+        {QStringLiteral("shareReply"), int(SIMULATOR_SHARE_REPLY)},
+        {QStringLiteral("shareStatus"), int(SIMULATOR_SHARE_STATUS)},
+        {QStringLiteral("return"), int(SIMULATOR_RETURN)},
+    };
+}
+
+bool SessionManagerBackend::sendCrtPlusNotice(const QString &sessionId, const QString &text)
+{
+    return DaemonClient::instance()->sendTabNotice(sessionId, text);
+}
+
+QVariantMap SessionManagerBackend::simulatorLimits() const
+{
+    return {
+        {QStringLiteral("maxGestureMs"), int(SIMULATOR_MAX_GESTURE_MS)},
+        {QStringLiteral("typeMaxChars"), int(SIMULATOR_TYPE_MAX_CHARS)},
+        {QStringLiteral("keyMaxTimes"), int(SIMULATOR_KEY_MAX_TIMES)},
+        {QStringLiteral("shareWaitMaxMinutes"), SIMULATOR_SHARE_WAIT_MAX_MINUTES},
+    };
+}
+
 QVariantMap SessionManagerBackend::browserStatuses() const
 {
     return {
@@ -1129,6 +1168,11 @@ void SessionManagerBackend::_onDaemonConnected()
         _panesSupported = supported;
         emit panesSupportedChanged();
     }
+    const bool notices = (DaemonClient::instance()->negotiatedCapabilities2() & CAP2_APP_NOTICE) != 0;
+    if (notices != _noticesSupported) {
+        _noticesSupported = notices;
+        emit noticesSupportedChanged();
+    }
     const QStringList waiting = _adoptions.keys();
     for (const QString &tabId : waiting)
         _queueAdoption(tabId);
@@ -1327,7 +1371,7 @@ void SessionManagerBackend::_endAdoptionHere(const QString &tabId)
 
 // A pane has a copy of the note of `from` now. A tab still to take that note
 // takes it from the pane instead: moving the note of `from` would leave the
-// pane its copy. The record of `from` is left to the orphan collection.
+// pane its copy. The record of `from` stays.
 void SessionManagerBackend::_noteMigrated(const QString &from, const QString &to)
 {
     if (!DaemonClient::isLowercaseUuid(to) || from == to) return;
@@ -1429,11 +1473,6 @@ QString SessionManagerBackend::loginShell() const
 {
     const QString shell = qEnvironmentVariable("SHELL");
     return shell.isEmpty() ? QStringLiteral("/bin/sh") : shell;
-}
-
-void SessionManagerBackend::collectOrphanNotes()
-{
-    DaemonClient::instance()->collectOrphanNotes();
 }
 
 void SessionManagerBackend::destroyOrphanSessions()

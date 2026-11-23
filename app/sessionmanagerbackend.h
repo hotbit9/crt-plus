@@ -44,11 +44,17 @@ class SessionManagerBackend : public QObject {
     /// Kept through a disconnect, so the notes do not switch models while the
     /// app reconnects.
     Q_PROPERTY(bool panesSupported READ panesSupported NOTIFY panesSupportedChanged)
+    /// Whether the daemon granted CAP2_APP_NOTICE on the last connection: CRT
+    /// Plus's own notices to a session's AI tool (sendCrtPlusNotice) and the
+    /// turns hooks report (sessionTurn), which lending a simulated device from
+    /// one AI tool to another needs. False with a daemon from before them.
+    Q_PROPERTY(bool noticesSupported READ noticesSupported NOTIFY noticesSupportedChanged)
 public:
     explicit SessionManagerBackend(QObject *parent = nullptr);
 
     QVariantMap handovers() const { return _handovers; }
     bool panesSupported() const { return _panesSupported; }
+    bool noticesSupported() const { return _noticesSupported; }
 
     /// Tab notes, kept by tab id. Usable while a daemon that granted
     /// CAP2_PANES and notes is connected.
@@ -79,12 +85,9 @@ public:
     /// when the daemon is too busy for it; meanwhile a pane's note migration
     /// from one of its sources waits for it.
     Q_INVOKABLE void adoptTabNote(const QString &tabId, const QStringList &sources);
-    /// Whether an adoptTabNote() for this tab is still waiting for the daemon.
-    /// The notes of its sources must not be collected as orphans meanwhile.
-    Q_INVOKABLE bool tabNoteAdoptionPending(const QString &tabId) const { return _adoptions.contains(tabId); }
-    /// The sources of that waiting adoption, empty when none waits. Saved
-    /// with the tab, so that the next launch sends it again should this run
-    /// end before the daemon has done it.
+    /// The sources of an adoptTabNote() for this tab still waiting for the
+    /// daemon, empty when none waits. Saved with the tab, so that the next
+    /// launch sends it again should this run end before the daemon has done it.
     Q_INVOKABLE QStringList tabNoteAdoptionSources(const QString &tabId) const { return _adoptions.value(tabId); }
 
     /// The person's answer to a handoverAsked(). Nothing is sent for an ask
@@ -97,9 +100,6 @@ public:
     Q_INVOKABLE void queryDaemonSessions();
     Q_INVOKABLE void destroyDaemonSession(const QString &uuid);
     Q_INVOKABLE void destroyOrphanSessions();
-    /// Ask the daemon to drop note records no live session or window can reach.
-    /// Only safe once a restore has settled -- see NOTE_OP_GC.
-    Q_INVOKABLE void collectOrphanNotes();
     Q_INVOKABLE void sendProfileList(const QVariantList &profiles, int version);
 
     /// The built-in auto-answer trigger phrases, as
@@ -205,6 +205,22 @@ public:
     /// reasonMax, the most bytes of a reason, and cooldownMs, how long the
     /// person's no to one requester for one pane stands.
     Q_INVOKABLE QVariantMap browserAskLimits() const;
+    /// The SIMULATOR_* BrowserAction values of protocol.h, by name, for a
+    /// browserRequested() in a simulator pane: open, list, close, ask,
+    /// screenshot, tap, swipe, longPress, appearance, type, press, device,
+    /// show, borrow, shareReply, shareStatus and return. Answered as the
+    /// browser ones are, with browserStatuses().
+    Q_INVOKABLE QVariantMap simulatorActions() const;
+    /// CRT Plus's own notice to the AI tool of `sessionId`, into its inbox as a
+    /// message from CRT Plus (MSG_TAB_NOTICE). False when nothing was sent: no
+    /// daemon, one without noticesSupported, or text no notice can carry
+    /// (empty, too long, or with control characters other than newline and tab).
+    Q_INVOKABLE bool sendCrtPlusNotice(const QString &sessionId, const QString &text);
+    /// Their limits (protocol.h): maxGestureMs, the longest swipe or long
+    /// press; typeMaxChars, the most characters SIMULATOR_TYPE types;
+    /// keyMaxTimes, the most times it presses its key; and
+    /// shareWaitMaxMinutes, the longest wait a holder may ask a borrower for.
+    Q_INVOKABLE QVariantMap simulatorLimits() const;
     /// An AI tool's CLOSE_PANE of `sessionId` was not carried out, as it would
     /// close the last tab of the last window: the tool hears so at once
     /// instead of an unknown outcome. Nothing without CAP2_CONTROL_ORIGIN.
@@ -374,6 +390,10 @@ signals:
     void handoverGrouped(uint groupId, const QVariantList &askIds);
     void handoversChanged();
     void panesSupportedChanged();
+    void noticesSupportedChanged();
+    /// A Claude Code turn that hooks report began (`busy`) or ended in
+    /// `sessionId`; after each connection, once for each turn under way then.
+    void sessionTurn(const QString &sessionId, bool busy);
     /// The kept value of this tab's note changed, or it became known.
     void tabNoteChanged(const QString &tabId);
     /// A connection came or went: what tabNoteKnown() says may have changed
@@ -514,6 +534,7 @@ private:
         quint32 revision = 0;
     };
     bool _panesSupported = false;
+    bool _noticesSupported = false;
     QHash<QString, TabNote> _tabNotes;           // tab id -> last value from the daemon
     QHash<quint32, QString> _tabNoteWrites;      // request id -> tab id, unanswered
     QSet<quint32> _tabNoteDeletes;               // unanswered deletes, whose answers are not kept

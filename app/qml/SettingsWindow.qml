@@ -26,7 +26,7 @@ import QtQuick.Layouts 1.3
 ApplicationWindow {
     id: settings_window
     title: qsTr("Settings")
-    width: 700
+    width: 780
     height: 720
 
     onVisibleChanged: if (!visible) appRoot.settingsOwnerWindow = null
@@ -58,6 +58,7 @@ ApplicationWindow {
         { icon: ">_",     label: qsTr("Terminal") },
         { icon: "",       symbol: "sidebar.left", label: qsTr("Sidebar") },
         { icon: "",       symbol: "globe", label: qsTr("Web"), key: "web" },
+        { icon: "",       symbol: "ipodtouch", label: qsTr("Simulator") },
         { icon: "\u2726", label: qsTr("AI"), key: "ai" },
         { icon: "\u21C4", label: qsTr("Remote") }
     ]
@@ -201,6 +202,14 @@ ApplicationWindow {
             }
             Item {
                 SettingsWebTab {
+                    anchors {
+                        fill: parent
+                        margins: 20
+                    }
+                }
+            }
+            Item {
+                SettingsSimulatorTab {
                     anchors {
                         fill: parent
                         margins: 20

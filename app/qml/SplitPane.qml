@@ -21,6 +21,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Window
 import CoolRetroTerm 1.0
 
 import "Components"
@@ -34,14 +35,23 @@ Item {
     readonly property bool isLeaf: splitOrientation === -1
 
     property TerminalContainer terminal: null
-    // What a leaf shows: "terminal", or "browser" for a web page in place of
-    // a terminal. A browser pane starts no shell and has no session, so no
-    // profile, badge or note of its own either.
+    // What a leaf shows: "terminal", "browser" for a web page in place of a
+    // terminal, or "simulator" for a simulated device's screen. A browser or
+    // simulator pane starts no shell and has no session, so no profile, badge
+    // or note of its own either.
     property string paneKind: "terminal"
     readonly property bool isBrowser: isLeaf && paneKind === "browser"
+    readonly property bool isSimulator: isLeaf && paneKind === "simulator"
     // A browser pane's page (browserComponent), as `terminal` is a terminal
     // pane's: it goes with the pane through splits, promotions and swaps.
     property Item browser: null
+    // A simulator pane's screen (simulatorComponent), which goes with its
+    // pane as a page does.
+    property Item simulator: null
+    // Whether this pane, or one inside it, is a simulator pane: the window
+    // bar's simulator button is lit while the tab in front has one.
+    readonly property bool hasSimulatorPane: isLeaf ? !!simulator
+        : (!!child1 && child1.hasSimulatorPane) || (!!child2 && child2.hasSimulatorPane)
     property QtObject paneProfileSettings: null
     // The profile the pane is drawn in: its own, else the window's.
     readonly property QtObject effectiveProfile: paneProfileSettings || terminalWindow.profileSettings
@@ -111,18 +121,21 @@ Item {
     property bool paneHeaderShown: true
     // A header names each pane of a split tab. A tab's only pane has none, and
     // neither has a promoted survivor's wrapper (it has no parent pane). A
-    // browser pane always has one: it is the page's toolbar.
-    readonly property bool paneHeaderVisible: isLeaf && _alive && (!!parentSplitPane || !!browser)
-    // A browser's toolbar is taller, for its buttons and address field.
-    readonly property int _paneHeaderBarHeight: browser ? 36 : Math.max(20, Math.ceil(paneHeaderLabel.implicitHeight) + 8)
+    // browser pane always has one: it is the page's toolbar; so has a
+    // simulator pane, for its device and its buttons.
+    readonly property bool paneHeaderVisible: isLeaf && _alive && (!!parentSplitPane || !!browser || !!simulator)
+    // A browser's toolbar is taller, for its buttons and address field, and
+    // a simulator pane's for its buttons.
+    readonly property int _paneHeaderBarHeight: browser || simulator ? 36
+        : Math.max(20, Math.ceil(paneHeaderLabel.implicitHeight) + 8)
     // The top border of the pane's screen frame. The header sits on it, so the
     // frame stays as thick at the top as at the bottom; only a border thinner
     // than the header makes room for the rest. Worked out from the pane's own
     // size, which the terminal's depends on.
     readonly property real _frameSideBorder: {
         var ps = effectiveProfile
-        // A page has no screen frame.
-        if (browser || !ps || !(ps.frameSize > 0)) return 0
+        // A page or a simulated screen has no screen frame.
+        if (browser || simulator || !ps || !(ps.frameSize > 0)) return 0
         return Utils.frameSideBorder(ps.frameSize, terminalWindow.normalizedWindowScale, width, height)
     }
     readonly property real _frameTopBorder: {
@@ -140,9 +153,13 @@ Item {
         return ps && ps.frameSize > 0 && ps.paneHeaderTitleSpace >= 0 ? ps.paneHeaderTitleSpace : _paneHeaderInset
     }
     // The room the header takes above the terminal: none while it is hidden or
-    // fits on the frame. A browser pane's toolbar is never hidden.
-    readonly property int paneHeaderHeight: paneHeaderVisible && (paneHeaderShown || !!browser) && !_paneHeaderOnFrame
+    // fits on the frame. A browser or simulator pane's is never hidden.
+    readonly property int paneHeaderHeight: paneHeaderVisible && (paneHeaderShown || !!browser || !!simulator)
+                                            && !_paneHeaderOnFrame
                                             ? Math.ceil(_paneHeaderBarHeight - _frameTopBorder) : 0
+    // The room a simulator pane's footer (simulatorFooter) takes under its
+    // screen; none for any other pane.
+    readonly property int simulatorFooterHeight: isLeaf && !!simulator ? 30 : 0
     /// The "owner/name" of a repository from its remote's url
     /// ("git@github.com:o/n.git", "https://host/o/n"): the last two parts of
     /// its path, without ".git"; "" for none.
@@ -169,6 +186,7 @@ Item {
     readonly property string paneHeaderTitle: {
         if (paneName !== "") return paneName
         if (browser) return browser.title || browser.address
+        if (simulator) return simulator.shownName
         if (!terminal) return ""
         return terminalTabs.paneAutoTitle(terminal.title, terminal.currentDir,
                                           terminal.foregroundProcessName, terminal.foregroundProcessLabel)
@@ -207,6 +225,27 @@ Item {
         return _rootPane()._browserComponent.createObject(parentItem, props)
     }
     readonly property Component _browserComponent: browserComponent
+
+    /// A simulator pane's screen, made by the root as terminals are, showing
+    /// device `udid`; "" picks one (simulatorComponent). `savedName`: the
+    /// device's name when its pane was saved, shown should it be gone.
+    /// `appearance`: the one the pane gives the device (deviceAppearance),
+    /// "" (left as it is) if not given. `zoom`: how the screen is drawn
+    /// (zoom), "fit" if not given. `openedBy` and `openedOrder`: the AI tool
+    /// that opened it and when (see simulatorComponent); none for the
+    /// person's.
+    function _createSimulator(parentItem, udid, savedName, appearance, zoom, openedBy, openedOrder) {
+        var props = {
+            udid: udid || "", savedName: savedName || "", deviceAppearance: appearance || "",
+            zoom: zoom || "fit"
+        }
+        if (openedBy) {
+            props.openedBy = openedBy
+            props.openedOrder = openedOrder || 0
+        }
+        return _rootPane()._simulatorComponent.createObject(parentItem, props)
+    }
+    readonly property Component _simulatorComponent: simulatorComponent
 
     // The page is a native view drawn over the whole window: nothing QML draws
     // covers it, so it is frozen (shown as a still picture in the scene) while
@@ -412,6 +451,14 @@ Item {
             if (showBorder !== false && leaves.length > 1)
                 leaf.flashBorder()
         }
+        // A simulator pane: it takes the keyboard from the terminal that had
+        // it, and types nothing.
+        if (leaf && leaf.simulator && leaf._alive) {
+            leaf.simulator.forceActiveFocus()
+            _emitMainSignals(mainLeaf())
+            if (showBorder !== false && leaves.length > 1)
+                leaf.flashBorder()
+        }
     }
 
     // Push a pane's profile to the window-level profileSettings (and appSettings)
@@ -476,6 +523,13 @@ Item {
             focusedForegroundProcessChanged("", "")
             return
         }
+        if (leaf && leaf.simulator) {
+            // A simulated device: its name, and no folder or program.
+            focusedTitleChanged(leaf.simulator.shownName)
+            focusedCurrentDirChanged("")
+            focusedForegroundProcessChanged("", "")
+            return
+        }
         if (!leaf || !leaf.terminal) return
         focusedTitleChanged(leaf.terminal.title || "")
         focusedCurrentDirChanged(leaf.terminal.currentDir || "")
@@ -491,6 +545,8 @@ Item {
             leaf.terminal.activate()
         else if (leaf && leaf.browser && !leaf._addressEditing())
             leaf.browser.forceActiveFocus()
+        else if (leaf && leaf.simulator)
+            leaf.simulator.forceActiveFocus()
     }
 
     // While split() builds the new pane: its terminal's start runs a nested
@@ -503,9 +559,10 @@ Item {
     // pane cannot be split now. `keepFocus` leaves the focus where it was --
     // a pane opened for an AI tool -- instead of moving it to the new pane.
     // `newTermProps.paneKind` "browser" makes the new pane a web page opening
-    // `newTermProps.url` instead of a terminal.
+    // `newTermProps.url` instead of a terminal; "simulator" the screen of the
+    // simulated device `newTermProps.udid` ("" picks one).
     function split(orientation, newTermProps, keepFocus) {
-        if (!isLeaf || !(terminal || browser) || _splitting) return null
+        if (!isLeaf || !(terminal || browser || simulator) || _splitting) return null
         _splitting = true
         try {
             return _splitNow(orientation, newTermProps, keepFocus)
@@ -521,8 +578,10 @@ Item {
         var headerShown = paneHeaderVisible && !!parentSplitPane ? paneHeaderShown : appSettings.paneHeadersShown
         var existingTerminal = terminal
         var existingBrowser = browser
-        // What this pane shows, which its first half keeps: its terminal or its page.
-        var existingContent = existingTerminal || existingBrowser
+        var existingSimulator = simulator
+        // What this pane shows, which its first half keeps: its terminal, its
+        // page or its simulated screen.
+        var existingContent = existingTerminal || existingBrowser || existingSimulator
         var existingProfile = paneProfileSettings
         var wrapper = _terminalWrapper
 
@@ -555,10 +614,14 @@ Item {
         if (existingTerminal) {
             c1.terminal = existingTerminal
             _rootPane()._connectTerminalToPane(existingTerminal, c1)
-        } else {
+        } else if (existingBrowser) {
             c1.paneKind = "browser"
             c1.browser = existingBrowser
             _rootPane()._connectBrowserToPane(existingBrowser, c1)
+        } else {
+            c1.paneKind = "simulator"
+            c1.simulator = existingSimulator
+            _rootPane()._connectSimulatorToPane(existingSimulator, c1)
         }
 
         // Clean up wrapper from a previous removeChild. The terminal was just
@@ -566,6 +629,7 @@ Item {
         if (wrapper) {
             wrapper.terminal = null
             wrapper.browser = null
+            wrapper.simulator = null
             wrapper.paneProfileSettings = null
             wrapper.visible = false
             wrapper.destroy()
@@ -587,6 +651,19 @@ Item {
             c2.paneHeaderShown = headerShown
             c2.browser = _createBrowser(c2, termProps.url || "", termProps.openedBy || "", termProps.openedOrder || 0)
             _rootPane()._connectBrowserToPane(c2.browser, c2)
+        } else if (termProps.paneKind === "simulator") {
+            // A simulated device's screen: no profile, terminal or shell
+            // either, as a web page.
+            c2.paneKind = "simulator"
+            c2.paneName = (typeof termProps.paneName === "string") ? termProps.paneName : ""
+            c2.paneDim = paneDim
+            c2.paneHeaderShown = headerShown
+            c2.simulator = _createSimulator(c2, termProps.udid || "", "", "", "", termProps.openedBy || "",
+                                            termProps.openedOrder || 0)
+            _rootPane()._connectSimulatorToPane(c2.simulator, c2)
+            // A device asked for is shown as one picked is: booted if it is
+            // shut down, and remembered.
+            if (termProps.udid) c2.simulator.showDevice(termProps.udid)
         } else {
             // The new pane takes this one's profile, unless it comes with one of
             // its own: a closed pane put back (TerminalTabs._reopenClosedPane).
@@ -646,6 +723,7 @@ Item {
         paneProfileSettings = null
         terminal = null
         browser = null
+        simulator = null
         paneKind = "terminal"  // c1 shows what this pane showed
         _terminalWrapper = null
         paneName = ""          // moved to c1 with the terminal
@@ -670,7 +748,7 @@ Item {
                 c1.isFocused = true
                 if (_rootPane().shouldHaveFocus) {
                     if (existingTerminal) existingTerminal.activate()
-                    else existingBrowser.forceActiveFocus()
+                    else existingContent.forceActiveFocus()
                 }
             }
         } else {
@@ -749,6 +827,7 @@ Item {
             _reparentAsWrapper(survivor)
             terminal = survivor.terminal
             browser = survivor.browser
+            simulator = survivor.simulator
             paneKind = survivor.paneKind
             paneProfileSettings = survivor.paneProfileSettings
             // The name goes with the terminal. When this makes it its tab's
@@ -769,6 +848,12 @@ Item {
                 survivor.browser = null
                 survivor.paneKind = "terminal"
                 _rootPane()._connectBrowserToPane(browser, splitPaneRoot)
+            }
+            if (simulator) {
+                // Nor a simulator pane's header.
+                survivor.simulator = null
+                survivor.paneKind = "terminal"
+                _rootPane()._connectSimulatorToPane(simulator, splitPaneRoot)
             }
         } else {
             // Branch promotion: wrap survivor so its terminal descendants never move
@@ -799,6 +884,8 @@ Item {
                 leaves[i].terminal.visible = true
             if (leaves[i].browser)
                 leaves[i].browser.visible = true
+            if (leaves[i].simulator)
+                leaves[i].simulator.visible = true
         }
         if (leaves.length > 0)
             root.focusPane(leaves[0], undefined, false)
@@ -835,7 +922,7 @@ Item {
     }
 
     // Invalidate signal token, hide, and destroy a leaf's terminal + profile,
-    // or its page
+    // its page or its simulated screen
     function _destroyLeafContents(node) {
         if (node.terminal) {
             if (node.terminal._connectionToken)
@@ -848,6 +935,12 @@ Item {
                 node.browser._connectionToken.valid = false
             node.browser.visible = false
             node.browser.destroy()
+        }
+        if (node.simulator) {
+            if (node.simulator._connectionToken)
+                node.simulator._connectionToken.valid = false
+            node.simulator.visible = false
+            node.simulator.destroy()
         }
         if (node.paneProfileSettings) node.paneProfileSettings.destroy()
     }
@@ -863,12 +956,15 @@ Item {
         item.parentSplitPane = null
     }
 
-    // Explicitly DESTROY all daemon sessions in this subtree
+    // Explicitly DESTROY all daemon sessions in this subtree, and let go of
+    // a device a simulator pane in it is booting (simulatorComponent _dropBoot)
     function destroyAllSessions() {
         var leaves = allLeaves()
         for (var i = 0; i < leaves.length; i++) {
             if (leaves[i].terminal)
                 leaves[i].terminal.closeSession()
+            if (leaves[i].simulator)
+                leaves[i].simulator._dropBoot()
         }
     }
 
@@ -889,10 +985,11 @@ Item {
         return false
     }
 
-    /// A pane of this tab that is part of a split, with a terminal or a page.
+    /// A pane of this tab that is part of a split, with a terminal, a page or
+    /// a simulated screen.
     function _isSplitLeafOfThisTab(leaf) {
-        return !!(leaf && leaf.isLeaf && leaf._alive && (leaf.terminal || leaf.browser) && leaf.parentSplitPane
-                  && leaf._rootPane() === splitPaneRoot)
+        return !!(leaf && leaf.isLeaf && leaf._alive && (leaf.terminal || leaf.browser || leaf.simulator)
+                  && leaf.parentSplitPane && leaf._rootPane() === splitPaneRoot)
     }
 
     /// Swap two panes of this tab: leaves `a` and `b` trade places. Two panes
@@ -912,8 +1009,9 @@ Item {
             return false
         var siblings = a.parentSplitPane === b.parentSplitPane
         var ratio = siblings ? a.parentSplitPane._splitRatio() : 0
-        // What each pane shows, its terminal or its page, goes with it.
-        var ta = a.terminal || a.browser, tb = b.terminal || b.browser
+        // What each pane shows, its terminal, its page or its simulated
+        // screen, goes with it.
+        var ta = a.terminal || a.browser || a.simulator, tb = b.terminal || b.browser || b.simulator
         var focusedContent = a.isFocused ? ta : (b.isFocused ? tb : null)
         var badgeA = a.paneBadgeCount, badgeB = b.paneBadgeCount
         var idleA = { pending: a._aaIdlePending(), badged: a._aaIdleBadged }
@@ -947,12 +1045,11 @@ Item {
         swap("paneKind")
         swap("terminal")
         swap("browser")
+        swap("simulator")
         // No previous owner, so nothing is transferred; each pane publishes
         // the flag its terminal already had.
-        if (b.terminal) _connectTerminalToPane(ta, b)
-        else _connectBrowserToPane(ta, b)
-        if (a.terminal) _connectTerminalToPane(tb, a)
-        else _connectBrowserToPane(tb, a)
+        _connectContentToPane(ta, b)
+        _connectContentToPane(tb, a)
         b._aaIdleBadged = idleA.badged
         a._aaIdleBadged = idleB.badged
         if (idleA.pending) b._aaArmIdleBadge()
@@ -961,8 +1058,8 @@ Item {
         // Moving hid the focused terminal for a moment, which takes the
         // keyboard away; it gets it back where the person is looking.
         if (focusedContent && shouldHaveFocus) {
-            if (focusedContent === a.browser || focusedContent === b.browser) focusedContent.forceActiveFocus()
-            else focusedContent.activate()
+            if (focusedContent === a.terminal || focusedContent === b.terminal) focusedContent.activate()
+            else focusedContent.forceActiveFocus()
         }
         paneLayoutChanged(true)
         return true
@@ -1130,6 +1227,7 @@ Item {
         if (!wrapper) return
         wrapper.terminal = null
         wrapper.browser = null
+        wrapper.simulator = null
         wrapper.paneProfileSettings = null
         wrapper.visible = false
         wrapper.destroy()
@@ -1165,6 +1263,32 @@ Item {
             if (isMainPane)
                 page.isMainPane = true
             return page
+        }
+        if (isLeaf && simulator) {
+            // A simulated device: which one, by its identifier, with its name
+            // for when it is gone, the appearance the pane gives it and how
+            // its screen is zoomed, and what is the pane's own; no session.
+            // An AI tool's pane also keeps whose it is (_restoreSimulatorLeaf).
+            var device = {
+                "type": "leaf",
+                "kind": "simulator",
+                "udid": simulator.udid,
+                "deviceName": simulator.knownName,
+                "deviceAppearance": simulator.deviceAppearance,
+                "zoom": simulator.zoom,
+                "isFocused": isFocused
+            }
+            if (simulator.openedBy !== "") {
+                device.openedBy = simulator.openedBy
+                device.openedOrder = simulator.openedOrder
+            }
+            if (paneName !== "")
+                device.paneName = paneName
+            device.paneDim = paneDim
+            device.paneHeaderShown = paneHeaderShown
+            if (isMainPane)
+                device.isMainPane = true
+            return device
         }
         if (isLeaf) {
             var node = {
@@ -1236,6 +1360,7 @@ Item {
         var leaves = allLeaves()
         for (var i = 0; i < leaves.length; i++) {
             if (leaves[i].browser) return true   // a page open is worth keeping
+            if (leaves[i].simulator) return true // so is a simulated device
             var t = leaves[i].terminal
             if (!t) continue
             if (t.hasActiveProcess()) return true
@@ -1604,6 +1729,36 @@ Item {
         })
     }
 
+    /// Wire simulated screen `d` to `pane`, the leaf showing it, as a page is
+    /// (_connectBrowserToPane).
+    function _connectSimulatorToPane(d, pane) {
+        d._owningPane = pane
+        var token = { valid: true }
+        if (d._connectionToken) d._connectionToken.valid = false
+        d._connectionToken = token
+        // A press on the screen focuses its pane.
+        d.pressed.connect(function() {
+            if (!token.valid) return
+            if (!pane.isFocused) pane._rootPane().focusPane(pane)
+            else d.forceActiveFocus()
+        })
+        d.shownNameChanged.connect(function() {
+            if (!token.valid) return
+            var root = pane._rootPane()
+            var leaf = root.mainLeaf()
+            if (leaf && leaf.simulator === d)
+                root.focusedTitleChanged(d.shownName)
+        })
+    }
+
+    /// Wire `content`, what leaf `pane` shows now (its terminal, page or
+    /// simulated screen), to it.
+    function _connectContentToPane(content, pane) {
+        if (pane.terminal === content) _connectTerminalToPane(content, pane)
+        else if (pane.browser === content) _connectBrowserToPane(content, pane)
+        else _connectSimulatorToPane(content, pane)
+    }
+
     // When a shell exits: close the pane (or the whole tab if it's the last one)
     function _handleSessionFinished(pane) {
         // A window closing for good destroys its sessions after it has left
@@ -1642,13 +1797,16 @@ Item {
         readonly property color frameColor: ps ? ps.frameTopColor : "black"
         // Dark or light as the frame is. A browser's toolbar, drawn in a
         // browser's own greys, as Settings > Web > Toolbar says: Dark, Light,
-        // or Automatic, as macOS's appearance is.
-        readonly property bool darkBackground: !splitPaneRoot.browser ? Utils.isDark(frameColor)
-                                                                      : appRoot.browserDark
-        readonly property color barColor: splitPaneRoot.browser ? (darkBackground ? "#39393b" : "#ffffff") : frameColor
+        // or Automatic, as macOS's appearance is. A simulator pane's header
+        // is drawn as a browser's toolbar, as Settings > Simulator > Pane says.
+        readonly property bool _toolbar: !!splitPaneRoot.browser || !!splitPaneRoot.simulator
+        readonly property bool darkBackground: splitPaneRoot.simulator ? appRoot.simulatorPaneDark
+                                             : splitPaneRoot.browser ? appRoot.browserDark
+                                             : Utils.isDark(frameColor)
+        readonly property color barColor: _toolbar ? (darkBackground ? "#39393b" : "#ffffff") : frameColor
         // The screen's text colour, unless the frame is too close to it to
         // read: then plain white or near black. A browser's, its own.
-        readonly property color textColor: splitPaneRoot.browser
+        readonly property color textColor: _toolbar
             ? (darkBackground ? "#e8e8ea" : "#1c1c1e")
             : darkBackground
             ? (Utils.luma(fg) >= 0.45 ? fg : "white")
@@ -1662,8 +1820,8 @@ Item {
         height: splitPaneRoot._paneHeaderOnFrame ? splitPaneRoot._frameTopBorder
                                                  : splitPaneRoot._paneHeaderBarHeight
         // A hidden header fades in over the top of the pane while the pointer
-        // is over the pane. A browser pane's toolbar is never hidden.
-        opacity: splitPaneRoot.paneHeaderShown || !!splitPaneRoot.browser || paneHover.hovered ? 1 : 0
+        // is over the pane. A browser or simulator pane's is never hidden.
+        opacity: splitPaneRoot.paneHeaderShown || _toolbar || paneHover.hovered ? 1 : 0
         Behavior on opacity {
             enabled: !splitPaneRoot.paneHeaderShown
             NumberAnimation { duration: 120 }
@@ -1675,10 +1833,11 @@ Item {
         // On the frame, the frame itself shows through.
         color: splitPaneRoot._paneHeaderOnFrame ? "transparent" : barColor
 
-        // A browser pane shows no title: its address field takes the room.
+        // A browser pane shows no title: its address field takes the room. A
+        // simulator pane's is its device menu (simulatorDeviceButton).
         Text {
             id: paneHeaderLabel
-            visible: !splitPaneRoot.browser
+            visible: !splitPaneRoot.browser && !splitPaneRoot.simulator
             anchors.left: parent.left
             anchors.right: paneHeaderRepo.visible ? paneHeaderRepo.left : paneHeaderGlyphs.left
             anchors.leftMargin: splitPaneRoot._paneHeaderTitleInset
@@ -1844,6 +2003,195 @@ Item {
             }
         }
 
+        // A simulator pane's title, at the left: its device's name (the
+        // pane's, once it is given one) and a chevron, which open the
+        // simulated devices to show in the pane (TerminalTabs'
+        // simulatorMenu). Drawn as the toolbar's buttons are. Above the
+        // header's MouseArea, so it gets its own clicks.
+        Item {
+            id: simulatorDeviceButton
+            readonly property bool hovered: simulatorDeviceMouse.containsMouse
+            readonly property bool pressed: simulatorDeviceMouse.pressed
+            readonly property real naturalWidth: simulatorDeviceName.implicitWidth + 16 + simulatorDeviceChevron.width
+            // What it keeps in a narrow header before it is cut: up to 100.
+            readonly property real keptWidth: Math.min(naturalWidth, 100)
+            visible: !!splitPaneRoot.simulator
+            anchors.left: parent.left
+            anchors.leftMargin: 4
+            anchors.verticalCenter: parent.verticalCenter
+            // As wide as its name, up to the device's controls beside it.
+            width: Math.max(0, Math.min(naturalWidth, simulatorBar.x - 8 - x - simulatorDeviceControls.room))
+            height: 26
+            Accessible.role: Accessible.ButtonMenu
+            Accessible.name: simulatorDeviceName.text
+            Rectangle {
+                anchors.fill: parent
+                radius: 6
+                color: paneHeader.darkBackground ? "#ffffff" : "#000000"
+                opacity: simulatorDeviceButton.pressed ? 0.16 : simulatorDeviceButton.hovered ? 0.09 : 0
+            }
+            Text {
+                id: simulatorDeviceName
+                x: 6
+                width: Math.max(0, parent.width - 16 - simulatorDeviceChevron.width)
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: splitPaneRoot.paneHeaderTitle
+                elide: Text.ElideRight
+                font.pixelSize: 13
+                color: paneHeader.titleColor
+                opacity: splitPaneRoot.isFocused || simulatorDeviceButton.hovered || paneHeaderMouse.containsMouse
+                         ? 1.0 : 0.6
+            }
+            Image {
+                id: simulatorDeviceChevron
+                anchors.left: simulatorDeviceName.right
+                anchors.leftMargin: 4
+                anchors.verticalCenter: parent.verticalCenter
+                source: "image://sfsymbol/chevron.down?size=9&mono=1&dark=" + (paneHeader.darkBackground ? "1" : "0")
+                sourceSize: Qt.size(18, 18)
+                width: 9
+                height: 9
+                fillMode: Image.PreserveAspectFit
+                opacity: simulatorDeviceName.opacity * 0.8
+            }
+            MouseArea {
+                id: simulatorDeviceMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: {
+                    splitPaneRoot._rootPane().focusPane(splitPaneRoot)
+                    terminalTabs.showSimulatorMenu(simulatorDeviceButton, splitPaneRoot)
+                }
+            }
+            StyledToolTip {
+                visible: simulatorDeviceButton.hovered && !simulatorDeviceButton.pressed
+                delay: 700
+                text: qsTr("Choose Device")
+                dark: paneHeader.darkBackground
+            }
+        }
+
+        // Beside the device's name, the device's own Volume Up, Volume Down
+        // and Shake (simulatorComponent's control()), faint while its screen
+        // is not up; one the device does not take says so at the right for a
+        // few seconds, `failed` its words. Left out of a header too narrow
+        // for them and the name's kept width, after what the device is doing
+        // gave way and before the name is cut. Above the header's MouseArea,
+        // so they get their own clicks.
+        Row {
+            id: simulatorDeviceControls
+            // What they take of the header: themselves and the gap before them.
+            readonly property real room: visible ? width + 4 : 0
+            visible: !!splitPaneRoot.simulator
+                     && simulatorBar.x - 8 - simulatorDeviceButton.x - simulatorDeviceButton.keptWidth >= width + 4
+            anchors.left: simulatorDeviceButton.right
+            anchors.leftMargin: 4
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 2
+            Repeater {
+                model: [{ control: "volumeUp", symbol: "speaker.plus", label: qsTr("Volume Up"),
+                          failed: qsTr("Volume Up Failed") },
+                        { control: "volumeDown", symbol: "speaker.minus", label: qsTr("Volume Down"),
+                          failed: qsTr("Volume Down Failed") },
+                        { control: "shake", symbol: "rectangle.portrait.on.rectangle.portrait.angled",
+                          label: qsTr("Shake"), failed: qsTr("Shake Failed") }]
+                BrowserButton {
+                    id: headerControlButton
+                    required property var modelData
+                    symbol: modelData.symbol
+                    label: modelData.label
+                    dark: paneHeader.darkBackground
+                    enabled: !!splitPaneRoot.simulator && splitPaneRoot.simulator.canControl
+                    onClicked: {
+                        splitPaneRoot._rootPane().focusPane(splitPaneRoot)
+                        if (splitPaneRoot.simulator)
+                            splitPaneRoot.simulator.control(modelData.control, modelData.failed)
+                    }
+                    StyledToolTip {
+                        visible: headerControlButton.hovered && !headerControlButton.pressed
+                        delay: 700
+                        text: headerControlButton.label
+                        dark: paneHeader.darkBackground
+                    }
+                }
+            }
+        }
+
+        // A simulator pane's, at the right: what its device is doing; the
+        // device's appearance, which each click turns to the next of
+        // Unchanged, Automatic, Dark and Light (simulatorComponent's
+        // deviceAppearance);
+        // and Screenshot, which saves a picture of its screen on the Desktop.
+        // Above the header's MouseArea, so it gets its own clicks.
+        Row {
+            id: simulatorBar
+            visible: !!splitPaneRoot.simulator
+            anchors.right: paneHeaderGlyphs.left
+            anchors.rightMargin: 6
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 6
+            // What the device is doing, cut off first in a narrow header:
+            // the device's name keeps its kept width, and the controls
+            // beside it theirs, before this gives any up.
+            Text {
+                readonly property real room: paneHeaderGlyphs.x - 6 - 2 * simulatorBar.spacing
+                                             - deviceAppearanceButton.width - screenshotButton.width - 8
+                                             - simulatorDeviceControls.width - 4
+                                             - simulatorDeviceButton.keptWidth - simulatorDeviceButton.x
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.max(0, Math.min(implicitWidth, 200, room))
+                textFormat: Text.PlainText
+                text: splitPaneRoot.simulator ? splitPaneRoot.simulator.shortStatus : ""
+                elide: Text.ElideRight
+                font.pixelSize: 12
+                color: paneHeader.textColor
+                opacity: 0.6
+            }
+            BrowserButton {
+                id: deviceAppearanceButton
+                readonly property string mode: splitPaneRoot.simulator ? splitPaneRoot.simulator.deviceAppearance : ""
+                anchors.verticalCenter: parent.verticalCenter
+                symbol: mode === "dark" ? "moon" : mode === "light" ? "sun.max"
+                      : mode === "auto" ? "circle.lefthalf.filled" : "circle.dashed"
+                label: mode === "dark" ? qsTr("Device Appearance: Dark")
+                     : mode === "light" ? qsTr("Device Appearance: Light")
+                     : mode === "auto" ? qsTr("Device Appearance: Automatic")
+                     : qsTr("Device Appearance: Unchanged")
+                dark: paneHeader.darkBackground
+                enabled: !!splitPaneRoot.simulator
+                onClicked: {
+                    splitPaneRoot._rootPane().focusPane(splitPaneRoot)
+                    if (splitPaneRoot.simulator) splitPaneRoot.simulator.nextDeviceAppearance()
+                }
+                StyledToolTip {
+                    visible: deviceAppearanceButton.hovered && !deviceAppearanceButton.pressed
+                    delay: 700
+                    text: deviceAppearanceButton.label
+                    dark: paneHeader.darkBackground
+                }
+            }
+            BrowserButton {
+                id: screenshotButton
+                anchors.verticalCenter: parent.verticalCenter
+                symbol: "camera"
+                label: qsTr("Screenshot")
+                dark: paneHeader.darkBackground
+                enabled: !!splitPaneRoot.simulator && splitPaneRoot.simulator.canScreenshot
+                onClicked: {
+                    splitPaneRoot._rootPane().focusPane(splitPaneRoot)
+                    if (splitPaneRoot.simulator) splitPaneRoot.simulator.screenshot()
+                }
+                StyledToolTip {
+                    visible: screenshotButton.hovered && !screenshotButton.pressed
+                    delay: 700
+                    text: screenshotButton.label
+                    dark: paneHeader.darkBackground
+                }
+            }
+        }
+
         // A browser pane's toolbar, laid out as a browser's: back, forward,
         // reload (stop while the page loads), with a home page set, home,
         // then history and bookmarks, then a rounded address field, which
@@ -1994,7 +2342,7 @@ Item {
                 readonly property string pageUrl: splitPaneRoot.browser ? splitPaneRoot.browser.address : ""
                 readonly property string shownUrl: splitPaneRoot.browser && splitPaneRoot.browser.bookmarksShown
                                                    ? qsTr("Bookmarks")
-                                                   : pageUrl.replace(/^https:\/\/(www\.)?/i, "").replace(/^([^\/?#]+)\/$/, "$1")
+                                                   : Utils.shownUrl(pageUrl)
                 onShownUrlChanged: if (!activeFocus) text = shownUrl
                 Component.onCompleted: text = shownUrl
                 // Inline completion, as a browser's: a key typed at the end of
@@ -2123,14 +2471,158 @@ Item {
         }
     }
 
+    // A simulator pane's footer, under its screen, drawn as its header is.
+    // At its left, how the screen is zoomed (simulatorComponent's zoom),
+    // the mode in use lit: to fit the pane, one point of the device to a
+    // point of the Mac's screen, or one pixel of the device to a pixel of
+    // the Mac's screen; then, set apart by a line, the device's own
+    // controls, spread evenly over the rest of it. In a pane too narrow for
+    // them all, those that do not fit are cut off at its right. Below the
+    // dim overlay and the focus border, which cover it as they cover the
+    // header.
+    Rectangle {
+        id: simulatorFooter
+        visible: splitPaneRoot.simulatorFooterHeight > 0
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        height: splitPaneRoot.simulatorFooterHeight
+        z: 99
+        clip: true
+        color: paneHeader.barColor
+        // A click beside its buttons focuses the pane, as the header's does.
+        MouseArea {
+            anchors.fill: parent
+            onClicked: splitPaneRoot._rootPane().focusPane(splitPaneRoot)
+        }
+        Row {
+            id: simulatorZoomBar
+            x: 4
+            anchors.verticalCenter: parent.verticalCenter
+            Row {
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 2
+                Repeater {
+                    model: [{ zoom: "fit", symbol: "aspectratio", label: qsTr("Zoom: Fit") },
+                            { zoom: "point", symbol: "1.magnifyingglass", label: qsTr("Zoom: Point Accurate") },
+                            { zoom: "pixel", symbol: "squareshape.split.3x3", label: qsTr("Zoom: Pixel Accurate") }]
+                    BrowserButton {
+                        id: zoomButton
+                        required property var modelData
+                        width: 24
+                        height: 24
+                        symbol: modelData.symbol
+                        symbolSize: 14
+                        label: modelData.label
+                        dark: paneHeader.darkBackground
+                        lit: !!splitPaneRoot.simulator && splitPaneRoot.simulator.zoom === modelData.zoom
+                        Accessible.checkable: true
+                        Accessible.checked: lit
+                        onClicked: {
+                            splitPaneRoot._rootPane().focusPane(splitPaneRoot)
+                            if (splitPaneRoot.simulator) splitPaneRoot.simulator.zoom = modelData.zoom
+                        }
+                        StyledToolTip {
+                            visible: zoomButton.hovered && !zoomButton.pressed
+                            delay: 700
+                            text: zoomButton.label
+                            dark: paneHeader.darkBackground
+                        }
+                    }
+                }
+            }
+            // Set apart from the controls by a line.
+            Item {
+                anchors.verticalCenter: parent.verticalCenter
+                width: 17
+                height: 16
+                Rectangle {
+                    anchors.centerIn: parent
+                    width: 1
+                    height: parent.height
+                    color: paneHeader.textColor
+                    opacity: 0.2
+                }
+            }
+        }
+        // The device's own controls (simulatorComponent's control()), each
+        // in the middle of an equal share of the footer after the line, and
+        // for a device with a hinge, Fold, Half Open and Open after them,
+        // the one it was set to lit (none while the device does not say:
+        // opened some other way). Faint while its screen is not up. One the
+        // device does not take says so in the header for a few seconds,
+        // `failed` its words. Volume Up, Volume Down and Shake are in the
+        // header.
+        Item {
+            id: simulatorDeviceButtons
+            readonly property bool foldable: !!splitPaneRoot.simulator && splitPaneRoot.simulator.foldable
+            readonly property var controls: [{ control: "home", symbol: "house", label: qsTr("Home"),
+                                               failed: qsTr("Home Failed") },
+                                             { control: "lock", symbol: "lock", label: qsTr("Lock"),
+                                               failed: qsTr("Lock Failed") },
+                                             { control: "rotateLeft", symbol: "rotate.left", label: qsTr("Rotate Left"),
+                                               failed: qsTr("Rotate Failed") },
+                                             { control: "rotateRight", symbol: "rotate.right", label: qsTr("Rotate Right"),
+                                               failed: qsTr("Rotate Failed") },
+                                             { control: "appSwitcher", symbol: "rectangle.stack", label: qsTr("App Switcher"),
+                                               failed: qsTr("App Switcher Failed") }]
+                .concat(foldable ? [{ control: "fold", symbol: "rectangle.portrait", label: qsTr("Fold"),
+                                      failed: qsTr("Fold Failed"), posture: SimulatorView.Folded },
+                                    { control: "halfOpen", symbol: "book", label: qsTr("Half Open"),
+                                      failed: qsTr("Half Open Failed"), posture: SimulatorView.HalfOpen },
+                                    { control: "open", symbol: "rectangle.split.2x1", label: qsTr("Open"),
+                                      failed: qsTr("Open Failed"), posture: SimulatorView.Open }] : [])
+            // Never less than a button and the gap after it.
+            readonly property real share: Math.max(26, width / controls.length)
+            anchors.left: simulatorZoomBar.right
+            anchors.right: parent.right
+            anchors.rightMargin: 4
+            anchors.verticalCenter: parent.verticalCenter
+            height: 24
+            Repeater {
+                model: simulatorDeviceButtons.controls
+                BrowserButton {
+                    id: deviceButton
+                    required property var modelData
+                    required property int index
+                    readonly property bool isPosture: modelData.posture !== undefined
+                    x: Math.round((index + 0.5) * simulatorDeviceButtons.share - width / 2)
+                    width: 24
+                    height: 24
+                    symbol: modelData.symbol
+                    symbolSize: 14
+                    label: modelData.label
+                    dark: paneHeader.darkBackground
+                    lit: isPosture && !!splitPaneRoot.simulator && splitPaneRoot.simulator.posture === modelData.posture
+                    enabled: !!splitPaneRoot.simulator && splitPaneRoot.simulator.canControl
+                    Accessible.checkable: isPosture
+                    Accessible.checked: lit
+                    onClicked: {
+                        splitPaneRoot._rootPane().focusPane(splitPaneRoot)
+                        if (splitPaneRoot.simulator)
+                            splitPaneRoot.simulator.control(modelData.control, modelData.failed)
+                    }
+                    StyledToolTip {
+                        visible: deviceButton.hovered && !deviceButton.pressed
+                        delay: 700
+                        text: deviceButton.label
+                        dark: paneHeader.darkBackground
+                    }
+                }
+            }
+        }
+    }
+
     // A browser pane's toolbar button: an SF Symbol in a round hover spot,
     // faint while it can do nothing. A disabled one leaves its clicks to the
-    // header (focus the pane).
+    // header (focus the pane). `lit` draws the symbol in the system's blue,
+    // as for a mode that is on, as the window bar's buttons do (TitleBar).
     component BrowserButton: Item {
         id: button
         property string symbol
         property string label
         property bool dark: true
+        property bool lit: false
         // The symbol's size in points: smaller in the address field.
         property int symbolSize: 16
         // The pointer over it, and the button held down: for a tooltip.
@@ -2149,8 +2641,9 @@ Item {
         }
         Image {
             anchors.centerIn: parent
-            source: "image://sfsymbol/" + button.symbol + "?size=" + button.symbolSize + "&mono=1&dark="
-                    + (button.dark ? "1" : "0")
+            source: "image://sfsymbol/" + button.symbol + "?size=" + button.symbolSize + "&mono=1"
+                    + (button.lit ? "&color=" + (button.dark ? "0a84ff" : "007aff")
+                                  : "&dark=" + (button.dark ? "1" : "0"))
             sourceSize: Qt.size(button.symbolSize * 2, button.symbolSize * 2)
             width: button.symbolSize
             height: button.symbolSize
@@ -2242,37 +2735,55 @@ Item {
         z: -1
         visible: !!splitPaneRoot.browser
     }
-    // The Web Frame's borders and inner corners, which the page goes inside
-    // (browserComponent): 0 for a terminal pane, whose frame is at Size 0.
-    readonly property real _webFrameSide: webFrame.frameSide
-    readonly property real _webFrameTopBottom: webFrame.frameTopBottom
-    readonly property real _webFrameRadius: webFrame.innerRadius
+    // The frame's borders and inner corners, which a browser pane's page or
+    // a simulator pane's screen goes inside (browserComponent,
+    // simulatorComponent): 0 for a terminal pane, whose frame is at Size 0.
+    readonly property real _paneFrameSide: paneFrame.frameSide
+    readonly property real _paneFrameTopBottom: paneFrame.frameTopBottom
+    readonly property real _paneFrameRadius: paneFrame.innerRadius
     // Settings > Web > Web Frame: a frame round a browser pane's page, under
     // its toolbar and inside the focus border, where the page was; the page
     // goes inside it (browserComponent). Off at Size 0. The page is a native
     // view over the window, so the frame is never under it. The dim overlay
     // covers the toolbar alone: the frame is dimmed as the page is, by its
     // opacity over the black above.
+    // Settings > Simulator > Simulator Frame: the same frame round a
+    // simulator pane's screen, between its header and its footer, with the
+    // screen inside it (simulatorComponent). The screen is drawn in the
+    // scene, so the frame is drawn over the pane, on black as the page's is
+    // (backingColor), which hides what is past its inner corners as the
+    // page's are cut. The dim overlay covers it as it covers the rest of the
+    // pane.
     PanelFrame {
-        id: webFrame
+        id: paneFrame
         // The focus border's width, which a pane in a split has.
         readonly property real _inset: splitPaneRoot.parentSplitPane ? 1 : 0
+        // A simulator pane's, else a browser pane's: a pane shows one or the
+        // other.
+        readonly property bool _simulator: !!splitPaneRoot.simulator
         x: _inset
         y: splitPaneRoot.paneHeaderHeight
         width: splitPaneRoot.width - 2 * _inset
-        height: splitPaneRoot.height - splitPaneRoot.paneHeaderHeight - _inset
-        visible: !!splitPaneRoot.browser
-        opacity: splitPaneRoot._browserOpacity
-        frameSizeSetting: splitPaneRoot.browser ? appSettings.webFrameSize : 0
-        topBottomSetting: appSettings.webFrameTopBottom
-        frameColor: appSettings.webFrameColor || appSettings.defaultWebFrameColor
-        shininessSetting: appSettings.webFrameShininess
-        solid: appSettings.webFrameSolid
-        flat: appSettings.webFrameFlat
+        // Down to a simulator pane's footer, which covers the focus border.
+        height: splitPaneRoot.height - splitPaneRoot.paneHeaderHeight
+                - (_simulator ? splitPaneRoot.simulatorFooterHeight : _inset)
+        visible: !!splitPaneRoot.browser || _simulator
+        opacity: _simulator ? 1 : splitPaneRoot._browserOpacity
+        z: _simulator ? 1 : 0
+        frameSizeSetting: _simulator ? appSettings.simulatorFrameSize
+                        : splitPaneRoot.browser ? appSettings.webFrameSize : 0
+        topBottomSetting: _simulator ? appSettings.simulatorFrameTopBottom : appSettings.webFrameTopBottom
+        frameColor: _simulator ? appSettings.simulatorFrameColor || appSettings.defaultSimulatorFrameColor
+                               : appSettings.webFrameColor || appSettings.defaultWebFrameColor
+        shininessSetting: _simulator ? appSettings.simulatorFrameShininess : appSettings.webFrameShininess
+        solid: _simulator ? appSettings.simulatorFrameSolid : appSettings.webFrameSolid
+        flat: _simulator ? appSettings.simulatorFrameFlat : appSettings.webFrameFlat
         panelColor: paneHeader.barColor
         panelDark: paneHeader.darkBackground
-        // The page's corners are cut to its inner corners (browserComponent).
-        radiusSetting: appSettings.webFrameRadius
+        // The page's corners are cut to its inner corners (browserComponent);
+        // the screen's are hidden under them.
+        radiusSetting: _simulator ? appSettings.simulatorFrameRadius : appSettings.webFrameRadius
+        backingColor: _simulator ? "black" : "transparent"
     }
 
     // Focus border — flashes on focus then fades out
@@ -2507,17 +3018,650 @@ Item {
             }
             anchors.fill: parent
             // Inside the pane's Web Frame, when it has one.
-            readonly property real _frameSide: _owningPane ? _owningPane._webFrameSide : 0
-            readonly property real _frameTopBottom: _owningPane ? _owningPane._webFrameTopBottom : 0
+            readonly property real _frameSide: _owningPane ? _owningPane._paneFrameSide : 0
+            readonly property real _frameTopBottom: _owningPane ? _owningPane._paneFrameTopBottom : 0
             anchors.topMargin: (_owningPane ? _owningPane.paneHeaderHeight : 0) + _frameTopBottom
             anchors.leftMargin: _inset + _frameSide
             anchors.rightMargin: _inset + _frameSide
             anchors.bottomMargin: _inset + _frameTopBottom
-            cornerRadius: _owningPane ? _owningPane._webFrameRadius : 0
+            cornerRadius: _owningPane ? _owningPane._paneFrameRadius : 0
             frozen: !!_owningPane && _owningPane._browserFrozen
             nativeOpacity: _owningPane ? _owningPane._browserOpacity : 1
             contentBlocking: appSettings.browserBlockAds
             defaultZoom: appSettings.webDefaultZoom / 100
+        }
+    }
+
+    // A simulator pane's content: device `udid`'s screen (SimulatorView),
+    // between the pane's header and its footer, zoomed as the footer says
+    // (zoom), and, while it is not shown, what is happening, in the middle.
+    // Made with no device, it picks one once the devices are known
+    // (Utils.pickSimulatorDevice); a device picked, or chosen from the
+    // header's device menu (showDevice), is booted if it is shut down, and
+    // is the one the window bar's button opens next time. The pane gives the
+    // device its appearance (deviceAppearance), once one is chosen, each time
+    // its screen comes up. Shut down, from the device menu (shutDown) or
+    // idle (main.qml simulatorIdle, which the pane tells of each use,
+    // _noteUse), the device shows its Boot button.
+    Component {
+        id: simulatorComponent
+        Item {
+            id: simPane
+            // The pane showing this screen, as a terminal's (terminalComponent).
+            property Item _owningPane: null
+            property var _connectionToken: null
+            // The device shown, by its identifier; "" while one is picked.
+            property string udid: ""
+            // The device's name when its pane was saved: shown should it be gone.
+            property string savedName: ""
+            // The device's name as the system gives it, else the one saved;
+            // what the header shows, "Simulator" while neither is known.
+            readonly property string knownName: screen.deviceName !== "" ? screen.deviceName : savedName
+            readonly property string shownName: knownName !== "" ? knownName : qsTr("Simulator")
+            // Waiting for the devices, to pick one (udid "").
+            property bool _picking: false
+            // Booting the device, until Apple's tool is done: a boot this
+            // pane started.
+            property bool _booting: false
+            // Shutting the device down, until Apple's tool is done: a
+            // shutdown CRT Plus started (main.qml shutDownSimulator).
+            property bool _shuttingDown: false
+            // Why no device could be picked or booted; "" for none.
+            property string _problem: ""
+            // A screenshot asked for and not done yet.
+            property bool _shooting: false
+            // What came of a screenshot, or of an appearance or a control
+            // the device did not take, for a few seconds.
+            property string _note: ""
+            readonly property bool canScreenshot: screen.status === SimulatorView.Live && !_shooting
+            // The device's controls, in the header and the footer, work
+            // while its screen is up.
+            readonly property bool canControl: screen.status === SimulatorView.Live
+            // The device has a hinge, and how it is folded (SimulatorView's
+            // foldable and posture): the footer's Fold, Half Open and Open.
+            readonly property bool foldable: screen.foldable
+            readonly property int posture: screen.posture
+            // The app in front on the device, by its name, and whether its
+            // home screen shows, none being (SimulatorView's frontApp and
+            // homeScreen): what the sidebar card says (TabSidebar
+            // cardTextOf). Neither once CRT Plus shuts the device down.
+            readonly property string frontApp: _shuttingDown ? "" : screen.frontApp
+            readonly property bool homeScreen: !_shuttingDown && screen.homeScreen
+            // The device's own appearance as this pane gives it, saved with
+            // the pane: "", the default, leaves the device as it is; "auto",
+            // the Mac's, given it again whenever the Mac's changes; "dark";
+            // or "light". Given whenever the screen comes up (Live, so
+            // booted), and when the header's button changes it.
+            property string deviceAppearance: ""
+            readonly property bool _appearanceFollowsMac: deviceAppearance === "auto"
+            // The Mac's appearance, for "auto".
+            property bool _macDark: Qt.styleHints.colorScheme === Qt.ColorScheme.Dark
+            on_MacDarkChanged: if (_appearanceFollowsMac) _giveAppearance()
+            // Appearances asked for this device and not answered yet.
+            property int _appearancesWaiting: 0
+            // How the screen is drawn, saved with the pane: "fit", the
+            // default, as large as the room allows, keeping its proportions;
+            // "point", one point of the device to a point of the Mac's
+            // screen; or "pixel", one pixel of the device to a pixel of the
+            // Mac's screen. The footer's buttons change it. A screen larger
+            // than the room scrolls, by the wheel and the scroll bars.
+            property string zoom: "fit"
+            // The Mac's screen's pixels to a point.
+            readonly property real _dpr: Screen.devicePixelRatio > 0 ? Screen.devicePixelRatio : 1
+            // The screen's size zoomed, in points, while it is up; empty to
+            // fit it, also when the size the zoom needs is not known.
+            readonly property size _zoomedSize: {
+                if (screen.status !== SimulatorView.Live) return Qt.size(0, 0)
+                if (zoom === "point") return screen.pointSize
+                if (zoom === "pixel") return Qt.size(screen.screenSize.width / _dpr, screen.screenSize.height / _dpr)
+                return Qt.size(0, 0)
+            }
+            readonly property bool _zoomed: _zoomedSize.width > 0 && _zoomedSize.height > 0
+            // Room for the device's body around the screen.
+            readonly property real _bodyRoom: 22
+            // `v` points, on the nearest whole pixel of the Mac's screen.
+            function _onPixel(v) { return Math.round(v * _dpr) / _dpr }
+            // Zoomed anew, or its screen another size: the screen is shown
+            // from its top, centred across.
+            on_ZoomedSizeChanged: {
+                screenArea.contentX = Math.max(0, Math.round((_zoomedSize.width + 2 * _bodyRoom - screenArea.width) / 2))
+                screenArea.contentY = 0
+            }
+            // The header's word for what the device is doing.
+            readonly property string shortStatus: {
+                if (_note !== "") return _note
+                if (_picking) return qsTr("Looking…")
+                if (_booting) return qsTr("Booting…")
+                if (_shuttingDown) return qsTr("Shutting Down…")
+                if (_problem !== "") return qsTr("Failed")
+                switch (screen.status) {
+                case SimulatorView.NoXcode: return qsTr("No Xcode")
+                case SimulatorView.NotFound: return qsTr("Not Found")
+                case SimulatorView.NotBooted: return qsTr("Not Booted")
+                case SimulatorView.Connecting: return qsTr("Connecting…")
+                case SimulatorView.Live: return qsTr("Live")
+                default: return qsTr("Failed")
+                }
+            }
+            // What the middle of the pane says while the screen is not shown.
+            readonly property string _centreText: {
+                if (_picking) return qsTr("Looking for a simulated device…")
+                if (_problem !== "") return _problem
+                if (_booting) return qsTr("Booting %1…").arg(shownName)
+                if (_shuttingDown) return qsTr("Shutting down %1…").arg(shownName)
+                if (screen.status === SimulatorView.NotFound && udid !== "" && savedName !== "")
+                    return qsTr("%1 is no longer available").arg(savedName)
+                return screen.statusMessage
+            }
+            // A press on it, for its pane (SplitPane._connectSimulatorToPane).
+            signal pressed()
+
+            // The pane as AI tools know it (main.qml carryOutBrowserRequest,
+            // SimulatorTools.js), as a browser pane is known (browserComponent):
+            // its id, minted once as it is made, which goes with it through
+            // splits, promotions and swaps; the binding reads nothing that
+            // changes, so it never runs again.
+            readonly property string simulatorId: terminalTabs._mintWindowUuid()
+            // The session of the AI tool that opened it, which alone may act
+            // in it, and how many simulator panes AI tools had opened by then,
+            // so that the one a tool opened last is found; "" and 0 for one
+            // the person opened. Saved with the layout (captureSplitTree).
+            property string openedBy: ""
+            property int openedOrder: 0
+            // The pane is going with its tab or its pane: an AI tool's action
+            // still waiting on it is answered then.
+            signal gone()
+            Component.onDestruction: gone()
+
+            /// Show device `id`, booting it if the devices last looked up have
+            /// it shut down; the window bar's button opens it next time. The
+            /// header's device menu calls it (TerminalTabs' simulatorMenu).
+            function showDevice(id) {
+                _picking = false
+                _problem = ""
+                _note = ""
+                if (id !== udid) {
+                    // A boot, shutdown, screenshot or appearance of the
+                    // device shown before is no longer waited for: its
+                    // result is that device's. One this pane is still
+                    // booting is shut down, unless another pane shows it
+                    // (_dropBoot).
+                    _dropBoot()
+                    _shuttingDown = false
+                    _shooting = false
+                    _appearancesWaiting = 0
+                }
+                udid = id
+                _noteUse()
+                appSettings.simulatorLastDevice = id
+                var list = simulatorDevices.devices
+                for (var i = 0; i < list.length; i++) {
+                    if (list[i].udid === id) {
+                        if (!list[i].booted) boot()
+                        break
+                    }
+                }
+            }
+            /// Boot the device shown; not while a shutdown of it runs, which
+            /// would end the boot.
+            function boot() {
+                if (udid === "" || _booting || _shuttingDown) return
+                _booting = true
+                _problem = ""
+                _noteUse()
+                simulatorDevices.boot(udid)
+            }
+            /// Tell main.qml's simulatorIdle that the device shown was used
+            /// from this pane: its idle time starts again.
+            function _noteUse() {
+                if (udid !== "") appRoot.simulatorIdle.noteUse(udid)
+            }
+            /// Let go of the device's boot, when this pane started one that
+            /// is not done: the device is shut down, unless another
+            /// simulator pane shows it (main.qml shutDownSimulatorUnlessShown).
+            /// Showing another device calls it, and so does closing the pane
+            /// (SplitPane.destroyAllSessions).
+            function _dropBoot() {
+                if (!_booting) return
+                _booting = false
+                appRoot.shutDownSimulatorUnlessShown(udid)
+            }
+            function screenshot() {
+                if (!canScreenshot) return
+                _shooting = true
+                _note = ""
+                simulatorDevices.screenshot(udid, shownName, screen.displayId)
+            }
+            /// One of the device's controls, from the header or the footer:
+            /// "home", "lock", "volumeUp", "volumeDown", "rotateLeft",
+            /// "rotateRight", "shake", "appSwitcher", or for a device with a
+            /// hinge, "fold", "halfOpen" or "open" (SimulatorView). Should the
+            /// device not take it, the header says `failed` for a few
+            /// seconds; not once another device is shown.
+            function control(name, failed) {
+                if (!canControl) return
+                var device = udid
+                var done = function(ok) {
+                    if (ok || device !== simPane.udid) return
+                    simPane._note = failed
+                    noteTimer.restart()
+                }
+                switch (name) {
+                case "home": screen.pressButton(SimulatorView.Home, done); break
+                case "lock": screen.pressButton(SimulatorView.Lock, done); break
+                case "volumeUp": screen.pressButton(SimulatorView.VolumeUp, done); break
+                case "volumeDown": screen.pressButton(SimulatorView.VolumeDown, done); break
+                case "rotateLeft": screen.rotateLeft(done); break
+                case "rotateRight": screen.rotateRight(done); break
+                case "shake": screen.shake(done); break
+                case "appSwitcher": screen.openAppSwitcher(done); break
+                case "fold": screen.setPosture(SimulatorView.Folded, done); break
+                case "halfOpen": screen.setPosture(SimulatorView.HalfOpen, done); break
+                case "open": screen.setPosture(SimulatorView.Open, done); break
+                }
+            }
+            /// The header's appearance button: the next of Unchanged,
+            /// Automatic, Dark and Light, given to the device at once if it is
+            /// up; Unchanged leaves it as it is now.
+            function nextDeviceAppearance() {
+                deviceAppearance = deviceAppearance === "auto" ? "dark"
+                                 : deviceAppearance === "dark" ? "light"
+                                 : deviceAppearance === "light" ? "" : "auto"
+                _giveAppearance()
+            }
+            /// Give the device the appearance this pane gives it, while its
+            /// screen is up; nothing while it is left Unchanged, nor for a
+            /// device not shown, not booted, or not chosen yet. Returns the
+            /// one asked for, "dark" or "light", or "" for none.
+            function _giveAppearance() {
+                if (deviceAppearance === "" || udid === "" || screen.status !== SimulatorView.Live) return ""
+                _noteUse()
+                _appearancesWaiting++
+                var asked = _appearanceFollowsMac ? (_macDark ? "dark" : "light") : deviceAppearance
+                simulatorDevices.setAppearance(udid, asked)
+                return asked
+            }
+            function _pick() {
+                _picking = false
+                var chosen = Utils.pickSimulatorDevice(simulatorDevices.devices, appSettings.simulatorLastDevice)
+                if (chosen === "")
+                    _problem = simulatorDevices.error !== "" ? simulatorDevices.error
+                                                             : qsTr("No simulated device is available")
+                else
+                    showDevice(chosen)
+            }
+            Component.onCompleted: {
+                if (udid !== "") {
+                    _noteUse()
+                    return
+                }
+                _picking = true
+                simulatorDevices.refresh()
+            }
+
+            // ---- What AI tools do here (SimulatorTools.js), each as the
+            // person's button or menu does it. A `done` is called once, with
+            // (ok, error) unless it says otherwise; not once the pane is gone.
+
+            /// The pane as SIMULATOR_LIST lists it (daemon/protocol.h), but for
+            /// its id, its tab and whose it is, which SimulatorTools adds.
+            function agentState() {
+                var live = screen.status === SimulatorView.Live
+                // As the header says it (shortStatus), but a screen up is
+                // live even while Apple's tool has not said it booted it.
+                var status, problem = ""
+                if (_picking) status = "looking"
+                else if (_shuttingDown) status = "shutting down"
+                else if (live) status = "live"
+                else if (_booting) status = "booting"
+                else if (_problem !== "") { status = "failed"; problem = _problem }
+                else {
+                    switch (screen.status) {
+                    case SimulatorView.NoXcode: status = "no xcode"; problem = screen.statusMessage; break
+                    case SimulatorView.NotFound: status = "not found"; problem = _centreText; break
+                    case SimulatorView.NotBooted: status = "not booted"; break
+                    case SimulatorView.Connecting: status = "connecting"; break
+                    default: status = "failed"; problem = screen.statusMessage
+                    }
+                }
+                var state = { device: agentDeviceName(), udid: udid, status: status, foldable: foldable,
+                              appearance: deviceAppearance === "" ? "unchanged" : deviceAppearance, zoom: zoom }
+                if (problem !== "") state.problem = problem
+                if (live) {
+                    state.width = screen.pointSize.width
+                    state.height = screen.pointSize.height
+                    state.orientation = ["portrait", "landscape_left", "portrait_upside_down",
+                                         "landscape_right"][screen.orientation] || "portrait"
+                    var postureName = ["", "folded", "unfolded", "half_open", "open"][simPane.posture] || ""
+                    if (foldable && postureName !== "") state.posture = postureName
+                    state.home_screen = homeScreen
+                }
+                if (frontApp !== "") state.front_app = frontApp
+                return state
+            }
+            /// The device's name: the pane's, else the one the devices looked
+            /// up last give it, as a pane just opened has not looked at its
+            /// device yet; "" while neither has it.
+            function agentDeviceName() {
+                if (knownName !== "") return knownName
+                var list = simulatorDevices.devices
+                for (var i = 0; i < list.length; i++)
+                    if (list[i].udid === udid) return list[i].name
+                return ""
+            }
+            /// A finger down at (x, y), in the screen's points as it is seen,
+            /// and lifted 50 ms later.
+            function agentTap(x, y, done) { screen.tap(x, y, done) }
+            /// A finger dragged from (x1, y1) to (x2, y2) over `ms`.
+            function agentSwipe(x1, y1, x2, y2, ms, done) { screen.swipe(x1, y1, x2, y2, ms, done) }
+            /// A finger held still at (x, y) for `ms`, then lifted: a swipe
+            /// that goes nowhere (SimulatorView::swipe).
+            function agentLongPress(x, y, ms, done) { screen.swipe(x, y, x, y, ms, done) }
+            /// `text` typed on the device's hardware keyboard, then `key`
+            /// ("return", "tab", "escape", "backspace", "delete", "up", "down",
+            /// "left" or "right"; "" for none) pressed `times` times.
+            function agentType(text, key, times, done) {
+                var keys = { "return": SimulatorView.ReturnKey, "tab": SimulatorView.TabKey,
+                             "escape": SimulatorView.EscapeKey, "backspace": SimulatorView.BackspaceKey,
+                             "delete": SimulatorView.DeleteKey, "up": SimulatorView.UpKey,
+                             "down": SimulatorView.DownKey, "left": SimulatorView.LeftKey,
+                             "right": SimulatorView.RightKey }
+                var pressKey = function() {
+                    if (key === "") done(true, "")
+                    else if (keys[key] === undefined) done(false, "The keyboard has no such key")
+                    else screen.pressKey(keys[key], times, done)
+                }
+                if (text === "") {
+                    pressKey()
+                    return
+                }
+                screen.typeText(text, function(ok, error) {
+                    if (ok) pressKey()
+                    else done(false, error)
+                })
+            }
+            /// The index of the first character of `text` agentType cannot
+            /// type, or -1.
+            function agentUntypableAt(text) { return screen.untypableAt(text) }
+            /// The frame shown now as a PNG in the app's temp folder; `done`
+            /// is called with (ok, error, result), result { path, width,
+            /// height, pointWidth, pointHeight } (SimulatorView::saveScreenshot).
+            /// Not the header's screenshot, which Apple's tool saves on the
+            /// Desktop.
+            function agentScreenshot(done) { screen.saveScreenshot(done) }
+            /// One of the device's buttons, as the header and the footer press
+            /// it: "home", "lock", "volume_up", "volume_down" or
+            /// "app_switcher".
+            function agentPress(button, done) {
+                switch (button) {
+                case "home": screen.pressButton(SimulatorView.Home, done); return
+                case "lock": screen.pressButton(SimulatorView.Lock, done); return
+                case "volume_up": screen.pressButton(SimulatorView.VolumeUp, done); return
+                case "volume_down": screen.pressButton(SimulatorView.VolumeDown, done); return
+                case "app_switcher": screen.openAppSwitcher(done); return
+                }
+                done(false, "The device has no such button")
+            }
+            /// Shake, turn, fold, boot or shut down the device, as the footer
+            /// and the device menu do: "shake", "rotate_left", "rotate_right",
+            /// "fold", "half_open", "open", "boot" or "shut_down".
+            function agentDevice(action, done) {
+                switch (action) {
+                case "shake": screen.shake(done); return
+                case "rotate_left": screen.rotateLeft(done); return
+                case "rotate_right": screen.rotateRight(done); return
+                case "fold": screen.setPosture(SimulatorView.Folded, done); return
+                case "half_open": screen.setPosture(SimulatorView.HalfOpen, done); return
+                case "open": screen.setPosture(SimulatorView.Open, done); return
+                case "boot": _agentBoot(done); return
+                case "shut_down": _agentShutDown(done); return
+                }
+                done(false, "The device cannot do that")
+            }
+            /// Boot the device shown, as the Boot button does; done once Apple's
+            /// tool has, or at once when its screen is up. The handlers below
+            /// keep their own reference to simulatorDevices: they may run once
+            /// the pane is gone.
+            function _agentBoot(done) {
+                if (udid === "") {
+                    done(false, "No device is shown yet")
+                    return
+                }
+                if (screen.status === SimulatorView.Live && !_shuttingDown) {
+                    done(true, "")
+                    return
+                }
+                if (_shuttingDown) {
+                    done(false, "The device is being shut down: boot it once it is")
+                    return
+                }
+                var device = udid, devices = simulatorDevices
+                var finished = function(id, ok, error) {
+                    if (id !== device) return
+                    devices.bootFinished.disconnect(finished)
+                    done(ok, error)
+                }
+                devices.bootFinished.connect(finished)
+                // One this pane started already is waited for as it is.
+                if (!_booting) boot()
+            }
+            /// Shut the device shown down, as the device menu's X does (main.qml
+            /// shutDownSimulator); done once Apple's tool has.
+            function _agentShutDown(done) {
+                if (udid === "") {
+                    done(false, "No device is shown yet")
+                    return
+                }
+                var device = udid, devices = simulatorDevices
+                var finished = function(id, ok, error) {
+                    if (id !== device) return
+                    devices.shutdownFinished.disconnect(finished)
+                    done(ok, error)
+                }
+                devices.shutdownFinished.connect(finished)
+                appRoot.shutDownSimulator(device)
+            }
+            /// Set the appearance this pane gives its device, as the header's
+            /// button does: "unchanged", "auto", "dark" or "light". `done` is
+            /// called with (given, error): given true once the device has it,
+            /// false with no error when it is not given now (left unchanged,
+            /// or the screen not up), and an error when it could not be.
+            function agentAppearance(appearance, done) {
+                deviceAppearance = appearance === "unchanged" ? "" : appearance
+                var device = udid, devices = simulatorDevices
+                var asked = _giveAppearance()
+                if (asked === "") {
+                    done(false, "")
+                    return
+                }
+                // Answered in the order asked: the first answer for this
+                // device and appearance is this one's, or one just like it.
+                var finished = function(id, given, ok, error) {
+                    if (id !== device || given !== asked) return
+                    devices.appearanceFinished.disconnect(finished)
+                    done(ok, ok ? "" : error)
+                }
+                devices.appearanceFinished.connect(finished)
+            }
+            /// Show device `id` and draw it at `zoom` ("fit", "point" or
+            /// "pixel"), as the device menu and the footer do; "" leaves
+            /// either as it is.
+            function agentShow(id, newZoom) {
+                if (newZoom !== "") zoom = newZoom
+                if (id !== "" && id !== udid) showDevice(id)
+            }
+            Connections {
+                target: simulatorDevices
+                function onDevicesChanged() {
+                    if (simPane._picking) simPane._pick()
+                }
+                function onBootFinished(device, ok, error) {
+                    if (!simPane._booting || device !== simPane.udid) return
+                    simPane._booting = false
+                    if (!ok) simPane._problem = error
+                }
+                function onShutdownFinished(device, ok, error) {
+                    if (!simPane._shuttingDown || device !== simPane.udid) return
+                    simPane._shuttingDown = false
+                    if (ok) return
+                    simPane._note = qsTr("Shut Down Failed")
+                    noteTimer.restart()
+                }
+                function onScreenshotFinished(device, ok, pathOrError) {
+                    if (!simPane._shooting || device !== simPane.udid) return
+                    simPane._shooting = false
+                    simPane._note = ok ? qsTr("Saved to the Desktop") : qsTr("Screenshot Failed")
+                    noteTimer.restart()
+                }
+                // Answered in the order asked (SimulatorDevices::setAppearance):
+                // only the last answer counts, the ones before it were set over.
+                function onAppearanceFinished(device, appearance, ok, error) {
+                    if (device !== simPane.udid || simPane._appearancesWaiting === 0) return
+                    simPane._appearancesWaiting--
+                    if (ok || simPane._appearancesWaiting > 0) return
+                    simPane._note = qsTr("Appearance Failed")
+                    noteTimer.restart()
+                }
+            }
+            // The device shown is being shut down, from this pane's menu or
+            // another's, or idle: a boot this pane started is over, as the
+            // shutdown ends it.
+            Connections {
+                target: appRoot
+                function onSimulatorShuttingDown(device) {
+                    if (device !== simPane.udid) return
+                    simPane._booting = false
+                    simPane._shuttingDown = true
+                }
+            }
+            Timer {
+                id: noteTimer
+                interval: 3000
+                onTriggered: simPane._note = ""
+            }
+
+            // Inside the focus border, which a pane in a split has, between
+            // the header and the footer, which cover the border.
+            readonly property real _inset: _owningPane && _owningPane.parentSplitPane ? 1 : 0
+            anchors.fill: parent
+            anchors.topMargin: _owningPane ? _owningPane.paneHeaderHeight : 0
+            anchors.leftMargin: _inset
+            anchors.rightMargin: _inset
+            anchors.bottomMargin: _owningPane ? _owningPane.simulatorFooterHeight : _inset
+            // The pane's Simulator Frame's borders, drawn over the edges of
+            // this item (SplitPane's paneFrame): the room for the screen is
+            // inside them.
+            readonly property real _frameSide: _owningPane ? _owningPane._paneFrameSide : 0
+            readonly property real _frameTopBottom: _owningPane ? _owningPane._paneFrameTopBottom : 0
+
+            // Settings > Simulator > Pane.
+            Rectangle {
+                anchors.fill: parent
+                color: appRoot.simulatorPaneDark ? "#1c1c1d" : "#ececef"
+            }
+            // A press beside the screen, also on the frame.
+            TapHandler {
+                onPressedChanged: if (pressed) simPane.pressed()
+            }
+            // The screen in the device's body: fitted in the room, or zoomed
+            // and centred in it, or, larger than the room, with room for the
+            // body around it, scrolled by the wheel and the scroll bars. A
+            // drag is never a scroll (no acceptedButtons): on the screen it
+            // is a touch. The zoomed screen starts on a whole pixel.
+            Flickable {
+                id: screenArea
+                anchors.fill: parent
+                anchors.leftMargin: simPane._frameSide
+                anchors.rightMargin: simPane._frameSide
+                anchors.topMargin: simPane._frameTopBottom
+                anchors.bottomMargin: simPane._frameTopBottom
+                clip: true
+                acceptedButtons: Qt.NoButton
+                boundsBehavior: Flickable.StopAtBounds
+                pixelAligned: true
+                contentWidth: simPane._zoomed ? Math.max(width, simPane._zoomedSize.width + 2 * simPane._bodyRoom) : width
+                contentHeight: simPane._zoomed ? Math.max(height, simPane._zoomedSize.height + 2 * simPane._bodyRoom) : height
+                ScrollBar.vertical: ScrollBar { focusPolicy: Qt.NoFocus }
+                ScrollBar.horizontal: ScrollBar { focusPolicy: Qt.NoFocus }
+
+                // The device's body around its screen, so the screen reads as
+                // a device whatever its appearance and the pane's. The screen
+                // is fitted in `screen` as SimulatorView fits it, turned as
+                // the device is held, its size as seen; its corners are
+                // see-through, so the body shows in them. The screen's
+                // corner is not known: about 14% of its short side on a tall
+                // screen, 4.5% on a squarer one, a close enough fit
+                // (estimated, not measured).
+                Rectangle {
+                    readonly property real _scale: screen.screenSize.width > 0 && screen.screenSize.height > 0
+                            ? Math.min(screen.width / screen.screenSize.width, screen.height / screen.screenSize.height) : 0
+                    readonly property real _w: screen.screenSize.width * _scale
+                    readonly property real _h: screen.screenSize.height * _scale
+                    readonly property real _short: Math.min(_w, _h)
+                    readonly property real _bezel: 10
+                    readonly property real _corner: _short * (Math.max(_w, _h) > _short * 1.7 ? 0.14 : 0.045)
+                    visible: screen.status === SimulatorView.Live && _scale > 0
+                    x: screen.x + (screen.width - _w) / 2 - _bezel
+                    y: screen.y + (screen.height - _h) / 2 - _bezel
+                    width: _w + 2 * _bezel
+                    height: _h + 2 * _bezel
+                    radius: _corner + _bezel
+                    color: "#0b0b0c"
+                    border.width: 1
+                    border.color: appRoot.simulatorPaneDark ? "#48484a" : "#2c2c2e"
+                }
+                SimulatorView {
+                    id: screen
+                    x: simPane._zoomed ? simPane._onPixel((screenArea.contentWidth - width) / 2) : simPane._bodyRoom
+                    y: simPane._zoomed ? simPane._onPixel((screenArea.contentHeight - height) / 2) : simPane._bodyRoom
+                    width: simPane._zoomed ? simPane._zoomedSize.width
+                                           : Math.max(0, screenArea.width - 2 * simPane._bodyRoom)
+                    height: simPane._zoomed ? simPane._zoomedSize.height
+                                            : Math.max(0, screenArea.height - 2 * simPane._bodyRoom)
+                    udid: simPane.udid
+                    // Its screen is followed while it shows: not while its tab is
+                    // not in front (hidden), nor while its window is minimised.
+                    active: terminalWindow.visibility !== Window.Minimized
+                            && terminalWindow.visibility !== Window.Hidden
+                    // A press on the screen; the view takes it too, as a touch.
+                    TapHandler {
+                        onPressedChanged: if (pressed) simPane.pressed()
+                    }
+                    // The screen come up counts as a use: a device booted
+                    // while the pane shows it starts its idle time then.
+                    onStatusChanged: {
+                        if (status !== SimulatorView.Live) return
+                        simPane._noteUse()
+                        simPane._giveAppearance()
+                    }
+                    onInputSent: simPane._noteUse()
+                }
+            }
+            // In the room for the screen, inside the frame.
+            Column {
+                anchors.centerIn: screenArea
+                width: Math.min(screenArea.width - 32, 360)
+                spacing: 12
+                visible: screen.status !== SimulatorView.Live
+                Text {
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
+                    text: simPane._centreText
+                    font.pixelSize: 13
+                    color: appRoot.simulatorPaneDark ? "#e8e8ea" : "#1c1c1e"
+                    opacity: 0.7
+                }
+                Button {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    visible: screen.status === SimulatorView.NotBooted && !simPane._booting
+                             && !simPane._shuttingDown && simPane._problem === "" && simPane.udid !== ""
+                    text: qsTr("Boot")
+                    focusPolicy: Qt.NoFocus
+                    onClicked: simPane.boot()
+                }
+            }
         }
     }
 
@@ -2587,6 +3731,10 @@ Item {
     function _restoreLeaf(leafData, tabMeta) {
         if (leafData.kind === "browser") {
             _restoreBrowserLeaf(leafData)
+            return
+        }
+        if (leafData.kind === "simulator") {
+            _restoreSimulatorLeaf(leafData)
             return
         }
         var ps
@@ -2685,6 +3833,45 @@ Item {
             b.fixedViewport = Qt.size(v.width, v.height)
         browser = b
         _rootPane()._connectBrowserToPane(b, splitPaneRoot)
+        isFocused = leafData.isFocused || false
+    }
+
+    /// A saved simulator pane: it shows its device again, by its identifier,
+    /// booted or not as the device is now; should the device be gone, the
+    /// pane says so, by the name it had. No profile, session or shell. Fields
+    /// missing or not what captureSplitTree writes are ignored: a pane with
+    /// no identifier picks a device, as a new one does, one with no
+    /// appearance leaves the device's as it is (""), and one with no zoom
+    /// fits its screen ("fit"). An AI tool's pane is its tool's again, as a
+    /// browser pane is (_restoreBrowserLeaf).
+    function _restoreSimulatorLeaf(leafData) {
+        paneKind = "simulator"
+        paneName = (typeof leafData.paneName === "string") ? leafData.paneName : ""
+        paneDim = _validDim(leafData.paneDim) ? leafData.paneDim : appSettings.unfocusedPaneDim
+        paneHeaderShown = typeof leafData.paneHeaderShown === "boolean"
+                ? leafData.paneHeaderShown : appSettings.paneHeadersShown
+        isMainPane = leafData.isMainPane === true
+        var udid = typeof leafData.udid === "string"
+                && /^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$/.test(leafData.udid)
+                ? leafData.udid : ""
+        var name = typeof leafData.deviceName === "string" ? leafData.deviceName.substring(0, 200) : ""
+        var appearance = ["auto", "dark", "light"].indexOf(leafData.deviceAppearance) !== -1
+                ? leafData.deviceAppearance : ""
+        var zoom = ["point", "pixel"].indexOf(leafData.zoom) !== -1 ? leafData.zoom : "fit"
+        var openedBy = _validSessionId(leafData.openedBy) ? leafData.openedBy : ""
+        var openedOrder = 0
+        // At most what an int property holds (simulatorComponent.openedOrder).
+        if (openedBy !== "" && Number.isInteger(leafData.openedOrder) && leafData.openedOrder > 0
+                && leafData.openedOrder <= 2147483647) {
+            openedOrder = leafData.openedOrder
+            // Panes AI tools open from now on come after it (main.qml
+            // _simulatorPanesOpened), so a tool's last one is still found.
+            if (openedOrder > appRoot._simulatorPanesOpened)
+                appRoot._simulatorPanesOpened = openedOrder
+        }
+        var d = _createSimulator(splitPaneRoot, udid, name, appearance, zoom, openedBy, openedOrder)
+        simulator = d
+        _rootPane()._connectSimulatorToPane(d, splitPaneRoot)
         isFocused = leafData.isFocused || false
     }
 

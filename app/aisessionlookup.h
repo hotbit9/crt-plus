@@ -34,9 +34,13 @@
 ///
 /// It also keeps the last session seen in each pane across app restarts, in
 /// pane-ai-sessions.json in the app's data folder (savedSession() and the
-/// four after it), under the pane's daemon session, as the daemon keeps the
-/// pane's note. A pane given a new session takes it along, as it takes its
-/// note (PreprocessedTerminal._takeSavedAiSession).
+/// six after it), under the pane's daemon session, as the daemon keeps the
+/// pane's note, and for a tab's main pane under the tab's id too, as the
+/// daemon keeps the tab's note. A pane given a new session takes it along, as
+/// it takes its note (PreprocessedTerminal._takeSavedAiSession), and it stays
+/// under the old one, as the note does. Only a pane or tab closed for good
+/// drops what was kept for it (forgetSession(), forgetTabSession()); nothing
+/// is dropped because a launch did not bring a pane or tab back.
 class AiSessionLookup : public QObject {
     Q_OBJECT
 public:
@@ -137,32 +141,48 @@ public:
     Q_INVOKABLE bool saveSession(const QString &paneSessionId, const QVariantMap &session);
 
     /// Nothing is kept for daemon session `paneSessionId` any more: its pane
-    /// has closed for good or has nothing to keep, or has taken what was kept
-    /// to another session.
+    /// has closed for good or has nothing to keep.
     Q_INVOKABLE void forgetSession(const QString &paneSessionId);
 
-    /// Of what the file held when the app started, drop what no pane has kept
-    /// since (saveSession()): what was kept for panes that did not come back.
-    /// Only once every pane has its daemon session and owes no note
-    /// migration, when the daemon's orphan notes are collected (main.qml
-    /// _collectOrphanNotes): until then, a pane still coming back can take one.
-    Q_INVOKABLE void forgetUnclaimedSessions();
+    /// The pane that ran daemon session `paneSessionId` runs another one now
+    /// and keeps its session under that one (saveSession()). What is kept
+    /// under `paneSessionId` stays, as the pane's note stays under it in the
+    /// daemon: a launch after a crash, restoring a layout saved before the
+    /// pane moved on, finds it there. Once the file is full, such a session
+    /// goes before any other. Keeping it for the pane again makes it one like
+    /// any other.
+    Q_INVOKABLE void supersedeSession(const QString &paneSessionId);
+
+    /// Keep `session` for the tab with id `tabId`, the tab's id a restore
+    /// keeps (TerminalTabs' tabUuid), as saveSession() keeps one for a pane:
+    /// the session last seen in the tab's main pane. False when nothing is
+    /// kept or the write failed.
+    Q_INVOKABLE bool saveTabSession(const QString &tabId, const QVariantMap &session);
+
+    /// Nothing is kept for tab `tabId` any more: its main pane, or the tab,
+    /// has closed for good.
+    Q_INVOKABLE void forgetTabSession(const QString &tabId);
 
 private:
     struct SavedSession {
         QString program;
         QString sessionId;
         QString folder;
-        qint64 savedAtMs = 0;   // when it was kept; the oldest goes first when full
-        bool fromFile = false;  // read from the file, not kept since the app started
+        qint64 savedAtMs = 0;     // when it was kept; the oldest goes first when full
+        bool superseded = false;  // its pane runs another session now (supersedeSession())
     };
+    using SavedSessions = QHash<QString, SavedSession>;
 
+    QVariantMap savedMap(const SavedSession &saved) const;
+    bool keepSaved(SavedSessions &store, const QString &key, const QVariantMap &session);
+    void forgetSaved(SavedSessions &store, const QString &key);
     void loadSaved();
     bool writeSaved();
 
     bool m_savedLoaded = false;
     bool m_savedUnwritten = false;  // the last write failed
-    QHash<QString, SavedSession> m_saved;  // by the pane's daemon session id
+    SavedSessions m_saved;      // by the pane's daemon session id
+    SavedSessions m_savedTabs;  // by the tab's id
 };
 
 #endif // AISESSIONLOOKUP_H
