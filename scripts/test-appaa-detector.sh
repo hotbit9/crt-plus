@@ -1,8 +1,8 @@
 #!/bin/bash
 # Compile + run the APP-SIDE auto-answer detector unit check (synthetic grids).
 #
-# Unlike scripts/test-autoanswer.sh (which exercises the DAEMON byte-stream
-# recognizer, daemon/autoanswer.cpp), this drives the emulator-grid detector
+# Unlike the session daemon's own tests (which exercise its byte-stream
+# recognizer), this drives the emulator-grid detector
 # qmltermwidget/lib/AutoAnswerDetector.cpp directly with synthetic visible-grid
 # snapshots. It pins the behaviours that matter for the injection path:
 #   * the captured NO-RULE two-option box matches as claude.bash.proceed.N=2

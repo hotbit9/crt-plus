@@ -152,10 +152,15 @@ Based on [cool-retro-term](https://github.com/Swordfish90/cool-retro-term) by Fi
 CRT Plus is free software, licensed under the **GNU General Public License,
 version 3 or later** — see [LICENSE](LICENSE) (full text also in `gpl-3.0.txt`).
 
-- The application (`app/`) and the session daemon (`daemon/`) are GPL v3 or later.
-  `app/` derives from cool-retro-term, © 2013-2021 Filippo Scognamiglio, GPL v3.
+- The application (`app/`) is GPL v3 or later. It derives from cool-retro-term,
+  © 2013-2021 Filippo Scognamiglio, GPL v3.
 - The bundled `qmltermwidget` submodule is **GPL v2 or later** (`gpl-2.0.txt`),
   itself derived from KDE's Konsole. It is combined here under its "or any later
-  version" clause, which makes the distributed binary as a whole GPL v3.
+  version" clause, which makes the app binary as a whole GPL v3.
+- The session daemon and the AI-tool helper (`crt-sessiond`, `crt-note`) are
+  separate, closed-source programs and are not part of this repository. The app
+  talks to `crt-sessiond` over a local socket, and so does `crt-note`. This
+  repository builds and runs without them, with shells running directly in the
+  app.
 
 Copyright © 2025-2026 Alex Fabri.

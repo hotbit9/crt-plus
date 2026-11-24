@@ -1495,9 +1495,10 @@ void SessionManagerBackend::destroyOrphanSessions()
 
             for (const auto &s : sessions) {
                 // Destroy only truly orphaned sessions (alive but no client).
-                // Dead sessions are cleaned up by the daemon's DEAD_SESSION_KEEP_SECS
-                // timeout. We must NOT destroy sessions that are merely unattached at
-                // startup — the restore dialog hasn't re-attached them yet.
+                // Dead sessions are cleaned up by the session daemon itself
+                // once no client is attached. We must NOT destroy sessions that
+                // are merely unattached at startup — the restore dialog hasn't
+                // re-attached them yet.
                 if (s.alive && !s.hasClient) {
                     client->sendDestroy(s.sessionId);
                 }

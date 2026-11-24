@@ -491,8 +491,8 @@ QtObject {
 
     // On cold launch, replace the default tab with one at the requested folder.
     // Never a restored window's tab, nor the -e/--workdir window's: the tab
-    // replaced leaves its session to the next CREATE, which ends it
-    // (purge_orphan_sessions_for_create in daemon/event_loop.cpp).
+    // replaced leaves its session to the next CREATE, which ends it (at every
+    // CREATE the session daemon destroys each session no client is attached to).
     function _replaceFreshWindow(workDir) {
         var justLaunched = (Date.now() - _launchTime) < 5000
         var win = windows.length === 1 ? windows[0] : null
@@ -624,8 +624,8 @@ QtObject {
     /// as the window a fresh start opens (_startFresh) -- never in place of
     /// the restore or of its question. Starting fresh in their place ended
     /// every saved shell: _startFresh destroys each session no window has, and
-    /// so does the daemon at the new window's first CREATE
-    /// (purge_orphan_sessions_for_create in daemon/event_loop.cpp).
+    /// so does the session daemon at the new window's first CREATE, for each
+    /// session no client is attached to.
     function _openCommandLineWindow() {
         var args = Qt.application.arguments
         if (args.indexOf("-e") < 0 && args.indexOf("--workdir") < 0) return false
@@ -736,13 +736,13 @@ QtObject {
 
     // ---- New shells during a restore ------------------------------------------
     //
-    // Every CREATE makes the daemon destroy each session no client is attached to
-    // (purge_orphan_sessions_for_create in daemon/event_loop.cpp). A restore
-    // reattaches panes one at a time, window by window and tab by tab, so while it
-    // runs the sessions of the panes still to come are exactly such sessions. One
-    // pane starting a shell -- a tab saved without a session, or an attach that
-    // failed -- destroyed the live shells of every tab after it, and those tabs
-    // then failed to attach in turn and came back as new, empty shells.
+    // Every CREATE makes the session daemon destroy each session no client is
+    // attached to. A restore reattaches panes one at a time, window by window and
+    // tab by tab, so while it runs the sessions of the panes still to come are
+    // exactly such sessions. One pane starting a shell -- a tab saved without a
+    // session, or an attach that failed -- destroyed the live shells of every tab
+    // after it, and those tabs then failed to attach in turn and came back as
+    // new, empty shells.
     //
     // So during a restore a pane that needs a new shell waits until every
     // restoring window has made its attach attempts; the waiting panes then start
@@ -1834,8 +1834,8 @@ QtObject {
     //
     // A folder dropped on the Dock icon or opened with `open -a` (QEvent::FileOpen
     // in main.cpp) and Finder's Services (macutils.mm) open a window or a tab,
-    // whose shell's CREATE makes the daemon destroy every session no client is
-    // attached to (purge_orphan_sessions_for_create in daemon/event_loop.cpp).
+    // whose shell's CREATE makes the session daemon destroy every session no
+    // client is attached to.
     // Until the launch has done what it does with the saved layout, the saved
     // shells are such sessions: no window has them while the daemon is asked
     // which are alive, while the restore dialog asks, or before Restore builds

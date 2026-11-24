@@ -47,7 +47,7 @@ public:
     explicit AiSessionLookup(QObject *parent = nullptr) : QObject(parent) {}
 
     /// The program the process group `processGroup` runs, as a person would
-    /// name it and as crt-sessiond names it (program_of): "claude", "zsh" for
+    /// name it and as crt-sessiond names it: "claude", "zsh" for
     /// a login shell's "-zsh", and for a script run by node, bun or deno the
     /// script: "codex", not "node". Read from the group leader's arguments,
     /// since the process name of Claude Code's own installer copy is its

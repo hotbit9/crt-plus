@@ -2216,7 +2216,7 @@ QtObject {
 
         // Re-push the profile list whenever a remote client attaches. The
         // daemon forwards its STORED list to a freshly-attached remote only
-        // when that copy is NON-empty (send_stored_profile_list). For a
+        // when that copy is NON-empty. For a
         // long-lived shared session the stored copy can be empty at the
         // remote's attach time — the Mac's other push triggers (startup,
         // daemon-reconnect, profile edits) all fire on the LOCAL link and can

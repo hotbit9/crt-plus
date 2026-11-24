@@ -24,8 +24,8 @@ import QtQuick.Controls
 // A tooltip in the tab strip's and the title bar's colours, `dark` or light,
 // its text drawn as plain text. ToolTip has no textFormat of its own; this one
 // lets a tooltip showing untrusted text, such as a tab's title, state
-// Text.PlainText where it sets that text (tests/security/security-qml.py
-// checks for it there).
+// Text.PlainText where it sets that text (the security tests check for it
+// there).
 ToolTip {
     id: tip
     property bool dark: false
