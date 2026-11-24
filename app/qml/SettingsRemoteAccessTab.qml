@@ -59,7 +59,7 @@ Flickable {
     }
 
     // Why the last device that used a code is not paired, or "" (PairingOutcome
-    // in daemon/protocol.h). The device's name goes in last, so a "%1" in it
+    // in shared/local_protocol.h). The device's name goes in last, so a "%1" in it
     // stays text.
     function pairingFailureText(failure) {
         if (!failure || failure.outcome === undefined)
@@ -73,7 +73,7 @@ Flickable {
     }
 
     // For a revoked device the Mac has not saved as revoked yet
-    // (PairedStoreState in daemon/protocol.h).
+    // (PairedStoreState in shared/local_protocol.h).
     function unsavedRevocationText(state, error) {
         if (state === 2)   // PAIRED_STORE_RETRYING
             return qsTr("Revoked, but not saved yet: the Mac could not save the change (%1). This device can no longer connect, but if the daemon restarted before the change is saved (when this Mac restarts, for example), it would be paired again. CRT Plus keeps trying.")

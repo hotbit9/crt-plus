@@ -3,7 +3,7 @@
 // them. One table for the whole app: an auto-answer row's id starts with the
 // AI's prefix ("codex.tool", "claude.user.1700000000"), the daemon names the
 // same AI by its process, and MSG_TAB_RULES carries it in the flags byte's
-// bits 4-6 (TAB_AI_* in daemon/protocol.h). A row whose id has no known prefix
+// bits 4-6 (TAB_AI_* in shared/local_protocol.h). A row whose id has no known prefix
 // belongs to no AI in particular and fits every tab.
 var AIS = [
     { prefix: "claude",      process: "claude",  wire: 1, name: "Claude Code" },

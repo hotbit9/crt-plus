@@ -12,7 +12,7 @@
 // never released, so it was never deallocated.
 
 #include "nativewebview.h"
-#include "protocol.h"
+#include "local_protocol.h"
 
 #include <QDir>
 #include <QElapsedTimer>

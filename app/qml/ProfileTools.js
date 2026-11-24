@@ -7,9 +7,9 @@
 
 var SEPARATOR = "----Custom"
 var NAME_MAX = 64
-// The daemon enforces the same limit (PROFILE_SETTINGS_MAX in protocol.h).
+// The daemon enforces the same limit (PROFILE_SETTINGS_MAX in local_protocol.h).
 var SETTINGS_MAX_BYTES = 8192
-// The longest answer the daemon passes on (PROFILE_TEXT_MAX in protocol.h).
+// The longest answer the daemon passes on (PROFILE_TEXT_MAX in local_protocol.h).
 var ANSWER_MAX_BYTES = 32768
 // The most custom profiles there may be for an AI tool to make another.
 var CUSTOM_MAX = 100

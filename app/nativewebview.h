@@ -264,7 +264,7 @@ public:
     Q_INVOKABLE void releaseKeyboard();
 
     /// Does one of the page actions an AI tool asks for: `action` is a
-    /// BrowserAction from daemon/protocol.h (NAVIGATE, READ, CLICK, TYPE,
+    /// BrowserAction from shared/local_protocol.h (NAVIGATE, READ, CLICK, TYPE,
     /// PRESS, WAIT, EVAL, CONSOLE, SCREENSHOT, SCROLL, VIEWPORT, SELECT,
     /// DIALOG or UPLOAD) and `args` its members as the contract there gives
     /// them; other members are ignored.

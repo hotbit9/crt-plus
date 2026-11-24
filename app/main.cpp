@@ -24,7 +24,7 @@
 #include <fontlistmodel.h>
 #include <fontmanager.h>
 #include "DaemonClient.h"
-#include "protocol.h"
+#include "local_protocol.h"
 #include "daemonlauncher.h"
 #include "sessionmanagerbackend.h"
 #include "remoteaccessbackend.h"

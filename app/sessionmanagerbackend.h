@@ -179,7 +179,7 @@ public:
     /// was sent.
     Q_INVOKABLE bool answerTabAction(uint requestId, int status, const QVariantMap &result);
     /// The TabAction, TAB_ACTION_FACT_* and TabActionStatus values of
-    /// protocol.h, by name: renameTab and renamePane; ownsPane, ownsTab,
+    /// local_protocol.h, by name: renameTab and renamePane; ownsPane, ownsTab,
     /// ownPane and ownTab; ok, noSession, tabChanged, notYours, notAllowed,
     /// failed and refused (the statuses the app may send). And nameMax, the
     /// most bytes of a name (TAB_OPEN_MAX_TITLE), as "limits".
@@ -194,18 +194,18 @@ public:
     /// saying why. Every request is answered exactly once: false when nothing
     /// was sent, as for a request answered already or no daemon to send to.
     Q_INVOKABLE bool answerBrowser(uint requestId, int status, const QVariantMap &result);
-    /// The BrowserAction and BrowserStatus values of protocol.h, by name:
+    /// The BrowserAction and BrowserStatus values of local_protocol.h, by name:
     /// open, list, navigate, read, click, type, press, wait, eval, console,
     /// screenshot, scroll, viewport, select, close, ask, dialog, upload and
     /// link; ok, noApp, noOrigin, noPane, notHandedOver, notAllowed, failed,
     /// timeout and refused.
     Q_INVOKABLE QVariantMap browserActions() const;
     Q_INVOKABLE QVariantMap browserStatuses() const;
-    /// BROWSER_ASK's limits, as for a tab's ask (daemon/protocol.h):
+    /// BROWSER_ASK's limits, as for a tab's ask (shared/local_protocol.h):
     /// reasonMax, the most bytes of a reason, and cooldownMs, how long the
     /// person's no to one requester for one pane stands.
     Q_INVOKABLE QVariantMap browserAskLimits() const;
-    /// The SIMULATOR_* BrowserAction values of protocol.h, by name, for a
+    /// The SIMULATOR_* BrowserAction values of local_protocol.h, by name, for a
     /// browserRequested() in a simulator pane: open, list, close, ask,
     /// screenshot, tap, swipe, longPress, appearance, type, press, device,
     /// show, borrow, shareReply, shareStatus and return. Answered as the
@@ -216,7 +216,7 @@ public:
     /// daemon, one without noticesSupported, or text no notice can carry
     /// (empty, too long, or with control characters other than newline and tab).
     Q_INVOKABLE bool sendCrtPlusNotice(const QString &sessionId, const QString &text);
-    /// Their limits (protocol.h): maxGestureMs, the longest swipe or long
+    /// Their limits (local_protocol.h): maxGestureMs, the longest swipe or long
     /// press; typeMaxChars, the most characters SIMULATOR_TYPE types;
     /// keyMaxTimes, the most times it presses its key; and
     /// shareWaitMaxMinutes, the longest wait a holder may ask a borrower for.
@@ -505,7 +505,7 @@ signals:
     /// the browser pane it named, empty for the one meant. `action`: one of
     /// browserActions(), or a number this app does not know. `timeoutMs`: how
     /// long the action may take; `args`: what it takes (BrowserAction in
-    /// protocol.h), unchecked. Who may do what is the app's to decide. Answer
+    /// local_protocol.h), unchecked. Who may do what is the app's to decide. Answer
     /// with answerBrowser().
     void browserRequested(uint requestId, const QString &requester, const QString &browserId, int action,
                           int timeoutMs, const QVariantMap &args);

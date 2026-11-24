@@ -2420,7 +2420,7 @@ Item {
     /// the order TAB_ADOPT prefers them: the focused pane, then every pane in
     /// allLeaves() order. Each pane gives its saved id, then the older ids of a
     /// note migration never confirmed (noteLineageFrom), newest first. Uuids
-    /// only, once each, at most 64 (TAB_ADOPT_MAX_SOURCES in protocol.h).
+    /// only, once each, at most 64 (TAB_ADOPT_MAX_SOURCES in local_protocol.h).
     function _savedNoteSources(tree) {
         var leaves = []
         var walk = function(node) {

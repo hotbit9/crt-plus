@@ -8,18 +8,10 @@ APP_BUILD = $$system(git -C \"$$PWD/..\" rev-list --count HEAD 2>/dev/null)
 isEmpty(APP_BUILD): APP_BUILD = "0"
 DEFINES += APP_VERSION=\\\"$$APP_VERSION\\\" APP_BUILD=\\\"$$APP_BUILD\\\"
 
-# Build id: short git SHA, used as the HELLO build_id sent to crt-sessiond.
-# Must match the daemon's DAEMON_BUILD_ID (set the same way in daemon.pro) so
-# the daemon doesn't self-exit on every connect from a tarball-built app.
-APP_BUILD_ID = $$system(git -C \"$$PWD/..\" rev-parse --short=12 HEAD 2>/dev/null)
-!isEmpty(APP_BUILD_ID) {
-    DEFINES += APP_BUILD_ID=\\\"$$APP_BUILD_ID\\\"
-}
-
 DESTDIR = $$OUT_PWD/../
 
 INCLUDEPATH += $$PWD/../qmltermwidget/lib
-INCLUDEPATH += $$PWD/../daemon
+INCLUDEPATH += $$PWD/../shared
 LIBS += -L$$OUT_PWD/../qmltermwidget/QMLTermWidget -lqmltermwidget
 
 HEADERS += \

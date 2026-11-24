@@ -32,8 +32,8 @@
 #     phrases, still only with the phrase on and the pointer on option 1; a
 #     shell is neither an AI nor a remote login, so it gets nothing.
 #
-# The detector is Qt (QString/QVector) plus the daemon's prompt_block.cpp, so we
-# link QtCore only.
+# The detector is Qt (QString/QVector) plus shared/prompt_block.cpp, which the
+# daemon uses too, so we link QtCore only.
 # Usage: ./scripts/test-appaa-detector.sh
 set -euo pipefail
 
@@ -1271,14 +1271,14 @@ int main(int argc, char **argv) {
 }
 CPP
 
-DAEMON="$SCRIPT_DIR/../daemon"
+SHARED="$SCRIPT_DIR/../shared"
 SCREENS="$SCRIPT_DIR/../dev-tests/prompt-screens"
 
 echo "==> Compiling app-side auto-answer detector test"
 c++ -std=gnu++17 -stdlib=libc++ -Wno-error=implicit-function-declaration \
     -O2 -Wall -Wextra \
-    -I"$INC" -I"$DAEMON" -I"$QT_LIBS/QtCore.framework/Headers" -F"$QT_LIBS" \
-    -o "$BIN" "$DRIVER" "$DET" "$DAEMON/prompt_block.cpp" -framework QtCore
+    -I"$INC" -I"$SHARED" -I"$QT_LIBS/QtCore.framework/Headers" -F"$QT_LIBS" \
+    -o "$BIN" "$DRIVER" "$DET" "$SHARED/prompt_block.cpp" -framework QtCore
 
 echo "==> Running tests"
 DYLD_FRAMEWORK_PATH="$QT_LIBS" "$BIN" "$SCREENS"

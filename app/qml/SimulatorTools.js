@@ -8,7 +8,7 @@
 .import "SimulatorSharing.js" as Sharing
 .import "utils.js" as Utils
 // What an AI tool may do in simulator panes (MSG_BROWSER_REQ with a SIMULATOR_*
-// action, daemon/protocol.h), under the rules BrowserTools keeps for browser
+// action, shared/local_protocol.h), under the rules BrowserTools keeps for browser
 // panes: which simulator pane a request means, whether the tool may act there,
 // and carryOut, which decides a request and answers it. Nothing here touches a
 // device: the pane does, as its own buttons do (SplitPane's simulatorComponent,

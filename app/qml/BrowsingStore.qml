@@ -445,7 +445,7 @@ QtObject {
             } else {
                 continue
             }
-            // The form daemon/protocol.h browsing_id_ok() checks.
+            // The form shared/local_protocol.h browsing_id_ok() checks.
             node.id = typeof n.id === "string" && /^[0-9A-Za-z_-]{1,32}$/.test(n.id) && !used[n.id] ? n.id : _newId()
             used[node.id] = true
             // Ids given from now on come after every id kept.

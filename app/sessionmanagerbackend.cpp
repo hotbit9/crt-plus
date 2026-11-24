@@ -32,7 +32,7 @@
 #include <memory>
 #include <utility>
 
-#include "protocol.h"
+#include "local_protocol.h"
 
 using namespace Konsole;
 
