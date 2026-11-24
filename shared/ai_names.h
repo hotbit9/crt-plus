@@ -69,9 +69,8 @@ inline bool ai_rule_fits(uint8_t rule_ai, uint8_t tab_ai) {
 }
 
 // The programs a line may be typed into as a command, in a tab the person handed
-// over to an AI tool (MSG_TAB_HANDOVER_REQ): shells, and the remote logins whose
-// far end is one. MSG_TAB_RUN starts a program at a shell here only, never down
-// a remote login. Named as a tab's foreground names them: the program's file
+// over to an AI tool: shells, and the remote logins whose far end is one. An AI
+// tool may start a program at a shell here only, never down a remote login. Named as a tab's foreground names them: the program's file
 // name, a login shell's leading '-' dropped.
 inline constexpr const char *TAB_SHELL_PROGRAMS[] = {
     "sh", "bash", "zsh", "fish", "dash", "ksh", "mksh", "tcsh", "csh", "nu", "elvish", "xonsh", "pwsh",

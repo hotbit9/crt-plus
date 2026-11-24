@@ -946,7 +946,7 @@ enum MsgType : uint8_t {
     // count: 2..TAB_HANDOVER_GROUP_MAX. These asks come from one request: one
     // asker, one reason, one deadline; show them as one ask. Sent before the
     // MSG_TAB_HANDOVER_ASKs it names, as they are made and, listing those still
-    // waiting, to a client the asks are sent to later (send_handover_news). Each
+    // waiting, to a client that connects while they are still open. Each
     // ask still ends on its own, with its MSG_TAB_HANDOVER_DONE. A client from
     // before this message skips it and shows the asks one by one.
     MSG_TAB_HANDOVER_GROUP      = 0x91,
