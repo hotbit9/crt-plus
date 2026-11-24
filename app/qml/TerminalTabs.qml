@@ -5062,6 +5062,7 @@ Item {
                                 StyledToolTip {
                                     visible: tabDragArea.overHandoverGlyph && !tabsRoot._dragActive
                                     delay: 500
+                                    textFormat: Text.PlainText
                                     text: tabsRoot.handoverTooltip(tabButton.handedOver)
                                     dark: tabsRoot.isDark
                                 }
@@ -5071,6 +5072,7 @@ Item {
                                     visible: tabDragArea.containsMouse && !tabDragArea.overHandoverGlyph
                                              && !tabsRoot._dragActive
                                     delay: 2000
+                                    textFormat: Text.PlainText
                                     text: tabTitleLabel.text
                                     dark: tabsRoot.isDark
                                 }

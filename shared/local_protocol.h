@@ -124,7 +124,7 @@ enum MsgType : uint8_t {
     // RGB]: the frame's colour as it draws it (the profile's frame tint).
     // Absent means unchanged; ignored from remotes; relayed with the rest. The
     // daemon's own META on attach carries it the same way, after the window
-    // trailers and the pane block, to a client granted CAP2_FRAME_TINT.
+    // trailers and the pane block, to a remote client granted it.
     MSG_SESSION_META      = 0x27,  // Bidirectional: session grouping metadata
     MSG_PAIRING_CODE_REQ  = 0x28,  // Client -> daemon: request new pairing code
     MSG_PAIRING_CODE      = 0x29,  // Daemon -> client: pairing code response
@@ -212,27 +212,28 @@ enum MsgType : uint8_t {
     // [36B session_id]. Direction: client → daemon → Mac.
     MSG_REQUEST_SNAPSHOT_RESYNC = 0x46,
 
-    // Mac-authoritative scrollback push (Mac → daemon, fanned out as
-    // MSG_PUSH_RENDERED_SCROLLBACK to all attached REMOTE clients with
+    // Mac-authoritative scrollback push (Mac → daemon, fanned out in the
+    // daemon's own message to all attached REMOTE clients with
     // CAP_AUTHORITATIVE_SCROLLBACK negotiated). Body:
     //   [36B session_id]
     //   [1B kind][8B epoch][8B sequence][8B applies_after_output_seq]
-    //   [rest = MSG_PUSH_RENDERED_SCROLLBACK rendered cells body
+    //   [rest = rendered cells body, see the wire-format constants
     //          (same format Mac uses for initial-attach scrollback)]
     // The daemon copies the whole post-session_id blob verbatim into the
-    // MSG_PUSH_RENDERED_SCROLLBACK payload it forwards to remote clients —
-    // it does NOT inspect the kind/epoch/sequence fields. Older clients
-    // without CAP_AUTHORITATIVE_SCROLLBACK don't see these messages.
+    // payload it forwards to remote clients — it does NOT inspect the
+    // kind/epoch/sequence fields. Older clients without
+    // CAP_AUTHORITATIVE_SCROLLBACK don't see these messages.
     MSG_PUSH_SCROLLBACK_AUTH = 0x47,
 
-    // Mac-authoritative active-screen seed (Mac → daemon, fanned out as
-    // MSG_ACTIVE_SCREEN_SEED to all attached REMOTE clients with
+    // Mac-authoritative active-screen seed (Mac → daemon, fanned out in the
+    // daemon's own message to all attached REMOTE clients with
     // CAP_AUTHORITATIVE_SCROLLBACK negotiated). Body:
     //   [36B session_id]
     //   [8B epoch][8B sequence][8B applies_after_output_seq]
     //   [2B rows][2B cols][2B cursor_row][2B cursor_col]
     //   [rows...] each: [2B cell_count][cells...]
-    // Cells use the same per-cell wire encoding as MSG_PUSH_RENDERED_SCROLLBACK.
+    // Cells use the same per-cell wire encoding as rendered scrollback (see the
+    // wire-format constants).
     MSG_PUSH_ACTIVE_SCREEN_SEED_AUTH = 0x48,
 
     // -------------------------------------------------------------------
@@ -457,12 +458,12 @@ enum MsgType : uint8_t {
     //   [2B command_len][command][2B title_len][title]
     //
     // origin_session says WHERE: the tab whose window the new tab opens in
-    //   (NOTE_SESSION_THIS_TAB for the asker's own). It does not say WHO. The new
+    //   (36 NUL bytes from a helper for its own). It does not say WHO. The new
     //   tab's opener is always the tab the helper runs in, from the process
     //   tree, so it cannot be claimed; a helper outside every tab opens a tab
     //   that has no opener. A tab opened this way can open tabs in its turn, and
     //   is then their opener. The new tab starts out handed over to its opener,
-    //   with no opener before it (see MSG_TAB_HANDOVER_REQ); one with no opener
+    //   with no opener before it (see MSG_TAB_HANDOVER_REVOKE); one with no opener
     //   is handed over to nobody.
     // request_id: chosen by the sender, non-zero, echoed in the answer.
     //   The daemon does not pass the sender's id on. It puts its OWN id on the
@@ -471,10 +472,9 @@ enum MsgType : uint8_t {
     //   otherwise collide in one pending table.
     //
     // origin_session: the tab that is asking, so the new tab opens in the same
-    //   window. NOTE_SESSION_THIS_TAB (36 NUL bytes) asks the daemon to work
-    //   that out from the process tree, exactly as a note does, and the daemon
-    //   replaces the sentinel with the id it resolved -- the Mac only ever sees
-    //   a real session id.
+    //   window. From a helper, 36 NUL bytes ask the daemon to work that out
+    //   from the process tree, exactly as a note does, and the daemon replaces
+    //   them with the id it resolved -- the Mac only ever sees a real session id.
     //
     // cwd: working directory for the new tab. Empty means the app's default,
     //   which is what a tab opened by hand gets.
@@ -521,7 +521,7 @@ enum MsgType : uint8_t {
     //
     // request_id: as for MSG_TAB_OPEN_REQ, including the daemon putting its own
     //   id on the copy it forwards.
-    // session_id: the tab to read. NOTE_SESSION_THIS_TAB means the tab the helper
+    // session_id: the tab to read. 36 NUL bytes from a helper mean the tab it
     //   runs in, resolved from the process tree.
     // history_lines: how many lines of scrollback above the screen to include,
     //   at most TAB_READ_MAX_HISTORY; 0 for the screen alone.
@@ -551,16 +551,16 @@ enum MsgType : uint8_t {
     // client hears nothing. A remote client's own MSG_TAB_PREFS is ignored; it
     // asks with MSG_TAB_PREF_SET.
     //   [1B flags]  TAB_PREF_AI_MAY_TYPE: an AI may answer questions in other
-    //               tabs (MSG_TAB_KEYS).
+    //               tabs.
     //               TAB_PREF_NUDGE: the daemon may tell a tab's AI that a message
-    //               is waiting, by typing one fixed line into it (see
-    //               MSG_TAB_POST), or through Claude Code's hooks (MSG_TAB_HOOK).
+    //               is waiting, by typing one fixed line into it, or through
+    //               Claude Code's hooks.
     //               TAB_PREF_AUTO_ANSWER: the daemon answers a listed question
     //               (MSG_TAB_RULES) by itself, in tabs an AI tool opened; only
     //               together with TAB_PREF_AI_MAY_TYPE.
     //               TAB_PREF_AI_MAY_SEND: an AI may type an instruction into
-    //               another tab's AI (MSG_TAB_SEND).
-    //               TAB_PREF_AI_MAY_CLOSE: an AI may close tabs (MSG_TAB_CLOSE_REQ).
+    //               another tab's AI.
+    //               TAB_PREF_AI_MAY_CLOSE: an AI may close tabs.
     //               TAB_PREF_AI_MAY_CLOSE_ANY: not only its own; only together
     //               with TAB_PREF_AI_MAY_CLOSE.
     //               TAB_PREF_OUTSIDE_TOOLS: helpers outside every CRT Plus tab
@@ -598,9 +598,8 @@ enum MsgType : uint8_t {
     // row in every tab. A row allows ONE answer to a question:
     // `question` is a phrase the question on screen contains, `answer` the
     // option as its label starts. The helper matches first (prompt_block.h) to
-    // pick its keys, and the daemon matches again for each MSG_TAB_KEYS against
-    // the app's current screen and refuses what the list does not allow (see
-    // MSG_TAB_KEYS).
+    // pick its keys, and the daemon matches again for each of them against the
+    // app's current screen and refuses what the list does not allow.
     //
     // With TAB_PREF_AUTO_ANSWER the daemon uses the list itself: in a tab an AI
     // tool opened (one with an opener, see MSG_TAB_OPEN_REQ), once the tab's
@@ -821,7 +820,7 @@ enum MsgType : uint8_t {
     // daemon answers TAB_OPEN_NO_APP when the app did not negotiate it).
     //   [4B request_id][36B pane][1B direction][2B cwd_len][cwd]
     //   [2B command_len][command][2B name_len][name]
-    // pane: the pane to split beside (NOTE_SESSION_THIS_TAB from a helper: its
+    // pane: the pane to split beside (36 NUL bytes from a helper: its
     // own). direction: PANE_SPLIT_*. cwd and command as MSG_TAB_OPEN_REQ, with its
     // limits. name: the new pane's name, at most TAB_OPEN_MAX_TITLE bytes and no
     // control characters; empty means automatic. Everything else is
@@ -842,13 +841,12 @@ enum MsgType : uint8_t {
     // daemon sent it on a helper's behalf (WINDOW_CONTROL_FROM_HELPER).
     //   [1B action][36B session_id][1B reason]
     // action and session_id: the refused close's. reason: WINDOW_CONTROL_REFUSED_*.
-    // The daemon answers each helper waiting on that close at once:
-    // TAB_CLOSE_LAST_WINDOW for WINDOW_CONTROL_REFUSED_LAST_WINDOW,
-    // TAB_CLOSE_TAB_CHANGED for WINDOW_CONTROL_REFUSED_TAB_CHANGED from an app
-    // that negotiated CAP2_APP_TAB_CHECK (TAB_CLOSE_UNKNOWN to a helper without
-    // CAP2_TAB_TARGET), and TAB_CLOSE_UNKNOWN for any other reason. Without it the
-    // helper hears TAB_CLOSE_UNKNOWN after TAB_CLOSE_TIMEOUT_MS. Refused from any
-    // other client.
+    // The daemon tells each helper waiting on that close why, at once: the last
+    // window (WINDOW_CONTROL_REFUSED_LAST_WINDOW), the tab changed
+    // (WINDOW_CONTROL_REFUSED_TAB_CHANGED, only from an app that negotiated
+    // CAP2_APP_TAB_CHECK), or, for any other reason, that the outcome is unknown.
+    // Without it the helper hears the outcome is unknown when the daemon stops
+    // waiting. Refused from any other client.
     MSG_WINDOW_CONTROL_REFUSED = 0x86,
 
     // Swap two panes of a tab, turn the split a pane is in, or move a divider.
@@ -856,7 +854,7 @@ enum MsgType : uint8_t {
     // only from a helper granted CAP2_PANE_ARRANGE, and SIZE only from one granted
     // CAP2_PANE_SIZE too (anyone else: ERR_PERMISSION_DENIED, the app's own
     // ignored), and passed on only to an app granted the same (otherwise the
-    // helper hears PANE_ARRANGE_NO_APP). From the helper, PANE_ARRANGE_REQ_LEN bytes:
+    // helper hears PANE_ARRANGE_NO_APP). From the helper, exactly:
     //   [4B request_id][1B op][36B pane][36B other_pane][36B tab_id][1B target]
     // op: PANE_ARRANGE_*. pane: SWAP's first pane; ROTATE's pane, whose parent
     // split turns, as the person's focused pane; SIZE's pane, whose side of a
@@ -864,8 +862,8 @@ enum MsgType : uint8_t {
     // ROTATE; for SIZE [1B percent, 5..95][1B PANE_SIZE_AXIS_*][34 NULs]: the
     // split is the pane's parent split for AXIS_OWN, else the nearest split above
     // the pane that lays its two sides out along that axis, and the side holding
-    // the pane gets `percent` % of it. tab_id and target: the helper's target
-    // (CAP2_TAB_TARGET), which this message always ends with, TAB_TARGET_PANE:
+    // the pane gets `percent` % of it. tab_id and target: the helper's target,
+    // which this message always ends with, and always a pane's:
     // every pane named must be in that tab, checked when the daemon takes the
     // request, which is when it passes it on. Each pane named must also be the
     // helper's own, or one it opened or that was handed over to it (its opener as
@@ -889,7 +887,7 @@ enum MsgType : uint8_t {
     // answered with MSG_PROFILE_RESP the same way; only from a helper granted
     // CAP2_PROFILES (anyone else: ERR_PERMISSION_DENIED, the app's own ignored), and
     // passed on only to an app granted it (otherwise the helper hears
-    // PROFILE_NO_APP). From the helper, at most PROFILE_REQ_MAX bytes:
+    // PROFILE_NO_APP). From the helper, up to the daemon's own size limit:
     //   [4B request_id][1B op][1B scope][36B tab_id][36B pane]
     //   [2B len][name][2B len][other][2B len][settings]
     // op: PROFILE_OP_*. scope: PROFILE_SCOPE_*, NONE for an op without a target.
@@ -955,7 +953,7 @@ enum MsgType : uint8_t {
 
     // A remote client names one pane of a split tab, or gives it back its
     // automatic name, as Rename Pane and Reset Pane Name do on the Mac. Only from
-    // a remote client granted CAP2_PANE_RENAME; anyone else: ERR_PERMISSION_DENIED.
+    // a remote client the daemon granted it; anyone else: ERR_PERMISSION_DENIED.
     // remote client -> daemon, and daemon -> app:
     //   [36B session_id][2B name_len][name UTF-8]
     // session_id: the pane's session. name: its new name, well-formed UTF-8
@@ -973,7 +971,7 @@ enum MsgType : uint8_t {
 
     // A remote client splits one pane, the new pane to its right or below it,
     // as Split Right and Split Down do on the Mac. Only from a remote client
-    // granted CAP2_PANE_SPLIT; anyone else: ERR_PERMISSION_DENIED.
+    // the daemon granted it; anyone else: ERR_PERMISSION_DENIED.
     // remote client -> daemon, and daemon -> app, exactly PANE_SPLIT_LEN bytes:
     //   [36B session_id][1B direction]
     // session_id: the pane to split. direction: PANE_SPLIT_RIGHT or
@@ -985,10 +983,10 @@ enum MsgType : uint8_t {
     // the pane as it splits one for MSG_PANE_OPEN_REQ, with no command and no
     // name, the new pane's shell starting in the split pane's folder, the focus
     // and the tab in front left where they are; the new pane's META brings it
-    // into every remote client's next MSG_SESSION_LIST. The app drops a request
-    // it cannot carry out (the pane gone, its window being restored, the pane
-    // already being split) without a word, so a client that sees no new pane
-    // in the list has its answer.
+    // into the next session list the daemon sends every remote client. The app
+    // drops a request it cannot carry out (the pane gone, its window being
+    // restored, the pane already being split) without a word, so a client that
+    // sees no new pane in the list has its answer.
     MSG_PANE_SPLIT              = 0x93,
 
     // The AI session the app holds for one pane -- the one its note window
@@ -1017,7 +1015,7 @@ enum MsgType : uint8_t {
     // for byte, to every authenticated remote client granted CAP2_PANE_AI_RESUME
     // -- only when it changes what the daemon keeps. Such a client is sent the
     // record of every live session right after it signs in, before its first
-    // MSG_SESSION_LIST, and, when the last local client leaves, [session_id][0]
+    // session list, and, when the last local client leaves, [session_id][0]
     // for every record kept, which goes with it.
     MSG_PANE_AI_SESSION         = 0x94,
 
@@ -1123,7 +1121,7 @@ enum MsgType : uint8_t {
     // did not negotiate it), answered with MSG_BROWSER_RESP.
     //   [4B request_id][36B requester][36B browser_id][1B action]
     //   [4B timeout_ms][4B args_len][args]
-    // request_id: not 0. requester: from a helper, NOTE_SESSION_THIS_TAB; the
+    // request_id: not 0. requester: from a helper, 36 NUL bytes; the
     // daemon puts in its place the session the helper runs in, found from the
     // process tree as for MSG_TAB_OPEN_REQ's opener and from nothing the helper
     // says, and answers BROWSER_NO_ORIGIN for a helper outside every tab.
@@ -1179,7 +1177,7 @@ enum MsgType : uint8_t {
     // MSG_TAB_ACTION_RESP. From the helper:
     //   [4B request_id][36B requester][36B target][36B tab_id][1B action]
     //   [4B timeout_ms][4B args_len][args]
-    // request_id: not 0. requester: NOTE_SESSION_THIS_TAB; the daemon puts in its
+    // request_id: not 0. requester: 36 NUL bytes; the daemon puts in its
     // place the session the helper runs in, found from the process tree as for
     // MSG_TAB_OPEN_REQ's opener and from nothing the helper says, or NULs for a
     // helper in no tab. target: the session of the pane acted on, as TAB_LIST
@@ -1204,11 +1202,11 @@ enum MsgType : uint8_t {
     //   [4B request_id][36B requester or NULs][36B target][36B tab_id][1B facts]
     //   [1B action][4B timeout_ms][2B count][count x 36B pane][4B args_len][args]
     // facts: TAB_ACTION_FACT_*, whose the target is by the rule close_pane and
-    // close_tab go by (MSG_TAB_CLOSE_REQ: the tabs a helper opened, those they
+    // close_tab go by (an AI tool's close: the tabs a helper opened, those they
     // opened in turn, and every tab of a window opened from the helper's tab while
     // it remains there; a tab handed over is one it opened), with none of the
     // switches or refusals of closing. pane: every session the daemon holds in
-    // tab_id, the target among them, at most TAB_ACTION_PANES_MAX: the panes
+    // tab_id, the target among them, at most the daemon's own limit: the panes
     // TAB_ACTION_FACT_OWNS_TAB was judged on. Which actions need which facts, and
     // which switches, is the app's to decide; it acts on a whole tab on the
     // strength of TAB_ACTION_FACT_OWNS_TAB only while that tab's panes are exactly
@@ -1368,23 +1366,24 @@ enum MsgType : uint8_t {
     MSG_REMOTE_BROWSING_REQ     = 0xA6,
 
     // A notice from the app to the AI tool of a session: put in that session's
-    // inbox as one from CRT Plus itself (TAB_INBOX_FROM_CRT_PLUS), and announced
-    // by the nudge as any message is. App -> daemon, only from the app granted
+    // inbox as one from CRT Plus itself, and announced by the nudge as any
+    // message is. App -> daemon, only from the app granted
     // CAP2_APP_NOTICE; from any other client it is no message the daemon knows.
     //   [36B session_id][2B len][text UTF-8]
     // text: 1 to TAB_MSG_MAX bytes; newline and tab are the only control
-    // characters allowed, as in MSG_TAB_POST. Nothing answers it: a session that
-    // is not there, or an inbox that is full, drops it, as a malformed one is.
+    // characters allowed, as in a message between tabs. Nothing answers it: a
+    // session that is not there, or an inbox that is full, drops it, as a
+    // malformed one is.
     MSG_TAB_NOTICE              = 0xA7,
 
-    // Whether a Claude Code turn that hooks reported (MSG_TAB_HOOK) is under
+    // Whether a Claude Code turn that its hooks reported to the daemon is under
     // way in a session. Daemon -> app, to the app granted CAP2_APP_NOTICE only:
     //   [36B session_id][1B busy]
     // busy: 1 when a turn begins, 0 when it ends -- by its Stop hook, or the
     // person's Escape or Ctrl-C there. Sent after HELLO_OK for each session
     // whose turn is under way then. An end that nothing reports -- Claude Code
-    // gone from the session's foreground, or its hooks quiet for
-    // HOOK_TURN_QUIET_MS -- is sent when the daemon sees it, at the session's
+    // gone from the session's foreground, or its hooks quiet for as long as
+    // the daemon waits -- is sent when the daemon sees it, at the session's
     // next hook: the app looks at the session's foreground itself. A session
     // whose AI tool reports no hooks is never sent one.
     MSG_TAB_TURN                = 0xA8,
@@ -1576,9 +1575,9 @@ enum ProfileStatus : uint8_t {
     PROFILE_NOT_ALLOWED = 0x09,  // the person has not turned on TAB_PREF_AI_PROFILES
 };
 
-// The pane block, at the end of the app's MSG_SESSION_META (CAP2_PANES), of a
-// CAP2 helper's MSG_TAB_LIST_RESP row and of a CAP2 remote's MSG_SESSION_LIST
-// entry, each time preceded by [2B block_len]:
+// The pane block, at the end of the app's MSG_SESSION_META (CAP2_PANES) and of
+// the rows the daemon passes on in its own lists to helpers and remote clients,
+// each time preceded by [2B block_len]:
 //   [36B tab_id][2B pane_index][2B pane_count]
 //   [2B len][place][2B len][pane_name][2B len][auto_title]
 // tab_id: the uuid the app keeps for the tab (tabsModel row). pane_index: the
@@ -1619,10 +1618,11 @@ inline constexpr uint8_t RUNTIME_FLAG_ATTENTION  = 0x02;
 // -------------------------------------------------------------------
 // Mac-authoritative scrollback push: kind discriminator and prefix sizes.
 // -------------------------------------------------------------------
-// New payload prefix on MSG_PUSH_RENDERED_SCROLLBACK when both ends advertise
+// Payload prefix of MSG_PUSH_SCROLLBACK_AUTH after the session id, which the
+// daemon passes on to remote clients when both ends advertise
 // CAP_AUTHORITATIVE_SCROLLBACK:
 //   [1B kind][8B epoch][8B sequence][8B applies_after_output_seq]
-//   [rest = legacy MSG_PUSH_RENDERED_SCROLLBACK body]
+//   [rest = legacy rendered cells body]
 // kind/epoch/sequence are little-endian uint64.
 //
 //   - kind: RenderedPushKind (SNAPSHOT replaces client scrollback wholesale,
@@ -1648,11 +1648,12 @@ enum RenderedPushKind : uint8_t {
 inline constexpr size_t AUTHORITATIVE_SCROLLBACK_PREFIX_LEN = 1 + 8 + 8 + 8;
 
 // -------------------------------------------------------------------
-// Wire-format constants for MSG_PUSH_RENDERED_SCROLLBACK / MSG_PUSH_SCROLLBACK
+// Wire-format constants for rendered scrollback (MSG_PUSH_SCROLLBACK,
+// MSG_PUSH_SCROLLBACK_AUTH)
 // -------------------------------------------------------------------
 // The rendered cells the app writes in MSG_PUSH_SCROLLBACK (kind
 // PUSH_SCROLLBACK_RENDERED) and MSG_PUSH_SCROLLBACK_AUTH, which the daemon
-// forwards to remote clients as MSG_PUSH_RENDERED_SCROLLBACK (little-endian):
+// forwards to remote clients in its own message (little-endian):
 //   [4B  row_count]      number of rendered rows in this message
 //   [2B  cols]           Mac's screen columns at capture time (informational)
 //   [rows...]            row_count rows
@@ -1677,9 +1678,9 @@ inline constexpr size_t AUTHORITATIVE_SCROLLBACK_PREFIX_LEN = 1 + 8 + 8 + 8;
 // Row cap: the Mac emits at most captureRenderedScrollback's maxRows -- 10000 by
 // default (kDefaultRenderedScrollbackRows), 200000 on the persistence path.
 // This is NOT a client retention limit -- the client ring holds 1,000,000 rows.
-// The real ceiling is the capture's 14 MB BYTE_BUDGET, which clips from the
-// OLDEST end so the newest rows always survive.
-// is unused (matches client retention cap; payload stays under MAX_MESSAGE_SIZE).
+// The real ceiling is the capture's 14 MB BYTE_BUDGET, which keeps the payload
+// under MAX_MESSAGE_SIZE and clips from the OLDEST end so the newest rows
+// always survive.
 
 // Per-cell attribute bits (the [1B attrs] field).
 inline constexpr uint8_t ATTR_BOLD          = 0x01;
@@ -1741,20 +1742,22 @@ inline constexpr uint32_t CAP_CREATE_WITH_SCROLLBACK = (1u << 9);
 inline constexpr uint32_t CAP_PUSH_SCROLLBACK         = (1u << 10);
 // Client understands cursor/margin state for byte-stream scrollback replay.
 inline constexpr uint32_t CAP_SCROLLBACK_STATE        = (1u << 11);
-// Both ends speak rendered-cell scrollback forwarding via
-// MSG_PUSH_RENDERED_SCROLLBACK. When set on both Mac and remote, the daemon
-// emits MSG_PUSH_RENDERED_SCROLLBACK instead of MSG_REPLAY_DATA + MSG_SCROLLBACK_STATE.
+// Both ends speak rendered-cell scrollback forwarding (MSG_PUSH_SCROLLBACK kind
+// PUSH_SCROLLBACK_RENDERED). When set on both Mac and remote, the daemon sends
+// the remote the rendered cells, in its own message, instead of MSG_REPLAY_DATA
+// and the emulator seed state.
 inline constexpr uint32_t CAP_RENDERED_SCROLLBACK     = (1u << 12);
 // Mac is the source of truth for scrollback content. Mac pushes
-// MSG_PUSH_RENDERED_SCROLLBACK with the [kind/epoch/sequence/applies_after_output_seq]
-// prefix continuously while a remote client is attached — SNAPSHOT on attach/resize/clear,
+// MSG_PUSH_SCROLLBACK_AUTH, rendered cells with the
+// [kind/epoch/sequence/applies_after_output_seq] prefix, continuously while a
+// remote client is attached — SNAPSHOT on attach/resize/clear,
 // DELTA_APPEND on steady-state HistoryScroll growth. Remote clients with this
 // capability run their local emulator only for the active viewport; their
 // scrollback ring is exclusively populated from Mac's authoritative pushes.
 // Implies CAP_RENDERED_SCROLLBACK (kind=SNAPSHOT body matches that format).
 inline constexpr uint32_t CAP_AUTHORITATIVE_SCROLLBACK = (1u << 13);
-// Client can receive filtered Claude Code transcript streaming
-// (MSG_TRANSCRIPT_REQ / MSG_TRANSCRIPT_CHUNK / MSG_TRANSCRIPT_END).
+// Client can receive filtered Claude Code transcript streaming, in the daemon's
+// own messages.
 inline constexpr uint32_t CAP_CLAUDE_TRANSCRIPT = (1u << 14);
 // LOCAL (Mac) client can answer MSG_REQUEST_FINGERPRINT with
 // MSG_TRANSCRIPT_FINGERPRINT — i.e. it can extract its rendered conversation
@@ -1770,7 +1773,7 @@ inline constexpr uint32_t CAP_TRANSCRIPT_FINGERPRINT = (1u << 15);
 // the dispatch case never receives an unknown message.
 inline constexpr uint32_t CAP_AUTO_ANSWER_POLICY = (1u << 16);
 
-// Client can decode MSG_PUSH_RENDERED_SCROLLBACK_Z. Negotiated as an
+// Client can decode the daemon's compressed rendered scrollback. Negotiated as an
 // intersection like every other capability, so a daemon or client without it
 // simply keeps receiving the uncompressed message — there is no fallback path
 // to get wrong, because the compressed form is only ever SENT when both ends
@@ -1796,8 +1799,8 @@ inline constexpr uint32_t CAP_AUTO_ANSWER_SESSION_PHRASES = (1u << 19);
 // attach, exactly as it does for cursor visibility.
 inline constexpr uint32_t CAP_SESSION_RUNTIME_STATE = (1u << 20);
 
-// Attention reporting (MSG_SESSION_RUNTIME_STATE flags bit 1, and
-// MSG_ATTENTION_PRODUCER_STATE). Advertised by BOTH sides for different reasons:
+// Attention reporting (MSG_SESSION_RUNTIME_STATE flags bit 1, and the daemon's
+// own message to remote clients). Advertised by BOTH sides for different reasons:
 // the Mac advertises it as the PRODUCER of attention state, a remote client as a
 // CONSUMER of it.
 //
@@ -1812,7 +1815,7 @@ inline constexpr uint32_t CAP_SESSION_ATTENTION = (1u << 21);
 // Session/window notes (MSG_SESSION_NOTE, MSG_SESSION_NOTE_STATE).
 inline constexpr uint32_t CAP_SESSION_NOTE = (1u << 22);
 
-// Remote app foreground state (MSG_CLIENT_VISIBILITY).
+// A remote client's foreground state, in the daemon's own messages.
 inline constexpr uint32_t CAP_CLIENT_VISIBILITY = (1u << 23);
 
 // Shared note preferences (MSG_NOTE_PREFS).
@@ -1824,21 +1827,21 @@ inline constexpr uint32_t CAP_TAB_CONTROL = (1u << 25);
 // Reading a tab's screen on request (MSG_TAB_READ_REQ, MSG_TAB_READ_RESP).
 inline constexpr uint32_t CAP_TAB_READ = (1u << 26);
 
-// Typing into a tab on request, and the preference that allows it
-// (MSG_TAB_KEYS, MSG_TAB_KEYS_RESP, MSG_TAB_PREFS, MSG_TAB_PREF_SET).
+// Typing into a tab on request, in the daemon's own messages, and the
+// preference that allows it (MSG_TAB_PREFS, MSG_TAB_PREF_SET).
 inline constexpr uint32_t CAP_TAB_KEYS = (1u << 27);
 
-// Messages between tabs (MSG_TAB_POST, MSG_TAB_INBOX_REQ and their answers).
+// Tabs writing to each other, in the daemon's own messages.
 inline constexpr uint32_t CAP_TAB_INBOX = (1u << 28);
 
 // The person's list of questions an AI tool may answer (MSG_TAB_RULES,
-// MSG_TAB_RULES_REQ, MSG_TAB_RULES_RESP, MSG_TAB_RULE_LIST, MSG_TAB_RULE_SET).
+// MSG_TAB_RULE_LIST, MSG_TAB_RULE_SET, and the daemon's own messages).
 inline constexpr uint32_t CAP_TAB_RULES = (1u << 29);
 
-// Typing an instruction into another tab's AI (MSG_TAB_SEND, MSG_TAB_SEND_RESP).
+// Typing an instruction into another tab's AI, in the daemon's own messages.
 inline constexpr uint32_t CAP_TAB_SEND = (1u << 30);
 
-// Pasting an image from a paired device (MSG_IMAGE_PASTE, MSG_IMAGE_PASTE_RESP).
+// Pasting an image from a paired device, in the daemon's own messages.
 // The last bit: a feature after this one needs its bits somewhere else.
 inline constexpr uint32_t CAP_IMAGE_PASTE = (1u << 31);
 
@@ -1902,7 +1905,8 @@ inline constexpr uint32_t CAP2_APP_TAB_CHECK = (1u << 3);
 // MSG_PANE_ARRANGE_REQ and its answer. Offered by the app, which carries them out,
 // and granted to it only along with CAP2_PANES and CAP2_APP_TAB_CHECK; offered by a
 // helper, which may then send the request, and granted to it only along with
-// CAP2_PANES and CAP2_TAB_TARGET. Never granted to a paired device.
+// CAP2_PANES and the daemon's own bit for naming a target. Never granted to a
+// paired device.
 inline constexpr uint32_t CAP2_PANE_ARRANGE = (1u << 5);
 
 // Moving a split's divider on a helper's behalf: MSG_PANE_ARRANGE_REQ's op
@@ -2020,7 +2024,7 @@ enum NoteScope : uint8_t {
     // The tab's note, keyed by the tab id (CAP2_PANES only). From the app any
     // uuid names that tab. From others: a tab id some session carries, or a
     // session id, meaning that session's tab -- whose note is the session's own
-    // when the app gave it no tab id. A helper may send NOTE_SESSION_THIS_TAB.
+    // when the app gave it no tab id. A helper may send 36 NUL bytes for its own.
     // Answers and pushes carry the tab id (the session id for a session
     // without one). For a client without CAP2_PANES, NOTE_SCOPE_SESSION reaches
     // the tab note when the session's tab has one pane.
@@ -2080,7 +2084,7 @@ enum TabOpenStatus : uint8_t {
     TAB_OPEN_TAB_CHANGED = 0x06,  // MSG_PANE_OPEN_REQ's target no longer holds; nothing opened
     // TAB_OPEN_TAB_CHANGED comes from the app as well, in a pane answer, once it
     // negotiated CAP2_APP_TAB_CHECK: the pane is not in the tab the daemon sent.
-    // A helper without CAP2_TAB_TARGET hears TAB_OPEN_REFUSED for it.
+    // A helper that cannot name a target hears TAB_OPEN_REFUSED for it.
 };
 
 // Caps on MSG_TAB_OPEN_REQ's text fields. A folder is a path. A command can carry
@@ -2178,8 +2182,8 @@ inline constexpr size_t TAB_OPEN_MAX_TITLE = 128;
 //                      Settings switch BROWSER_TYPE needs: it changes what a
 //                      form will send.
 //   BROWSER_CLOSE      {} -> {"closed": "pane" | "tab"}: closes the browser
-//                      pane browser_id names (not all NULs), as
-//                      MSG_TAB_CLOSE_REQ's TAB_CLOSE_ONE_PANE closes a pane:
+//                      pane browser_id names (not all NULs), as an AI
+//                      tool's close of one pane closes a pane:
 //                      its tab too when it is the only pane there ("tab").
 //                      Needs the switch that lets AI tools close tabs
 //                      (TAB_PREF_AI_MAY_CLOSE), else BROWSER_NOT_ALLOWED; a
@@ -2194,8 +2198,8 @@ inline constexpr size_t TAB_OPEN_MAX_TITLE = 128;
 //                      the requester, in the dialog MSG_TAB_HANDOVER_ASK
 //                      shows, on the Mac only, for at most timeout_ms. On
 //                      yes the pane is the requester's, as one it opened;
-//                      "already" when it was. Needs the switch
-//                      MSG_TAB_HANDOVER_REQ needs (TAB_PREF_AI_MAY_SEND),
+//                      "already" when it was. Needs the switch an
+//                      ask for a tab needs (TAB_PREF_AI_MAY_SEND),
 //                      else BROWSER_NOT_ALLOWED, asking nobody. Another AI
 //                      tool's pane is BROWSER_NOT_HANDED_OVER at once, and so
 //                      is the person's no, also when they said it to this
@@ -2601,7 +2605,7 @@ enum TabHandoverOutcome : uint8_t {
 inline constexpr size_t TAB_HANDOVER_REASON_MAX = 200;
 inline constexpr size_t TAB_HANDOVER_TEXT_MAX = 200;
 inline constexpr int TAB_HANDOVER_ASK_MS = 120000;        // the person's time to decide
-inline constexpr size_t TAB_HANDOVER_GROUP_MAX = 8;       // tabs in one MSG_TAB_HANDOVER_GROUP_REQ
+inline constexpr size_t TAB_HANDOVER_GROUP_MAX = 8;       // tabs in one MSG_TAB_HANDOVER_GROUP
 inline constexpr int TAB_HANDOVER_DENY_COOLDOWN_MS = 60000; // the same tab asking again for the same tab
 
 // A row's question is set apart from its list by a paragraph of the CLI's own:
@@ -2612,8 +2616,8 @@ inline constexpr uint8_t TAB_RULE_ENABLED = 0x02;
 // MSG_TAB_RULES only: the daemon's answering by itself (TAB_PREF_AUTO_ANSWER)
 // leaves this row out for a Claude Code box whose "(MCP)" row is in view
 // (claude_mcp_tool_box in prompt_block.h): the person has turned off answering
-// MCP tools' boxes in Settings > AI. A helper's own matching, and the check of
-// MSG_TAB_KEYS, go on as before. A daemon or device from before this bit ignores
+// MCP tools' boxes in Settings > AI. A helper's own matching, and the daemon's
+// check of a helper's keys, go on as before. A daemon or device from before this bit ignores
 // it, as the AI bits below.
 inline constexpr uint8_t TAB_RULE_NOT_MCP = 0x08;
 // Bits 4-6 of the same flags byte name the AI a row is for, in MSG_TAB_RULES
@@ -2679,7 +2683,7 @@ enum WindowControlAction : uint8_t {
 // who asked, set by the daemon from the way the request came.
 enum WindowControlOrigin : uint8_t {
     WINDOW_CONTROL_FROM_DEVICE = 0x01,  // a person on a paired device: a remote's MSG_WINDOW_CONTROL_REQ
-    WINDOW_CONTROL_FROM_HELPER = 0x02,  // an AI tool: MSG_TAB_CLOSE_REQ, past the daemon's guards
+    WINDOW_CONTROL_FROM_HELPER = 0x02,  // an AI tool, past the daemon's guards
 };
 
 // MSG_WINDOW_CONTROL_REFUSED reason.

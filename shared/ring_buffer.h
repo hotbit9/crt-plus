@@ -22,8 +22,8 @@
 // Fixed-capacity circular byte buffer for storing terminal output.
 // Supports wrap-around writes, two-segment reads, and secure deletion.
 
-#ifndef CRT_SESSIOND_RING_BUFFER_H
-#define CRT_SESSIOND_RING_BUFFER_H
+#ifndef CRT_SHARED_RING_BUFFER_H
+#define CRT_SHARED_RING_BUFFER_H
 
 #include <cstddef>
 #include <cstdint>
@@ -68,4 +68,4 @@ private:
     uint8_t byteAt(size_t offset) const;
 };
 
-#endif // CRT_SESSIOND_RING_BUFFER_H
+#endif // CRT_SHARED_RING_BUFFER_H
