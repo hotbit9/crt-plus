@@ -134,14 +134,14 @@ enum MsgType : uint8_t {
     MSG_REMOTE_CLIENTS    = 0x2D,  // Daemon -> client: list of connected remote clients
     MSG_DISCONNECT_CLIENT = 0x2E,  // Client -> daemon: disconnect a remote client by fd
     MSG_PAIRED_DEVICES_REQ = 0x2F, // Client -> daemon: request list of paired devices
-    // Daemon -> local client: the paired devices, then how far paired_devices.dat
-    // lags behind them:
+    // Daemon -> local client: the paired devices, then how far the daemon's saved
+    // list lags behind them:
     //   [2B count] count x { [2B+id][2B+name][8B paired_at][8B last_seen]
     //                        [1B connected][8B connected_since][2B attached][4B fd] }
     //   [1B PairedStoreState][2B+error][2B n] n x { [2B+id][2B+name] }
-    // The n devices are revoked and refused, but the file still holds them: a
-    // daemon started now would take them back. `error` is why the last save
-    // failed (empty while none has). The daemon keeps saving until the file
+    // The n devices are revoked and refused, but the saved list still holds them:
+    // a daemon started now would take them back. `error` is why the last save
+    // failed (empty while none has). The daemon keeps saving until the saved list
     // catches up, and sends the list to every local client again when a save
     // of such devices fails, fails for another reason, or succeeds. Daemons
     // from before send no tail.
@@ -272,16 +272,16 @@ enum MsgType : uint8_t {
     //   The daemon stores it on the session (auto_answer_enabled) as the single
     //   source of truth; prompt detection and answer injection live in the app,
     //   not the daemon.
-    //     client -> daemon (SET): sent by the LOCAL Mac client OR any
-    //       authenticated REMOTE client to toggle the session's policy. On a
-    //       CHANGED value the daemon stores it and pushes the same message to
-    //       every OTHER connected client (below). An UNCHANGED value is a no-op
-    //       — no store, no push — which terminates cross-client echo loops.
+    //     client -> daemon (SET): sent by the LOCAL Mac client OR any REMOTE
+    //       client to toggle the session's policy. On a CHANGED value the
+    //       daemon stores it and pushes the same message to every OTHER
+    //       connected client (below). An UNCHANGED value is a no-op — no
+    //       store, no push — which terminates cross-client echo loops.
     //     daemon -> clients (PUSH): on a stored change the new value is pushed
     //       to every other connected client (the local Mac client and all
-    //       authenticated remote clients), excluding the setter, so a toggle
-    //       from any origin is reflected everywhere. Also pushed to a REMOTE
-    //       client on attach so it opens with the session's current value.
+    //       remote clients), excluding the setter, so a toggle from any origin
+    //       is reflected everywhere. Also pushed to a REMOTE client on attach
+    //       so it opens with the session's current value.
     //   Default OFF: a fresh or remote-only/detached session (nobody pushed
     //   policy) auto-answers nothing. Gated by CAP_AUTO_ANSWER_POLICY so an
     //   older daemon never receives it.
@@ -300,17 +300,16 @@ enum MsgType : uint8_t {
     //
     // Mac -> daemon (SET): only a LOCAL client may send. The daemon stores the RAW
     //   payload in one process-global blob -- it never parses the entries -- and
-    //   re-broadcasts it byte-for-byte to every authenticated REMOTE client that
-    //   negotiated CAP_AUTO_ANSWER_PHRASES, excluding the sender. Other LOCAL
-    //   clients are NOT relayed to. Every list the Mac sends is relayed, changed
-    //   or not. The list it sends after making a change asked for with
+    //   re-broadcasts it byte-for-byte to every REMOTE client that negotiated
+    //   CAP_AUTO_ANSWER_PHRASES, excluding the sender. Other LOCAL clients are
+    //   NOT relayed to. Every list the Mac sends is relayed, changed or not. The
+    //   list it sends after making a change asked for with
     //   MSG_AUTO_ANSWER_PHRASE_SET is also how the asker hears that it was made.
     // daemon -> client (PUSH/REPLAY): the stored blob is replayed to a REMOTE
-    //   client right after it authenticates (BOTH auth paths) and again on attach,
-    //   so a client that authenticated while no Mac was connected still gets the
-    //   list. The blob is cleared when the last LOCAL client disconnects, so a
-    //   remote may legitimately never receive this message -- its absence means
-    //   "unknown", NOT "the list is empty". Do not render absence as "no phrases".
+    //   client on attach. The blob is cleared when the last LOCAL client
+    //   disconnects, so a remote may legitimately never receive this message --
+    //   its absence means "unknown", NOT "the list is empty". Do not render
+    //   absence as "no phrases".
     //
     // list_version is monotonic and Mac-authored, so a later per-session arming
     // message can echo it back and be rejected against a stale list. Version GAPS
@@ -323,15 +322,10 @@ enum MsgType : uint8_t {
     // the app does, so a client compares list_versions for equality, never order.
     // The daemon's copy on MSG_ATTACH is its stored blob byte for byte, so it
     // repeats the list_version of the last list the Mac sent, which the client
-    // has already received. The copy right after auth is the first list a
-    // connection gets and may carry a list_version the client has not seen, but
-    // it comes before any MSG_TAB_RULE_LIST on the connection -- ahead of the kept
-    // one in what the daemon sends after auth, and so ahead of any the Mac sends
-    // later -- so no request is out yet (a remote client asks only once a
-    // MSG_TAB_RULE_LIST has arrived; see CAP_TAB_KEYS). So while a request is
-    // out, a list whose list_version equals that of the last list the client
-    // received is the daemon's copy, never an answer, and one whose list_version
-    // differs is from the Mac. See MSG_AUTO_ANSWER_PHRASE_SET.
+    // has already received. So while a request is out, a list whose
+    // list_version equals that of the last list the client received is the
+    // daemon's copy, never an answer, and one whose list_version differs is from
+    // the Mac. See MSG_AUTO_ANSWER_PHRASE_SET.
     //
     // Gated by CAP_AUTO_ANSWER_PHRASES. The daemon's dispatch default arm replies
     // ERR_PROTOCOL_ERROR to an unknown type rather than ignoring it, so the sender
@@ -359,11 +353,11 @@ enum MsgType : uint8_t {
     // seed is echoed here so the daemon's copy is the per-session truth rather
     // than something each client has to infer.
     //
-    // Any authenticated client may SET. The daemon stores the body verbatim on
-    // the session, relays it to every OTHER authenticated client that negotiated
+    // Any client may SET. The daemon stores the body verbatim on the session,
+    // relays it to every OTHER client that negotiated
     // CAP_AUTO_ANSWER_SESSION_PHRASES -- LOCAL ones included, unlike 0x51, since
-    // this value is not Mac-authored -- and replays it on attach to both client
-    // types.
+    // this value is not Mac-authored -- and replays it on attach to both
+    // client types.
     //
     // Payload: [36B session_id][4B list_version LE][2B count LE]
     //          [per entry: [2B id_len LE][id UTF-8]]
@@ -441,11 +435,9 @@ enum MsgType : uint8_t {
     // CAP_NOTE_PREFS.
     //   [1B flags]  bit 0 = ask before closing a tab, pane or window with a note
     //               other bits: sent as 0, ignored on receipt
-    // The Mac is authoritative: it sends its value on every connect. Remote access
-    // only runs while the Mac app does, so a remote never has the only copy. The
-    // daemon keeps the last value, gives it to each remote as it authenticates,
-    // and forwards every change to all OTHER capable clients. A receiver applies
-    // the value without sending it back.
+    // The Mac is authoritative: it sends its value on every connect. The daemon
+    // keeps the last value and forwards every change to all OTHER capable
+    // clients. A receiver applies the value without sending it back.
     MSG_NOTE_PREFS         = 0x58,
 
     // Open a tab and run something in it. Helper -> daemon -> Mac, with the
@@ -544,12 +536,9 @@ enum MsgType : uint8_t {
     // What the person allows AI tools to do in other tabs. Mac -> daemon,
     // gated on CAP_TAB_KEYS; the Mac is authoritative and sends it on every
     // connect and every change, the daemon keeps the last value. Each value the
-    // Mac sends is passed on to every authenticated remote client that negotiated
-    // CAP_TAB_KEYS -- every time, since it is also the answer to MSG_TAB_PREF_SET
-    // -- and the kept value, once the Mac has sent one since the daemon started, is
-    // sent to such a client right after it authenticates. Until then a remote
-    // client hears nothing. A remote client's own MSG_TAB_PREFS is ignored; it
-    // asks with MSG_TAB_PREF_SET.
+    // Mac sends is passed on to every remote client that negotiated CAP_TAB_KEYS
+    // -- every time, since it is also the answer to MSG_TAB_PREF_SET. A remote
+    // client's own MSG_TAB_PREFS is ignored; it asks with MSG_TAB_PREF_SET.
     //   [1B flags]  TAB_PREF_AI_MAY_TYPE: an AI may answer questions in other
     //               tabs.
     //               TAB_PREF_NUDGE: the daemon may tell a tab's AI that a message
@@ -579,12 +568,11 @@ enum MsgType : uint8_t {
     // person's list in Settings > AI, rows they have ticked only. Mac -> daemon,
     // gated on CAP_TAB_RULES; the Mac is authoritative and sends it on every
     // connect and every change, the daemon keeps the last list.
-    // Daemon -> remote client, to show: passed on byte for byte to each
-    // authenticated remote client that negotiated CAP_TAB_RULES whenever the list
-    // changes, and sent to such a client right after it authenticates once the Mac
-    // has sent one since the daemon started. The list is edited on the Mac only; a
-    // remote client's MSG_TAB_RULES is ignored. The whole list, unticked rows and
-    // each row's id too, goes to remote clients as MSG_TAB_RULE_LIST.
+    // Daemon -> remote client, to show: passed on byte for byte to each remote
+    // client that negotiated CAP_TAB_RULES whenever the list changes. The list is
+    // edited on the Mac only; a remote client's MSG_TAB_RULES is ignored. The
+    // whole list, unticked rows and each row's id too, goes to remote clients as
+    // MSG_TAB_RULE_LIST.
     //
     //   [2B count] count x { [2B len][question][2B len][answer][1B flags] }
     //
@@ -617,18 +605,17 @@ enum MsgType : uint8_t {
     //   daemon -> Mac:            [1B pref][1B on][2B len][device name UTF-8]
     // pref is exactly one TAB_PREF_* bit, on is 0x00 or 0x01; anything else is
     // refused as malformed. The daemon never applies it -- the switches are the
-    // Mac's to keep -- and hands it to the Mac with the device's name, the one it
-    // was paired under (possibly empty). The Mac applies it under the same rules
-    // as its own Settings (TAB_PREF_AUTO_ANSWER moves only while
-    // TAB_PREF_AI_MAY_TYPE is on, TAB_PREF_AI_MAY_CLOSE_ANY only while
-    // TAB_PREF_AI_MAY_CLOSE is on), saves it, and answers by sending MSG_TAB_PREFS
-    // even when nothing changed; that reaches the asker with every other remote
-    // client. With no Mac connected the daemon sends the asker the value it keeps,
-    // at once; if the Mac has not sent one since the daemon started, nothing comes
-    // back, which a remote client that asks only once it has a value to show never
-    // meets. An answer can still fail to come -- the Mac can take the request and
-    // leave before it answers -- so a remote client keeps its own timeout for
-    // every request.
+    // Mac's to keep -- and hands it to the Mac with the device's name (possibly
+    // empty). The Mac applies it under the same rules as its own Settings
+    // (TAB_PREF_AUTO_ANSWER moves only while TAB_PREF_AI_MAY_TYPE is on,
+    // TAB_PREF_AI_MAY_CLOSE_ANY only while TAB_PREF_AI_MAY_CLOSE is on), saves
+    // it, and answers by sending MSG_TAB_PREFS even when nothing changed; that
+    // reaches the asker with every other remote client. With no Mac connected
+    // the daemon sends the asker the value it keeps, at once; if the Mac has not
+    // sent one since the daemon started, nothing comes back, which a remote
+    // client that asks only once it has a value to show never meets. An answer
+    // can still fail to come -- the Mac can take the request and leave before it
+    // answers -- so a remote client keeps its own timeout for every request.
     MSG_TAB_PREF_SET       = 0x71,
 
     // The person's whole list of questions an AI tool may answer, as Settings > AI
@@ -664,22 +651,12 @@ enum MsgType : uint8_t {
     // MSG_TAB_RULES and against every limit above, UTF-8 included: a malformed list
     // is logged and dropped, never MSG_ERROR to the app, and the last good one
     // stays. It keeps that one, also after the Mac leaves, and passes each good
-    // list on byte for byte to every authenticated remote client that negotiated
-    // CAP_TAB_RULES -- every time, changed or not, since it is also the answer to
-    // MSG_TAB_RULE_SET. The kept list, once the Mac has sent one since the daemon
-    // started, is sent to such a client right after it authenticates, before any
-    // request of its own can be out; until then a remote client hears nothing. The
-    // daemon sends it at no other time, but to answer MSG_TAB_RULE_SET when there
-    // is no Mac to ask. A remote client reads a list all or nothing, under the
-    // limits above, and keeps the one it had when a list breaks them.
-    //
-    // Its arrival on a connection is also what lets a remote client send
-    // MSG_TAB_RULE_SET and MSG_AUTO_ANSWER_PHRASE_SET, which came with it (see
-    // CAP_TAB_KEYS). The daemon sends the kept list after sign-in only if the Mac
-    // has sent one since the daemon started, and the Mac sends one on every
-    // connect, so until a Mac has connected since the daemon started none arrives
-    // and a remote client offers no switch for either list -- rightly, with no
-    // Mac to make a change.
+    // list on byte for byte to every remote client that negotiated CAP_TAB_RULES
+    // -- every time, changed or not, since it is also the answer to
+    // MSG_TAB_RULE_SET. The daemon also sends the kept list to answer
+    // MSG_TAB_RULE_SET when there is no Mac to ask. A remote client reads a list
+    // all or nothing, under the limits above, and keeps the one it had when a
+    // list breaks them.
     MSG_TAB_RULE_LIST      = 0x72,
 
     // Ask the Mac to tick or untick one row of MSG_TAB_RULE_LIST, from a paired
@@ -693,18 +670,18 @@ enum MsgType : uint8_t {
     // (ERR_PERMISSION_DENIED), and the app's own, or one from a remote client
     // without CAP_TAB_RULES, is ignored. The daemon never applies or keeps it --
     // the list is the Mac's to keep -- and hands it to the Mac with the device's
-    // name, the one it was paired under (possibly empty). The Mac ticks or unticks
-    // the row with that id exactly as the row's checkbox in its Settings does --
-    // the same setting, saved the same way, MSG_TAB_RULES sent as for any change --
-    // and answers by sending MSG_TAB_RULE_LIST even when nothing changed or no row
-    // has that id; that reaches the asker with every other remote client.
+    // name (possibly empty). The Mac ticks or unticks the row with that id
+    // exactly as the row's checkbox in its Settings does -- the same setting,
+    // saved the same way, MSG_TAB_RULES sent as for any change -- and answers by
+    // sending MSG_TAB_RULE_LIST even when nothing changed or no row has that id;
+    // that reaches the asker with every other remote client.
     //
     // The answer names no request: it is the list as it now stands, like every
     // other copy the Mac sends, so a remote client that keeps one request out at a
-    // time can take the next list as its answer. The daemon sends its own copy only
-    // right after sign-in and as the answer below, never on attach. A list the Mac
-    // sent for a change made on the Mac itself can still come first and not show
-    // the request; a later list that shows it settles it. With no Mac connected, or
+    // time can take the next list as its answer. The daemon's own copy never comes
+    // on attach. A list the Mac sent for a change made on the Mac itself can
+    // still come first and not show the request; a later list that shows it
+    // settles it. With no Mac connected, or
     // one without CAP_TAB_RULES, the daemon sends the asker the list it keeps, at
     // once; if the Mac has not sent one since the daemon started, nothing comes
     // back, which a remote client never meets: it asks only once a
@@ -747,15 +724,13 @@ enum MsgType : uint8_t {
     // answer still to come. It is never an answer, and list_version tells it apart
     // (see MSG_AUTO_ANSWER_PHRASES): the copy on MSG_ATTACH repeats the
     // list_version of the last list the client received, while every list the Mac
-    // sends carries a new one. The copy right after sign-in may not repeat it, but
-    // it comes before any MSG_TAB_RULE_LIST on the connection, so no request is out
-    // yet. A remote client compares list_versions for equality, never order (the
-    // Mac's count starts again with the app), and takes as the answer to its
-    // request the first list whose list_version differs from that of the last list
-    // it received; it applies every list either way. As for MSG_TAB_RULE_SET, a
-    // list the Mac sent for another reason (a change made on the Mac, a remote
-    // client connecting) can still come first and not show the request; a later
-    // list that shows it settles it.
+    // sends carries a new one. A remote client compares list_versions for
+    // equality, never order (the Mac's count starts again with the app), and
+    // takes as the answer to its request the first list whose list_version
+    // differs from that of the last list it received; it applies every list
+    // either way. As for MSG_TAB_RULE_SET, a list the Mac sent for another
+    // reason (a change made on the Mac, a remote client connecting) can still
+    // come first and not show the request; a later list that shows it settles it.
     //
     // Nothing comes back, and a remote client's own timeout ends the request, as
     // for MSG_TAB_PREF_SET, when:
@@ -769,7 +744,7 @@ enum MsgType : uint8_t {
     // connection -- so it needs CAP_TAB_RULES negotiated too, since only that
     // brings one -- and only with CAP_AUTO_ANSWER_PHRASES; see CAP_TAB_KEYS.
     MSG_AUTO_ANSWER_PHRASE_SET = 0x74,
-    // daemon -> Mac and every authenticated remote client: one ask to show.
+    // daemon -> Mac and every remote client: one ask to show.
     //   [4B ask_id][4B seconds_left][36B asker session][36B target session]
     //   [2B len][asker title][2B len][asker AI][2B len][target title]
     //   [2B len][target command][2B len][target folder][2B len][reason]
@@ -778,21 +753,18 @@ enum MsgType : uint8_t {
     // its arguments, joined by spaces ("ssh alex@server"). Every text is UTF-8
     // with its control bytes removed, and bounded: titles 128 bytes, the folder
     // 1024, the others TAB_HANDOVER_TEXT_MAX. Draw them as plain text: they are
-    // the tabs' and the
-    // asking AI's words. A remote client that signs in while an ask waits gets it
-    // right after sign-in, with the seconds left then.
+    // the tabs' and the asking AI's words.
     MSG_TAB_HANDOVER_ASK   = 0x77,
     // Mac or remote client -> daemon: [4B ask_id][1B allow: 0 deny, 1 allow]
     // The first answer to an ask decides; a later one, or one naming an ask that
     // has ended, is ignored without a reply. From any other client: refused.
     MSG_TAB_HANDOVER_ANSWER = 0x78,
-    // daemon -> Mac and every authenticated remote client: [4B ask_id][1B outcome]
+    // daemon -> Mac and every remote client: [4B ask_id][1B outcome]
     // (TabHandoverOutcome). Every ask ends with one, so every dialog showing it
     // closes, whoever answered.
     MSG_TAB_HANDOVER_DONE  = 0x79,
-    // daemon -> Mac and every authenticated remote client: every tab handed over
-    // now, the whole list each time it changes, to the Mac when it connects and
-    // to a remote client right after sign-in:
+    // daemon -> Mac and every remote client: every tab handed over now, the whole
+    // list each time it changes, and to the Mac when it connects:
     //   [2B count] count x { [36B target session][36B owner session][2B len][owner title] }
     // count 0: none.
     MSG_TAB_HANDOVER_STATE = 0x7A,
@@ -941,7 +913,7 @@ enum MsgType : uint8_t {
     // document, otherwise a sentence; for PROFILE_REFUSED why, naming the key or
     // the name refused. The daemon's own statuses carry no text.
     MSG_PROFILE_RESP       = 0x8E,
-    // daemon -> Mac and every authenticated remote client:
+    // daemon -> Mac and every remote client:
     //   [4B group_id][1B count][count x 4B ask_id]
     // count: 2..TAB_HANDOVER_GROUP_MAX. These asks come from one request: one
     // asker, one reason, one deadline; show them as one ask. Sent before the
@@ -1012,11 +984,10 @@ enum MsgType : uint8_t {
     // session that is unknown or has ended, is logged and dropped, never
     // MSG_ERROR to the app. It keeps the last good record of each session,
     // drops it on one without PANE_AI_PRESENT, and passes a good one on, byte
-    // for byte, to every authenticated remote client granted CAP2_PANE_AI_RESUME
-    // -- only when it changes what the daemon keeps. Such a client is sent the
-    // record of every live session right after it signs in, before its first
-    // session list, and, when the last local client leaves, [session_id][0]
-    // for every record kept, which goes with it.
+    // for byte, to every remote client granted CAP2_PANE_AI_RESUME -- only when
+    // it changes what the daemon keeps. Such a client is sent, when the last
+    // local client leaves, [session_id][0] for every record kept, which goes
+    // with it.
     MSG_PANE_AI_SESSION         = 0x94,
 
     // A remote client asks the app to resume the AI session MSG_PANE_AI_SESSION
@@ -1043,9 +1014,9 @@ enum MsgType : uint8_t {
     // present: 1, the pane asks; 0, it asks no more (answered, dropped, the pane
     // gone), and nothing follows. Each field as in MSG_PANE_AI_SESSION. The
     // payload ends with the new session's folder.
-    // Checked, kept, passed on to remote clients granted CAP2_PANE_AI_ASK, sent
-    // after sign-in and gone with the last local client as MSG_PANE_AI_SESSION
-    // is; present 0 drops the question kept.
+    // Checked, kept, passed on to remote clients granted CAP2_PANE_AI_ASK and
+    // gone with the last local client as MSG_PANE_AI_SESSION is; present 0 drops
+    // the question kept.
     MSG_PANE_AI_ASK             = 0x96,
 
     // A remote client answers that question. Only from a remote client granted
@@ -1078,11 +1049,10 @@ enum MsgType : uint8_t {
     // daemon checks it whole: a malformed one is logged and dropped, never
     // MSG_ERROR to the app, and the last good one stays. It keeps that one, and
     // which app connection sent it, and passes a good one on, byte for byte, to
-    // every authenticated remote client granted CAP2_CLOSED_TABS -- only when it
-    // changes what the daemon keeps; an empty list keeps nothing. Such a client
-    // is sent the kept list right after it signs in, after the AI sessions and
-    // questions, and, when the last local client leaves, an empty one if a list
-    // was kept, which goes with it.
+    // every remote client granted CAP2_CLOSED_TABS -- only when it changes what
+    // the daemon keeps; an empty list keeps nothing. Such a client is sent, when
+    // the last local client leaves, an empty one if a list was kept, which goes
+    // with it.
     MSG_CLOSED_TABS             = 0x98,
 
     // A remote client asks the app to reopen one entry of that list. Only from
@@ -1250,9 +1220,8 @@ enum MsgType : uint8_t {
     // Sent, checked, kept and passed on as MSG_CLOSED_TABS is, under
     // CAP2_REMOTE_BROWSER: the whole list on every change and when the app
     // connects; a malformed one logged and dropped, the last good one staying;
-    // passed on byte for byte only when it changes what the daemon keeps; sent
-    // to a remote client right after it signs in, after the web settings, when
-    // one is kept; and an empty list when the last local client leaves.
+    // passed on byte for byte only when it changes what the daemon keeps; and an
+    // empty list when the last local client leaves.
     MSG_BROWSER_PANES           = 0xA2,
 
     // A remote client asks the app to open, navigate or close a browser pane.
@@ -1293,10 +1262,9 @@ enum MsgType : uint8_t {
     // The app sends it when it connects and on every change. The daemon checks
     // it whole: a malformed one is logged and dropped, never MSG_ERROR to the
     // app, and the last good one stays. It keeps that one and passes it on,
-    // byte for byte, to every authenticated remote client granted
-    // CAP2_REMOTE_BROWSER, only when it changes what is kept, and sends the kept
-    // one to such a client right after it signs in. The last local client
-    // leaving forgets it, and tells nobody: a client keeps the settings it has.
+    // byte for byte, to every remote client granted CAP2_REMOTE_BROWSER, only
+    // when it changes what is kept. The last local client leaving forgets it,
+    // and tells nobody: a client keeps the settings it has.
     MSG_WEB_SETTINGS            = 0xA4,
 
     // The app's browsing history and bookmarks, for remote clients to show,
@@ -1329,9 +1297,8 @@ enum MsgType : uint8_t {
     // CAP2_REMOTE_BROWSING: the whole of it on every change and when the app
     // connects; a malformed one logged and dropped, the last good one staying;
     // passed on byte for byte only when it changes what the daemon keeps, one
-    // with both counts 0 keeping nothing; sent to a remote client right after
-    // it signs in, after the browser panes, when one is kept; and one with both
-    // counts 0 (00 00 00 00) when the last local client leaves.
+    // with both counts 0 keeping nothing; and one with both counts 0
+    // (00 00 00 00) when the last local client leaves.
     MSG_BROWSING_DATA           = 0xA5,
 
     // A remote client asks the app to change its bookmarks. Only from a remote
@@ -1597,7 +1564,7 @@ inline constexpr uint16_t PANE_COUNT_MAX = 256;
 // The most source panes one NOTE_OP_TAB_ADOPT may name.
 inline constexpr size_t TAB_ADOPT_MAX_SOURCES = 64;
 
-// MSG_PAIRED_DEVICES: whether paired_devices.dat holds the list yet.
+// MSG_PAIRED_DEVICES: whether the daemon has saved the list yet.
 enum PairedStoreState : uint8_t {
     PAIRED_STORE_SAVED    = 0,  // every change is on disk
     PAIRED_STORE_SAVING   = 1,  // a change is being written
@@ -1709,6 +1676,8 @@ inline constexpr uint8_t PUSH_SCROLLBACK_RENDERED = 0x01;  // serialized cells
 // -------------------------------------------------------------------
 // Error codes
 // -------------------------------------------------------------------
+// The values this list skips are taken by the daemon's codes for its other
+// clients: a new code needs a value neither uses.
 enum ErrorCode : uint8_t {
     ERR_SESSION_NOT_FOUND   = 0x01,
     ERR_SESSION_BUSY        = 0x02,
@@ -1719,9 +1688,6 @@ enum ErrorCode : uint8_t {
     ERR_PERMISSION_DENIED   = 0x07,
     ERR_SHELL_NOT_FOUND     = 0x08,
     ERR_INTERNAL_ERROR      = 0x09,
-    ERR_AUTH_FAILED         = 0x0A,
-    ERR_NOT_PAIRED          = 0x0B,
-    ERR_PAIRING_EXPIRED     = 0x0C,
     ERR_NOT_AVAILABLE       = 0x0D,
 };
 
@@ -1767,10 +1733,10 @@ inline constexpr uint32_t CAP_CLAUDE_TRANSCRIPT = (1u << 14);
 // fall back to the Tier-1 --resume fast path only.
 inline constexpr uint32_t CAP_TRANSCRIPT_FINGERPRINT = (1u << 15);
 // Daemon accepts MSG_AUTO_ANSWER_POLICY (per-session auto-answer
-// permission-prompt policy) from the LOCAL Mac client AND authenticated REMOTE
-// clients, and pushes policy changes back to the other clients (and to a remote
-// on attach). A client gates its send on this bit so an older daemon without
-// the dispatch case never receives an unknown message.
+// permission-prompt policy) from the LOCAL Mac client AND REMOTE clients, and
+// pushes policy changes back to the other clients (and to a remote on attach).
+// A client gates its send on this bit so an older daemon without the dispatch
+// case never receives an unknown message.
 inline constexpr uint32_t CAP_AUTO_ANSWER_POLICY = (1u << 16);
 
 // Client can decode the daemon's compressed rendered scrollback. Negotiated as an
