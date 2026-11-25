@@ -266,8 +266,8 @@ public:
     /// Does one of the page actions an AI tool asks for: `action` is a
     /// BrowserAction from shared/local_protocol.h (NAVIGATE, READ, CLICK, TYPE,
     /// PRESS, WAIT, EVAL, CONSOLE, SCREENSHOT, SCROLL, VIEWPORT, SELECT,
-    /// DIALOG or UPLOAD) and `args` its members as the contract there gives
-    /// them; other members are ignored.
+    /// DIALOG or UPLOAD) and `args` the members that action takes; other
+    /// members are ignored.
     /// Takes at most `timeoutMs`, from 1 to BROWSER_MAX_TIMEOUT_MS (0 or less
     /// means BROWSER_DEFAULT_TIMEOUT_MS, more means the maximum).
     ///

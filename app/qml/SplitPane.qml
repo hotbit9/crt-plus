@@ -3303,8 +3303,8 @@ Item {
             // person's button or menu does it. A `done` is called once, with
             // (ok, error) unless it says otherwise; not once the pane is gone.
 
-            /// The pane as SIMULATOR_LIST lists it (shared/local_protocol.h), but for
-            /// its id, its tab and whose it is, which SimulatorTools adds.
+            /// The pane as SIMULATOR_LIST lists it, but for its id, its tab and
+            /// whose it is, which SimulatorTools adds.
             function agentState() {
                 var live = screen.status === SimulatorView.Live
                 // As the header says it (shortStatus), but a screen up is

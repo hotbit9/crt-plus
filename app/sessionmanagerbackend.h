@@ -504,9 +504,8 @@ signals:
     /// session of the tab the tool runs in, found by the daemon. `browserId`:
     /// the browser pane it named, empty for the one meant. `action`: one of
     /// browserActions(), or a number this app does not know. `timeoutMs`: how
-    /// long the action may take; `args`: what it takes (BrowserAction in
-    /// local_protocol.h), unchecked. Who may do what is the app's to decide. Answer
-    /// with answerBrowser().
+    /// long the action may take; `args`: what it takes, unchecked. Who may do
+    /// what is the app's to decide. Answer with answerBrowser().
     void browserRequested(uint requestId, const QString &requester, const QString &browserId, int action,
                           int timeoutMs, const QVariantMap &args);
 
