@@ -107,6 +107,13 @@ QMAKE_POST_LINK += /usr/libexec/PlistBuddy -c \"Set :CFBundleDisplayName 'CRT Pl
 QMAKE_POST_LINK += /usr/libexec/PlistBuddy -c \"Set :CFBundleName 'CRT Plus'\" \"$$DESTDIR/crt-plus.app/Contents/Info.plist\" 2>/dev/null || /usr/libexec/PlistBuddy -c \"Add :CFBundleName string 'CRT Plus'\" \"$$DESTDIR/crt-plus.app/Contents/Info.plist\" ;
 # Start as LSUIElement (no dock icon). Primary instance promotes itself to Regular.
 QMAKE_POST_LINK += /usr/libexec/PlistBuddy -c \"Add :LSUIElement bool true\" \"$$DESTDIR/crt-plus.app/Contents/Info.plist\" 2>/dev/null || /usr/libexec/PlistBuddy -c \"Set :LSUIElement true\" \"$$DESTDIR/crt-plus.app/Contents/Info.plist\" ;
+# Put the terminal plugin in the bundle, and point the app at that copy, so the
+# app built by a plain `qmake6 && make` starts. The app links the plugin's dylib
+# itself, and must load the SAME file the QML engine loads from PlugIns/, or the
+# C++ types are registered twice. install_name_tool signs the executable again
+# itself, as the linker did.
+QMAKE_POST_LINK += rm -rf \"$$DESTDIR/crt-plus.app/Contents/PlugIns/QMLTermWidget\" && mkdir -p \"$$DESTDIR/crt-plus.app/Contents/PlugIns\" && cp -R \"$$OUT_PWD/../qmltermwidget/QMLTermWidget\" \"$$DESTDIR/crt-plus.app/Contents/PlugIns/\" ;
+QMAKE_POST_LINK += install_name_tool -change libqmltermwidget.dylib @executable_path/../PlugIns/QMLTermWidget/libqmltermwidget.dylib \"$$DESTDIR/crt-plus.app/Contents/MacOS/crt-plus\" ;
 # Accept folder drops on dock icon (opens new window in that directory)
 QMAKE_POST_LINK += /usr/libexec/PlistBuddy -c \"Delete :CFBundleDocumentTypes\" \"$$PLIST\" 2>/dev/null ; /usr/libexec/PlistBuddy -c \"Add :CFBundleDocumentTypes array\" \"$$PLIST\" && /usr/libexec/PlistBuddy -c \"Add :CFBundleDocumentTypes:0 dict\" \"$$PLIST\" && /usr/libexec/PlistBuddy -c \"Add :CFBundleDocumentTypes:0:CFBundleTypeRole string Viewer\" \"$$PLIST\" && /usr/libexec/PlistBuddy -c \"Add :CFBundleDocumentTypes:0:LSItemContentTypes array\" \"$$PLIST\" && /usr/libexec/PlistBuddy -c \"Add :CFBundleDocumentTypes:0:LSItemContentTypes:0 string public.folder\" \"$$PLIST\" ;
 # Register as Finder Services provider (right-click folder menu)

@@ -135,7 +135,10 @@ Attach a note to a tab or to a window — what the task is, where it stands, lin
 
 Requires **Apple Silicon**. CRT Plus ships as an arm64-only binary: it is built
 against Homebrew's Qt 6, which is itself arm64-only, so there is no Intel or
-universal build.
+universal build. It also needs **Xcode**, not only the Command Line Tools: part
+of the app is SwiftUI, whose macros come with Xcode. If `xcode-select -p` shows
+`/Library/Developer/CommandLineTools`, build with
+`export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` first.
 
 ```bash
 brew install qt6
