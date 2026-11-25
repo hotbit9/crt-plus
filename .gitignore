@@ -48,6 +48,10 @@ build
 crt-sessiond
 /crtplus
 
+# Debug symbols, kept beside the build and never shipped
+
+*.dSYM
+
 # Mac OSX
 
 .DS_Store
