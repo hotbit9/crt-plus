@@ -557,7 +557,7 @@ StackView {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 opacity: 0.6
-                text: qsTr("In the shell, crt-note get, set and append work on the same notes.")
+                text: qsTr("In the shell, crtplus get, set and append work on the same notes.")
             }
 
             StyledCheckBox {

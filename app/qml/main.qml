@@ -1929,7 +1929,7 @@ QtObject {
     /// openAIToolsSetup runs it: with Claude Code's rule for the CRT Plus
     /// tools, or taking it out, as appSettings.aiClaudeToolsAllowed says.
     function aiToolsSetupCommand() {
-        return "crt-note install-mcp" + (appSettings.aiClaudeToolsAllowed ? "" : " --no-allow-tools")
+        return "crtplus install-mcp" + (appSettings.aiClaudeToolsAllowed ? "" : " --no-allow-tools")
     }
 
     /// Set up the AI tools: a tab titled "AI Tools Setup" running
@@ -1952,7 +1952,7 @@ QtObject {
 
     /// Put Claude Code's rule for the CRT Plus tools in, or take it out, as its
     /// switch in Settings > AI now stands: a tab titled "Claude Code
-    /// Permissions" running `crt-note allow-tools on` or `off`, which changes
+    /// Permissions" running `crtplus allow-tools on` or `off`, which changes
     /// that rule alone. A tab for the reasons openAIToolsSetup gives: its login
     /// shell has the CLAUDE_CONFIG_DIR the setup had, so the rule lands in the
     /// settings the hooks are in, and what it did stays on screen. Called on a
@@ -1972,7 +1972,7 @@ QtObject {
                 return
             }
             var allowed = appSettings.aiClaudeToolsAllowed
-            if (!appRoot._openAIToolsTab(null, "crt-note allow-tools " + (allowed ? "on" : "off"),
+            if (!appRoot._openAIToolsTab(null, "crtplus allow-tools " + (allowed ? "on" : "off"),
                                          qsTr("Claude Code Permissions"))) {
                 // Nothing was changed, so the switch goes back to say so.
                 appSettings.aiClaudeToolsAllowed = !allowed

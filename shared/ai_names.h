@@ -22,7 +22,7 @@
 #pragma once
 
 // The AI CLIs CRT Plus knows, in the order Settings lists them. One table for
-// the daemon and crt-note alike: the prefix a row of the person's two lists
+// the daemon and crtplus alike: the prefix a row of the person's two lists
 // carries in its id, the program as a tab's foreground names it, the value bits
 // 4-6 of a rule's flags carry (TAB_AI_*, see local_protocol.h), and the name people
 // use. The shells a handed-over tab may be typed into are listed at the end.

@@ -458,8 +458,8 @@ static const NSTimeInterval CRTNoteCopiedFeedbackSeconds = 1.5;
         @"To set them up, click Set Up AI Tools, which runs the command below in a new "
         @"tab, or run it once yourself in any CRT Plus tab. Then start or restart the "
         @"AI tool.\n\n"
-        @"crt-note install-mcp\n\n"
-        @"In the shell, crt-note get, set and append work on the same notes.";
+        @"crtplus install-mcp\n\n"
+        @"In the shell, crtplus get, set and append work on the same notes.";
     [alert addButtonWithTitle:@"OK"];
     [alert addButtonWithTitle:@"Copy Command"];
     [alert addButtonWithTitle:@"Set Up AI Tools"];
@@ -467,7 +467,7 @@ static const NSTimeInterval CRTNoteCopiedFeedbackSeconds = 1.5;
     if (response == NSAlertSecondButtonReturn) {
         NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];
         [pasteboard clearContents];
-        [pasteboard setString:@"crt-note install-mcp" forType:NSPasteboardTypeString];
+        [pasteboard setString:@"crtplus install-mcp" forType:NSPasteboardTypeString];
     } else if (response == NSAlertThirdButtonReturn) {
         // The app opens the tab once this window has gone: it leaves the way
         // Close does, as a resume choice does, and the caller reads the choice

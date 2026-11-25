@@ -215,7 +215,7 @@ function _link(req, args, env) {
         answer(s.noPane, { error: "no terminal pane asked for it" })
         return
     }
-    // Counted from when crt-note sent it (args.sent_ms, by this Mac's clock),
+    // Counted from when crtplus sent it (args.sent_ms, by this Mac's clock),
     // not from now: the request may have waited unread while CRT Plus was busy,
     // and the daemon's deadline runs from when it passed it on. A time later
     // than now is not believed, and without one it counts from now.

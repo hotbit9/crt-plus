@@ -37,7 +37,7 @@
 // and the live one is headed by the LAST pointed line on screen that has a list
 // around it.
 //
-// Two users share this file so that they agree on what a question is: crt-note,
+// Two users share this file so that they agree on what a question is: crtplus,
 // which answers one (answer_prompt), and the daemon, which must never type a
 // notice into one (the nudge).
 

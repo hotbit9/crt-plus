@@ -2222,7 +2222,7 @@ inline constexpr size_t TAB_OPEN_MAX_TITLE = 128;
 //                      when the helper sent it, in ms since 1970} -> {}:
 //                      opens the address as a link clicked in the requester's
 //                      pane would open it: in that pane's browser pane, or in
-//                      a new one beside it. What crt-note does when run as
+//                      a new one beside it. What crtplus does when run as
 //                      `open` or as $BROWSER, so a sign-in page an AI tool
 //                      opens shows in CRT Plus. Only while the Settings > Web
 //                      switch "Open links in a browser pane" is on, else

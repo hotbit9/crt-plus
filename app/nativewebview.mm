@@ -74,7 +74,7 @@ static const int ResultSizeMargin = 64 * 1024;
 // SCROLL's by, either way: more than any page needs in one go, while a typo's
 // thousands of screens is refused rather than taken as "to the end".
 static const int MaxScrollScreens = 100;
-// SELECT's index: past any list a page has, as crt-note's browser_select takes it.
+// SELECT's index: past any list a page has, as crtplus's browser_select takes it.
 static const double MaxSelectIndex = 999999999;
 // SCREENSHOT of the whole page or of an element: a larger picture is scaled
 // down to fit, so that a long page's bitmap also stays within a few hundred MB.

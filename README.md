@@ -125,9 +125,9 @@ Attach a note to a tab or to a window — what the task is, where it stands, lin
 - **Open**: **Shell > Tab Note…** (Cmd+Shift+N) or **Shell > Window Note…**, or right-click a tab
 - **Closing saves**: the editor has no Save button — closing it, Escape included, commits the text
 - **Plain text**, up to 4 KB; Markdown links are supported
-- **AI tools**: Claude Code, Codex, Copilot CLI and Gemini CLI running in a tab can read and write that tab's note — and open another tab, with its own note, to run a task in — through the bundled `crt-note` MCP server
-- **Setup**: run `crt-note install-mcp` once in a CRT Plus tab — the note editor's **?** button and **Settings > AI** also show the command
-- **From the shell**: `crt-note get`, `crt-note set "text"`, `crt-note append "https://…"`
+- **AI tools**: Claude Code, Codex, Copilot CLI and Gemini CLI running in a tab can read and write that tab's note — and open another tab, with its own note, to run a task in — through the bundled `crtplus` MCP server
+- **Setup**: run `crtplus install-mcp` once in a CRT Plus tab — the note editor's **?** button and **Settings > AI** also show the command
+- **From the shell**: `crtplus get`, `crtplus set "text"`, `crtplus append "https://…"`
 
 ## Building
 
@@ -157,9 +157,9 @@ version 3 or later** — see [LICENSE](LICENSE) (full text also in `gpl-3.0.txt`
 - The bundled `qmltermwidget` submodule is **GPL v2 or later** (`gpl-2.0.txt`),
   itself derived from KDE's Konsole. It is combined here under its "or any later
   version" clause, which makes the app binary as a whole GPL v3.
-- The session daemon and the AI-tool helper (`crt-sessiond`, `crt-note`) are
+- The session daemon and the AI-tool helper (`crt-sessiond`, `crtplus`) are
   separate, closed-source programs and are not part of this repository. The app
-  talks to `crt-sessiond` over a local socket, and so does `crt-note`. This
+  talks to `crt-sessiond` over a local socket, and so does `crtplus`. This
   repository builds and runs without them, with shells running directly in the
   app.
 
