@@ -45,11 +45,14 @@ Q_FORWARD_DECLARE_MUTABLE_CF_TYPE(IOSurface);
 ///
 /// The device is drawn as it is held (`orientation`): turned with it when it
 /// is rotated, by rotateLeft() and rotateRight() or by any other tool, as
-/// the person would see it. `screenSize` and `pointSize` are the screen as
-/// it is seen, so they swap when the device turns on its side. A foldable
-/// device's inner screen is the exception: what it shows is turned the same
-/// however the device is held, so it is drawn turned to show that upright,
-/// and does not turn when the device does.
+/// the person would see it. Of a foldable device, only the turns of
+/// rotateLeft() and rotateRight() are seen, not Device Hub's, though its
+/// inner screen is drawn as it shows when the view attaches to it.
+/// `screenSize` and `pointSize` are the screen as it is seen, so they swap
+/// when the device turns on its side. How it is held is as the screen in use
+/// runs: a foldable device's inner screen runs across it, so the device held
+/// upright as its cover screen runs is held on its side as the inner screen
+/// runs.
 ///
 /// A press inside the picture puts a finger on the screen there; dragging
 /// moves it and releasing lifts it. A press outside the picture, on the bars
@@ -159,7 +162,8 @@ public:
     /// The main display as it is seen, in the device's points, while Live;
     /// empty otherwise.
     QSizeF pointSize() const { return m_pointSize; }
-    /// How the device is held; Portrait until it is known.
+    /// How the device is held, as the screen in use runs; Portrait until it
+    /// is known.
     Orientation orientation() const { return m_orientation; }
     /// Of a device with more than one main display, as a foldable device,
     /// the screen ID of the one drawn, which `xcrun simctl io <udid>
@@ -276,9 +280,8 @@ private:
     void followIfChanged();
     void pull(quint64 generation);
     void takeState(Status status, const QString &message, const QString &deviceName, const QSize &screenSize,
-                   const QSizeF &pointSize, Orientation orientation, Orientation turn, int displayId,
-                   bool foldable, Posture posture, IOSurfaceRef surface, bool masked, const QString &frontApp,
-                   bool homeScreen);
+                   const QSizeF &pointSize, Orientation orientation, int displayId, bool foldable,
+                   Posture posture, IOSurfaceRef surface, bool masked, const QString &frontApp, bool homeScreen);
     QRectF screenRect() const;
     QPointF onDevice(QPointF seen) const;
     void moveTouch(QPointF position);
@@ -296,8 +299,7 @@ private:
     QString m_deviceName;
     QSize m_screenSize;                   // as seen: turned with the device
     QSizeF m_pointSize;                   // likewise
-    Orientation m_orientation = Portrait;
-    Orientation m_turn = Portrait;        // how the picture is turned: as the device is held, or as its content
+    Orientation m_orientation = Portrait;   // also how the picture is turned
     int m_displayId = 0;
     bool m_foldable = false;
     Posture m_posture = NoPosture;
@@ -364,6 +366,19 @@ public:
     /// it, or why it could not. Calls run one after another, in the order
     /// made, so a device ends with the appearance asked for last.
     Q_INVOKABLE void setAppearance(const QString &udid, const QString &appearance);
+    /// Looks up which of the Mac's audio inputs device `udid` hears, for its
+    /// microphone, and the inputs it can be given; audioInputFinished() with
+    /// them, or why not. Booted or not. Returns the request's number, which
+    /// the signal gives back.
+    Q_INVOKABLE int lookUpAudioInput(const QString &udid);
+    /// Has device `udid` hear the Mac's audio input `input`, by a uid
+    /// lookUpAudioInput() gave, or the Mac's default input when "", whichever
+    /// that is at the time. The Mac's own default input is left as it is.
+    /// The device keeps it, booted or not, until it is set again;
+    /// audioInputFinished() once it has it, or why not. Lookups and sets run
+    /// one after another, in the order made, so a device ends with the input
+    /// asked for last. Returns the request's number.
+    Q_INVOKABLE int setAudioInput(const QString &udid, const QString &input);
 
 signals:
     void devicesChanged();
@@ -371,11 +386,19 @@ signals:
     void shutdownFinished(const QString &udid, bool ok, const QString &error);
     void screenshotFinished(const QString &udid, bool ok, const QString &pathOrError);
     void appearanceFinished(const QString &udid, const QString &appearance, bool ok, const QString &error);
+    /// lookUpAudioInput()'s or setAudioInput()'s answer to request `request`.
+    /// `state`, empty when the device's audio could not be read: input, the
+    /// uid of the Mac's input the device hears, "" for the Mac's default
+    /// input; and inputs, the Mac's audio inputs by name, each a map: uid,
+    /// name, and macDefault (bool, the Mac's default input now).
+    void audioInputFinished(int request, const QString &udid, bool ok, const QString &error,
+                            const QVariantMap &state);
 
 private:
     struct Link;
 
     void takeDevices(const QVariantList &devices, const QString &error);
+    int startAudioInput(const QString &udid, bool set, const QString &input);
 
     std::shared_ptr<Link> m_link;   // what background work posts its results through
     QVariantList m_devices;
@@ -383,6 +406,7 @@ private:
     bool m_loaded = false;
     bool m_refreshing = false;
     bool m_refreshAgain = false;
+    int m_lastAudioRequest = 0;
 };
 
 #endif // SIMULATORVIEW_H

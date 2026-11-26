@@ -99,7 +99,8 @@ function findDevice(devices, name) {
 /// (main.qml's _simulatorEnv): what BrowserTools.carryOut reads for asking,
 /// closing and the Settings > AI switches (statuses, answer, tabOf, maySend,
 /// switchLabel, mayClose, mayCloseAny, closeLabel, closeAnyLabel, asker, show,
-/// drop, askLimits), and of its own: actions (simulatorActions), limits
+/// drop, askLimits), and of its own: maySetAudioInput and audioInputLabel
+/// (the Settings > AI switch for choosing a device's audio input), actions (simulatorActions), limits
 /// (simulatorLimits), panes() (every simulator pane of every window, paneOf
 /// each), devices(done) (look the simulated devices up again, then
 /// done(devices, error) once with SimulatorDevices' devices and error),
@@ -148,6 +149,10 @@ function carryOut(req, env) {
         return
     }
     var pane = found.pane
+    // An AI tool whose session runs in no tab holds nothing, as a browser
+    // pane's (BrowserTools.carryOut): the pane is the person's again.
+    if (pane.openedBy !== "" && pane.openedBy !== req.requester && env.tabOf(pane.openedBy) === null)
+        pane.openedBy = ""
     if (action === a.close) {
         _close(req, args, pane, env)
         return
@@ -191,6 +196,7 @@ function carryOut(req, env) {
     else if (action === a.device) _device(req, args, pane, env)
     else if (action === a.appearance) _appearance(req, args, pane, env)
     else if (action === a.show) _show(req, args, pane, env)
+    else if (action === a.audioInput) _audioInput(req, args, pane, env)
     else answer(s.refused, { error: "this CRT Plus does not know that simulator action" })
 }
 
@@ -524,7 +530,8 @@ function _close(req, args, pane, env) {
 }
 
 /// SIMULATOR_ASK: the person's hand-over dialog for one of their simulator
-/// panes, as BROWSER_ASK's for a browser pane, with the same rules.
+/// panes, as BROWSER_ASK's for a browser pane, with the same rules: one
+/// another AI tool holds is asked for too, the dialog naming that tool.
 function _ask(req, args, pane, env) {
     var s = env.statuses, answer = env.answer, asks = env.asks, limits = env.askLimits
     // The person's own panes are opened by "": nobody asks as them.
@@ -559,11 +566,20 @@ function _ask(req, args, pane, env) {
         answer(s.ok, already)
         return
     }
-    if (pane.openedBy !== "") {
-        answer(s.notHandedOver, { error: "that simulator pane was opened by another AI tool, or handed over to one,"
-                                         + " which alone may use it" })
+    // A lent device goes back by its lease (SimulatorSharing), which knows the
+    // borrower's pane and the lender's by who opened them, so neither changes
+    // hands meanwhile; annotate() marks both, as SIMULATOR_LIST shows them. A
+    // pane of the person's is neither, even when it shows the same device.
+    // The pane's own opener, not carryOut's: a lease outlives its borrower's
+    // session until Simulator Sharing's next look ends it.
+    var lease = env.sharing && item.openedBy !== "" ? Sharing.annotate(env.sharing, {}, pane) : {}
+    if (lease.borrowed_from !== undefined || lease.lent_to !== undefined) {
+        answer(s.refused, { error: "the device in that simulator pane is lent from one AI tool to another now;"
+                                   + " ask again once it is back" })
         return
     }
+    // The AI tool that has it now (carryOut: its session still runs), or null.
+    var holder = pane.openedBy !== "" ? (env.asker(pane.openedBy) || { title: "", program: "" }) : null
     for (var id in asks.waiting) {
         var waiting = asks.waiting[id]
         if (waiting.requester === req.requester || waiting.simulator === pane.simulator) {
@@ -612,9 +628,12 @@ function _ask(req, args, pane, env) {
     item.gone.connect(onGone)
     var asker = env.asker(req.requester) || { title: "", program: "" }
     var ai = AiCatalog.aiOfProcess(asker.program)
+    var holderAi = holder ? AiCatalog.aiOfProcess(holder.program) : null
     env.show({ askId: askId, kind: "simulator", secondsLeft: seconds,
                askerAi: ai ? ai.name : "", askerTitle: asker.title || "",
-               targetTitle: pane.title, targetDevice: item.agentDeviceName(), reason: reason, settle: settle })
+               targetTitle: pane.title, targetDevice: item.agentDeviceName(), reason: reason,
+               held: holder !== null, holderAi: holderAi ? holderAi.name : "",
+               holderTitle: holder ? holder.title || "" : "", settle: settle })
 }
 
 /// SIMULATOR_SCREENSHOT: the frame the pane shows, as a PNG file.
@@ -881,4 +900,89 @@ function _show(req, args, pane, env) {
             else finish(s.refused, { error: named.error })
         })
     }, s, answer)
+}
+
+/// SIMULATOR_AUDIO_INPUT: which of the Mac's audio inputs the pane's device
+/// hears, for its microphone, and the ones it can hear; with args.input, the
+/// device made to hear that one first, as the header's audio input menu
+/// does: one of those, by its name or uid, or "default" for the Mac's
+/// default input, whichever that is at the time. The Mac's own default input
+/// is left as it is. Booted or not. Answered with _audioInputResult.
+function _audioInput(req, args, pane, env) {
+    var s = env.statuses, answer = env.answer
+    var unknown = _unknownKey(args, ["input"], "simulator_audio_input")
+    if (unknown !== "") {
+        answer(s.refused, { error: unknown })
+        return
+    }
+    if (_given(args.input) && (typeof args.input !== "string" || args.input === "")) {
+        answer(s.refused, { error: "input must be one of the Mac's audio inputs, by its name or uid, or \"default\"" })
+        return
+    }
+    // Reading the inputs is always allowed; choosing one is behind its own
+    // switch, since any input can be chosen, a loopback of the Mac's sound too.
+    if (_given(args.input) && !env.maySetAudioInput) {
+        answer(s.notAllowed, { error: "AI tools may not choose the audio input of a simulated device: the person can turn on \""
+                                      + env.audioInputLabel + "\" in CRT Plus Settings > AI" })
+        return
+    }
+    _run(pane, function(finish, settled) {
+        // The inputs first, so that one is found by its name.
+        pane.item.agentAudioInput(null, function(ok, error, state) {
+            if (settled()) return
+            if (!ok) {
+                finish(s.failed, { error: _said(error) })
+                return
+            }
+            if (!_given(args.input)) {
+                finish(s.ok, _audioInputResult(state))
+                return
+            }
+            var named = _findAudioInput(state.inputs || [], args.input)
+            if (named.error) {
+                finish(s.refused, { error: named.error })
+                return
+            }
+            pane.item.agentAudioInput(named.uid, function(ok, error, after) {
+                if (ok) finish(s.ok, _audioInputResult(after))
+                else finish(s.failed, { error: _said(error) })
+            })
+        })
+    }, s, answer)
+}
+
+/// The Mac's audio input `name` names among `inputs` (agentAudioInput's
+/// state.inputs), as findDevice finds a device: "default", in any case, for
+/// the Mac's default input (uid ""); else by its uid, else its name as
+/// written, else its name in any case. As { uid }, or why none, as { error }.
+function _findAudioInput(inputs, name) {
+    var lower = name.toLowerCase()
+    if (lower === "default") return { uid: "" }
+    var byUid = inputs.filter(function(d) { return d.uid === name })
+    if (byUid.length === 1) return { uid: byUid[0].uid }
+    var matches = inputs.filter(function(d) { return d.name === name })
+    if (matches.length === 0)
+        matches = inputs.filter(function(d) { return d.name.toLowerCase() === lower })
+    if (matches.length === 1) return { uid: matches[0].uid }
+    if (matches.length > 1) {
+        return { error: "several of the Mac's audio inputs are named \"" + name + "\"; name one by its uid: "
+                        + matches.map(function(d) { return d.uid }).join(", ") }
+    }
+    var listed = inputs.map(function(d) { return "\"" + d.name + "\" (" + d.uid + ")" })
+    return { error: "the Mac has no audio input named \"" + name + "\"; "
+                    + (listed.length > 0 ? "it has " + listed.join(", ") + ", and" : "it has none but")
+                    + " \"default\" for its default input" }
+}
+
+/// What SIMULATOR_AUDIO_INPUT answers, from agentAudioInput's `state`: input,
+/// the uid of the Mac's input the device hears, or "default" for the Mac's
+/// default input; name, that input's name, the Mac's default input's now for
+/// "default" ("" when the Mac has none); and inputs, the Mac's audio inputs,
+/// each { uid, name, mac_default }.
+function _audioInputResult(state) {
+    var inputs = state.inputs || [], heard = state.input || "", name = ""
+    for (var i = 0; i < inputs.length; i++)
+        if (heard === "" ? inputs[i].macDefault : inputs[i].uid === heard) name = inputs[i].name
+    return { input: heard === "" ? "default" : heard, name: name,
+             inputs: inputs.map(function(d) { return { uid: d.uid, name: d.name, mac_default: !!d.macDefault } }) }
 }

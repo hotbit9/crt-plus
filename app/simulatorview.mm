@@ -157,11 +157,12 @@ const uint8_t ShiftUsage = 0xE1;
 const uint8_t ReturnUsage = 0x28;
 const uint8_t TabUsage = 0x2B;
 
-// The hinge of a foldable device: a vendor-defined event on this page and
-// usage, its data IOKit's binary serialization of the hinge slider's
-// {provider, source, type, value}, the value its angle in degrees. 60
-// degrees or more opens the device and 20 or less folds it (measured with
-// the probe, 27.1).
+// The hinge of a foldable device, and how it is held: each a vendor-defined
+// event on this page and usage, its data IOKit's binary serialization of the
+// control's {provider, source, type, value}, as Device Hub sets them. The
+// hinge slider's value is its angle in degrees: 60 degrees or more opens the
+// device and 20 or less folds it (measured with the probe, 27.1). The
+// orientation picker's is how the device is held (pickerName()).
 const uint64_t HingePage = 0xFF61;
 const uint64_t HingeUsage = 0x5B;
 const int FoldedDegrees = 0;
@@ -629,16 +630,16 @@ xpc_object_t keyMessage(uint64_t usage, bool down, bool isBarrier)
     return message;
 }
 
-// The hinge of a foldable device set to `degrees`, as a barrier if
-// `isBarrier`; null if it cannot be written. The service answers barriers
-// only, and does not act on them.
-xpc_object_t hingeMessage(int degrees, bool isBarrier)
+// A foldable device's control `source`, of `type`, set to `value`, as a
+// barrier if `isBarrier`; null if it cannot be written. The service answers
+// barriers only, and does not act on them.
+xpc_object_t foldableControlMessage(NSString *source, NSString *type, id value, bool isBarrier)
 {
-    NSDictionary *slider = @{@"provider" : @"com.apple.Virtualization.VirtualMachines",
-                             @"source" : @"hinge-slider-control",
-                             @"type" : @"range",
-                             @"value" : @(double(degrees))};
-    CFDataRef data = IOCFSerialize((CFTypeRef)slider, kIOCFSerializeToBinary);
+    NSDictionary *control = @{@"provider" : @"com.apple.Virtualization.VirtualMachines",
+                              @"source" : source,
+                              @"type" : type,
+                              @"value" : value};
+    CFDataRef data = IOCFSerialize((CFTypeRef)control, kIOCFSerializeToBinary);
     if (!data)
         return nullptr;
     xpc_object_t payload = xpc_dictionary_create(nullptr, nullptr, 0);
@@ -650,6 +651,38 @@ xpc_object_t hingeMessage(int degrees, bool isBarrier)
     xpc_object_t message = hidMessage(VendorDefinedService, "IndigoVendorDefinedEvent", isBarrier, payload);
     xpc_release(payload);
     return message;
+}
+
+// The hinge of a foldable device set to `degrees`; as foldableControlMessage().
+xpc_object_t hingeMessage(int degrees, bool isBarrier)
+{
+    return foldableControlMessage(@"hinge-slider-control", @"range", @(double(degrees)), isBarrier);
+}
+
+// The orientation picker's name for how a foldable device is held, as its
+// cover screen runs (measured with the probe, 27.1: each turned the cover
+// screen's content to the orientation of that name, as display info then
+// named it).
+const char *pickerName(SimulatorView::Orientation orientation)
+{
+    switch (orientation) {
+    case SimulatorView::LandscapeLeft:
+        return "landscape-left";
+    case SimulatorView::PortraitUpsideDown:
+        return "pud";
+    case SimulatorView::LandscapeRight:
+        return "landscape-right";
+    case SimulatorView::Portrait:
+        break;
+    }
+    return "portrait";
+}
+
+// A foldable device held as `orientation`, as its cover screen runs; as
+// foldableControlMessage().
+xpc_object_t pickerMessage(SimulatorView::Orientation orientation, bool isBarrier)
+{
+    return foldableControlMessage(@"orientation-picker-control", @"enum", @(pickerName(orientation)), isBarrier);
 }
 
 // Sends `message` on `connection` and waits up to `timeoutMs` for its
@@ -768,6 +801,31 @@ uint64_t screenID(id display)
 bool sideways(SimulatorView::Orientation orientation)
 {
     return orientation == SimulatorView::LandscapeLeft || orientation == SimulatorView::LandscapeRight;
+}
+
+// How a device held as `held`, as its primary screen runs, is held as the
+// screen in use runs: the same on that screen, and a quarter to the right
+// on any other, as a foldable device's inner screen, which runs across the
+// device (measured with the orientation picker, 27.1: held portrait,
+// landscape left, upside down and landscape right as the cover screen runs,
+// the device was landscape right, portrait, landscape left and upside down
+// as the inner screen runs, its content turned so and display info naming
+// it so, home screen and an app alike).
+SimulatorView::Orientation asSeenOn(SimulatorView::Orientation held, bool primary)
+{
+    if (primary)
+        return held;
+    switch (held) {
+    case SimulatorView::LandscapeLeft:
+        return SimulatorView::Portrait;
+    case SimulatorView::PortraitUpsideDown:
+        return SimulatorView::LandscapeLeft;
+    case SimulatorView::LandscapeRight:
+        return SimulatorView::PortraitUpsideDown;
+    case SimulatorView::Portrait:
+        break;
+    }
+    return SimulatorView::LandscapeRight;
 }
 
 // The point at `ratio` (0-1, from the top left) of a picture of the screen
@@ -1051,6 +1109,7 @@ struct SimulatorView::Session : std::enable_shared_from_this<Session>
     void runControl(quint64 request, Control what);
     bool pressButton(id device, uint64_t usage, QString &error);
     bool rotate(id device, bool left, QString &error);
+    bool turnFoldable(id device, Orientation held, QString &error);
     bool shake(id device, QString &error);
     bool openAppSwitcher(QString &error);
     bool setHinge(id device, int degrees, QString &error);
@@ -1071,7 +1130,7 @@ struct SimulatorView::Session : std::enable_shared_from_this<Session>
     void closeService(xpc_connection_t Session::*slot);
 
     // Any queue.
-    void setOrientation(Orientation orientation);
+    void setOrientation(Orientation held);
 
     // With `lock` held.
     void postLocked();
@@ -1090,7 +1149,11 @@ struct SimulatorView::Session : std::enable_shared_from_this<Session>
         Status status = Connecting;
         QString message = QStringLiteral("Looking for the device");
         QString deviceName;
-        Orientation orientation = Portrait;   // how the device is held
+        // How the device is held as its primary screen runs, and as the
+        // screen attached to runs (asSeenOn()), which the picture is turned
+        // as.
+        Orientation held = Portrait;
+        Orientation orientation = Portrait;
         // The device has more than one main display, as a foldable device:
         // set at each attach, and kept for the device through every status.
         bool foldable = false;
@@ -1112,10 +1175,7 @@ struct SimulatorView::Session : std::enable_shared_from_this<Session>
         // one attached to; 0 for a device with one.
         uint64_t displayID = 0;
         uint64_t touchTarget = 0;         // the digitizer's target for its touch screen
-        // False for a display whose content is turned the same however the
-        // device is held, as `contentTurn`, which the picture is turned as.
-        bool turnsWithDevice = true;
-        Orientation contentTurn = Portrait;
+        bool primary = true;              // the one attached to is the device's primary display
         // Of a device with more than one main display, Folded or Unfolded as
         // display info said at the attach; NoPosture if it did not say.
         Posture screenPosture = NoPosture;
@@ -1155,14 +1215,15 @@ struct SimulatorView::Session : std::enable_shared_from_this<Session>
 
     // Input queue only. Connections to the services in the device, each
     // opened when first needed: the digitizer's, or else the older client,
-    // for touches; the buttons'; the orientation's; the hinge's; the
+    // for touches; the buttons'; the orientation's; the vendor-defined
+    // events', for a foldable device's hinge and orientation picker; the
     // keyboard's.
     xpc_connection_t digitizer = nullptr;
     id legacyClient = nil;
     QSizeF legacyPoints;   // the screen in points, which the older client works in
     xpc_connection_t buttonService = nullptr;
     xpc_connection_t orientationService = nullptr;
-    xpc_connection_t hingeService = nullptr;
+    xpc_connection_t foldableService = nullptr;
     xpc_connection_t keyboardService = nullptr;
     uint64_t touchTarget = 0;   // published.touchTarget as the digitizer's connection was opened
     bool touchDown = false;
@@ -1348,7 +1409,10 @@ void SimulatorView::Session::poll()
 // service answers a turn (measured, 8 of 8). Published only when it has
 // changed since the last read, so that a read made before a turn this view
 // made does not undo the turn it published (rotate()). A device laid flat
-// is drawn as it was held last.
+// is drawn as it was held last. A foldable device turned by Device Hub's
+// orientation picker leaves that state as it was (measured, 27.1), so only
+// its turns made here, which keep the state in step (rotate()), are
+// followed.
 void SimulatorView::Session::followOrientation(id device)
 {
     if (!answers(device, "darwinNotificationGetState:name:error:"))
@@ -1436,13 +1500,13 @@ void SimulatorView::Session::followFrontApp()
 // staying dark (all measured). Of more than one, the display attached to
 // is the one the display info service says is in use; the first, as for
 // one, should it not say, until it does (poll). A display that is not the
-// primary one is taken to be as the inner screen was measured: its content
-// turned the same however the device is held (its -uiOrientation, 3 in all
-// four ways), and on a touch screen of its own, the digitizer's target its
-// screen ID (the device's touch screen for target 3 is bound to display 3;
-// 0 and 1 touched the cover screen). Like any screen, it is touched at
-// ratios of its own upright screen, not of its content (measured in all
-// four ways).
+// primary one is taken to be as the inner screen was measured: it runs
+// across the device, so the device is held a quarter turn differently as it
+// runs (asSeenOn()), and it is on a touch screen of its own, the
+// digitizer's target its screen ID (the device's touch screen for target 3
+// is bound to display 3; 0 and 1 touched the cover screen). Like any
+// screen, it is touched at ratios of its own upright screen, not of its
+// content (measured in all four ways).
 void SimulatorView::Session::attach(id device, id io)
 {
     if (!answers(io, "ioPorts")) {
@@ -1494,11 +1558,16 @@ void SimulatorView::Session::attach(id device, id io)
         }
         displayID = screenID(display);
     }
-    Orientation contentTurn = Portrait;
+    // A screen other than the primary one is drawn as its content is turned
+    // until the next turn (setOrientation()): Device Hub's orientation
+    // picker turns it without how the device is held changing
+    // (followOrientation()).
+    bool shownKnown = false;
+    Orientation shown = Portrait;
     if (!primary && answers(display, "screenProperties")) {
         id properties = call<id>(display, "screenProperties");
         if (answers(properties, "uiOrientation"))
-            contentTurned(call<unsigned int>(properties, "uiOrientation"), contentTurn);
+            shownKnown = contentTurned(call<unsigned int>(properties, "uiOrientation"), shown);
     }
     if (const char *missing = firstMissing(display, {"registerScreenCallbacksWithUUID:callbackQueue:frameCallback:"
                                                      "surfacesChangedCallback:propertiesChangedCallback:",
@@ -1560,8 +1629,8 @@ void SimulatorView::Session::attach(id device, id io)
         published.pointSize = QSizeF(published.screenSize) / scale;
         published.displayID = displayID;
         published.touchTarget = primary ? 0 : displayID;
-        published.turnsWithDevice = primary;
-        published.contentTurn = contentTurn;
+        published.primary = primary;
+        published.orientation = shownKnown ? shown : asSeenOn(published.held, primary);
         published.foldable = mains.count > 1;
         published.screenPosture = screenPosture;
         // Folded, it is no longer open by the angle set last.
@@ -1938,6 +2007,14 @@ bool SimulatorView::Session::typeKeys(id device, const std::vector<KeyStroke> &s
 // how it is held then published at once. The service names it in its
 // answer, and also how it is held when not laid flat, which is what the
 // picture follows.
+//
+// A foldable device keeps what the service is asked, and backboardd's state
+// with it, but does not turn: what it shows stayed as it was, folded and
+// open, an app or the home screen in front (measured, 27.1). It turns with
+// Device Hub's orientation picker instead (turnFoldable()), set here to what
+// the service answered, so that the service still keeps how the device is
+// held, for its next turn and for followOrientation(). Should the picker not
+// take it, the service is turned back.
 bool SimulatorView::Session::rotate(id device, bool left, QString &error)
 {
     if (!orientationService)
@@ -1946,30 +2023,76 @@ bool SimulatorView::Session::rotate(id device, bool left, QString &error)
         error = QStringLiteral("The device's orientation service cannot be reached");
         return false;
     }
-    // {payload: {rotate: {_0: "left"}}}: the request, an enum case keyed by
-    // its name, with its value as _0.
-    xpc_object_t way = xpc_dictionary_create(nullptr, nullptr, 0);
-    xpc_dictionary_set_string(way, "_0", left ? "left" : "right");
-    xpc_object_t request = xpc_dictionary_create(nullptr, nullptr, 0);
-    xpc_dictionary_set_value(request, "rotate", way);
-    xpc_object_t message = xpc_dictionary_create(nullptr, nullptr, 0);
-    xpc_dictionary_set_value(message, "payload", request);
-    __block int turned = -1;
-    const bool answered = sendAndWait(orientationService, message, ServiceTimeoutMs, ^(xpc_object_t reply) {
-        Orientation orientation;
-        if (orientationNamed(xpc_dictionary_get_string(reply, "currentDeviceNonFlatOrientation"), orientation)
-            || orientationNamed(xpc_dictionary_get_string(reply, "currentDeviceOrientation"), orientation))
-            turned = orientation;
-    });
-    xpc_release(message);
-    xpc_release(request);
-    xpc_release(way);
-    if (!answered || turned < 0) {
+    // How the device is held once turned, as the service answers it; -1 when
+    // it did not.
+    const auto turnService = [this](bool towardLeft) {
+        // {payload: {rotate: {_0: "left"}}}: the request, an enum case keyed
+        // by its name, with its value as _0.
+        xpc_object_t way = xpc_dictionary_create(nullptr, nullptr, 0);
+        xpc_dictionary_set_string(way, "_0", towardLeft ? "left" : "right");
+        xpc_object_t request = xpc_dictionary_create(nullptr, nullptr, 0);
+        xpc_dictionary_set_value(request, "rotate", way);
+        xpc_object_t message = xpc_dictionary_create(nullptr, nullptr, 0);
+        xpc_dictionary_set_value(message, "payload", request);
+        __block int turned = -1;
+        const bool answered = sendAndWait(orientationService, message, ServiceTimeoutMs, ^(xpc_object_t reply) {
+            Orientation orientation;
+            if (orientationNamed(xpc_dictionary_get_string(reply, "currentDeviceNonFlatOrientation"), orientation)
+                || orientationNamed(xpc_dictionary_get_string(reply, "currentDeviceOrientation"), orientation))
+                turned = orientation;
+        });
+        xpc_release(message);
+        xpc_release(request);
+        xpc_release(way);
+        return answered ? turned : -1;
+    };
+    const int turned = turnService(left);
+    if (turned < 0) {
         error = QStringLiteral("The device did not turn");
+        return false;
+    }
+    bool foldable;
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        foldable = published.foldable;
+    }
+    if (foldable && !turnFoldable(device, Orientation(turned), error)) {
+        turnService(!left);
         return false;
     }
     setOrientation(Orientation(turned));
     return true;
+}
+
+// Has a foldable device held as `held`, as its cover screen runs, with
+// Device Hub's orientation picker; true once the device has it. As for the
+// hinge (setHinge()), the value goes first, then again as a barrier, and
+// the connection is the same. What the device shows turns after that,
+// within 0.3 s (measured, display info's orientation then named it).
+bool SimulatorView::Session::turnFoldable(id device, Orientation held, QString &error)
+{
+    if (!foldableService)
+        foldableService = openService(device, VendorDefinedService, &Session::foldableService, input);
+    if (!foldableService) {
+        error = QStringLiteral("The device's orientation picker cannot be reached");
+        return false;
+    }
+    xpc_object_t value = pickerMessage(held, false);
+    xpc_object_t barrier = pickerMessage(held, true);
+    bool ok = false;
+    if (!value || !barrier) {
+        error = QStringLiteral("The device's orientation could not be written");
+    } else {
+        xpc_connection_send_message(foldableService, value);
+        ok = sendAndWait(foldableService, barrier, ServiceTimeoutMs, nil);
+        if (!ok)
+            error = QStringLiteral("The device did not take its orientation");
+    }
+    if (value)
+        xpc_release(value);
+    if (barrier)
+        xpc_release(barrier);
+    return ok;
 }
 
 // Sets a foldable device's hinge to `degrees`; true once the device has
@@ -1978,9 +2101,9 @@ bool SimulatorView::Session::rotate(id device, bool left, QString &error)
 // changes after that, and the next poll follows it (attach()).
 bool SimulatorView::Session::setHinge(id device, int degrees, QString &error)
 {
-    if (!hingeService)
-        hingeService = openService(device, VendorDefinedService, &Session::hingeService, input);
-    if (!hingeService) {
+    if (!foldableService)
+        foldableService = openService(device, VendorDefinedService, &Session::foldableService, input);
+    if (!foldableService) {
         error = QStringLiteral("The device's hinge service cannot be reached");
         return false;
     }
@@ -1990,8 +2113,8 @@ bool SimulatorView::Session::setHinge(id device, int degrees, QString &error)
     if (!angle || !barrier) {
         error = QStringLiteral("The hinge's angle could not be written");
     } else {
-        xpc_connection_send_message(hingeService, angle);
-        ok = sendAndWait(hingeService, barrier, ServiceTimeoutMs, nil);
+        xpc_connection_send_message(foldableService, angle);
+        ok = sendAndWait(foldableService, barrier, ServiceTimeoutMs, nil);
         if (!ok)
             error = QStringLiteral("The device did not take the hinge's angle");
     }
@@ -2036,7 +2159,7 @@ bool SimulatorView::Session::openAppSwitcher(QString &error)
     {
         std::lock_guard<std::mutex> guard(lock);
         display = [[published.display retain] autorelease];
-        turn = published.turnsWithDevice ? published.orientation : published.contentTurn;
+        turn = published.orientation;
         points = published.pointSize;
     }
     if (touchDown) {
@@ -2208,7 +2331,7 @@ void SimulatorView::Session::closeInput()
     closeService(&Session::digitizer);
     closeService(&Session::buttonService);
     closeService(&Session::orientationService);
-    closeService(&Session::hingeService);
+    closeService(&Session::foldableService);
     closeService(&Session::keyboardService);
     [legacyClient release];
     legacyClient = nil;
@@ -2295,9 +2418,12 @@ bool SimulatorView::Session::digitizerBarrier()
     return ok;
 }
 
-void SimulatorView::Session::setOrientation(Orientation orientation)
+// `held`: how the device is held as its primary screen runs.
+void SimulatorView::Session::setOrientation(Orientation held)
 {
     std::lock_guard<std::mutex> guard(lock);
+    published.held = held;
+    const Orientation orientation = asSeenOn(held, published.primary);
     if (orientation == published.orientation)
         return;
     published.orientation = orientation;
@@ -2324,8 +2450,8 @@ void SimulatorView::Session::setStatus(Status status, const QString &message)
         published.scale = 0;
         published.displayID = 0;
         published.touchTarget = 0;
-        published.turnsWithDevice = true;
-        published.contentTurn = Portrait;
+        published.primary = true;
+        published.orientation = published.held;
         published.screenPosture = NoPosture;
         changed = true;
     }
@@ -2418,8 +2544,8 @@ void SimulatorView::restart()
         m_session = std::make_shared<Session>(this, m_udid, ++m_generation, m_followed);
         m_session->start();
     }
-    takeState(status, message, QString(), QSize(), QSizeF(), Portrait, Portrait, 0, false, NoPosture, nullptr, false,
-              QString(), false);
+    takeState(status, message, QString(), QSize(), QSizeF(), Portrait, 0, false, NoPosture, nullptr, false, QString(),
+              false);
 }
 
 void SimulatorView::stopSession()
@@ -2442,7 +2568,6 @@ void SimulatorView::pull(quint64 generation)
     QSize screenSize;
     QSizeF pointSize;
     Orientation orientation;
-    Orientation turn;
     int displayId;
     bool foldable;
     Posture posture;
@@ -2460,7 +2585,6 @@ void SimulatorView::pull(quint64 generation)
         screenSize = session.published.screenSize;
         pointSize = session.published.pointSize;
         orientation = session.published.orientation;
-        turn = session.published.turnsWithDevice ? orientation : session.published.contentTurn;
         displayId = int(session.published.displayID);
         foldable = session.published.foldable;
         posture = session.published.screenPosture;
@@ -2475,28 +2599,27 @@ void SimulatorView::pull(quint64 generation)
         frontApp = session.published.frontApp;
         homeScreen = session.published.homeScreen;
     }
-    takeState(status, message, deviceName, screenSize, pointSize, orientation, turn, displayId, foldable, posture,
-              surface, masked, frontApp, homeScreen);
+    takeState(status, message, deviceName, screenSize, pointSize, orientation, displayId, foldable, posture, surface,
+              masked, frontApp, homeScreen);
 }
 
 // Takes over `surface`, which the caller retained. `screenSize` and
 // `pointSize` are the screen's own, upright, and are kept as seen, turned
-// as `turn`: with the device, `orientation`, but as its content for a
-// display whose content is turned the same however the device is held.
+// as `orientation`.
 // Every property is set before any signal is emitted: a handler may set
 // `udid` again.
 void SimulatorView::takeState(Status status, const QString &message, const QString &deviceName, const QSize &screenSize,
-                              const QSizeF &pointSize, Orientation orientation, Orientation turn, int displayId,
-                              bool foldable, Posture posture, IOSurfaceRef surface, bool masked,
-                              const QString &frontApp, bool homeScreen)
+                              const QSizeF &pointSize, Orientation orientation, int displayId, bool foldable,
+                              Posture posture, IOSurfaceRef surface, bool masked, const QString &frontApp,
+                              bool homeScreen)
 {
     const bool newSurface = surface != m_surface;
     std::swap(surface, m_surface);
     m_surfaceMasked = masked;
     if (surface)
         CFRelease(surface);
-    const QSize seenScreen = sideways(turn) ? screenSize.transposed() : screenSize;
-    const QSizeF seenPoints = sideways(turn) ? pointSize.transposed() : pointSize;
+    const QSize seenScreen = sideways(orientation) ? screenSize.transposed() : screenSize;
+    const QSizeF seenPoints = sideways(orientation) ? pointSize.transposed() : pointSize;
     const bool nameChanged = deviceName != m_deviceName;
     const bool screenChanged = seenScreen != m_screenSize;
     const bool pointsChanged = seenPoints != m_pointSize;
@@ -2510,7 +2633,6 @@ void SimulatorView::takeState(Status status, const QString &message, const QStri
     m_screenSize = seenScreen;
     m_pointSize = seenPoints;
     m_orientation = orientation;
-    m_turn = turn;
     m_displayId = displayId;
     m_foldable = foldable;
     m_posture = posture;
@@ -2558,7 +2680,7 @@ QRectF SimulatorView::screenRect() const
 // screen, which touches use.
 QPointF SimulatorView::onDevice(QPointF seen) const
 {
-    return toDevice(m_turn, seen);
+    return toDevice(m_orientation, seen);
 }
 
 QSGNode *SimulatorView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
@@ -2566,9 +2688,8 @@ QSGNode *SimulatorView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
     // Render thread, the GUI thread blocked. The surface, which stays upright
     // however the device is held (measured), is drawn upright in a rectangle
     // of its own proportions, centred on the picture, and turned about that
-    // centre: to the left (counter-clockwise) for a device turned to the left.
-    // A display whose content is turned the same however the device is held
-    // is turned as its content, which then shows upright.
+    // centre: to the left (counter-clockwise) for a device turned to the left,
+    // as the screen drawn runs (`orientation`).
     auto *turn = static_cast<QSGTransformNode *>(oldNode);
     const QRectF rect = screenRect();
     if (!m_surface || rect.isEmpty()) {
@@ -2585,9 +2706,9 @@ QSGNode *SimulatorView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
         return nullptr;
     }
     const QPointF centre = rect.center();
-    const QSizeF upright = sideways(m_turn) ? rect.size().transposed() : rect.size();
+    const QSizeF upright = sideways(m_orientation) ? rect.size().transposed() : rect.size();
     node->setRect(QRectF(centre - QPointF(upright.width() / 2, upright.height() / 2), upright));
-    const float degrees = float(turnDegrees(m_turn));
+    const float degrees = float(turnDegrees(m_orientation));
     QMatrix4x4 matrix;
     matrix.translate(float(centre.x()), float(centre.y()));
     matrix.rotate(degrees, 0, 0, 1);
@@ -2803,7 +2924,7 @@ void SimulatorView::saveScreenshot(const QJSValue &callback)
     IOSurfaceRef surface = m_surface;
     CFRetain(surface);
     const bool masked = m_surfaceMasked;
-    const int degrees = turnDegrees(m_turn);
+    const int degrees = turnDegrees(m_orientation);
     const QSizeF points = m_pointSize;
     const QPointer<SimulatorView> view(this);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -2932,6 +3053,162 @@ dispatch_queue_t appearanceQueue()
         "crtplus.simulatordevices.appearance",
         dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
     return queue;
+}
+
+// Serial: audio inputs are looked up and set in the order asked, so a device
+// ends with the one asked for last, and a lookup has the sets asked before
+// it. Kept for the process.
+dispatch_queue_t audioQueue()
+{
+    static dispatch_queue_t queue = dispatch_queue_create(
+        "crtplus.simulatordevices.audio",
+        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
+    return queue;
+}
+
+// ---- a device's audio input
+//
+// CoreSimulator routes a device's sound to and from the Mac's audio devices
+// through one of the device's io ports, "com.apple.CoreSimulator.Audio.
+// HostRoute". Its descriptor (protocol SimAudioHostRoutable) lists the Mac's
+// audio devices (-availableHostDevices, each a SimAudioHostDevice), says
+// which one the device's input uses (-guestInputHostDeviceUID), and routes it
+// to another (the selector below). Read from CoreSimulator 1174.21's
+// protocols, and measured: a route set so is what `xcrun simctl io <udid>
+// enumerate` gives as "Guest Audio Input"; it works shut down as well as
+// booted, and the device keeps it across a boot (CoreSimulator saves it in
+// the device's data); on a booted device it takes at once (a tone played into
+// the input chosen reached a recording on the device, and was gone from it
+// once the default was set again).
+
+// The uid the route takes and gives for the Mac's default device, whichever
+// that is at the time (measured: what -guestInputHostDeviceUID gives while
+// `simctl io enumerate` says "Default Host Audio Device", which setting it
+// gives). CoreSimulator exports no name for it.
+NSString *const HostDefaultAudioUid = @"__sim__hostUseSystemDefaultDeviceUID";
+// The device's input, as a scope of the route, and as a bit of a Mac's
+// device's -scope and -isDefaultInScopes (measured: scope 1 routed the
+// device's input; the Mac's microphones have scope 1, its speakers 2, a
+// device with both 3, and its default input has 1 in -isDefaultInScopes).
+const unsigned long long AudioInputScope = 1;
+const char *const AudioRouteSelector = "routeGuestDeviceScope:toHostDeviceUID:completionQueue:completionHandler:";
+// How long the route's answer is waited for (measured: it came in 2 ms).
+const int64_t AudioRouteTimeoutMs = 10000;
+
+QString audioLacks(const char *what, const char *selector)
+{
+    return QStringLiteral("CoreSimulator's %1 has no %2, which choosing the device's audio input needs")
+        .arg(QLatin1String(what), QLatin1String(selector));
+}
+
+// The audio queue, in an autorelease pool. Device `udid`'s audio route, or
+// nil, with why.
+id audioRouteOf(const QString &udid, QString &error)
+{
+    SimulatorView::Status status = SimulatorView::Failed;
+    Environment *env = loadEnvironment(status, error);
+    if (!env)
+        return nil;
+    error.clear();
+    NSUUID *uuid = [[[NSUUID alloc] initWithUUIDString:udid.toNSString()] autorelease];
+    id device = uuid ? [(NSDictionary *)call<id>(env->deviceSet, "devicesByUDID") objectForKey:uuid] : nil;
+    if (!device) {
+        error = QStringLiteral("No simulated device has this identifier");
+        return nil;
+    }
+    if (!answers(device, "io")) {
+        error = audioLacks("device", "-io");
+        return nil;
+    }
+    id io = call<id>(device, "io");
+    if (!answers(io, "ioPorts")) {
+        error = audioLacks("device's io", "-ioPorts");
+        return nil;
+    }
+    // Known by what it does rather than by its port's name (measured: no
+    // other port's descriptor answers the route's selector).
+    for (id port in (NSArray *)call<id>(io, "ioPorts")) {
+        id descriptor = answers(port, "descriptor") ? call<id>(port, "descriptor") : nil;
+        if (!answers(descriptor, AudioRouteSelector))
+            continue;
+        if (const char *missing = firstMissing(descriptor, {"availableHostDevices", "guestInputHostDeviceUID"})) {
+            error = audioLacks("audio route", missing);
+            return nil;
+        }
+        return descriptor;
+    }
+    error = QStringLiteral("CoreSimulator gives the device no audio route, which choosing its audio input needs");
+    return nil;
+}
+
+// The audio queue, in an autorelease pool. What `route` says now, as
+// SimulatorDevices::audioInputFinished() gives it.
+QVariantMap audioStateOf(id route)
+{
+    QVariantList inputs;
+    QStringList seen;
+    for (id host in (NSArray *)call<id>(route, "availableHostDevices")) {
+        if (!answers(host, "uniqueIdentifier"))
+            continue;
+        // An input has the input's scope; asked of a CoreSimulator that has
+        // no scopes, input channels.
+        const bool input = answers(host, "scope")
+                               ? (call<unsigned long long>(host, "scope") & AudioInputScope) != 0
+                               : answers(host, "inputChannels") && call<long long>(host, "inputChannels") > 0;
+        const QString uid = QString::fromNSString(call<id>(host, "uniqueIdentifier"));
+        if (!input || uid.isEmpty() || seen.contains(uid))
+            continue;
+        seen.append(uid);
+        QString name = answers(host, "displayName") ? QString::fromNSString(call<id>(host, "displayName")) : QString();
+        if (name.isEmpty() && answers(host, "name"))
+            name = QString::fromNSString(call<id>(host, "name"));
+        const bool macDefault = answers(host, "isDefaultInScopes")
+                                && (call<unsigned long long>(host, "isDefaultInScopes") & AudioInputScope) != 0;
+        inputs.append(QVariantMap{{QStringLiteral("uid"), uid},
+                                  {QStringLiteral("name"), name.isEmpty() ? uid : name},
+                                  {QStringLiteral("macDefault"), macDefault}});
+    }
+    QCollator collator;
+    collator.setNumericMode(true);
+    std::sort(inputs.begin(), inputs.end(), [&collator](const QVariant &a, const QVariant &b) {
+        return collator.compare(a.toMap().value(QStringLiteral("name")).toString(),
+                                b.toMap().value(QStringLiteral("name")).toString()) < 0;
+    });
+    const QString heard = QString::fromNSString(call<id>(route, "guestInputHostDeviceUID"));
+    return {{QStringLiteral("input"), heard == QString::fromNSString(HostDefaultAudioUid) ? QString() : heard},
+            {QStringLiteral("inputs"), inputs}};
+}
+
+// The audio queue. Routes `route`'s input to the Mac's input `uid`, or to
+// the Mac's default input for "": "" once CoreSimulator says it did, else why
+// not.
+QString routeAudioInput(id route, const QString &uid)
+{
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    // The block's, also should it answer after the wait has given up.
+    __block QString failure;
+    // Answered on another queue: this one waits.
+    call<void>(route, AudioRouteSelector, AudioInputScope, uid.isEmpty() ? HostDefaultAudioUid : uid.toNSString(),
+               dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(NSError *error) {
+                   if (error)
+                       failure = QString::fromNSString(error.localizedDescription);
+                   dispatch_semaphore_signal(done);
+               });
+    const bool answered =
+        dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, AudioRouteTimeoutMs * NSEC_PER_MSEC)) == 0;
+    dispatch_release(done);
+    if (!answered)
+        return QStringLiteral("CoreSimulator did not answer");
+    return failure.isEmpty() ? QString() : QStringLiteral("CoreSimulator: %1").arg(failure);
+}
+
+bool hasAudioInput(const QVariantMap &state, const QString &uid)
+{
+    for (const QVariant &input : state.value(QStringLiteral("inputs")).toList()) {
+        if (input.toMap().value(QStringLiteral("uid")).toString() == uid)
+            return true;
+    }
+    return false;
 }
 
 // The last line a tool printed, for an error; `fallback` if it printed none.
@@ -3186,4 +3463,61 @@ void SimulatorDevices::setAppearance(const QString &udid, const QString &appeara
             emit owner->appearanceFinished(id, asked, ok, error);
         });
     });
+}
+
+int SimulatorDevices::lookUpAudioInput(const QString &udid)
+{
+    return startAudioInput(udid, false, QString());
+}
+
+int SimulatorDevices::setAudioInput(const QString &udid, const QString &input)
+{
+    return startAudioInput(udid, true, input);
+}
+
+// lookUpAudioInput(), or setAudioInput() when `set`.
+int SimulatorDevices::startAudioInput(const QString &udid, bool set, const QString &input)
+{
+    const int request = ++m_lastAudioRequest;
+    if (!validUdid(udid)) {
+        QMetaObject::invokeMethod(this, [this, request, udid] {
+            emit audioInputFinished(request, udid, false, QStringLiteral("No simulated device has this identifier"),
+                                    QVariantMap());
+        }, Qt::QueuedConnection);
+        return request;
+    }
+    std::shared_ptr<Link> link = m_link;
+    const QString device = udid;   // the block's own copies, as in boot()
+    const QString wanted = input;
+    dispatch_async(audioQueue(), ^{
+        QString error;
+        QVariantMap state;
+        @autoreleasepool {
+            @try {
+                id route = audioRouteOf(device, error);
+                if (route)
+                    state = audioStateOf(route);
+                // Only an input the Mac has now: the route takes any uid
+                // without an error (measured: one the Mac has no device for
+                // routed the input to the Mac's default device by its uid, so
+                // that it stayed there; an output's changed nothing).
+                if (route && set && !wanted.isEmpty() && !hasAudioInput(state, wanted)) {
+                    error = QStringLiteral("The Mac has no audio input with this identifier");
+                } else if (route && set && state.value(QStringLiteral("input")).toString() != wanted) {
+                    error = routeAudioInput(route, wanted);
+                    state = audioStateOf(route);
+                    // Read back, for the same reason.
+                    if (error.isEmpty() && state.value(QStringLiteral("input")).toString() != wanted)
+                        error = QStringLiteral("The device's audio input did not change");
+                }
+            } @catch (NSException *exception) {
+                error = raised(exception);
+            }
+        }
+        const bool ok = error.isEmpty();
+        link->post([request, device, ok, error, state](SimulatorDevices *owner) {
+            emit owner->audioInputFinished(request, device, ok, error, state);
+        });
+    });
+    return request;
 }

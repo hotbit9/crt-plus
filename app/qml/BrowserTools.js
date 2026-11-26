@@ -128,6 +128,15 @@ function carryOut(req, env) {
         return
     }
     var pane = found.pane
+    // An AI tool holds a browser pane only while its session runs in a tab,
+    // as a tab handed over to one goes back when its pane closes. One whose
+    // pane closed, or that ended with the daemon -- a restore gives its pane
+    // a new session, and no session id is ever minted again -- holds nothing:
+    // the page is the person's again, theirs to hand over (_ask). Not written
+    // to the page: a session in no tab only for now, as while its tab is
+    // being restored, holds it again once it is back.
+    if (pane.openedBy !== "" && pane.openedBy !== req.requester && env.tabOf(pane.openedBy) === null)
+        pane.openedBy = ""
     if (action === a.close) {
         _close(req, args, pane, env)
         return
@@ -271,7 +280,10 @@ function _close(req, args, pane, env) {
 /// BROWSER_ASK: the person's hand-over dialog for one of their browser
 /// panes, under the rules a tab's ask has. On yes the page is the
 /// requester's, as one it opened; one ask per requester and per pane waits
-/// at a time, and the person's no stands for askLimits.cooldownMs.
+/// at a time, and the person's no stands for askLimits.cooldownMs. Unlike a
+/// tab, a pane another AI tool holds is asked for too, the dialog naming
+/// that tool: a browser pane has no Take Back from AI, so the dialog is
+/// where the person moves it from one AI tool to another.
 function _ask(req, args, pane, env) {
     var s = env.statuses, answer = env.answer, asks = env.asks, limits = env.askLimits
     // The person's own pages are opened by "": nobody asks as them.
@@ -307,11 +319,8 @@ function _ask(req, args, pane, env) {
         answer(s.ok, already)
         return
     }
-    if (pane.openedBy !== "") {
-        answer(s.notHandedOver, { error: "that browser pane was opened by another AI tool, or handed over to one,"
-                                         + " which alone may use it" })
-        return
-    }
+    // The AI tool that has it now (carryOut: its session still runs), or null.
+    var holder = pane.openedBy !== "" ? (env.asker(pane.openedBy) || { title: "", program: "" }) : null
     for (var id in asks.waiting) {
         var waiting = asks.waiting[id]
         if (waiting.requester === req.requester || waiting.browser === pane.browser) {
@@ -359,9 +368,12 @@ function _ask(req, args, pane, env) {
     page.gone.connect(onGone)
     var asker = env.asker(req.requester) || { title: "", program: "" }
     var ai = AiCatalog.aiOfProcess(asker.program)
+    var holderAi = holder ? AiCatalog.aiOfProcess(holder.program) : null
     env.show({ askId: askId, kind: "browser", secondsLeft: seconds,
                askerAi: ai ? ai.name : "", askerTitle: asker.title || "",
-               targetTitle: pane.title, targetUrl: pane.url, reason: reason, settle: settle })
+               targetTitle: pane.title, targetUrl: pane.url, reason: reason,
+               held: holder !== null, holderAi: holderAi ? holderAi.name : "",
+               holderTitle: holder ? holder.title || "" : "", settle: settle })
 }
 
 // The bytes `text` takes as UTF-8, for askLimits.reasonMax.

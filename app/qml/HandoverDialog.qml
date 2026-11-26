@@ -108,6 +108,7 @@ ApplicationWindow {
             targetDevice: ask.targetDevice || "",
             holderAi: ask.holderAi || "",
             holderTitle: ask.holderTitle || "",
+            held: ask.held === true,
             settle: ask.settle || null
         }
         // The same ask again takes its old place, with the time it has now.
@@ -196,13 +197,22 @@ ApplicationWindow {
                    + (ask.holderTitle !== "" ? " in the tab \"" + ask.holderTitle + "\"." : " in another tab.")
         if (ask.kind === "browser")
             return who + from + (ask.targetTitle !== "" ? " asks to use your browser pane \"" + ask.targetTitle + "\"."
-                                                        : " asks to use one of your browser panes.")
+                                                        : " asks to use one of your browser panes.") + heldText(ask)
         if (ask.kind === "simulator")
             return who + from + (ask.targetTitle !== "" ? " asks to use your simulator pane \"" + ask.targetTitle + "\"."
-                                                        : " asks to use one of your simulator panes.")
+                                                        : " asks to use one of your simulator panes.") + heldText(ask)
         var what = ask.targetTitle !== "" ? " asks to use your tab \"" + ask.targetTitle + "\"."
                                           : " asks to use one of your tabs."
         return who + from + what
+    }
+
+    // A browser or simulator pane another AI tool has now (`held`): allowing
+    // takes it from that tool, which the person must know before they do.
+    function heldText(ask) {
+        if (!ask.held) return ""
+        return " " + (ask.holderAi !== "" ? ask.holderAi : "Another AI tool")
+               + (ask.holderTitle !== "" ? " in the tab \"" + ask.holderTitle + "\"" : " in another tab")
+               + " has it now, and loses it if you allow this."
     }
 
     function targetText(ask) {

@@ -441,6 +441,24 @@ StackView {
             }
 
             SectionHeader {
+                text: qsTr("Simulated Devices")
+            }
+
+            StyledCheckBox {
+                text: appSettings.aiSwitchLabel("aiMaySetAudioInput")
+                Layout.fillWidth: true
+                onCheckedChanged: appSettings.aiMaySetAudioInput = checked
+                Binding on checked { value: appSettings.aiMaySetAudioInput }
+            }
+
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                opacity: 0.6
+                text: qsTr("An AI tool can always see which of the Mac's audio inputs a simulated device it opened hears. When ON, it can also choose one, including a loopback device carrying the Mac's own sound. The Mac's default input never changes.")
+            }
+
+            SectionHeader {
                 text: qsTr("Profiles")
             }
 

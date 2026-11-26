@@ -2929,13 +2929,15 @@ Item {
     // panes (SplitPane._browserFrozen).
 
     /// Whether something is drawn over this window's panes now: the tab
-    /// strip's menu, the browser button's menu, a simulator pane's device
-    /// menu, a page's site, history or bookmarks menu, a terminal's menu, the
-    /// sidebar's pane menu, the dim popup, Split with Browser's dialog, Clear
-    /// Browsing Data's question or New Folder's (_askingForPage), or the
-    /// sidebar sliding in or out (it moves the panes without moving the page).
+    /// strip's menu, the browser button's menu, a simulator pane's device or
+    /// audio input menu, a page's site, history or bookmarks menu, a
+    /// terminal's menu, the sidebar's pane menu, the dim popup, Split with
+    /// Browser's dialog, Clear Browsing Data's question or New Folder's
+    /// (_askingForPage), or the sidebar sliding in or out (it moves the panes
+    /// without moving the page).
     readonly property bool browsersFrozen: tabContextMenu.visible || paneDimPopup.visible || _askingForPage
                                            || browserMenu.visible || simulatorMenu.visible || siteMenu.visible
+                                           || simulatorAudioMenu.visible
                                            || historyMenu.visible || bookmarksMenu.visible || bookmarkItemMenu.visible
                                            || !!_paneMenuShown
                                            || (!!sidebarLoader.item && !!sidebarLoader.item.paneMenuShown)
@@ -4355,6 +4357,140 @@ Item {
         simulatorMenu.screen = screen
         simulatorDevices.refresh()
         simulatorMenu.popup(button, 0, button.height + 4)
+    }
+
+    // A simulator pane's Audio Input button's, in its header (SplitPane):
+    // which of the Mac's audio inputs the device hears, for its microphone,
+    // checked: the Mac's default input, whichever that is at the time, then
+    // each of the Mac's inputs. One chosen is the device's from then on,
+    // booted or not (simulatorComponent's setAudioInput); the Mac's own
+    // default input is left as it is. Looked up again each time it opens;
+    // while it is looked up, or when it cannot be, the first row says so
+    // and nothing can be chosen.
+    Menu {
+        id: simulatorAudioMenu
+        // The screen of the pane whose header opened it, as simulatorMenu's.
+        property Item screen: null
+        // The lookup waited for (SimulatorDevices::lookUpAudioInput), 0 for
+        // none, and what it found: why it could not, the uid of the input
+        // heard ("" for the Mac's default) and the Mac's inputs.
+        property int _request: 0
+        property bool _loaded: false
+        property string _error: ""
+        property string _input: ""
+        property var _inputs: []
+        readonly property bool _choosable: _loaded && _error === ""
+        // The Mac's default input's name now; "" when it has none.
+        readonly property string _macDefaultName: {
+            for (var i = 0; i < _inputs.length; i++)
+                if (_inputs[i].macDefault) return _inputs[i].name
+            return ""
+        }
+        // The device hears an input the Mac does not have now.
+        readonly property bool _heardGone: _choosable && _input !== ""
+                                           && !_inputs.some(function(d) { return d.uid === simulatorAudioMenu._input })
+        // As simulatorMenu's: a second click on the button closes it.
+        property Item _hiddenScreen: null
+        property real _hiddenAt: 0
+        property bool _chosen: false
+        onAboutToHide: {
+            _hiddenScreen = _chosen ? null : screen
+            _hiddenAt = Date.now()
+            _chosen = false
+        }
+        function _load() {
+            _loaded = false
+            _error = ""
+            _input = ""
+            _inputs = []
+            _request = 0
+            if (screen && screen.udid !== "") {
+                _request = simulatorDevices.lookUpAudioInput(screen.udid)
+            } else {
+                _loaded = true
+                _error = qsTr("No device is shown yet")
+            }
+        }
+        function _choose(uid) {
+            if (screen) screen.setAudioInput(uid)
+            _chosen = true
+        }
+        MenuItem {
+            enabled: false
+            visible: !simulatorAudioMenu._choosable || simulatorAudioMenu._heardGone
+            height: visible ? implicitHeight : 0
+            text: !simulatorAudioMenu._loaded ? qsTr("Looking for Audio Inputs…")
+                : simulatorAudioMenu._error !== "" ? tabsRoot._menuText(simulatorAudioMenu._error)
+                : qsTr("Hears an Input the Mac No Longer Has")
+        }
+        MenuItem {
+            visible: simulatorAudioMenu._choosable
+            height: visible ? implicitHeight : 0
+            text: simulatorAudioMenu._macDefaultName !== ""
+                  ? tabsRoot._menuText(qsTr("Mac's Default Input (%1)").arg(simulatorAudioMenu._macDefaultName))
+                  : qsTr("Mac's Default Input")
+            checkable: true
+            // A click toggles it, which ends a plain binding: given again at
+            // once, so the input the device hears stays the one checked.
+            checked: simulatorAudioMenu._input === ""
+            onTriggered: {
+                checked = Qt.binding(function() { return simulatorAudioMenu._input === "" })
+                simulatorAudioMenu._choose("")
+            }
+        }
+        MenuSeparator {
+            visible: simulatorAudioMenu._choosable && simulatorAudioMenu._inputs.length > 0
+            height: visible ? implicitHeight : 0
+        }
+        // Put in place by index, after the items above, as simulatorMenu's.
+        Instantiator {
+            model: simulatorAudioMenu._inputs
+            MenuItem {
+                id: audioInputItem
+                required property var modelData
+                text: tabsRoot._menuText(modelData.name)
+                checkable: true
+                // Given again once clicked, as the Mac's default's.
+                checked: simulatorAudioMenu._input === modelData.uid
+                onTriggered: {
+                    checked = Qt.binding(function() { return simulatorAudioMenu._input === audioInputItem.modelData.uid })
+                    simulatorAudioMenu._choose(modelData.uid)
+                }
+            }
+            onObjectAdded: function(index, object) { simulatorAudioMenu.insertItem(index + 3, object) }
+            onObjectRemoved: function(index, object) { simulatorAudioMenu.removeItem(object) }
+        }
+        onAboutToShow: tabsRoot._fitMenuWidth(simulatorAudioMenu, 480)
+    }
+    Connections {
+        target: simulatorDevices
+        function onAudioInputFinished(request, udid, ok, error, state) {
+            if (request !== simulatorAudioMenu._request) return
+            simulatorAudioMenu._request = 0
+            simulatorAudioMenu._error = ok ? "" : error
+            simulatorAudioMenu._input = state.input || ""
+            simulatorAudioMenu._inputs = state.inputs || []
+            simulatorAudioMenu._loaded = true
+            if (simulatorAudioMenu.visible) Qt.callLater(tabsRoot._fitMenuWidth, simulatorAudioMenu, 480)
+        }
+    }
+    /// The audio input menu of simulator pane `pane`, under `button`, the
+    /// Audio Input button in its header (SplitPane), with the inputs looked
+    /// up again; closed instead when it is open, or was closed by the press
+    /// of this same click, as showSimulatorMenu.
+    function showSimulatorAudioMenu(button, pane) {
+        var screen = pane ? pane.simulator : null
+        if (simulatorAudioMenu.visible) {
+            simulatorAudioMenu.close()
+            return
+        }
+        if (screen && simulatorAudioMenu._hiddenScreen === screen && Date.now() - simulatorAudioMenu._hiddenAt < 500) {
+            simulatorAudioMenu._hiddenScreen = null
+            return
+        }
+        simulatorAudioMenu.screen = screen
+        simulatorAudioMenu._load()
+        simulatorAudioMenu.popup(button, 0, button.height + 4)
     }
 
     // A browser pane's site button's, at the start of its address field: the

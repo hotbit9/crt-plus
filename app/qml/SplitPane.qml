@@ -2119,10 +2119,11 @@ Item {
             }
         }
 
-        // A simulator pane's, at the right: what its device is doing; the
-        // device's appearance, which each click turns to the next of
-        // Unchanged, Automatic, Dark and Light (simulatorComponent's
-        // deviceAppearance);
+        // A simulator pane's, at the right: what its device is doing; Audio
+        // Input, which opens the Mac's audio inputs for the device to hear
+        // (TerminalTabs' simulatorAudioMenu); the device's appearance, which
+        // each click turns to the next of Unchanged, Automatic, Dark and
+        // Light (simulatorComponent's deviceAppearance);
         // and Screenshot, which saves a picture of its screen on the Desktop.
         // Above the header's MouseArea, so it gets its own clicks.
         Row {
@@ -2136,8 +2137,9 @@ Item {
             // the device's name keeps its kept width, and the controls
             // beside it theirs, before this gives any up.
             Text {
-                readonly property real room: paneHeaderGlyphs.x - 6 - 2 * simulatorBar.spacing
-                                             - deviceAppearanceButton.width - screenshotButton.width - 8
+                readonly property real room: paneHeaderGlyphs.x - 6 - 3 * simulatorBar.spacing
+                                             - audioInputButton.width - deviceAppearanceButton.width
+                                             - screenshotButton.width - 8
                                              - simulatorDeviceControls.width - 4
                                              - simulatorDeviceButton.keptWidth - simulatorDeviceButton.x
                 anchors.verticalCenter: parent.verticalCenter
@@ -2148,6 +2150,26 @@ Item {
                 font.pixelSize: 12
                 color: paneHeader.textColor
                 opacity: 0.6
+            }
+            BrowserButton {
+                id: audioInputButton
+                anchors.verticalCenter: parent.verticalCenter
+                symbol: "mic"
+                label: qsTr("Audio Input")
+                dark: paneHeader.darkBackground
+                // The device's input is set shut down as well as booted
+                // (simulatorComponent's setAudioInput).
+                enabled: !!splitPaneRoot.simulator && splitPaneRoot.simulator.udid !== ""
+                onClicked: {
+                    splitPaneRoot._rootPane().focusPane(splitPaneRoot)
+                    terminalTabs.showSimulatorAudioMenu(audioInputButton, splitPaneRoot)
+                }
+                StyledToolTip {
+                    visible: audioInputButton.hovered && !audioInputButton.pressed
+                    delay: 700
+                    text: audioInputButton.label
+                    dark: paneHeader.darkBackground
+                }
             }
             BrowserButton {
                 id: deviceAppearanceButton
@@ -3099,6 +3121,10 @@ Item {
             on_MacDarkChanged: if (_appearanceFollowsMac) _giveAppearance()
             // Appearances asked for this device and not answered yet.
             property int _appearancesWaiting: 0
+            // The header's audio input menu's last choice, by its request
+            // (SimulatorDevices::setAudioInput), until it is answered; 0 for
+            // none.
+            property int _audioInputWaiting: 0
             // How the screen is drawn, saved with the pane: "fit", the
             // default, as large as the room allows, keeping its proportions;
             // "point", one point of the device to a point of the Mac's
@@ -3181,15 +3207,16 @@ Item {
                 _problem = ""
                 _note = ""
                 if (id !== udid) {
-                    // A boot, shutdown, screenshot or appearance of the
-                    // device shown before is no longer waited for: its
-                    // result is that device's. One this pane is still
-                    // booting is shut down, unless another pane shows it
-                    // (_dropBoot).
+                    // A boot, shutdown, screenshot, appearance or audio
+                    // input of the device shown before is no longer waited
+                    // for: its result is that device's. One this pane is
+                    // still booting is shut down, unless another pane shows
+                    // it (_dropBoot).
                     _dropBoot()
                     _shuttingDown = false
                     _shooting = false
                     _appearancesWaiting = 0
+                    _audioInputWaiting = 0
                 }
                 udid = id
                 _noteUse()
@@ -3280,6 +3307,18 @@ Item {
                 var asked = _appearanceFollowsMac ? (_macDark ? "dark" : "light") : deviceAppearance
                 simulatorDevices.setAppearance(udid, asked)
                 return asked
+            }
+            /// Have the device hear the Mac's audio input `uid`, as the
+            /// header's audio input menu does (TerminalTabs'
+            /// simulatorAudioMenu): one SimulatorDevices' lookUpAudioInput
+            /// gave, or "" for the Mac's default input, whichever that is.
+            /// Booted or not: the device keeps it (CoreSimulator saves it
+            /// with the device), so the pane does not. Should the device not
+            /// take it, the header says so for a few seconds.
+            function setAudioInput(uid) {
+                if (udid === "") return
+                _noteUse()
+                _audioInputWaiting = simulatorDevices.setAudioInput(udid, uid)
             }
             function _pick() {
                 _picking = false
@@ -3483,6 +3522,27 @@ Item {
                 }
                 devices.appearanceFinished.connect(finished)
             }
+            /// Which of the Mac's audio inputs the device hears, and the ones
+            /// it can hear: with `uid` not null, the device made to hear that
+            /// one first, as the header's audio input menu does
+            /// (setAudioInput). `done` is called with (ok, error, state),
+            /// state as SimulatorDevices' audioInputFinished gives it.
+            function agentAudioInput(uid, done) {
+                if (udid === "") {
+                    done(false, "No device is shown yet", {})
+                    return
+                }
+                var devices = simulatorDevices
+                if (uid !== null) _noteUse()
+                var request = uid === null ? devices.lookUpAudioInput(udid) : devices.setAudioInput(udid, uid)
+                // Answered from the event loop, never within the call.
+                var finished = function(id, device, ok, error, state) {
+                    if (id !== request) return
+                    devices.audioInputFinished.disconnect(finished)
+                    done(ok, ok ? "" : error, state)
+                }
+                devices.audioInputFinished.connect(finished)
+            }
             /// Show device `id` and draw it at `zoom` ("fit", "point" or
             /// "pixel"), as the device menu and the footer do; "" leaves
             /// either as it is.
@@ -3520,6 +3580,15 @@ Item {
                     simPane._appearancesWaiting--
                     if (ok || simPane._appearancesWaiting > 0) return
                     simPane._note = qsTr("Appearance Failed")
+                    noteTimer.restart()
+                }
+                // Only the menu's last choice: the ones before it were set
+                // over (SimulatorDevices::setAudioInput runs them in order).
+                function onAudioInputFinished(request, device, ok, error, state) {
+                    if (request !== simPane._audioInputWaiting) return
+                    simPane._audioInputWaiting = 0
+                    if (ok) return
+                    simPane._note = qsTr("Audio Input Failed")
                     noteTimer.restart()
                 }
             }
@@ -3803,8 +3872,9 @@ Item {
     /// AI tool opened or was handed over stays that tool's session's, at the
     /// viewport size the tool fixed. A session gone since, as after the
     /// daemon restarted, is never minted again (session ids are random
-    /// uuids), so no tool may act in that page; the person still can, and
-    /// can close it. Fields missing or not what captureSplitTree writes are
+    /// uuids), so no tool may act in that page: it counts as the person's
+    /// then (BrowserTools.carryOut), who can use it, close it or hand it over
+    /// to an AI tool that asks. Fields missing or not what captureSplitTree writes are
     /// ignored: the page is then the person's, or follows its pane.
     function _restoreBrowserLeaf(leafData) {
         paneKind = "browser"

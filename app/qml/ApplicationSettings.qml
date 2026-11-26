@@ -123,6 +123,11 @@ QtObject {
     // says. Off: the person's tabs keep the names they gave them. The app keeps
     // it alone (TabActions.carryOut); the daemon is never told.
     property bool aiMayRenameAny: false
+    // Whether an AI tool may choose which of the Mac's audio inputs a simulated
+    // device it opened hears (simulator_audio_input). Off by default: any input
+    // can be chosen, a loopback carrying the Mac's own sound among them. Reading
+    // the inputs needs no switch. The app keeps it alone; the daemon is never told.
+    property bool aiMaySetAudioInput: false
     onAiMaySendToTabsChanged: _sendTabPrefs()
     function _sendTabPrefs() {
         sessionManager.sendTabPrefs(aiMayAnswerPrompts, aiNudges, aiAnswerAutomatically, aiMaySendToTabs,
@@ -276,6 +281,7 @@ QtObject {
         case "aiMayCloseAnyTab":      return qsTr("Let them close any tab, not only their own")
         case "aiMayChangeProfiles":   return qsTr("Let AI tools change profiles and how tabs look")
         case "aiMayRenameAny":        return qsTr("Let AI tools rename any tab or pane, not only their own")
+        case "aiMaySetAudioInput":    return qsTr("Let AI tools choose the audio input of simulated devices")
         case "aiNudges":              return qsTr("Tell an AI tool when another tab sends it a message")
         }
         return setting
@@ -660,6 +666,7 @@ QtObject {
             "aiAllowOutsideTools": aiAllowOutsideTools,
             "aiMayChangeProfiles": aiMayChangeProfiles,
             "aiMayRenameAny": aiMayRenameAny,
+            "aiMaySetAudioInput": aiMaySetAudioInput,
             "aiAnswerRulesOffered": _aiAnswerRuleIdsOffered(),
             "scrollSpeed": scrollSpeed,
             "unfocusedPaneDim": unfocusedPaneDim,
@@ -884,6 +891,7 @@ QtObject {
         aiAllowOutsideTools = settings.aiAllowOutsideTools !== undefined ? settings.aiAllowOutsideTools : aiAllowOutsideTools
         aiMayChangeProfiles = settings.aiMayChangeProfiles !== undefined ? settings.aiMayChangeProfiles : aiMayChangeProfiles
         aiMayRenameAny = settings.aiMayRenameAny !== undefined ? settings.aiMayRenameAny : aiMayRenameAny
+        aiMaySetAudioInput = settings.aiMaySetAudioInput !== undefined ? settings.aiMaySetAudioInput : aiMaySetAudioInput
 
         scrollSpeed = settings.scrollSpeed !== undefined ? settings.scrollSpeed : scrollSpeed
         unfocusedPaneDim = settings.unfocusedPaneDim !== undefined ? settings.unfocusedPaneDim : unfocusedPaneDim
@@ -2169,7 +2177,7 @@ QtObject {
             "bloomQuality", "burnInQuality", "autoRestoreSessions", "attentionChars",
             "confirmNoteDeletion", "aiMayAnswerPrompts", "aiNudges", "aiQuietNotice", "aiQuietNoticeSeconds", "aiToolsSetupOffered", "aiClaudeToolsAllowed", "aiAnswerRules",
             "aiAnswerAutomatically", "aiMaySendToTabs", "aiMayCloseTabs", "aiMayCloseAnyTab", "aiAllowOutsideTools",
-            "aiMayChangeProfiles", "aiMayRenameAny", "autoAnswerPermissions", "autoAnswerMcp", "scrollSpeed", "unfocusedPaneDim", "paneHeadersShown",
+            "aiMayChangeProfiles", "aiMayRenameAny", "aiMaySetAudioInput", "autoAnswerPermissions", "autoAnswerMcp", "scrollSpeed", "unfocusedPaneDim", "paneHeadersShown",
             "sidebarShown", "sidebarWidth", "tabBarWithSidebar", "sidebarColor", "sidebarOpacity",
             "sidebarUseProfileColors", "sidebarCardColor", "sidebarCardBorderColor",
             "sidebarCardSelectedBorderColor", "sidebarCardTitleColor", "sidebarCardTextColor", "sidebarSelectionStrength", "sidebarUnselectedTextOpacity", "sidebarSelectedBorderWidth", "sidebarShowSessionIcons",

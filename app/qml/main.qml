@@ -1421,6 +1421,8 @@ QtObject {
         env.nextOrder = function() { return ++_simulatorPanesOpened }
         env.asks = _simulatorAsks
         env.sharing = _simulatorSharing()
+        env.maySetAudioInput = appSettings.aiMaySetAudioInput
+        env.audioInputLabel = appSettings.aiSwitchLabel("aiMaySetAudioInput")
         return env
     }
 

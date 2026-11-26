@@ -865,6 +865,7 @@ QVariantMap SessionManagerBackend::simulatorActions() const
         {QStringLiteral("shareReply"), int(SIMULATOR_SHARE_REPLY)},
         {QStringLiteral("shareStatus"), int(SIMULATOR_SHARE_STATUS)},
         {QStringLiteral("return"), int(SIMULATOR_RETURN)},
+        {QStringLiteral("audioInput"), int(SIMULATOR_AUDIO_INPUT)},
     };
 }
 
