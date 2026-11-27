@@ -205,6 +205,24 @@ Menu {
         onTriggered: sessionManager.takeBackTab(ksession.sessionId)
     }
 
+    // -- The pane over the others (the Pane menu's expand items) --
+    // Only in a split tab: on a tab's only pane neither applies, ever.
+    readonly property bool _expandItemsShown: expandPaneWideAction.enabled || expandPaneWholeAction.enabled
+    MenuSeparator {
+        visible: contextmenu._expandItemsShown
+        height: visible ? implicitHeight : 0
+    }
+    MenuItem {
+        action: expandPaneWideAction
+        visible: contextmenu._expandItemsShown
+        height: visible ? implicitHeight : 0
+    }
+    MenuItem {
+        action: expandPaneWholeAction
+        visible: contextmenu._expandItemsShown
+        height: visible ? implicitHeight : 0
+    }
+
     // -- Submenus mirroring the menu bar --
     MenuSeparator {}
 
@@ -236,19 +254,30 @@ Menu {
         MenuSeparator {}
         MenuItem { action: closeWindowAction }
     }
+    // The menu bar's Pane menu, in groups: how the pane looks, the splits
+    // and how they are laid out, moving between panes, the pane's name and
+    // note, and the pane leaving its tab. Its expand items are in the menu
+    // itself, above.
     Menu {
         palette: contextmenu.palette
         title: qsTr("Pane")
-        MenuItem { action: splitHorizontalAction }
-        MenuItem { action: splitVerticalAction }
-        MenuItem { action: splitBrowserRightAction }
-        MenuItem { action: splitBrowserDownAction }
-        MenuItem { action: splitSimulatorRightAction }
-        MenuItem { action: splitSimulatorDownAction }
+        MenuItem { action: paneHeaderAction }
+        MenuItem { action: dimPanesAction }
+        MenuSeparator {}
+        Menu {
+            palette: contextmenu.palette
+            title: qsTr("Split")
+            MenuItem { action: splitHorizontalAction }
+            MenuItem { action: splitVerticalAction }
+            MenuSeparator {}
+            MenuItem { action: splitBrowserRightAction }
+            MenuItem { action: splitBrowserDownAction }
+            MenuSeparator {}
+            MenuItem { action: splitSimulatorRightAction }
+            MenuItem { action: splitSimulatorDownAction }
+        }
         MenuItem { action: swapPanesAction }
         MenuItem { action: rotateSplitAction }
-        MenuItem { action: dimPanesAction }
-        MenuItem { action: paneHeaderAction }
         MenuSeparator {}
         MenuItem { action: nextPaneAction }
         MenuItem { action: previousPaneAction }

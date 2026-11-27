@@ -736,6 +736,9 @@ Rectangle {
             onTriggered: sidebar.tabs.takeBackFromAI(paneMenu.handedOverSessions)
         }
         MenuSeparator { }
+        MenuItem { action: expandPaneWideAction }
+        MenuItem { action: expandPaneWholeAction }
+        MenuSeparator { }
         MenuItem { action: detachPaneAction }
     }
 

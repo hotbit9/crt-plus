@@ -2930,13 +2930,14 @@ Item {
 
     /// Whether something is drawn over this window's panes now: the tab
     /// strip's menu, the browser button's menu, a simulator pane's device or
-    /// audio input menu, a page's site, history or bookmarks menu, a
+    /// audio input menu, a page's site, address, history or bookmarks menu, a
     /// terminal's menu, the sidebar's pane menu, the dim popup, Split with
     /// Browser's dialog, Clear Browsing Data's question or New Folder's
     /// (_askingForPage), or the sidebar sliding in or out (it moves the panes
     /// without moving the page).
     readonly property bool browsersFrozen: tabContextMenu.visible || paneDimPopup.visible || _askingForPage
                                            || browserMenu.visible || simulatorMenu.visible || siteMenu.visible
+                                           || addressMenu.visible
                                            || simulatorAudioMenu.visible
                                            || historyMenu.visible || bookmarksMenu.visible || bookmarkItemMenu.visible
                                            || !!_paneMenuShown
@@ -3080,6 +3081,15 @@ Item {
     function swapFocusedPane() {
         var rootPane = tabRepeater.itemAt(currentIndex)
         return !!(rootPane && _canRearrange() && rootPane.swapWithSibling(paneMenuLeaf(currentIndex)))
+    }
+
+    /// Pane > Expand Across Tab or Expand Over Whole Tab (`mode` "wide" or
+    /// "whole"), from the menu or its shortcut: the current tab's focused
+    /// pane, as a click on its header's expand glyph (SplitPane
+    /// toggleExpanded), which refuses a way that does not apply.
+    function toggleFocusedPaneExpanded(mode) {
+        var leaf = paneMenuLeaf(currentIndex)
+        if (leaf && leaf.parentSplitPane) leaf._rootPane().toggleExpanded(leaf, mode)
     }
 
     /// Rotate Split: the parent split of the current tab's focused pane turns,
@@ -4528,6 +4538,91 @@ Item {
     function showSiteMenu(button, address) {
         siteMenu.address = address || ""
         siteMenu.popup(button, 0, button.height + 4)
+    }
+
+    // A browser pane's address field's, right clicked (SplitPane): what can
+    // be done with the page's address. While the field is typed in and has
+    // text chosen, Copy copies that text instead. Share and Open in the
+    // browser macOS opens web addresses in take a web address alone.
+    Menu {
+        id: addressMenu
+        // The pane whose field opened it, and, as they were then: the page's
+        // address ("" for the bookmarks manager, which has none of its own),
+        // the text chosen in the field, the point clicked in the field, and
+        // the name of the browser macOS opens web addresses in.
+        property Item pane: null
+        property Item field: null
+        property point at: Qt.point(0, 0)
+        property string address: ""
+        property string selection: ""
+        property string browserName: ""
+        // The field being typed in when the menu opened over it, which goes
+        // on once the menu has closed (SplitPane's addressInput _menuUp).
+        property Item pausedField: null
+        readonly property bool web: /^https?:\/\//i.test(address)
+        onClosed: {
+            var paused = pausedField
+            pausedField = null
+            if (paused) paused.menuClosed()
+        }
+        MenuItem {
+            text: addressMenu.selection !== "" ? qsTr("Copy") : qsTr("Copy Address")
+            enabled: addressMenu.selection !== "" || addressMenu.address !== ""
+            onTriggered: fileIO.setClipboardText(addressMenu.selection !== "" ? addressMenu.selection
+                                                                              : addressMenu.address)
+        }
+        // The share menu points where the field was clicked, once this menu
+        // has closed (Qt.callLater).
+        MenuItem {
+            text: qsTr("Share…")
+            enabled: addressMenu.web
+            onTriggered: {
+                var address = addressMenu.address, field = addressMenu.field, at = addressMenu.at
+                Qt.callLater(function() { if (field) shareHelper.shareUrl(address, field, at.x, at.y) })
+            }
+        }
+        MenuSeparator { }
+        // Beside the pane, as Split with Browser opens one: the person's.
+        MenuItem {
+            text: qsTr("Open in New Pane")
+            enabled: addressMenu.address !== ""
+            onTriggered: {
+                var address = addressMenu.address, pane = addressMenu.pane
+                Qt.callLater(function() { if (pane) pane.openAddressInNewPane(address) })
+            }
+        }
+        MenuItem {
+            text: addressMenu.browserName !== "" ? qsTr("Open in %1").arg(addressMenu.browserName)
+                                                 : qsTr("Open in Default Browser")
+            enabled: addressMenu.web
+            onTriggered: Qt.openUrlExternally(addressMenu.address)
+        }
+        MenuSeparator { }
+        // The Pane menu's, which act on the current tab's focused pane: the
+        // right click that opens this menu focuses the field's pane first.
+        MenuItem { action: expandPaneWideAction }
+        MenuItem { action: expandPaneWholeAction }
+    }
+    /// The address menu of browser pane `pane`, at the point (x, y) of its
+    /// address field `field`, where it was right clicked (SplitPane).
+    /// The menu can open again before it has closed, over the same field or
+    /// another one; it is closed once (Popup's exit is cut short), so a
+    /// field waiting for it to close is let go of here.
+    function showAddressMenu(pane, field, x, y) {
+        var page = pane ? pane.browser : null
+        var paused = addressMenu.pausedField
+        // Typed in: it has the keyboard, or it is waiting for the menu still.
+        var typing = field.activeFocus || (paused === field && field._menuUp)
+        if (paused && paused !== field) paused.menuClosed()
+        addressMenu.pausedField = typing ? field : null
+        field._menuUp = typing
+        addressMenu.pane = pane
+        addressMenu.field = field
+        addressMenu.at = Qt.point(x, y)
+        addressMenu.address = page && !page._isManager() ? page.address : ""
+        addressMenu.selection = typing ? field.selectedText : ""
+        addressMenu.browserName = shareHelper.defaultBrowserName()
+        addressMenu.popup(field, x, y)
     }
 
     // A browser pane's History button's (SplitPane): the pages opened last,

@@ -800,6 +800,28 @@ ApplicationWindow {
             checked = Qt.binding(function() { return _menuPaneInSplit && _menuPane.paneHeaderShown })
         }
     }
+    // The focused pane over the panes beside it, or over the whole tab, as
+    // its header's expand glyphs draw it (SplitPane.toggleExpanded): only
+    // where that way applies, and again to put it back; the other one turns
+    // it the other way. The whole tab on Shift+Cmd+Return, other terminals'
+    // key for a pane over its tab; not Cmd+Return alone, which pages take to
+    // send what is typed in them.
+    Action {
+        id: expandPaneWideAction
+        text: _menuPaneInSplit && _menuPane.expandedMode === "wide" ? qsTr("Restore Pane Width")
+                                                                    : qsTr("Expand Across Tab")
+        shortcut: "Meta+Alt+Shift+Return"
+        enabled: _menuPaneInSplit && (_menuPane.expandedMode === "wide" || _menuPane._canExpandWide)
+        onTriggered: terminalTabs.toggleFocusedPaneExpanded("wide")
+    }
+    Action {
+        id: expandPaneWholeAction
+        text: _menuPaneInSplit && _menuPane.expandedMode === "whole" ? qsTr("Restore Pane Size")
+                                                                     : qsTr("Expand Over Whole Tab")
+        shortcut: "Meta+Shift+Return"
+        enabled: _menuPaneInSplit && (_menuPane.expandedMode === "whole" || _menuPane._canExpandWhole)
+        onTriggered: terminalTabs.toggleFocusedPaneExpanded("whole")
+    }
     Action {
         id: renamePaneAction
         text: qsTr("Rename Pane…")

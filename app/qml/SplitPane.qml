@@ -131,12 +131,14 @@ Item {
     // The top border of the pane's screen frame. The header sits on it, so the
     // frame stays as thick at the top as at the bottom; only a border thinner
     // than the header makes room for the rest. Worked out from the pane's own
-    // size, which the terminal's depends on.
+    // size, which the terminal's depends on: while it is expanded, the size it
+    // is drawn at (paneArea).
     readonly property real _frameSideBorder: {
         var ps = effectiveProfile
         // A page or a simulated screen has no screen frame.
         if (browser || simulator || !ps || !(ps.frameSize > 0)) return 0
-        return Utils.frameSideBorder(ps.frameSize, terminalWindow.normalizedWindowScale, width, height)
+        return Utils.frameSideBorder(ps.frameSize, terminalWindow.normalizedWindowScale,
+                                     paneArea.width, paneArea.height)
     }
     readonly property real _frameTopBorder: {
         var ps = effectiveProfile
@@ -153,8 +155,11 @@ Item {
         return ps && ps.frameSize > 0 && ps.paneHeaderTitleSpace >= 0 ? ps.paneHeaderTitleSpace : _paneHeaderInset
     }
     // The room the header takes above the terminal: none while it is hidden or
-    // fits on the frame. A browser or simulator pane's is never hidden.
-    readonly property int paneHeaderHeight: paneHeaderVisible && (paneHeaderShown || !!browser || !!simulator)
+    // fits on the frame. A browser or simulator pane's is never hidden, nor is
+    // an expanded pane's, which holds the glyphs that put it back, until it
+    // is back in its place.
+    readonly property int paneHeaderHeight: paneHeaderVisible
+                                            && (paneHeaderShown || !!browser || !!simulator || _expandDrawn)
                                             && !_paneHeaderOnFrame
                                             ? Math.ceil(_paneHeaderBarHeight - _frameTopBorder) : 0
     // The room a simulator pane's footer (simulatorFooter) takes under its
@@ -252,18 +257,267 @@ Item {
     // something is drawn over it -- a menu, the tab's dim popup, the address
     // dialog, the sidebar sliding. Not while a divider is dragged: the page
     // follows its pane's size as it changes, and lays itself out again live.
-    readonly property bool _browserFrozen: terminalTabs.browsersFrozen
+    // Nor can one page's view be drawn over another's in a given order: a page
+    // under the expanded pane (_coveredByExpandedPane) is frozen too, and its
+    // picture is drawn under that pane.
+    readonly property bool _browserFrozen: terminalTabs.browsersFrozen || _coveredByExpandedPane
     // The dim overlay does not reach the page either: the page is drawn as
     // see-through as the overlay is dark, over the black behind it.
     readonly property real _browserOpacity: parentSplitPane
         ? 1 - paneDim * _dimShown * (1 - terminalWindow.translucency) : 1
     // While the address field has the keyboard, focusing the pane leaves it
-    // there. Read when asked: the field focusing the pane from its own
-    // onActiveFocusChanged runs before a binding on its activeFocus would follow.
-    function _addressEditing() { return addressInput.activeFocus }
+    // there; so while its menu has it for a while (addressInput._menuUp),
+    // which gives it back on closing. Read when asked: the field focusing the
+    // pane from its own onActiveFocusChanged runs before a binding on its
+    // activeFocus would follow.
+    function _addressEditing() { return addressInput.activeFocus || addressInput._menuUp }
     // Why the address asked for last could not be opened, "" when nothing
     // failed. The page shown before stays on screen, so the toolbar says so.
     readonly property string _browserError: browser ? browser._loadError : ""
+
+    // ---- A pane expanded over the other panes of its tab ----
+    // The two expand glyphs of a terminal or browser pane's header
+    // (toggleExpanded) draw the pane over others: "wide" over the panes
+    // beside it, from the tab's left edge to its right, keeping its own top
+    // and bottom; "whole" over the whole tab, the sidebar left out. Only the
+    // pane's own items reach past its place (paneArea, the terminal's and the
+    // page's margins): the panes it covers keep their places and sizes, so
+    // their terminals are not moved or resized. Its own terminal takes the
+    // room, and gets the size it had back with its place. It is the person's
+    // view of the tab, not its layout: not saved, and gone before the layout
+    // changes (a split, a close, a swap, a rotation).
+    //
+    // The pane moves there and back (expandMotion), and from one way to the
+    // other, from wherever it is drawn then. Before a layout change it goes
+    // back at once: the change moves the panes itself.
+    //
+    // On the root: the leaf expanded, null for none, and how: "wide" or
+    // "whole". What the glyphs show; set as the pane sets out.
+    property Item _expandedPane: null
+    property string _expandMode: ""
+    // On the root: the leaf drawn past its place, raised: the expanded pane,
+    // and one going back, until it is in its place.
+    property Item _drawnPane: null
+    // On the root: the items _expandPane raised over their siblings, the leaf
+    // and each item above it up to the root, with the z each had.
+    property var _expandRaised: []
+    // Over every item of a pane (the focus border is at 101).
+    readonly property real _expandRaisedZ: 200
+    // On the root: the leaf on its way to being expanded, or back, until it
+    // has got there. Its terminal keeps its session's size meanwhile
+    // (_expandMoving). Set before the pane moves at all, and cleared once it
+    // has its last size (its header, kept while it is drawn past its place,
+    // included), for the session to get that one size.
+    property Item _movingPane: null
+    // On the root: how far the drawn pane has come, 0 to 1, from where it was
+    // drawn as it set out (_expandFrom, in the root's coordinates) to where
+    // it goes (_expandTarget). 1 at rest.
+    property real _expandProgress: 1
+    property rect _expandFrom: Qt.rect(0, 0, 0, 0)
+    NumberAnimation {
+        id: expandMotion
+        target: splitPaneRoot
+        property: "_expandProgress"
+        from: 0
+        to: 1
+        duration: Utils.paneExpandDuration
+        easing.type: Easing.OutCubic
+        // Not when stopped part way: a new move took over, or the pane went
+        // back at once.
+        onFinished: {
+            // Back in its place: it is drawn there, so it can go down among
+            // the others.
+            if (!splitPaneRoot._expandedPane && splitPaneRoot._drawnPane) splitPaneRoot._putBack()
+            splitPaneRoot._movingPane = null
+        }
+    }
+    // On the root: where the drawn pane goes, and where it is drawn now; at
+    // rest, where it is. Both follow the dividers and the window.
+    readonly property rect _expandTarget: {
+        var p = _drawnPane
+        if (!p) return Qt.rect(0, 0, 0, 0)
+        if (_expandedPane !== p) return p._rectInRoot
+        if (_expandMode === "whole") return Qt.rect(0, 0, width, height)
+        var r = p._rectInRoot
+        return Qt.rect(0, r.y, width, r.height)
+    }
+    readonly property rect _expandShown: {
+        var to = _expandTarget, t = _expandProgress
+        // At rest, the target itself: no rounding left over from the move.
+        if (!_drawnPane || t >= 1) return to
+        var f = _expandFrom
+        return Qt.rect(f.x + (to.x - f.x) * t, f.y + (to.y - f.y) * t,
+                       f.width + (to.width - f.width) * t, f.height + (to.height - f.height) * t)
+    }
+    // On the root: where the panes under the drawn pane get none of the
+    // pointer: where it is drawn, and while it grows, where it goes too.
+    readonly property rect _expandBlocked: {
+        if (!_drawnPane) return Qt.rect(0, 0, 0, 0)
+        var a = _expandShown, b = _expandTarget
+        var x = Math.min(a.x, b.x), y = Math.min(a.y, b.y)
+        return Qt.rect(x, y, Math.max(a.x + a.width, b.x + b.width) - x,
+                       Math.max(a.y + a.height, b.y + b.height) - y)
+    }
+    // How this leaf is expanded, as its glyphs show it: "wide", "whole", or
+    // "" while it is not (or is going back).
+    readonly property string expandedMode: _expandDrawn && _rootPane()._expandedPane === splitPaneRoot
+                                           ? _rootPane()._expandMode : ""
+    // This leaf is drawn past its place: expanded, or going back.
+    readonly property bool _expandDrawn: isLeaf && _alive && !!parentSplitPane && (!!terminal || !!browser)
+                                         && _rootPane()._drawnPane === splitPaneRoot
+    // This leaf is on its way to being expanded, or back (the root's
+    // _movingPane). Its terminal keeps its session's size meanwhile
+    // (terminalComponent): the session gets the new one once, at the end.
+    readonly property bool _expandMoving: isLeaf && _alive && _rootPane()._movingPane === splitPaneRoot
+    // This leaf's place in its tab's root pane, worked out where it is
+    // needed: for a terminal or browser pane of a split (its expand glyphs),
+    // and for every pane while one is drawn past its place
+    // (_coveredByExpandedPane). Each item above it is read, so it follows the
+    // dividers and the window.
+    readonly property rect _rectInRoot: {
+        var root = _rootPane()
+        if (!isLeaf || !parentSplitPane || !(terminal || browser || root._drawnPane))
+            return Qt.rect(0, 0, width, height)
+        var x = 0, y = 0
+        for (var p = splitPaneRoot; p && p !== root; p = p.parent) {
+            x += p.x
+            y += p.y
+        }
+        return Qt.rect(x, y, width, height)
+    }
+    // How far the drawn pane reaches past its place on each side, to where
+    // it is drawn now (the root's _expandShown). None while it is in its
+    // place.
+    readonly property real _expandLeft: _expandDrawn
+        ? Math.max(0, _rectInRoot.x - _rootPane()._expandShown.x) : 0
+    readonly property real _expandRight: {
+        if (!_expandDrawn) return 0
+        var s = _rootPane()._expandShown, r = _rectInRoot
+        return Math.max(0, s.x + s.width - r.x - r.width)
+    }
+    readonly property real _expandUp: _expandDrawn
+        ? Math.max(0, _rectInRoot.y - _rootPane()._expandShown.y) : 0
+    readonly property real _expandDown: {
+        if (!_expandDrawn) return 0
+        var s = _rootPane()._expandShown, r = _rectInRoot
+        return Math.max(0, s.y + s.height - r.y - r.height)
+    }
+    // Which expand glyphs apply: "whole" to a terminal or browser pane of a
+    // split, "wide" to one with a pane beside it. A pane as high as the tab
+    // has only "whole": widened, it would cover the tab all the same.
+    readonly property bool _canExpandWhole: isLeaf && _alive && !!parentSplitPane && (!!terminal || !!browser)
+    readonly property bool _canExpandWide: {
+        if (!_canExpandWhole) return false
+        var root = _rootPane(), r = _rectInRoot
+        var beside = r.x > 0.5 || root.width - r.x - r.width > 0.5
+        var fullHeight = r.y <= 0.5 && root.height - r.y - r.height <= 0.5
+        return beside && !fullHeight
+    }
+    // This pane is under the drawn pane, all of it or a part of it, or will
+    // be once it has grown (the root's _expandBlocked): from the moment it
+    // sets out, so that a page under it is frozen before it is drawn over.
+    readonly property bool _coveredByExpandedPane: {
+        if (!isLeaf || !_alive || !parentSplitPane) return false
+        var root = _rootPane()
+        if (!root._drawnPane || root._drawnPane === splitPaneRoot) return false
+        var r = _rectInRoot, e = root._expandBlocked
+        return r.x < e.x + e.width - 0.5 && r.x + r.width > e.x + 0.5
+            && r.y < e.y + e.height - 0.5 && r.y + r.height > e.y + 0.5
+    }
+
+    /// The expand glyph `mode` ("wide" or "whole") of pane `leaf` (called on
+    /// root): the pane is expanded so, or goes back to its place when it is
+    /// already. The other glyph's way switches to this one.
+    function toggleExpanded(leaf, mode) {
+        if (_expandedPane && _expandedPane === leaf && _expandMode === mode) _retractPane(true)
+        else _expandPane(leaf, mode)
+    }
+
+    /// Move pane `leaf` over others, as `mode` says (called on root), from
+    /// where it is drawn now. Its items reach past its place; for them to be
+    /// drawn over the other panes, the leaf and each item above it up to the
+    /// root are raised over their siblings: the panes beside each, and a
+    /// split's dividers, which SplitView draws over its contentItem, where its
+    /// panes are. Nothing is moved. Not while a pane of the tab is being
+    /// split. Another pane drawn past its place goes back at once.
+    function _expandPane(leaf, mode) {
+        if (!leaf || leaf._rootPane() !== splitPaneRoot || _rearrangeBlocked()) return false
+        if (!(mode === "whole" ? leaf._canExpandWhole : mode === "wide" && leaf._canExpandWide)) return false
+        if (_drawnPane && _drawnPane !== leaf) _retractPane(false)
+        // Its terminal stops passing its size on before the pane moves at all
+        // (a hidden header is shown as it is drawn past its place).
+        _movingPane = leaf
+        // Set before what it goes to: drawn at progress 0, it stays where it
+        // is until the motion starts.
+        var from = _drawnPane ? _expandShown : leaf._rectInRoot
+        expandMotion.stop()
+        _expandFrom = from
+        _expandProgress = 0
+        if (!_drawnPane) {
+            var raised = []
+            for (var p = leaf; p && p !== splitPaneRoot; p = p.parent) {
+                raised.push({ item: p, z: p.z })
+                p.z = _expandRaisedZ
+            }
+            _expandRaised = raised
+            _drawnPane = leaf
+        }
+        _expandMode = mode
+        _expandedPane = leaf
+        expandMotion.start()
+        return true
+    }
+
+    /// Put the expanded pane back in its place (called on root): moving there
+    /// when `animated`, from where it is drawn now; else at once, as before a
+    /// layout change, which moves the panes itself.
+    function _retractPane(animated) {
+        if (!_drawnPane) return
+        if (!animated) {
+            expandMotion.stop()
+            _expandedPane = null
+            _expandMode = ""
+            _expandProgress = 1
+            _putBack()
+            _movingPane = null
+            return
+        }
+        // On its way back already.
+        if (!_expandedPane) return
+        _movingPane = _drawnPane
+        var from = _expandShown
+        expandMotion.stop()
+        _expandFrom = from
+        _expandProgress = 0
+        _expandedPane = null
+        _expandMode = ""
+        expandMotion.start()
+    }
+
+    /// The drawn pane is in its place (called on root): it goes down among
+    /// the others again. An item raised that has gone since reads as null
+    /// and is left.
+    function _putBack() {
+        var raised = _expandRaised
+        _expandRaised = []
+        _drawnPane = null
+        for (var i = 0; i < raised.length; i++)
+            if (raised[i].item) raised[i].item.z = raised[i].z
+    }
+
+    /// Whether `point`, in `item`'s coordinates, is where the panes under the
+    /// drawn pane of `item`'s tab get no pointer (_expandBlocked). That tab's
+    /// root is the topmost pane above `item`: a promoted survivor's wrapper
+    /// has no parentSplitPane, so the _rootPane() of a pane inside one stops
+    /// at it.
+    function _underExpandedPane(item, point) {
+        var root = null
+        for (var p = item; p; p = p.parent)
+            if (p._expandedPane !== undefined) root = p
+        if (!root || !root._drawnPane) return false
+        var q = item.mapToItem(root, point.x, point.y), e = root._expandBlocked
+        return q.x >= e.x && q.y >= e.y && q.x < e.x + e.width && q.y < e.y + e.height
+    }
 
     /// A web link opened in this pane's terminal: in its tab's browser pane,
     /// the first if it has more, or else in a new one beside this pane.
@@ -417,6 +671,10 @@ Item {
     // `fade` (the sidebar's pane cards) eases the dim of unfocused panes off
     // the pane focused and onto the one that had the focus.
     function focusPane(leaf, showBorder, acknowledge, fade) {
+        // A pane under the expanded pane is not focused out of sight: a click
+        // on its card in the sidebar, or any other way to it, puts the
+        // expanded pane back first.
+        if (leaf && leaf._coveredByExpandedPane) leaf._rootPane()._retractPane(true)
         var leaves = allLeaves()
         for (var i = 0; i < leaves.length; i++) {
             // The Behavior on _dimShown reads _easeDim only when _dimShown is
@@ -572,6 +830,9 @@ Item {
     }
 
     function _splitNow(orientation, newTermProps, keepFocus) {
+        // An expanded pane goes back to its place, at once, before the layout
+        // changes.
+        _rootPane()._retractPane(false)
         var wasFocused = isFocused
         // A tab's only pane has no header to take the choice from (a browser's
         // toolbar always shows, whatever the choice).
@@ -805,6 +1066,9 @@ Item {
     /// ShaderEffect chain corrupts rendering, and a detach must not become a
     /// second way to get that wrong.
     function removeChild(deadChild, keepSessions) {
+        // An expanded pane goes back to its place first, at once: it may be
+        // the one closing, and the items it raised may become a wrapper.
+        _rootPane()._retractPane(false)
         var survivor = (deadChild === child1) ? child2 : child1
         var oldSv = splitView
 
@@ -1007,6 +1271,7 @@ Item {
     function swapLeaves(a, b) {
         if (a === b || !_isSplitLeafOfThisTab(a) || !_isSplitLeafOfThisTab(b) || _rearrangeBlocked())
             return false
+        _retractPane(false)
         var siblings = a.parentSplitPane === b.parentSplitPane
         var ratio = siblings ? a.parentSplitPane._splitRatio() : 0
         // What each pane shows, its terminal, its page or its simulated
@@ -1077,6 +1342,7 @@ Item {
         var sv = p.splitView
         if (!sv || sv.count !== 2 || sv.itemAt(0) !== p.child1 || sv.itemAt(1) !== p.child2)
             return false
+        _retractPane(false)
         var ratio = p._splitRatio()
         // Reorders the two within their SplitView: nothing is reparented.
         sv.moveItem(1, 0)
@@ -1094,6 +1360,7 @@ Item {
         if (!_isSplitLeafOfThisTab(leaf) || _rearrangeBlocked()) return false
         var p = leaf.parentSplitPane
         if (!p.splitView) return false
+        _retractPane(false)
         var ratio = p._splitRatio()
         var turned = (p.splitOrientation === Qt.Horizontal) ? Qt.Vertical : Qt.Horizontal
         p.splitView.orientation = turned
@@ -1778,17 +2045,32 @@ Item {
         }
     }
 
+    // Where the pane is drawn: the pane itself, or, while it is drawn past its
+    // place (_expandDrawn: expanded, or on its way there or back), the part
+    // of the tab it covers. Its header, frame, dim overlay and focus border
+    // fill it.
+    Item {
+        id: paneArea
+        x: -splitPaneRoot._expandLeft
+        y: -splitPaneRoot._expandUp
+        width: splitPaneRoot.width + splitPaneRoot._expandLeft + splitPaneRoot._expandRight
+        height: splitPaneRoot.height + splitPaneRoot._expandUp + splitPaneRoot._expandDown
+    }
+
     // The header of a pane in a split tab: the pane's name or automatic title,
     // then, on the right, the repository its folder is in (where it is hosted,
     // its name and its branch, with the remote's url as the tooltip), a
     // sparkles glyph while the pane is handed over to an AI
     // tool, a red dot while it asks for attention, a badge while it holds a note,
-    // and a close glyph. It is drawn as part of the pane's frame, in the colour of
+    // the expand glyphs of a terminal or browser pane (wide and whole, each
+    // shown where it applies: toggleExpanded), and a close glyph. It is drawn
+    // as part of the pane's frame, in the colour of
     // the frame's top edge, with the title in the profile's pane header title
     // colour, or without one in the screen's text colour, dimmed while another
     // pane has the focus. Clicking focuses the pane,
     // double-clicking renames it, the note badge opens its note as the tab
-    // strip's note glyph does, and the close glyph closes the pane.
+    // strip's note glyph does, an expand glyph expands the pane or puts it
+    // back, and the close glyph closes the pane.
     Rectangle {
         id: paneHeader
         readonly property QtObject ps: splitPaneRoot.effectiveProfile
@@ -1814,14 +2096,26 @@ Item {
         // The title: the profile's pane header title colour as chosen, or,
         // while it has none (empty), the text colour above.
         readonly property color titleColor: ps && ps.paneHeaderTitleColor ? ps.paneHeaderTitleColor : textColor
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.top: parent.top
+        // The expand glyph that is on: in the system's blue, as the title
+        // bar's and the toolbar's lit buttons are, unless the frame's colour
+        // is too near that blue to read it on; then in the text colour. As
+        // hex digits, for the symbol's address.
+        readonly property color _litBlue: darkBackground ? "#0a84ff" : "#007aff"
+        readonly property string litTint: {
+            var b = barColor, t = _litBlue
+            var near = Math.abs(t.r - b.r) + Math.abs(t.g - b.g) + Math.abs(t.b - b.b) < 0.6
+            return (near ? textColor : t).toString().substring(1)
+        }
+        anchors.left: paneArea.left
+        anchors.right: paneArea.right
+        anchors.top: paneArea.top
         height: splitPaneRoot._paneHeaderOnFrame ? splitPaneRoot._frameTopBorder
                                                  : splitPaneRoot._paneHeaderBarHeight
         // A hidden header fades in over the top of the pane while the pointer
-        // is over the pane. A browser or simulator pane's is never hidden.
-        opacity: splitPaneRoot.paneHeaderShown || _toolbar || paneHover.hovered ? 1 : 0
+        // is over the pane. A browser or simulator pane's is never hidden, nor
+        // an expanded pane's (paneHeaderHeight).
+        opacity: splitPaneRoot.paneHeaderShown || _toolbar || splitPaneRoot._expandDrawn
+                 || paneHover.hovered ? 1 : 0
         Behavior on opacity {
             enabled: !splitPaneRoot.paneHeaderShown
             NumberAnimation { duration: 120 }
@@ -1942,15 +2236,47 @@ Item {
                 opacity: paneHeaderMouse.overNoteBadge ? 1.0 : 0.7
             }
 
-            Image {
-                id: paneCloseGlyph
-                source: "image://sfsymbol/xmark?size=10&mono=1&dark=" + (paneHeader.darkBackground ? "1" : "0")
-                sourceSize: Qt.size(20, 20)
-                width: 10
-                height: 10
-                fillMode: Image.PreserveAspectFit
+            // Expand: over the panes beside, then over the whole tab; lit
+            // (paneHeader.litTint) and drawn pointing inward while the pane
+            // is expanded so, until it sets out back. A glyph is fitted into
+            // a square, and one as wide as wide's is drawn the shorter and
+            // thinner for it: in a square of 13, wide's arrows are as heavy
+            // as whole's in one of 11 (measured). Its inward ones are
+            // triangles, filled: the inward arrows are drawn thinner still.
+            HeaderGlyph {
+                id: paneExpandWideGlyph
+                readonly property bool on: splitPaneRoot.expandedMode === "wide"
+                visible: on || splitPaneRoot._canExpandWide
+                symbol: on ? "arrowtriangle.right.fill.and.line.vertical.and.arrowtriangle.left.fill"
+                           : "arrow.left.and.right"
+                pointSize: 13
+                dark: paneHeader.darkBackground
+                tint: on ? paneHeader.litTint : ""
+                hovered: paneHeaderMouse.overExpandWide
                 anchors.verticalCenter: parent.verticalCenter
-                opacity: paneHeaderMouse.overClose ? 1.0 : 0.5
+                opacity: on || hovered ? 1.0 : 0.6
+            }
+            HeaderGlyph {
+                id: paneExpandWholeGlyph
+                readonly property bool on: splitPaneRoot.expandedMode === "whole"
+                visible: on || splitPaneRoot._canExpandWhole
+                symbol: on ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
+                pointSize: 11
+                dark: paneHeader.darkBackground
+                tint: on ? paneHeader.litTint : ""
+                hovered: paneHeaderMouse.overExpandWhole
+                anchors.verticalCenter: parent.verticalCenter
+                opacity: on || hovered ? 1.0 : 0.6
+            }
+
+            HeaderGlyph {
+                id: paneCloseGlyph
+                symbol: "xmark"
+                pointSize: 10
+                dark: paneHeader.darkBackground
+                hovered: paneHeaderMouse.overClose
+                anchors.verticalCenter: parent.verticalCenter
+                opacity: hovered ? 1.0 : 0.5
             }
         }
 
@@ -1967,9 +2293,12 @@ Item {
             }
             readonly property bool overNoteBadge: _over(paneNoteBadge)
             readonly property bool overClose: _over(paneCloseGlyph)
+            readonly property bool overExpandWide: _over(paneExpandWideGlyph)
+            readonly property bool overExpandWhole: _over(paneExpandWholeGlyph)
             readonly property bool overHandover: _over(paneHandoverGlyph)
             readonly property bool overRepo: _over(paneHeaderRepo)
-            cursorShape: (overNoteBadge || overClose) ? Qt.PointingHandCursor : Qt.ArrowCursor
+            cursorShape: (overNoteBadge || overClose || overExpandWide || overExpandWhole)
+                         ? Qt.PointingHandCursor : Qt.ArrowCursor
             onClicked: {
                 if (overClose) {
                     splitPaneRoot._rootPane().closePane(splitPaneRoot)
@@ -1978,8 +2307,11 @@ Item {
                 splitPaneRoot._rootPane().focusPane(splitPaneRoot)
                 if (overNoteBadge)
                     terminalTabs.openPaneNoteDialog(splitPaneRoot)
+                else if (overExpandWide || overExpandWhole)
+                    splitPaneRoot._rootPane().toggleExpanded(splitPaneRoot, overExpandWide ? "wide" : "whole")
             }
-            onDoubleClicked: if (!overClose) terminalTabs.openRenamePaneDialog(splitPaneRoot)
+            onDoubleClicked: if (!overClose && !overExpandWide && !overExpandWhole)
+                                 terminalTabs.openRenamePaneDialog(splitPaneRoot)
 
             // The repository's remote url, whole.
             ToolTip {
@@ -1988,6 +2320,21 @@ Item {
                 contentItem: Text {
                     textFormat: Text.PlainText
                     text: paneHeaderRepo.url
+                }
+            }
+
+            // What the expand glyph under the pointer does, and its key (the
+            // Pane menu's expandPaneWideAction and expandPaneWholeAction).
+            ToolTip {
+                visible: paneHeaderMouse.overExpandWide || paneHeaderMouse.overExpandWhole
+                delay: 500
+                contentItem: Text {
+                    textFormat: Text.PlainText
+                    text: paneHeaderMouse.overExpandWide
+                          ? (paneExpandWideGlyph.on ? qsTr("Restore Pane Width (⌥⇧⌘↩)")
+                                                    : qsTr("Expand Across Tab (⌥⇧⌘↩)"))
+                          : (paneExpandWholeGlyph.on ? qsTr("Restore Pane Size (⇧⌘↩)")
+                                                     : qsTr("Expand Over Whole Tab (⇧⌘↩)"))
                 }
             }
 
@@ -2365,8 +2712,24 @@ Item {
                 readonly property string shownUrl: splitPaneRoot.browser && splitPaneRoot.browser.bookmarksShown
                                                    ? qsTr("Bookmarks")
                                                    : Utils.shownUrl(pageUrl)
-                onShownUrlChanged: if (!activeFocus) text = shownUrl
+                onShownUrlChanged: if (!activeFocus && !_menuUp) text = shownUrl
                 Component.onCompleted: text = shownUrl
+                // Set while the address menu (TerminalTabs showAddressMenu) is
+                // up over the field as it is typed in. The menu has the
+                // keyboard until it closes, then gives it back: what was typed
+                // and chosen stays meanwhile, as in a browser (a popup taking
+                // the keyboard leaves a TextInput's selection).
+                property bool _menuUp: false
+                /// The address menu closed: typing goes on, unless the
+                /// keyboard went elsewhere.
+                function menuClosed() {
+                    if (!_menuUp) return
+                    _menuUp = false
+                    if (!activeFocus) {
+                        _dropCompletion()
+                        text = shownUrl
+                    }
+                }
                 // Inline completion, as a browser's: a key typed at the end of
                 // the field adds the rest of an address opened or bookmarked
                 // before (BrowsingStore.completion), selected, so that the
@@ -2387,6 +2750,18 @@ Item {
                 Keys.onPressed: function(event) {
                     _deleting = event.key === Qt.Key_Backspace || event.key === Qt.Key_Delete
                                 || event.matches(StandardKey.Cut)
+                    // The pane's expand keys (Shift+Cmd+Return, with Option or
+                    // without) reach the field only where they do not apply,
+                    // and then do nothing: Return with them would open the
+                    // address, as Return does.
+                    var mods = event.modifiers & (Qt.ShiftModifier | Qt.ControlModifier
+                                                  | Qt.AltModifier | Qt.MetaModifier)
+                    if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                            && (mods === (Qt.ShiftModifier | Qt.MetaModifier)
+                                || mods === (Qt.ShiftModifier | Qt.AltModifier | Qt.MetaModifier))) {
+                        event.accepted = true
+                        return
+                    }
                     event.accepted = false
                 }
                 onTextEdited: {
@@ -2403,6 +2778,7 @@ Item {
                     select(_typed.length, text.length)
                 }
                 onActiveFocusChanged: {
+                    if (_menuUp) return
                     _dropCompletion()
                     if (activeFocus) {
                         text = pageUrl
@@ -2437,6 +2813,18 @@ Item {
                     }
                     text = shownUrl
                     if (splitPaneRoot.browser) splitPaneRoot.browser.forceActiveFocus()
+                }
+            }
+            // A right click in the field opens its menu (TerminalTabs
+            // showAddressMenu) as it is pressed, as a terminal's does. The
+            // right button alone: the field keeps every other click, and its
+            // text chosen, which the menu's Copy takes.
+            MouseArea {
+                anchors.fill: addressInput
+                acceptedButtons: Qt.RightButton
+                onPressed: function(mouse) {
+                    splitPaneRoot._rootPane().focusPane(splitPaneRoot)
+                    terminalTabs.showAddressMenu(splitPaneRoot, addressInput, mouse.x, mouse.y)
                 }
             }
 
@@ -2635,6 +3023,35 @@ Item {
         }
     }
 
+    // A glyph of the pane header that grows while the pointer is over it
+    // (`hovered`), from its centre, its place in the header kept: an SF
+    // Symbol `pointSize` points high, in the header's grey for a light or
+    // `dark` header, or in `tint` (hex digits) for one that is on. While it
+    // is larger than at rest, it is drawn from the symbol rendered at the
+    // size it grows to, so it is as sharp there as at rest; at rest, from its
+    // own size again. The header's hit test maps the pointer into the glyph,
+    // so the part it answers to grows with it.
+    component HeaderGlyph: Image {
+        id: headerGlyph
+        property string symbol
+        property int pointSize: 11
+        property bool dark: false
+        property string tint: ""
+        property bool hovered: false
+        readonly property real _hoverScale: 1.45
+        readonly property int _drawnSize: hovered || scale > 1 ? Math.ceil(pointSize * _hoverScale) : pointSize
+        source: "image://sfsymbol/" + symbol + "?size=" + _drawnSize + "&mono=1"
+                + (tint !== "" ? "&color=" + tint : "&dark=" + (dark ? "1" : "0"))
+        sourceSize: Qt.size(_drawnSize * 2, _drawnSize * 2)
+        width: pointSize
+        height: pointSize
+        fillMode: Image.PreserveAspectFit
+        scale: hovered ? _hoverScale : 1
+        Behavior on scale {
+            NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
+        }
+    }
+
     // A browser pane's toolbar button: an SF Symbol in a round hover spot,
     // faint while it can do nothing. A disabled one leaves its clicks to the
     // header (focus the pane). `lit` draws the symbol in the system's blue,
@@ -2696,6 +3113,16 @@ Item {
         if (url) _browserButton(function(b) { b.openAddress(url) })
     }
 
+    /// Open `url` in a new browser pane beside this one, as Split with
+    /// Browser opens one (TerminalTabs.openBrowserSplit): the person's pane,
+    /// focused. From the address field's menu (TerminalTabs), once it has
+    /// closed: the pane may have gone, or been split, meanwhile.
+    function openAddressInNewPane(url) {
+        if (!url || !_alive || !isLeaf || terminalTabs._indexOfRootPane(_rootPane()) < 0) return
+        if (split(Qt.Horizontal, { paneKind: "browser", url: url }))
+            terminalTabs.broadcastAllTabMetadata()
+    }
+
     /// Bookmarks > Manage… (TerminalTabs.showBookmarksMenu): `page`, this
     /// pane's web view, shows the bookmarks manager (NativeWebView's
     /// bookmarksPageUrl), where the bookmarks are opened and arranged
@@ -2742,8 +3169,8 @@ Item {
     // by its own opacity (_browserOpacity), the frozen picture of it too, so
     // the overlay over it would dim that picture twice.
     Rectangle {
-        anchors.fill: parent
-        anchors.bottomMargin: splitPaneRoot.browser ? splitPaneRoot.height - splitPaneRoot.paneHeaderHeight : 0
+        anchors.fill: paneArea
+        anchors.bottomMargin: splitPaneRoot.browser ? paneArea.height - splitPaneRoot.paneHeaderHeight : 0
         color: "black"
         opacity: splitPaneRoot.paneDim * splitPaneRoot._dimShown * (1 - terminalWindow.translucency)
         z: 100
@@ -2752,7 +3179,7 @@ Item {
     // What a browser pane's page is dimmed towards: it is drawn see-through
     // over this.
     Rectangle {
-        anchors.fill: parent
+        anchors.fill: paneArea
         color: "black"
         z: -1
         visible: !!splitPaneRoot.browser
@@ -2783,11 +3210,11 @@ Item {
         // A simulator pane's, else a browser pane's: a pane shows one or the
         // other.
         readonly property bool _simulator: !!splitPaneRoot.simulator
-        x: _inset
-        y: splitPaneRoot.paneHeaderHeight
-        width: splitPaneRoot.width - 2 * _inset
+        x: paneArea.x + _inset
+        y: paneArea.y + splitPaneRoot.paneHeaderHeight
+        width: paneArea.width - 2 * _inset
         // Down to a simulator pane's footer, which covers the focus border.
-        height: splitPaneRoot.height - splitPaneRoot.paneHeaderHeight
+        height: paneArea.height - splitPaneRoot.paneHeaderHeight
                 - (_simulator ? splitPaneRoot.simulatorFooterHeight : _inset)
         visible: !!splitPaneRoot.browser || _simulator
         opacity: _simulator ? 1 : splitPaneRoot._browserOpacity
@@ -2811,7 +3238,7 @@ Item {
     // Focus border — flashes on focus then fades out
     Rectangle {
         id: focusBorder
-        anchors.fill: parent
+        anchors.fill: paneArea
         color: "transparent"
         border.width: splitPaneRoot.isLeaf && splitPaneRoot.parentSplitPane ? 1 : 0
         border.color: {
@@ -2830,6 +3257,42 @@ Item {
         from: 1.0; to: 0.0; duration: 1000
     }
 
+    // While the pane is drawn past its place, the panes under it get none of
+    // the pointer. Qt Quick hands what the pane's items let through (the
+    // frame round a page, the room between them) to whatever is under the
+    // point: these take it first, and while the pane grows, where it is
+    // going too (the root's _expandBlocked). Under every item of the pane,
+    // which keep what is over them; the raised pane is over the panes under
+    // it. A click focuses the pane, the wheel stops here, and a drag let go
+    // here goes nowhere.
+    Item {
+        id: expandShield
+        readonly property rect _blocked: splitPaneRoot._expandDrawn
+                                         ? splitPaneRoot._rootPane()._expandBlocked : Qt.rect(0, 0, 0, 0)
+        x: _blocked.x - splitPaneRoot._rectInRoot.x
+        y: _blocked.y - splitPaneRoot._rectInRoot.y
+        width: _blocked.width
+        height: _blocked.height
+        z: -2
+        visible: splitPaneRoot._expandDrawn
+    }
+    MouseArea {
+        anchors.fill: expandShield
+        z: -2
+        visible: splitPaneRoot._expandDrawn
+        hoverEnabled: true
+        cursorShape: Qt.ArrowCursor
+        onClicked: splitPaneRoot._rootPane().focusPane(splitPaneRoot)
+        onWheel: function(wheel) { wheel.accepted = true }
+    }
+    DropArea {
+        anchors.fill: expandShield
+        z: -2
+        visible: splitPaneRoot._expandDrawn
+        // Accepted, or Qt Quick offers the drag to the panes under this.
+        onEntered: function(drag) { drag.accepted = true }
+    }
+
     // Dynamic components for split children
     Component {
         id: splitViewComponent
@@ -2840,9 +3303,22 @@ Item {
             onResizingChanged: if (resizing && ownerPane) ownerPane._restoredRatio = 0
             anchors.fill: parent
             handle: Rectangle {
+                id: splitHandle
                 implicitWidth: splitPaneRoot._splitHandleSize
                 implicitHeight: splitPaneRoot._splitHandleSize
                 color: SplitHandle.pressed ? "#666666" : (SplitHandle.hovered ? "#555555" : "#444444")
+                // Under an expanded pane, a divider is drawn under it and
+                // takes no press, hover or cursor there. SplitView finds the
+                // divider pressed among its children whatever is drawn over
+                // it (QQuickSplitViewPrivate::handlePress, childAt), and the
+                // divider is not one of the expanded pane's items.
+                containmentMask: QtObject {
+                    function contains(point: point) : bool {
+                        return point.x >= 0 && point.y >= 0
+                            && point.x < splitHandle.width && point.y < splitHandle.height
+                            && !splitPaneRoot._underExpandedPane(splitHandle, point)
+                    }
+                }
             }
         }
     }
@@ -2853,17 +3329,27 @@ Item {
             anchors.fill: parent
             // Below the header of the pane that owns this terminal, which is not
             // always the item it sits in: after a promotion that is the
-            // survivor's wrapper, filling the owning pane.
-            anchors.topMargin: _owningPane ? _owningPane.paneHeaderHeight : 0
+            // survivor's wrapper, filling the owning pane. While that pane is
+            // expanded, over the part of the tab it covers (its paneArea): the
+            // terminal is drawn at that size, and its session gets it.
+            anchors.topMargin: _owningPane ? _owningPane.paneHeaderHeight - _owningPane._expandUp : 0
+            anchors.leftMargin: _owningPane ? -_owningPane._expandLeft : 0
+            anchors.rightMargin: _owningPane ? -_owningPane._expandRight : 0
+            anchors.bottomMargin: _owningPane ? -_owningPane._expandDown : 0
             // Its header shows the repository the terminal's folder is in.
             gitWanted: _owningPane ? _owningPane.paneHeaderVisible : false
             // Only the current tab is allowed to push resize events back into
             // the PTY. Hidden StackLayout pages can see transient widths while
             // restoring or switching tabs, but they still repaint locally.
+            // Nor while its pane moves to or from being expanded: the session
+            // gets the size it lands at once, at the end, not every size on
+            // the way (SplitPane._expandMoving).
             sessionSizeActive: splitPaneRoot._rootPane().shouldHaveFocus
+                               && !(_owningPane && _owningPane._expandMoving)
             // A tab in the background has the shown tab's size, not a
             // transient one, so it sets the PTY size while hidden.
             backgroundSizeActive: splitPaneRoot._rootPane().inBackgroundTab
+                                  && !(_owningPane && _owningPane._expandMoving)
         }
     }
 
@@ -3042,10 +3528,13 @@ Item {
             // Inside the pane's Web Frame, when it has one.
             readonly property real _frameSide: _owningPane ? _owningPane._paneFrameSide : 0
             readonly property real _frameTopBottom: _owningPane ? _owningPane._paneFrameTopBottom : 0
-            anchors.topMargin: (_owningPane ? _owningPane.paneHeaderHeight : 0) + _frameTopBottom
-            anchors.leftMargin: _inset + _frameSide
-            anchors.rightMargin: _inset + _frameSide
-            anchors.bottomMargin: _inset + _frameTopBottom
+            // While the pane is expanded, over the part of the tab it covers
+            // (its paneArea).
+            anchors.topMargin: (_owningPane ? _owningPane.paneHeaderHeight - _owningPane._expandUp : 0)
+                               + _frameTopBottom
+            anchors.leftMargin: _inset + _frameSide - (_owningPane ? _owningPane._expandLeft : 0)
+            anchors.rightMargin: _inset + _frameSide - (_owningPane ? _owningPane._expandRight : 0)
+            anchors.bottomMargin: _inset + _frameTopBottom - (_owningPane ? _owningPane._expandDown : 0)
             cornerRadius: _owningPane ? _owningPane._paneFrameRadius : 0
             frozen: !!_owningPane && _owningPane._browserFrozen
             nativeOpacity: _owningPane ? _owningPane._browserOpacity : 1

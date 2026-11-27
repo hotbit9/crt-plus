@@ -49,6 +49,7 @@
 #include "windowchrome.h"
 #include "drophelper.h"
 #include "translationpopover.h"
+#include "sharehelper.h"
 #include "aisessionlookup.h"
 #include "nativewebview.h"
 #include "simulatorview.h"
@@ -317,6 +318,9 @@ int main(int argc, char *argv[])
 
     TranslationPopover translationPopover;
     engine.rootContext()->setContextProperty("translationPopover", &translationPopover);
+
+    ShareHelper shareHelper;
+    engine.rootContext()->setContextProperty("shareHelper", &shareHelper);
 
     AiSessionLookup aiSessions;
     engine.rootContext()->setContextProperty("aiSessions", &aiSessions);

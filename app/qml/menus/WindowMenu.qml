@@ -79,6 +79,9 @@ MenuBar {
         MenuItem { action: dimPanesAction }
         MenuItem { action: paneHeaderAction }
         MenuSeparator {}
+        MenuItem { action: expandPaneWideAction }
+        MenuItem { action: expandPaneWholeAction }
+        MenuSeparator {}
         MenuItem { action: nextPaneAction }
         MenuItem { action: previousPaneAction }
         MenuSeparator {}

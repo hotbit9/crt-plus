@@ -82,6 +82,11 @@ var tabFadeDuration = 180;
 // split tab's pane cards growing in under it or folding away (TabSidebar).
 var sidebarMotionDuration = 200;
 
+// How long a split tab's pane takes to expand over the panes beside it or the
+// whole tab, to go back to its place, or to go from one to the other
+// (SplitPane), in ms.
+var paneExpandDuration = 200;
+
 // The marks drawn before a git branch, by where its repository is hosted
 // (the app's GitBranch::hostOfUrl): an SVG path, the size of the square it
 // is drawn in, and its name for VoiceOver. GitHub's mark and Bitbucket's,
