@@ -565,8 +565,16 @@ Item {
     }
     // The AI tool it is handed over to, as the tab strip's marker takes it:
     // [{ session, ownerTitle }], empty when it is not handed over. Its header
-    // and its card in the tab sidebar show it.
+    // and its card in the tab sidebar show it. A browser or simulator pane's
+    // is the AI tool that opened it, was handed it or borrows its device
+    // (openedBy), while that tool's session runs in a tab (appRoot.paneHolder);
+    // its session is "", as such a pane has no Take Back from AI.
     readonly property var handedOver: {
+        var page = browser || simulator
+        if (page) {
+            var holder = page.openedBy !== "" ? appRoot.paneHolder(page.openedBy) : null
+            return holder ? [{ session: "", ownerTitle: holder.title }] : []
+        }
         var id = terminal ? terminal.sessionId : ""
         var h = sessionManager.handovers
         return (id && h && h[id] !== undefined) ? [{ session: id, ownerTitle: h[id] }] : []
@@ -2216,7 +2224,7 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
             }
 
-            Image {
+            HeaderGlyph {
                 id: paneNoteBadge
                 // Only a daemon that keeps tab notes has pane notes; with any
                 // other, a pane's note is its tab's, shown on the tab strip.
@@ -2225,15 +2233,12 @@ Item {
                              || (splitPaneRoot.terminal ? splitPaneRoot.terminal.hasNote() : false))
                 // The tab strip's glyphs: a different one while text is waiting to
                 // be saved.
-                source: visible ? "image://sfsymbol/"
-                        + (splitPaneRoot.paneNoteUnsaved ? "note.text.badge.plus" : "note.text")
-                        + "?size=12&mono=1&dark=" + (paneHeader.darkBackground ? "1" : "0") : ""
-                sourceSize: Qt.size(24, 24)
-                width: 12
-                height: 12
-                fillMode: Image.PreserveAspectFit
+                symbol: splitPaneRoot.paneNoteUnsaved ? "note.text.badge.plus" : "note.text"
+                pointSize: 12
+                dark: paneHeader.darkBackground
+                hovered: paneHeaderMouse.overNoteBadge
                 anchors.verticalCenter: parent.verticalCenter
-                opacity: paneHeaderMouse.overNoteBadge ? 1.0 : 0.7
+                opacity: hovered ? 1.0 : 0.7
             }
 
             // Expand: over the panes beside, then over the whole tab; lit

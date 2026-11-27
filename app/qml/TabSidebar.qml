@@ -757,7 +757,9 @@ Rectangle {
             return
         }
         paneMenu.leaf = leaf
+        // A browser or simulator pane's AI tool has no session to take back.
         paneMenu.handedOverSessions = (leaf.handedOver || []).map(function(pane) { return pane.session })
+                                                             .filter(function(session) { return session !== "" })
         paneMenu.popup()
     }
 

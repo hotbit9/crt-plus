@@ -461,6 +461,66 @@ static NativeWebView::PageDialog *newPageDialog(NativeWebView::PageDialog::Kind 
 static QVariant toVariant(id obj);
 static id fromVariant(const QVariant &value);
 
+// A navigation that is not to the bookmarks manager's scheme, decided as
+// WebKit decides it when no delegate takes it (see the bridge's
+// decidePolicyForNavigationAction); one WebKit does not load itself is given
+// to the app that opens it here.
+static WKNavigationActionPolicy ordinaryNavigationPolicy(WKNavigationAction *action)
+{
+    NSURLRequest *request = action.request;
+    NSURL *url = request.URL;
+    if (!action.targetFrame)
+        return WKNavigationActionPolicyAllow;
+    if ((url && [NSURLConnection canHandleRequest:request]) || [url.scheme isEqualToString:@"blob"])
+        return action.shouldPerformDownload ? WKNavigationActionPolicyDownload : WKNavigationActionPolicyAllow;
+    if (url && !url.isFileURL)
+        [[NSWorkspace sharedWorkspace] openURL:url];
+    return WKNavigationActionPolicyCancel;
+}
+
+// Whether a frame shows what it was sent, as WebKit decides when no delegate
+// takes it: when it can show the type, and a file only when it is one, not a
+// folder.
+static bool mayShowResponse(WKNavigationResponse *response)
+{
+    NSURL *url = response.response.URL;
+    bool show = response.canShowMIMEType;
+    if (show && url.isFileURL) {
+        BOOL isFolder = NO;
+        show = [[NSFileManager defaultManager] fileExistsAtPath:url.path isDirectory:&isFolder] && !isFolder;
+    }
+    return show;
+}
+
+// A new window a page asks for, as a link with target=_blank or window.open
+// does: whether it loads in the page's own view instead of a window of its
+// own, over the pane (CRTWebPopup). The person's click on a link aimed at a
+// new window does, as before: a plain link needs no window that answers back.
+// A window a script opens, or a form aims at, gets its own, as a sign-in or a
+// payment with Google, Apple, Microsoft or PayPal opens one: the page that
+// opened it stays, and hears from it (window.opener) before it closes itself.
+static bool opensInPlace(WKNavigationAction *action, WKWindowFeatures *features)
+{
+    return action.navigationType == WKNavigationTypeLinkActivated && !features.width && !features.height;
+}
+
+// A link with target=_blank, or window.open, in `view`, the pane's page or a
+// window it opened: loaded there, or in a window of its own over `owner`'s
+// pane, which WebKit loads (opensInPlace). Never the bookmarks manager, which
+// no page brings up (the bridge's decidePolicyForNavigationAction). Nil,
+// refused, makes the page's window.open answer null.
+static WKWebView *newWindowView(NativeWebView *owner, WKWebView *view, WKWebViewConfiguration *configuration,
+                                WKNavigationAction *action, WKWindowFeatures *features)
+{
+    if (action.targetFrame || isBookmarksScheme(action.request.URL))
+        return nil;
+    if (opensInPlace(action, features)) {
+        [view loadRequest:action.request];
+        return nil;
+    }
+    return owner ? owner->nativeOpenPopup(configuration, features) : nil;
+}
+
 // The web view's delegate, and the receiver of the console script's messages
 // and the bookmarks manager's requests. The user content controller retains
 // it as a script message handler, so it must not retain the web view, or
@@ -475,6 +535,48 @@ static id fromVariant(const QVariant &value);
 - (instancetype)initWithOwner:(NativeWebView *)item webView:(WKWebView *)view;
 - (void)moveToWebView:(WKWebView *)view;
 - (void)detach;
+@end
+
+// A window the page, or a window it opened, opens: its page shown over the
+// pane's, within the pane, the pane dimmed around it, with the page's address
+// above it, which the person can read and copy but not change, and a button
+// that closes it. Its views are the pane's page's siblings in the window's
+// view, above it, and the item places, hides and shows them as it does its
+// page's (NativeWebView::syncNativeFrame). Its web view is made from the
+// configuration WebKit gives, a copy of the opener's that shares its content
+// controller, data store, preferences and user agent (measured), so a private
+// pane's stay private. Its owner keeps it (NativeWebView::nativeOpenPopup)
+// until it closes: as the page calls window.close(), as the person closes it,
+// or as the owner goes. Defined with the windows the page opens, below.
+@interface CRTWebPopup : NSObject <WKNavigationDelegate, WKUIDelegate>
+{
+@public
+    NativeWebView *owner;     // assign; cleared by the owner as it goes, and by -close
+}
+- (instancetype)initWithOwner:(NativeWebView *)item configuration:(WKWebViewConfiguration *)configuration
+                     features:(WKWindowFeatures *)features inspectable:(BOOL)inspectable;
+- (WKWebView *)webView;
+// Whether its page, or its bar, has its window's keyboard.
+- (BOOL)hasKeyboard;
+// Into `host`, the window's view the pane's page is in, over all it shows;
+// out of the view it is in, its sheet ended, answered as Cancel.
+- (void)showIn:(NSView *)host;
+- (void)leaveHost;
+// Over `pane`, the item's rect in the host's coordinates as the scene's (from
+// its top left), or, hidden, left of the window; an empty `pane` keeps the
+// place it had, or, before it has one, gives it its own size. Hidden at
+// once, where it is.
+- (void)placeIn:(const QRectF &)pane hidden:(BOOL)hidden;
+- (void)hide;
+// The pane's nativeOpacity and cornerRadius, which its views follow.
+- (void)matchOpacity:(CGFloat)opacity cornerRadius:(CGFloat)radius;
+// Where it was last placed, in the scene's coordinates.
+- (QRectF)placed;
+// Its picture, for the pane's frozen one, `done` called exactly once: null
+// when there is none, and `closed` set when it closed first.
+- (void)pictureThen:(void (^)(QImage picture, BOOL closed))done;
+// Closes it, once; tells its owner, if it still has one (nativePopupClosed).
+- (void)close;
 @end
 
 // What a window does that shows its pages or not (NativeWebView::updateActivity).
@@ -543,8 +645,10 @@ static NSArray<NSNotificationName> *windowChanges()
 {
     // The page itself can post here too, so take nothing on trust: a member
     // that should be a string and is not reads as empty. Nothing from the
-    // bookmarks manager's page: AI tools read the console.
-    if (!owner || ![message.body isKindOfClass:[NSDictionary class]]
+    // bookmarks manager's page: AI tools read the console. Nothing from a
+    // window the page opened, whose pages share this controller
+    // (CRTWebPopup): its console and login fields are not the pane's.
+    if (!owner || message.webView != webView || ![message.body isKindOfClass:[NSDictionary class]]
         || [message.frameInfo.request.URL.scheme.lowercaseString isEqualToString:BookmarksScheme])
         return;
     NSDictionary *body = (NSDictionary *)message.body;
@@ -630,25 +734,14 @@ static NSArray<NSNotificationName> *windowChanges()
 - (void)webView:(WKWebView *)view decidePolicyForNavigationAction:(WKNavigationAction *)action
     decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler
 {
-    NSURLRequest *request = action.request;
-    NSURL *url = request.URL;
+    NSURL *url = action.request.URL;
     if (isBookmarksScheme(url)) {
         const bool byItem = owner && view == webView && action.targetFrame.isMainFrame
                             && owner->nativeMayShowBookmarks(action.navigationType);
         decisionHandler(byItem ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
         return;
     }
-    if (!action.targetFrame) {
-        decisionHandler(WKNavigationActionPolicyAllow);
-        return;
-    }
-    if ((url && [NSURLConnection canHandleRequest:request]) || [url.scheme isEqualToString:@"blob"]) {
-        decisionHandler(action.shouldPerformDownload ? WKNavigationActionPolicyDownload : WKNavigationActionPolicyAllow);
-        return;
-    }
-    if (url && !url.isFileURL)
-        [[NSWorkspace sharedWorkspace] openURL:url];
-    decisionHandler(WKNavigationActionPolicyCancel);
+    decisionHandler(ordinaryNavigationPolicy(action));
 }
 
 // Every response a frame is to show, the page's own and its frames': one with
@@ -664,13 +757,7 @@ static NSArray<NSNotificationName> *windowChanges()
             owner->nativeNetworkFailure(QString(), QString::fromNSString(response.response.URL.absoluteString), int(status),
                                         QString(), response.forMainFrame ? QStringLiteral("document") : QStringLiteral("iframe"));
     }
-    NSURL *url = response.response.URL;
-    bool show = response.canShowMIMEType;
-    if (show && url.isFileURL) {
-        BOOL isFolder = NO;
-        show = [[NSFileManager defaultManager] fileExistsAtPath:url.path isDirectory:&isFolder] && !isFolder;
-    }
-    decisionHandler(show ? WKNavigationResponsePolicyAllow : WKNavigationResponsePolicyCancel);
+    decisionHandler(mayShowResponse(response) ? WKNavigationResponsePolicyAllow : WKNavigationResponsePolicyCancel);
 }
 
 - (void)webView:(WKWebView *)view didFinishNavigation:(WKNavigation *)navigation
@@ -704,15 +791,12 @@ static NSArray<NSNotificationName> *windowChanges()
         owner->nativeNavigationEnded(navigation, navigationEnd(error), QString::fromNSString(error.localizedDescription));
 }
 
-// A link with target=_blank, or window.open: the pane has one page, so load it
-// here instead of in a new window. Never the bookmarks manager, which no page
-// brings up (decidePolicyForNavigationAction).
+// A link with target=_blank, or window.open: loaded here, or in a window of
+// its own over the pane (newWindowView).
 - (WKWebView *)webView:(WKWebView *)view createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration
    forNavigationAction:(WKNavigationAction *)action windowFeatures:(WKWindowFeatures *)features
 {
-    if (!action.targetFrame && !isBookmarksScheme(action.request.URL))
-        [view loadRequest:action.request];
-    return nil;
+    return newWindowView(owner, view, configuration, action, features);
 }
 
 // The page's alert, confirm and prompt, and its file chooser: the item takes
@@ -920,6 +1004,130 @@ static NSString *const ConsoleScript = @R"JS(
   window.addEventListener('pageshow', function (e) {
     if (e.persisted) { loginShown = null; checkLoginSoon(); }
   });
+})();
+)JS";
+
+// Keeps the addresses of Google's scripts and stylesheets clear of lengths
+// at which macOS never answers them. A request that goes to the network
+// (not one the cache answers) for an address whose scheme, host and path
+// come to one of a few lengths is refused a connection by the system
+// (NECP_CLIENT_ACTION_ADD: "Invalid argument"), and nothing times it out:
+// from 1830 to 1837 and from 1845 to 1852 characters for www.gstatic.com,
+// a few apart for other hosts and for a site's own (measured, macOS 26, in a
+// plain WKWebView). Google's sign-in loads its scripts from /_/mss/ at
+// lengths that land there, and waits for them for ever. A path between SHORT
+// and LONG gets a key=value segment of its own, taking it to LONG, which
+// Google's script servers leave out: the same bytes come back (measured).
+// Run in the page's own world, as it changes what the page's own calls load,
+// where the page sees the functions wrapped, as with ConsoleScript.
+static NSString *const UrlLengthScript = @R"JS(
+(function () {
+  if (window.__crtUrlLengthHooked) return;
+  window.__crtUrlLengthHooked = true;
+  // Hosts, with their subdomains, whose servers are known to leave the
+  // segment out. Elsewhere one could break an address that is signed.
+  var HOSTS = ['gstatic.com', 'google.com', 'googleapis.com', 'googleusercontent.com'];
+  // Wider than the lengths the bug hits, as those move with the host.
+  var SHORT = 1650, LONG = 1950;
+  function listed(host) {
+    for (var i = 0; i < HOSTS.length; i++) {
+      var h = HOSTS[i];
+      if (host === h || (host.length > h.length && host.slice(-h.length - 1) === '.' + h)) return true;
+    }
+    return false;
+  }
+  // The address to load in place of `value`, or null to load it as it is.
+  function lengthened(value) {
+    var u;
+    try { u = new URL(String(value), document.baseURI); } catch (e) { return null; }
+    if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.username || u.password
+        || !listed(u.hostname) || u.pathname.indexOf('/_/mss/') !== 0)
+      return null;
+    // Each %XX counted as the one character it stands for, as the system
+    // counts it (measured): written out, it makes the path no longer.
+    var length = u.origin.length + u.pathname.replace(/%[0-9A-Fa-f]{2}/g, '.').length;
+    if (length < SHORT || length >= LONG) return null;
+    var pad = (u.pathname.slice(-1) === '/' ? '' : '/') + 'crtpad=';
+    return u.origin + u.pathname + pad + new Array(Math.max(LONG - length - pad.length, 1) + 1).join('x')
+      + u.search + u.hash;
+  }
+  // A page that requires Trusted Types gives a script's address as a
+  // TrustedScriptURL, so the new address is wrapped again, by a policy of
+  // this script's own that leaves it as it is. Made only when first needed:
+  // a page that names the policies it allows refuses it, and is told so.
+  // There the address stays as the page gave it.
+  var trusted = window.trustedTypes, policy;
+  function scriptUrl(value) {
+    var url = lengthened(value);
+    if (url === null) return value;
+    var isTrusted = false;
+    try { isTrusted = !!trusted && trusted.isScriptURL(value); } catch (e) {}
+    if (!isTrusted) return url;
+    if (policy === undefined) {
+      policy = null;
+      try { policy = trusted.createPolicy('crt-url-length', { createScriptURL: function (s) { return s; } }); }
+      catch (e) {}
+    }
+    return policy ? policy.createScriptURL(url) : value;
+  }
+  // An element's src or href still reads as the page set it, while it holds
+  // the address it was given in its place.
+  var asked = new WeakMap(), getters = {};
+  function remember(el, name, value) {
+    var original;
+    try { original = new URL(String(value), document.baseURI).href; } catch (e) { original = String(value); }
+    asked.set(el, { asked: original, sent: getters[name].call(el) });
+  }
+  function hook(proto, name) {
+    var d = proto && Object.getOwnPropertyDescriptor(proto, name);
+    if (!d || !d.get || !d.set || !d.configurable) return;
+    getters[name] = d.get;
+    Object.defineProperty(proto, name, {
+      configurable: true,
+      enumerable: d.enumerable,
+      get: function () {
+        var v = d.get.call(this), a = asked.get(this);
+        return a && a.sent === v ? a.asked : v;
+      },
+      set: function (value) {
+        var url = scriptUrl(value);
+        d.set.call(this, url);
+        if (url !== value) remember(this, name, value);
+      }
+    });
+  }
+  hook(window.HTMLScriptElement && HTMLScriptElement.prototype, 'src');
+  hook(window.HTMLLinkElement && HTMLLinkElement.prototype, 'href');
+  var setAttribute0 = Element.prototype.setAttribute;
+  Element.prototype.setAttribute = function (name, value) {
+    var n = (this instanceof HTMLScriptElement && 'src') || (this instanceof HTMLLinkElement && 'href');
+    if (!n || !getters[n] || arguments.length < 2 || typeof name !== 'string' || name.toLowerCase() !== n)
+      return setAttribute0.apply(this, arguments);
+    var url = scriptUrl(value);
+    setAttribute0.call(this, name, url);
+    if (url !== value) remember(this, n, value);
+  };
+  var fetch0 = window.fetch;
+  if (typeof fetch0 === 'function') {
+    window.fetch = function (input) {
+      var url = typeof input === 'string' || input instanceof URL ? lengthened(input) : null;
+      if (url === null) return fetch0.apply(this, arguments);
+      var args = Array.prototype.slice.call(arguments);
+      args[0] = url;
+      return fetch0.apply(this, args);
+    };
+  }
+  var XHR = window.XMLHttpRequest;
+  if (XHR && XHR.prototype && typeof XHR.prototype.open === 'function') {
+    var open0 = XHR.prototype.open;
+    XHR.prototype.open = function (method, url) {
+      var longer = arguments.length > 1 ? lengthened(url) : null;
+      if (longer === null) return open0.apply(this, arguments);
+      var args = Array.prototype.slice.call(arguments);
+      args[1] = longer;
+      return open0.apply(this, args);
+    };
+  }
 })();
 )JS";
 
@@ -1789,6 +1997,13 @@ NativeWebView::NativeWebView(QQuickItem *parent)
 
         WKWebViewConfiguration *config = [[[WKWebViewConfiguration alloc] init] autorelease];
         config.applicationNameForUserAgent = userAgentApplicationName();
+        // A page opens a window only on the person's click or key, as in
+        // Safari: WebKit lets any script open one by default on macOS, and
+        // each now opens one over the pane (CRTWebPopup). WebKit runs the
+        // page code of an AI tool's actions as a click's (measured: a
+        // window.open from evaluateJavaScript or callAsyncJavaScript opens;
+        // one at load, or 1.5 s after, does not).
+        config.preferences.javaScriptCanOpenWindowsAutomatically = NO;
         if (s_privateBrowsing) {
             if (!s_privateStore)
                 s_privateStore = [[WKWebsiteDataStore nonPersistentDataStore] retain];
@@ -1800,6 +2015,10 @@ NativeWebView::NativeWebView(QQuickItem *parent)
         WKUserScript *script = [[[WKUserScript alloc] initWithSource:ConsoleScript
                                                        injectionTime:WKUserScriptInjectionTimeAtDocumentStart
                                                     forMainFrameOnly:NO] autorelease];
+        [m_contentController addUserScript:script];
+        script = [[[WKUserScript alloc] initWithSource:UrlLengthScript
+                                         injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+                                      forMainFrameOnly:NO] autorelease];
         [m_contentController addUserScript:script];
         [config setURLSchemeHandler:bookmarksScheme() forURLScheme:BookmarksScheme];
 
@@ -1825,6 +2044,16 @@ NativeWebView::~NativeWebView()
     @autoreleasepool {
         m_tearingDown = true;
         s_liveViews.remove(this);
+        // The windows the page opened close with it, before the controller
+        // their pages share is emptied.
+        if (NSMutableArray *popups = m_popups) {
+            m_popups = nil;
+            for (CRTWebPopup *popup in popups) {
+                popup->owner = nullptr;
+                [popup close];
+            }
+            [popups release];
+        }
         // Before WebKit is taken down: releasing the view can call pending
         // completion handlers, which must then find no action left to answer.
         abandonActions();
@@ -2034,6 +2263,8 @@ void NativeWebView::setNativeOpacity(qreal opacity)
     m_nativeOpacity = opacity;
     @autoreleasepool {
         m_webView.alphaValue = CGFloat(opacity);
+        for (CRTWebPopup *popup in m_popups)
+            [popup matchOpacity:CGFloat(opacity) cornerRadius:CGFloat(m_cornerRadius)];
     }
     update();   // the frozen picture, if any
     emit nativeOpacityChanged();
@@ -2086,6 +2317,8 @@ void NativeWebView::setCornerRadius(qreal radius)
     m_cornerRadius = radius;
     @autoreleasepool {
         roundCorners(m_webView, radius);
+        for (CRTWebPopup *popup in m_popups)
+            [popup matchOpacity:CGFloat(m_nativeOpacity) cornerRadius:CGFloat(radius)];
     }
     emit cornerRadiusChanged();
 }
@@ -2211,6 +2444,8 @@ void NativeWebView::nativeLoadFailed(const QUrl &url, const QString &error)
     emit loadFailed(url, error);
 }
 
+// The page took the keyboard, or a window it opened did, its page or its
+// address (CRTPopupWebView, CRTPopupAddressField).
 void NativeWebView::nativeBecameFirstResponder()
 {
     if (m_tearingDown)
@@ -2228,10 +2463,17 @@ void NativeWebView::nativeBecameFirstResponder()
 
 // ---- keyboard: the page has it only while this item has active focus -------
 
+// The page, or a window it opened (CRTWebPopup).
 bool NativeWebView::pageHasKeyboard() const
 {
     NSResponder *r = m_webView.window.firstResponder;
-    return r && (r == m_webView || ([r isKindOfClass:[NSView class]] && [(NSView *)r isDescendantOf:m_webView]));
+    if (r && (r == m_webView || ([r isKindOfClass:[NSView class]] && [(NSView *)r isDescendantOf:m_webView])))
+        return true;
+    for (CRTWebPopup *popup in m_popups) {
+        if ([popup hasKeyboard])
+            return true;
+    }
+    return false;
 }
 
 void NativeWebView::releaseKeyboard()
@@ -2273,8 +2515,10 @@ void NativeWebView::syncKeyboard()
         if (focused != this) {
             releaseKeyboard();
         } else if (!m_webView.hidden && !pageHasKeyboard()) {
+            // The newest window the page opened, over it, else the page.
+            CRTWebPopup *top = m_popups.lastObject;
             m_takingKeyboard = true;
-            [nsWindow makeFirstResponder:m_webView];
+            [nsWindow makeFirstResponder:top ? top.webView : m_webView];
             m_takingKeyboard = false;
         }
     }
@@ -4162,9 +4406,47 @@ void NativeWebView::failActionsForDialog(quint64 dialogSerial, const QList<quint
     }
 }
 
-// A sheet only while the page has the keyboard, so the person is at the page:
-// it blocks the whole window, every pane in it. Otherwise the dialog waits,
-// and shows once the page has the keyboard (nativeBecameFirstResponder).
+// A page's alert (OK alone), or its confirm or prompt (OK and Cancel), as its
+// sheet shows it: named after `host`, the host of the frame that asks, as a
+// page can word its message as anything, CRT Plus too. For the pane's page
+// (NativeWebView::showDialogSheet) and the windows it opens (CRTWebPopup).
+static NSAlert *pageDialogAlert(const QString &host, const QString &message, bool withCancel)
+{
+    NSAlert *alert = [[[NSAlert alloc] init] autorelease];
+    alert.messageText = host.isEmpty() ? @"This page says" : [NSString stringWithFormat:@"%@ says", host.toNSString()];
+    alert.informativeText = clipped(message, MaxDialogTextShown).toNSString();
+    [alert addButtonWithTitle:@"OK"];
+    if (withCancel)
+        [alert addButtonWithTitle:@"Cancel"];
+    return alert;
+}
+
+// A prompt's text field on `alert`, holding `text`, with the keyboard as the
+// sheet shows.
+static NSTextField *addPromptField(NSAlert *alert, NSString *text)
+{
+    NSTextField *field = [[[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 300, 24)] autorelease];
+    field.stringValue = text;
+    alert.accessoryView = field;
+    alert.window.initialFirstResponder = field;
+    return field;
+}
+
+// The sheet that asks the person for files, one or more, folders or not, as
+// the page's file input does.
+static NSOpenPanel *filePanel(bool multiple, bool folders)
+{
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    panel.allowsMultipleSelection = multiple;
+    panel.canChooseDirectories = folders;
+    panel.canChooseFiles = YES;
+    return panel;
+}
+
+// A sheet only while the page, or a window it opened, has the keyboard
+// (pageHasKeyboard), so the person is at the pane: it blocks the whole
+// window, every pane in it. Otherwise the dialog waits, and shows once the
+// page or such a window has the keyboard (nativeBecameFirstResponder).
 void NativeWebView::showDialogSheet()
 {
     PageDialog *d = m_dialog;
@@ -4174,21 +4456,8 @@ void NativeWebView::showDialogSheet()
         NSWindow *window = m_webView.window;
         if (!window)
             return;
-        NSAlert *alert = [[[NSAlert alloc] init] autorelease];
-        // Who asks: a page can word its message as anything, CRT Plus too.
-        alert.messageText = d->host.isEmpty() ? @"This page says"
-                                              : [NSString stringWithFormat:@"%@ says", d->host.toNSString()];
-        alert.informativeText = clipped(d->message, MaxDialogTextShown).toNSString();
-        [alert addButtonWithTitle:@"OK"];
-        if (d->kind != PageDialog::Alert)
-            [alert addButtonWithTitle:@"Cancel"];
-        NSTextField *field = nil;
-        if (d->kind == PageDialog::Prompt) {
-            field = [[[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 300, 24)] autorelease];
-            field.stringValue = d->defaultText.toNSString();
-            alert.accessoryView = field;
-            alert.window.initialFirstResponder = field;
-        }
+        NSAlert *alert = pageDialogAlert(d->host, d->message, d->kind != PageDialog::Alert);
+        NSTextField *field = d->kind == PageDialog::Prompt ? addPromptField(alert, d->defaultText.toNSString()) : nil;
         const bool offerSuppression = m_pageDialogs > 1;
         if (offerSuppression) {
             alert.showsSuppressionButton = YES;
@@ -4292,31 +4561,35 @@ bool NativeWebView::aiGesture() const
         && m_lastPersonInputMs < m_lastAiGestureMs;
 }
 
+// A file chooser the page, or a window it opened (CRTWebPopup), asks for now:
+// whether it is an AI tool's doing (aiGesture), the actions that may have
+// asked for it then told that none was shown.
+bool NativeWebView::nativeFileChooserByAi()
+{
+    if (!aiGesture())
+        return false;
+    for (const auto &entry : m_actions) {
+        if (runsPageCode(entry.second->action))
+            entry.second->fileChooserCancelled = true;
+    }
+    return true;
+}
+
 // The page asks for files, as when its file input is clicked. A sheet only for
-// the person: while the page has the keyboard, no other sheet shows, and it is
-// not an AI tool's doing. Otherwise answered with nothing chosen: an AI tool
-// gives files with UPLOAD, which never comes this way, so the person's chooser
-// only ever answers what the person chose.
+// the person: while the page, or a window it opened, has the keyboard, no
+// other sheet shows, and it is not an AI tool's doing. Otherwise answered with
+// nothing chosen: an AI tool gives files with UPLOAD, which never comes this
+// way, so the person's chooser only ever answers what the person chose.
 void NativeWebView::nativeFileChooserOpened(FileChooser *opened)
 {
     std::unique_ptr<FileChooser> chooser(opened);
-    if (m_tearingDown)
+    if (m_tearingDown || nativeFileChooserByAi())
         return;
-    if (aiGesture()) {
-        for (const auto &entry : m_actions) {
-            if (runsPageCode(entry.second->action))
-                entry.second->fileChooserCancelled = true;
-        }
-        return;
-    }
     @autoreleasepool {
         NSWindow *window = m_webView.window;
         if (m_fileChooser || m_dialog || !window || window.attachedSheet || m_webView.hidden || !pageHasKeyboard())
             return;
-        NSOpenPanel *panel = [NSOpenPanel openPanel];
-        panel.allowsMultipleSelection = chooser->multiple;
-        panel.canChooseDirectories = chooser->folders;
-        panel.canChooseFiles = YES;
+        NSOpenPanel *panel = filePanel(chooser->multiple, chooser->folders);
         chooser->panel = [panel retain];
         chooser->sheetParent = [window retain];
         const quint64 sheet = ++m_lastSheetSerial;
@@ -4347,6 +4620,687 @@ void NativeWebView::cancelFileChooser()
     }
 }
 
+// ---- windows the page opens ------------------------------------------------
+
+// A window the page opens, its page's size as the page asks for it (its
+// features' width and height, in CSS pixels, which are points here), or, when
+// it does not say, about a small browser window's; never smaller than the
+// least, unless the pane is, nor larger than the pane less a margin. The bar
+// above the page that shows its address is this high, the window's corners
+// are cut this round, and the pane around it is dimmed this much.
+static const CGFloat PopupDefaultWidth = 800;
+static const CGFloat PopupDefaultHeight = 640;
+static const CGFloat PopupMinWidth = 240;
+static const CGFloat PopupMinHeight = 160;
+static const CGFloat PopupPaneMargin = 16;
+static const CGFloat PopupBarHeight = 28;
+static const CGFloat PopupCornerRadius = 10;
+static const CGFloat PopupDimming = 0.25;
+static void *const PopupKVOContext = (void *)&PopupKVOContext;
+
+// How far left of the window a hidden native view sits (syncNativeFrame).
+static const CGFloat OffWindowGap = 100000;
+
+// `r`, in the scene's coordinates (from the top left), in `host`'s.
+static NSRect hostRect(NSView *host, const QRectF &r)
+{
+    return host.isFlipped ? NSMakeRect(r.x(), r.y(), r.width(), r.height())
+                          : NSMakeRect(r.x(), NSHeight(host.bounds) - r.y() - r.height(), r.width(), r.height());
+}
+
+static NSArray *popupObservedKeys()
+{
+    return @[@"URL", @"hasOnlySecureContent"];
+}
+
+// Whether `event` is Command-`key`, no other modifier held.
+static bool isCommandKey(NSEvent *event, NSString *key)
+{
+    const NSEventModifierFlags held = event.modifierFlags & (NSEventModifierFlagShift | NSEventModifierFlagControl
+                                                             | NSEventModifierFlagOption | NSEventModifierFlagCommand);
+    return held == NSEventModifierFlagCommand && [event.charactersIgnoringModifiers.lowercaseString isEqualToString:key];
+}
+
+// The page's address as the bar shows it: whole, so a long one is cut at its
+// end and its host always shows, the host in the text's colour, the rest
+// dimmer.
+static NSAttributedString *popupAddress(NSURL *url)
+{
+    if (!url)
+        return [[[NSAttributedString alloc] init] autorelease];
+    NSString *text = url.absoluteString ?: @"";
+    NSFont *font = [NSFont systemFontOfSize:12];
+    NSMutableAttributedString *shown = [[[NSMutableAttributedString alloc] initWithString:text attributes:@{
+        NSFontAttributeName: font, NSForegroundColorAttributeName: [NSColor secondaryLabelColor]}] autorelease];
+    const NSRange host = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO].rangeOfHost;
+    if (host.location != NSNotFound && NSMaxRange(host) <= text.length)
+        [shown addAttributes:@{NSFontAttributeName: [NSFont systemFontOfSize:12 weight:NSFontWeightMedium],
+                               NSForegroundColorAttributeName: [NSColor labelColor]} range:host];
+    return shown;
+}
+
+// The window's frame, or the pane's dimming around it: the window's
+// background, or the dimming's, under what it holds. Each takes the clicks and
+// scrolls over it that nothing it holds takes, which would otherwise reach the
+// Qt view under it and the item there: the pane's page is the person's again
+// once the windows over it have closed.
+@interface CRTPopupSurface : NSView
+{
+@public
+    BOOL dims;
+}
+@end
+
+@implementation CRTPopupSurface
+- (void)drawRect:(NSRect)dirty
+{
+    [(dims ? [NSColor colorWithWhite:0 alpha:PopupDimming] : [NSColor windowBackgroundColor]) setFill];
+    NSRectFill(dirty);
+}
+
+- (void)mouseDown:(NSEvent *)event {}
+- (void)mouseDragged:(NSEvent *)event {}
+- (void)mouseUp:(NSEvent *)event {}
+- (void)rightMouseDown:(NSEvent *)event {}
+- (void)rightMouseDragged:(NSEvent *)event {}
+- (void)rightMouseUp:(NSEvent *)event {}
+- (void)otherMouseDown:(NSEvent *)event {}
+- (void)otherMouseDragged:(NSEvent *)event {}
+- (void)otherMouseUp:(NSEvent *)event {}
+- (void)scrollWheel:(NSEvent *)event {}
+@end
+
+// A window's page: says when it takes the keyboard, and when the person
+// clicks or types in it, as the pane's page does (CRTWebView), so that the
+// pane is focused with it and a file chooser is told apart as the person's.
+@interface CRTPopupWebView : WKWebView
+{
+@public
+    CRTWebPopup *popup;   // assign; cleared as the popup goes
+}
+@end
+
+@implementation CRTPopupWebView
+- (BOOL)becomeFirstResponder
+{
+    const BOOL became = [super becomeFirstResponder];
+    if (became && popup && popup->owner)
+        popup->owner->nativeBecameFirstResponder();
+    return became;
+}
+
+- (void)mouseDown:(NSEvent *)event
+{
+    if (popup && popup->owner)
+        popup->owner->nativePersonInput();
+    [super mouseDown:event];
+}
+
+- (void)keyDown:(NSEvent *)event
+{
+    if (popup && popup->owner)
+        popup->owner->nativePersonInput();
+    [super keyDown:event];
+}
+@end
+
+// The bar's address, which the person can select to copy: a click in it
+// gives it the keyboard, and the pane is focused with it, as with a click in
+// the page. Not from its becomeFirstResponder, which answers NO as the click
+// begins: the window's field editor takes the keyboard within the click
+// (measured).
+@interface CRTPopupAddressField : NSTextField
+{
+@public
+    CRTWebPopup *popup;   // assign; cleared as the popup goes
+}
+@end
+
+@implementation CRTPopupAddressField
+- (void)mouseDown:(NSEvent *)event
+{
+    [super mouseDown:event];
+    if (popup && popup->owner && [popup hasKeyboard])
+        popup->owner->nativeBecameFirstResponder();
+}
+@end
+
+@implementation CRTWebPopup
+{
+    CRTPopupSurface *m_dimming;   // retained, as are the frame and the page
+    CRTPopupSurface *m_frame;
+    CRTPopupWebView *m_view;
+    NSImageView *m_lock;          // the bar's; the frame keeps them
+    CRTPopupAddressField *m_address;
+    NSButton *m_closeButton;
+    NSBox *m_line;
+    id m_keyMonitor;              // retained
+    // The NSAlert or NSOpenPanel that shows as its sheet, and the window it
+    // is on, both retained while one shows, as the item holds its own.
+    id m_sheet;
+    NSWindow *m_sheetParent;
+    // The `done` of each picture asked for whose WebKit picture has not come
+    // (pictureThen:), copied; the array retained.
+    NSMutableArray *m_pictureWaits;
+    NSSize m_size;                // the frame's, as the page asks for it
+    QRectF m_pane;                // the pane and the frame, as last placed
+    QRectF m_placed;
+    BOOL m_closed;
+}
+
+- (instancetype)initWithOwner:(NativeWebView *)item configuration:(WKWebViewConfiguration *)configuration
+                     features:(WKWindowFeatures *)features inspectable:(BOOL)inspectable
+{
+    if (!(self = [super init]))
+        return nil;
+    owner = item;
+    // The page's size and the bar above it, in whole points.
+    const CGFloat width = std::round(std::max(features.width ? features.width.doubleValue : PopupDefaultWidth,
+                                              PopupMinWidth));
+    const CGFloat height = std::round(std::max(features.height ? features.height.doubleValue : PopupDefaultHeight,
+                                               PopupMinHeight));
+    m_size = NSMakeSize(width, height + PopupBarHeight);
+    m_pictureWaits = [[NSMutableArray alloc] init];
+
+    // Hidden until the item places them (placeIn:hidden:).
+    m_dimming = [[CRTPopupSurface alloc] initWithFrame:NSZeroRect];
+    m_dimming->dims = YES;
+    m_dimming.hidden = YES;
+    m_frame = [[CRTPopupSurface alloc] initWithFrame:NSMakeRect(0, 0, m_size.width, m_size.height)];
+    m_frame.autoresizesSubviews = NO;   // laid out as it is placed (layOut)
+    m_frame.hidden = YES;
+    roundCorners(m_frame, PopupCornerRadius);
+
+    m_lock = [[[NSImageView alloc] initWithFrame:NSZeroRect] autorelease];
+    m_lock.imageScaling = NSImageScaleProportionallyDown;
+    m_lock.contentTintColor = [NSColor secondaryLabelColor];
+    [m_frame addSubview:m_lock];
+    m_address = [CRTPopupAddressField labelWithString:@""];   // one of its class (measured)
+    m_address->popup = self;
+    m_address.selectable = YES;   // to copy, never to change
+    m_address.lineBreakMode = NSLineBreakByTruncatingTail;
+    m_address.maximumNumberOfLines = 1;
+    [m_frame addSubview:m_address];
+    m_closeButton = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"xmark"
+                                                        accessibilityDescription:@"Close"]
+                                       target:self action:@selector(closeClicked:)];
+    m_closeButton.bordered = NO;
+    m_closeButton.contentTintColor = [NSColor secondaryLabelColor];
+    m_closeButton.toolTip = @"Close";
+    [m_frame addSubview:m_closeButton];
+    // The bar's lowest point, so the page has all the height it asked for.
+    m_line = [[[NSBox alloc] initWithFrame:NSZeroRect] autorelease];
+    m_line.boxType = NSBoxSeparator;
+    [m_frame addSubview:m_line];
+
+    m_view = [[CRTPopupWebView alloc] initWithFrame:NSZeroRect configuration:configuration];
+    m_view->popup = self;
+    m_view.inspectable = inspectable;
+    m_view.navigationDelegate = self;
+    m_view.UIDelegate = self;
+    [m_frame addSubview:m_view];
+    [self layOut];
+    for (NSString *key in popupObservedKeys())
+        [m_view addObserver:self forKeyPath:key options:0 context:PopupKVOContext];
+    [self showAddress];
+
+    // Command-W while it has the keyboard closes it, not the pane: the menu
+    // bar's Close would take the key first, as the window's Qt view hands no
+    // Command key to the views in it (QNSView's performKeyEquivalent:). The
+    // handler does not retain the popup, which removes it before it goes
+    // (tearDown), and closes it from the event loop: closing within the
+    // handler would remove the monitor that runs it.
+    __block CRTWebPopup *popup = self;
+    m_keyMonitor = [[NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown
+                                                          handler:^NSEvent *(NSEvent *event) {
+        if (popup->m_closed || !isCommandKey(event, @"w") || event.window != popup->m_frame.window
+            || ![popup hasKeyboard])
+            return event;
+        [popup performSelector:@selector(close) withObject:nil afterDelay:0 inModes:@[NSRunLoopCommonModes]];
+        return nil;
+    }] retain];
+    return self;
+}
+
+- (void)dealloc
+{
+    [self tearDown];
+    [m_pictureWaits release];
+    [super dealloc];
+}
+
+- (WKWebView *)webView
+{
+    return m_view;
+}
+
+- (BOOL)hasKeyboard
+{
+    NSResponder *r = m_frame.window.firstResponder;
+    return r && [r isKindOfClass:[NSView class]] && [(NSView *)r isDescendantOf:m_frame];
+}
+
+// The bar along the frame's top, the page under it, as the frame is now.
+- (void)layOut
+{
+    const NSRect bounds = m_frame.bounds;
+    const CGFloat width = NSWidth(bounds);
+    const CGFloat barY = std::max<CGFloat>(0, NSHeight(bounds) - PopupBarHeight);
+    m_lock.frame = NSMakeRect(10, barY + 6, 16, 16);
+    m_address.frame = NSMakeRect(32, barY + 5, std::max<CGFloat>(0, width - 68), 18);
+    m_closeButton.frame = NSMakeRect(std::max<CGFloat>(0, width - 28), barY + 4, 20, 20);
+    m_line.frame = NSMakeRect(0, barY, width, 1);
+    m_view.frame = NSMakeRect(0, 0, width, barY);
+}
+
+- (void)showIn:(NSView *)host
+{
+    if (m_closed || !host || m_frame.superview == host)
+        return;
+    [self leaveHost];
+    [host addSubview:m_dimming];
+    [host addSubview:m_frame];
+}
+
+- (void)leaveHost
+{
+    [self endSheet];
+    // The keyboard it has goes to the window's view, not the window
+    // (NativeWebView::releaseKeyboard).
+    NSView *host = m_frame.superview;
+    if (host && [self hasKeyboard])
+        [host.window makeFirstResponder:host];
+    [m_dimming removeFromSuperview];
+    [m_frame removeFromSuperview];
+}
+
+// The dimming over all of the pane, the frame within its margin, centred, on
+// the pane's whole device pixels as the pane is on them (syncNativeFrame):
+// whole points from its edges. Hidden, both keep their size and sit left of
+// the window, as the pane's page does. Never placed yet and given no pane,
+// the frame takes the size it asks for, so its page is not laid out at none.
+- (void)placeIn:(const QRectF &)pane hidden:(BOOL)hidden
+{
+    NSView *host = m_frame.superview;
+    if (m_closed || !host)
+        return;
+    if (!pane.isEmpty()) {
+        QRectF room = pane.adjusted(PopupPaneMargin, PopupPaneMargin, -PopupPaneMargin, -PopupPaneMargin);
+        if (room.width() < PopupMinWidth || room.height() < PopupMinHeight)
+            room = pane;
+        const double width = std::min<double>(m_size.width, std::floor(room.width()));
+        const double height = std::min<double>(m_size.height, std::floor(room.height()));
+        m_pane = pane;
+        m_placed = QRectF(room.left() + std::floor((room.width() - width) / 2),
+                          room.top() + std::floor((room.height() - height) / 2), width, height);
+    } else if (m_placed.isEmpty()) {
+        m_placed = QRectF(0, 0, m_size.width, m_size.height);
+        m_pane = m_placed;
+    }
+    NSRect dimming = hostRect(host, m_pane);
+    NSRect frame = hostRect(host, m_placed);
+    if (hidden) {
+        dimming.origin.x = -(NSWidth(dimming) + OffWindowGap);
+        frame.origin.x = -(NSWidth(frame) + OffWindowGap);
+    }
+    if (!NSEqualRects(m_dimming.frame, dimming))
+        m_dimming.frame = dimming;
+    if (!NSEqualRects(m_frame.frame, frame)) {
+        m_frame.frame = frame;
+        [self layOut];
+    }
+    if (bool(m_dimming.hidden) != bool(hidden))
+        m_dimming.hidden = hidden;
+    if (bool(m_frame.hidden) != bool(hidden))
+        m_frame.hidden = hidden;
+}
+
+- (void)hide
+{
+    m_dimming.hidden = YES;
+    m_frame.hidden = YES;
+}
+
+- (void)matchOpacity:(CGFloat)opacity cornerRadius:(CGFloat)radius
+{
+    m_dimming.alphaValue = opacity;
+    m_frame.alphaValue = opacity;
+    roundCorners(m_dimming, radius);
+}
+
+- (QRectF)placed
+{
+    return m_placed;
+}
+
+// Its bar as AppKit draws it and its page as WebKit pictures it, its corners
+// cut, in the window's pixels. A page that waits on a dialog gives no picture
+// until the dialog is answered, as the pane's does (measured there), so one
+// with a sheet up gets none at once. One that closes before WebKit's picture
+// comes answers as closed (tearDown): WebKit need not answer for a view it
+// has taken down, and a freeze waits for every picture. WebKit's, if it
+// comes after, is dropped.
+- (void)pictureThen:(void (^)(QImage picture, BOOL closed))done
+{
+    const NSRect bounds = m_frame.bounds;
+    if (m_closed || m_sheet || NSIsEmptyRect(bounds)) {
+        done(QImage(), m_closed);
+        return;
+    }
+    NSBitmapImageRep *rep = [m_frame bitmapImageRepForCachingDisplayInRect:bounds];
+    QImage bar;
+    if (rep) {
+        [m_frame cacheDisplayInRect:bounds toBitmapImageRep:rep];
+        if (CGImageRef cg = rep.CGImage)
+            bar = imageFromCG(cg);
+    }
+    if (bar.isNull()) {
+        done(QImage(), NO);
+        return;
+    }
+    void (^wait)(QImage, BOOL) = [[done copy] autorelease];
+    [m_pictureWaits addObject:wait];
+    const NSRect page = m_view.frame;
+    WKSnapshotConfiguration *config = [[[WKSnapshotConfiguration alloc] init] autorelease];
+    // The handler retains the popup, so a late one finds it.
+    [m_view takeSnapshotWithConfiguration:config completionHandler:^(NSImage *image, NSError *) {
+        if ([m_pictureWaits indexOfObjectIdenticalTo:wait] == NSNotFound)
+            return;
+        [m_pictureWaits removeObjectIdenticalTo:wait];
+        QImage picture = bar;
+        const qreal scale = picture.width() / NSWidth(bounds);
+        CGImageRef cg = image ? [image CGImageForProposedRect:nullptr context:nil hints:nil] : nullptr;
+        if (cg) {
+            QPainter p(&picture);
+            p.setRenderHint(QPainter::SmoothPixmapTransform);
+            // AppKit's y goes up, the picture's down.
+            p.drawImage(QRectF(NSMinX(page) * scale, (NSHeight(bounds) - NSMaxY(page)) * scale,
+                               NSWidth(page) * scale, NSHeight(page) * scale), imageFromCG(cg));
+        }
+        cutCorners(picture, PopupCornerRadius * scale);
+        wait(picture, NO);
+    }];
+}
+
+- (void)closeClicked:(id)sender
+{
+    [self close];
+}
+
+- (void)close
+{
+    if (m_closed)
+        return;
+    [[self retain] autorelease];   // the owner's list may hold the last reference
+    [self tearDown];
+    NativeWebView *item = owner;
+    owner = nullptr;
+    if (item)
+        item->nativePopupClosed(self);
+}
+
+// Takes its views and its page down, once: what the page waits on answered
+// as Cancel (WebKit wants every dialog answered), the pictures a freeze waits
+// for answered as closed, and the views released once the caller is done
+// with them, as this can run within the page's own call (webViewDidClose) or
+// the close button's.
+- (void)tearDown
+{
+    if (m_closed)
+        return;
+    m_closed = YES;
+    if (m_keyMonitor) {
+        [NSEvent removeMonitor:m_keyMonitor];
+        [m_keyMonitor release];
+        m_keyMonitor = nil;
+    }
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(close) object:nil];
+    [self leaveHost];
+    for (NSString *key in popupObservedKeys())
+        [m_view removeObserver:self forKeyPath:key context:PopupKVOContext];
+    m_view->popup = nil;
+    m_view.navigationDelegate = nil;
+    m_view.UIDelegate = nil;
+    [m_view stopLoading];
+    [m_view autorelease];
+    m_view = nil;
+    m_address->popup = nil;
+    [m_frame autorelease];
+    m_frame = nil;
+    [m_dimming autorelease];
+    m_dimming = nil;
+    // Last, its views down: a freeze these complete hides the item's windows
+    // (hideBehindSnapshot), this one among them, as its owner lists it still.
+    NSArray *waits = [[m_pictureWaits copy] autorelease];
+    [m_pictureWaits removeAllObjects];
+    for (void (^wait)(QImage, BOOL) in waits)
+        wait(QImage(), YES);
+}
+
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
+                        change:(NSDictionary *)change context:(void *)context
+{
+    if (context != PopupKVOContext) {
+        [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+        return;
+    }
+    [self showAddress];
+}
+
+// The address, a closed lock beside it while the page and all it loaded came
+// over HTTPS, a crossed one while not.
+- (void)showAddress
+{
+    if (m_closed)
+        return;
+    NSURL *url = m_view.URL;
+    m_address.attributedStringValue = popupAddress(url);
+    m_address.toolTip = url.absoluteString;
+    NSString *scheme = url.scheme.lowercaseString;
+    const bool web = [scheme isEqualToString:@"https"] || [scheme isEqualToString:@"http"];
+    const bool secure = [scheme isEqualToString:@"https"] && m_view.hasOnlySecureContent;
+    m_lock.image = !web ? nil : [NSImage imageWithSystemSymbolName:secure ? @"lock.fill" : @"lock.slash"
+                                          accessibilityDescription:secure ? @"Secure" : @"Not secure"];
+}
+
+- (void)webView:(WKWebView *)view decidePolicyForNavigationAction:(WKNavigationAction *)action
+    decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler
+{
+    // Never the bookmarks manager's, which only a pane's own load shows.
+    if (isBookmarksScheme(action.request.URL)) {
+        decisionHandler(WKNavigationActionPolicyCancel);
+        return;
+    }
+    decisionHandler(ordinaryNavigationPolicy(action));
+}
+
+- (void)webView:(WKWebView *)view decidePolicyForNavigationResponse:(WKNavigationResponse *)response
+    decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler
+{
+    decisionHandler(mayShowResponse(response) ? WKNavigationResponsePolicyAllow : WKNavigationResponsePolicyCancel);
+}
+
+// A window this one's page opens: as the pane's page's (newWindowView), kept
+// by the same item, over the same pane, which closes all of them as it goes.
+- (WKWebView *)webView:(WKWebView *)view createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration
+   forNavigationAction:(WKNavigationAction *)action windowFeatures:(WKWindowFeatures *)features
+{
+    return m_closed ? nil : newWindowView(owner, view, configuration, action, features);
+}
+
+// The page's window.close(), which a sign-in's page calls once it has told
+// its opener.
+- (void)webViewDidClose:(WKWebView *)view
+{
+    if (view == m_view)
+        [self close];
+}
+
+// The window of `sheet`, an NSAlert or an NSOpenPanel (which is one).
+static NSWindow *windowOfSheet(id sheet)
+{
+    return [sheet isKindOfClass:[NSAlert class]] ? [(NSAlert *)sheet window] : (NSWindow *)sheet;
+}
+
+// Its sheet, if one shows, ended: its handler, which AppKit calls before
+// endSheet:returnCode: returns (measured), answers the page as Cancel and
+// finds the sheet forgotten (sheetEnded:).
+- (void)endSheet
+{
+    id sheet = m_sheet;
+    NSWindow *parent = m_sheetParent;
+    if (!sheet)
+        return;
+    m_sheet = nil;
+    m_sheetParent = nil;
+    [parent endSheet:windowOfSheet(sheet) returnCode:NSModalResponseAbort];
+    [sheet release];
+    [parent release];
+}
+
+// The sheet ended by its own answer: forgotten, unless endSheet has already.
+// Released from the event loop, not within its own handler.
+- (void)sheetEnded:(id)sheet
+{
+    if (sheet != m_sheet)
+        return;
+    [m_sheet autorelease];
+    m_sheet = nil;
+    [m_sheetParent autorelease];
+    m_sheetParent = nil;
+}
+
+// The window a sheet of its shows on: the pane's, only while this has the
+// keyboard, so the person is at it, as a pane's page's dialogs show only
+// while it has (NativeWebView::showDialogSheet), and no other sheet is up
+// there. Nil when none may show now.
+- (NSWindow *)sheetWindow
+{
+    NSWindow *window = m_frame.window;
+    if (m_closed || !window || m_frame.hiddenOrHasHiddenAncestor || window.attachedSheet || ![self hasKeyboard])
+        return nil;
+    return window;
+}
+
+// The page's alert, confirm and prompt, each a sheet on the pane's window,
+// named after the frame's host (pageDialogAlert). One that cannot show now
+// (sheetWindow) is answered as Cancel at once.
+- (NSAlert *)alertWithMessage:(NSString *)message frame:(WKFrameInfo *)frame cancel:(BOOL)cancel
+{
+    return pageDialogAlert(QString::fromNSString(frame.securityOrigin.host ?: @""),
+                           QString::fromNSString(message ?: @""), cancel);
+}
+
+// Shows `alert` as its sheet, `answer` called once it is answered or ended;
+// NO, nothing shown, when it cannot show now.
+- (BOOL)showAlert:(NSAlert *)alert then:(void (^)(NSModalResponse response))answer
+{
+    NSWindow *window = [self sheetWindow];
+    if (!window)
+        return NO;
+    // The handler names the alert but does not retain it, so no cycle runs
+    // through the alert: m_sheet keeps it until the sheet ends, as the item
+    // keeps its own (PageDialog::sheet).
+    __block NSAlert *shown = alert;
+    m_sheet = [alert retain];
+    m_sheetParent = [window retain];
+    [alert beginSheetModalForWindow:window completionHandler:^(NSModalResponse response) {
+        [self sheetEnded:shown];
+        answer(response);
+    }];
+    return YES;
+}
+
+- (void)webView:(WKWebView *)view runJavaScriptAlertPanelWithMessage:(NSString *)message
+    initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(void))completionHandler
+{
+    NSAlert *alert = [self alertWithMessage:message frame:frame cancel:NO];
+    const BOOL shown = [self showAlert:alert then:^(NSModalResponse) {
+        completionHandler();
+    }];
+    if (!shown)
+        completionHandler();
+}
+
+- (void)webView:(WKWebView *)view runJavaScriptConfirmPanelWithMessage:(NSString *)message
+    initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(BOOL))completionHandler
+{
+    NSAlert *alert = [self alertWithMessage:message frame:frame cancel:YES];
+    const BOOL shown = [self showAlert:alert then:^(NSModalResponse response) {
+        completionHandler(response == NSAlertFirstButtonReturn);
+    }];
+    if (!shown)
+        completionHandler(NO);
+}
+
+- (void)webView:(WKWebView *)view runJavaScriptTextInputPanelWithPrompt:(NSString *)prompt
+    defaultText:(NSString *)defaultText initiatedByFrame:(WKFrameInfo *)frame
+    completionHandler:(void (^)(NSString *))completionHandler
+{
+    NSAlert *alert = [self alertWithMessage:prompt frame:frame cancel:YES];
+    NSTextField *field = addPromptField(alert, defaultText ?: @"");
+    const BOOL shown = [self showAlert:alert then:^(NSModalResponse response) {
+        completionHandler(response == NSAlertFirstButtonReturn ? field.stringValue : nil);
+    }];
+    if (!shown)
+        completionHandler(nil);
+}
+
+// The page asks for files: a sheet only for the person, as for the pane's
+// page (NativeWebView::nativeFileChooserOpened). An AI tool's doing, as when
+// its action in the pane's page clicks this page's file input, and one that
+// cannot show now, are answered with nothing chosen.
+- (void)webView:(WKWebView *)view runOpenPanelWithParameters:(WKOpenPanelParameters *)parameters
+    initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(NSArray<NSURL *> *))completionHandler
+{
+    NSWindow *window = owner && !owner->nativeFileChooserByAi() ? [self sheetWindow] : nil;
+    if (!window) {
+        completionHandler(nil);
+        return;
+    }
+    NSOpenPanel *panel = filePanel(parameters.allowsMultipleSelection, parameters.allowsDirectories);
+    m_sheet = [panel retain];
+    m_sheetParent = [window retain];
+    [panel beginSheetModalForWindow:window completionHandler:^(NSModalResponse response) {
+        [self sheetEnded:panel];
+        completionHandler(response == NSModalResponseOK ? panel.URLs : nil);
+    }];
+}
+@end
+
+WKWebView *NativeWebView::nativeOpenPopup(WKWebViewConfiguration *configuration, WKWindowFeatures *features)
+{
+    if (m_tearingDown)
+        return nil;
+    // The page, or a window it opened, had the keyboard as it opened this
+    // one: the person is at it, and the keyboard goes on to the new window.
+    const bool hadKeyboard = pageHasKeyboard();
+    CRTWebPopup *popup = [[CRTWebPopup alloc] initWithOwner:this configuration:configuration features:features
+                                                inspectable:m_webView.inspectable];
+    if (!m_popups)
+        m_popups = [[NSMutableArray alloc] init];
+    [m_popups addObject:popup];
+    [popup release];
+    [popup matchOpacity:CGFloat(m_nativeOpacity) cornerRadius:CGFloat(m_cornerRadius)];
+    [popup showIn:m_webView.superview];
+    syncNativeFrame();   // over the pane at once, or hidden as the page is
+    WKWebView *view = popup.webView;
+    if (hadKeyboard && view.window && !view.hiddenOrHasHiddenAncestor) {
+        m_takingKeyboard = true;
+        [view.window makeFirstResponder:view];
+        m_takingKeyboard = false;
+    }
+    return view;
+}
+
+void NativeWebView::nativePopupClosed(CRTWebPopup *popup)
+{
+    [m_popups removeObjectIdenticalTo:popup];
+    // The keyboard it had goes back to the page, or to the window it opened
+    // from, while this item has active focus.
+    scheduleKeyboardSync();
+}
+
 // ---- frozen: a picture of the page in the scene instead of the native view --
 
 // WebKit's snapshot of `view` as the picture in the scene: cut as the page is,
@@ -4359,6 +5313,54 @@ static QImage standInPicture(NSImage *image, WKWebView *view, qreal cornerRadius
     if (!picture.isNull() && pageWidth > 0)
         cutCorners(picture, cornerRadius * picture.width() / pageWidth);
     return picture;
+}
+
+namespace {
+// The pictures a freeze waits for: the page's, and each window's it opened
+// (CRTWebPopup), with where that window is in the item, the item's size then,
+// and whether it closed before its picture came.
+struct FreezePictures
+{
+    struct Popup
+    {
+        QRectF rect;
+        QImage picture;
+        bool closed = false;
+    };
+    int pending = 0;
+    QSizeF item;
+    QImage page;
+    QList<Popup> popups;
+};
+}
+
+// The windows the page opened as one picture over the page's, of the item's
+// size at `scale` pixels a point: under each the pane dimmed, as it is around
+// it, the corners cut as the pane's are. One that closed first is left out,
+// as it is gone from over the page. Null when none is left.
+static QImage popupsPicture(const FreezePictures &pictures, qreal scale, qreal cornerRadius)
+{
+    bool any = false;
+    for (const auto &popup : pictures.popups)
+        any = any || !popup.closed;
+    if (!any || pictures.item.isEmpty())
+        return QImage();
+    QImage out(QSize(int(std::ceil(pictures.item.width() * scale)), int(std::ceil(pictures.item.height() * scale))),
+               QImage::Format_ARGB32_Premultiplied);
+    out.fill(Qt::transparent);
+    QPainter p(&out);
+    p.setRenderHint(QPainter::SmoothPixmapTransform);
+    p.scale(scale, scale);
+    for (const auto &popup : pictures.popups) {
+        if (popup.closed)
+            continue;
+        p.fillRect(QRectF(QPointF(), pictures.item), QColor::fromRgbF(0, 0, 0, float(PopupDimming)));
+        if (!popup.picture.isNull())
+            p.drawImage(popup.rect, popup.picture);
+    }
+    p.end();
+    cutCorners(out, cornerRadius * scale);
+    return out;
 }
 
 void NativeWebView::setFrozen(bool on)
@@ -4375,6 +5377,9 @@ void NativeWebView::setFrozen(bool on)
             m_snapshot = QImage();
             m_snapshotDirty = true;
         }
+        // The windows the page opened show again with it; theirs goes.
+        m_popupsPicture = QImage();
+        m_popupsPictureDirty = true;
         syncNativeFrame();   // shows the native view at once
         update();            // drops the picture on the next frame
         return;
@@ -4390,21 +5395,49 @@ void NativeWebView::setFrozen(bool on)
         hideBehindSnapshot();
     @autoreleasepool {
         QPointer<NativeWebView> self(this);
-        WKSnapshotConfiguration *config = [[[WKSnapshotConfiguration alloc] init] autorelease];
-        [m_webView takeSnapshotWithConfiguration:config completionHandler:^(NSImage *image, NSError *) {
+        // The page's picture and its windows' stand in together, once all
+        // have come: never the page's alone, its windows gone from over it.
+        auto pictures = std::make_shared<FreezePictures>();
+        const QRectF item = mapRectToScene(boundingRect());
+        pictures->item = item.size();
+        pictures->pending = 1 + int(m_popups.count);
+        pictures->popups.resize(qsizetype(m_popups.count));
+        const auto arrived = [self, generation, pictures] {
+            if (--pictures->pending > 0)
+                return;
             // A later freeze or thaw has taken over.
             if (!self || self->m_tearingDown || !self->m_frozen || self->m_freezeGeneration != generation)
                 return;
-            self->m_snapshot = standInPicture(image, self->m_webView, self->m_cornerRadius);
+            self->m_snapshot = pictures->page;
             if (self->m_snapshot.isNull()) {
                 // No picture: hide the page anyway, rather than keep it over
                 // the popup that asked for the freeze.
                 self->hideBehindSnapshot();
                 return;
             }
+            NSWindow *window = self->m_webView.window;
+            self->m_popupsPicture = popupsPicture(*pictures, window ? window.backingScaleFactor : 2.0,
+                                                  self->m_cornerRadius);
+            self->m_popupsPictureDirty = true;
             self->m_snapshotDirty = true;
             self->update();
+        };
+        WKSnapshotConfiguration *config = [[[WKSnapshotConfiguration alloc] init] autorelease];
+        [m_webView takeSnapshotWithConfiguration:config completionHandler:^(NSImage *image, NSError *) {
+            if (self && !self->m_tearingDown)
+                pictures->page = standInPicture(image, self->m_webView, self->m_cornerRadius);
+            arrived();
         }];
+        qsizetype i = 0;
+        for (CRTWebPopup *popup in m_popups) {
+            const qsizetype at = i++;
+            pictures->popups[at].rect = [popup placed].translated(-item.topLeft());
+            [popup pictureThen:^(QImage picture, BOOL closed) {
+                pictures->popups[at].picture = picture;
+                pictures->popups[at].closed = closed;
+                arrived();
+            }];
+        }
     }
 }
 
@@ -4431,6 +5464,23 @@ QSGNode *NativeWebView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
         m_snapshotDirty = false;
     }
     textureNode->setRect(m_pageRect.isEmpty() ? boundingRect() : m_pageRect);
+    // The windows the page opened, over its picture, all of the item's size.
+    auto *popupsNode = static_cast<QSGSimpleTextureNode *>(textureNode->nextSibling());
+    if (m_popupsPicture.isNull()) {
+        delete popupsNode;   // which takes itself out of its parent
+    } else {
+        if (!popupsNode) {
+            popupsNode = new QSGSimpleTextureNode;
+            popupsNode->setOwnsTexture(true);
+            opacityNode->appendChildNode(popupsNode);
+            m_popupsPictureDirty = true;
+        }
+        if (m_popupsPictureDirty) {
+            popupsNode->setTexture(window()->createTextureFromImage(m_popupsPicture));
+            m_popupsPictureDirty = false;
+        }
+        popupsNode->setRect(boundingRect());
+    }
     opacityNode->setOpacity(m_nativeOpacity);
     m_renderedGeneration->store(m_freezeGeneration);
     return opacityNode;
@@ -4443,6 +5493,9 @@ void NativeWebView::hideBehindSnapshot()
         return;
     @autoreleasepool {
         m_webView.hidden = YES;
+        // The windows it opened with it: they are in the picture too.
+        for (CRTWebPopup *popup in m_popups)
+            [popup hide];
     }
 }
 
@@ -4524,13 +5577,14 @@ void NativeWebView::suspendMedia(bool on)
 // Whether the page may be given up: still away, loaded, and in no use: no
 // media as it was suspended (suspendMedia), no camera or audio capture, no AI
 // tool's action under way, no dialog or file chooser waiting, no freeze, not
-// the bookmarks manager (which loads only as the item asks), and no load
-// held back for the block list.
+// the bookmarks manager (which loads only as the item asks), no load held
+// back for the block list, and no window it opened open, which would lose the
+// page that waits to hear from it.
 bool NativeWebView::mayDiscard() const
 {
     if (m_tearingDown || m_discardedState || m_restoring || !pageAway() || m_mediaWasPlaying || !m_actions.empty()
         || m_dialog || m_fileChooser || m_frozen || m_bookmarksMayShow || m_bookmarksShown
-        || m_deferredUrl.isValid())
+        || m_deferredUrl.isValid() || m_popups.count)
         return false;
     @autoreleasepool {
         return m_webView.URL && !m_webView.loading && m_webView.cameraCaptureState == WKMediaCaptureStateNone
@@ -4724,11 +5778,18 @@ void NativeWebView::attachToWindow(QQuickWindow *window)
         cancelFileChooser();
         releaseKeyboard();
         [m_webView removeFromSuperview];
+        // The windows the page opened go with it, their sheets answered as
+        // Cancel.
+        for (CRTWebPopup *popup in m_popups)
+            [popup leaveHost];
         if (window) {
             // On macOS a window's id is its view; asking for it creates the
             // native window if it does not exist yet.
             NSView *host = reinterpret_cast<NSView *>(window->winId());
             [host addSubview:m_webView];
+            // Over it, in the order they opened.
+            for (CRTWebPopup *popup in m_popups)
+                [popup showIn:host];
             m_windowConnections << connect(window, &QWindow::heightChanged, this, &NativeWebView::scheduleSync);
             m_windowConnections << connect(window, &QQuickWindow::activeFocusItemChanged, this,
                                            &NativeWebView::scheduleKeyboardSync);
@@ -4821,6 +5882,17 @@ static QSizeF fitViewport(const QSize &viewport, const QSizeF &room, double &zoo
     return QSizeF(qMax(1.0, std::floor(w * scale)), qMax(1.0, std::floor(h * scale)));
 }
 
+// `r` from a whole device pixel at its top left, `px` of them a point, whole
+// points in size, and covering it; `r` itself when that leaves no size.
+static QRectF onDevicePixels(const QRectF &r, double px)
+{
+    const double left = std::floor(r.x() * px) / px;
+    const double top = std::floor(r.y() * px) / px;
+    const double width = std::ceil(r.x() + r.width() - left - 1e-6);
+    const double height = std::ceil(r.y() + r.height() - top - 1e-6);
+    return width > 0 && height > 0 ? QRectF(left, top, width, height) : r;
+}
+
 void NativeWebView::syncNativeFrame()
 {
     @autoreleasepool {
@@ -4847,6 +5919,10 @@ void NativeWebView::syncNativeFrame()
             } else if (!hide) {
                 m_shownSize = size;
             }
+            // The item's rect on the window's whole device pixels: the page
+            // covers it, unless a fixed viewport sets its own size.
+            const double px = host.window ? host.window.backingScaleFactor : 2.0;
+            const QRectF pane = isVisible() ? onDevicePixels(r, px) : QRectF();
             // A fixed viewport: its own size, or less, centred in the item's.
             QPointF at = r.topLeft();
             // Settings > Web > Page Zoom, unless a fixed viewport sets its own.
@@ -4869,32 +5945,28 @@ void NativeWebView::syncNativeFrame()
                 // on a frame of whole pixels). One cut inside the item shows
                 // what is under it instead, while a resize leaves it at a
                 // fraction; covering it reaches at most a point past its edge.
-                const double px = host.window ? host.window.backingScaleFactor : 2.0;
-                const double left = std::floor(at.x() * px) / px;
-                const double top = std::floor(at.y() * px) / px;
-                const double width = std::ceil(at.x() + size.width() - left - 1e-6);
-                const double height = std::ceil(at.y() + size.height() - top - 1e-6);
-                if (width > 0 && height > 0) {
-                    at = QPointF(left, top);
-                    size = QSizeF(width, height);
-                }
+                at = pane.topLeft();
+                size = pane.size();
             }
             m_pageRect = m_viewport.isEmpty() ? QRectF() : QRectF(at - r.topLeft(), size);
-            NSRect f = host.isFlipped
-                ? NSMakeRect(at.x(), at.y(), size.width(), size.height())
-                : NSMakeRect(at.x(), NSHeight(host.bounds) - at.y() - size.height(), size.width(), size.height());
+            NSRect f = hostRect(host, QRectF(at, size));
             // Hidden, the page keeps its size but sits left of the window,
             // well past its edge: AppKit still hands a hidden view the drags
             // over it, so files dropped on the terminals it covered went
             // nowhere.
-            if (hide) {
-                constexpr CGFloat OffWindowGap = 100000;
+            if (hide)
                 f.origin.x = -(NSWidth(f) + OffWindowGap);
-            }
             if (m_webView.pageZoom != zoom)
                 m_webView.pageZoom = zoom;
             if (!NSEqualRects(m_webView.frame, f))
                 m_webView.frame = f;
+            // The windows the page opened (CRTWebPopup) are placed in the
+            // item's rect, or, while it is not laid out, in the size the page
+            // keeps then: one opened in a tab not shown yet lays its page out
+            // at a size it can show at, not at none.
+            const QRectF popupRoom = m_laidOut ? pane : QRectF(r.topLeft(), lastShownSize());
+            for (CRTWebPopup *popup in m_popups)
+                [popup placeIn:popupRoom hidden:hide];
         }
         if (bool(m_webView.hidden) != hide) {
             m_webView.hidden = hide;

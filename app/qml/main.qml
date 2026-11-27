@@ -1151,6 +1151,25 @@ QtObject {
         return null
     }
 
+    /// The AI tool that holds a browser or simulator pane whose openedBy is
+    /// `sessionId`, as its header's and its card's marker name it:
+    /// { title } of the tab its session runs in. Null while no tab runs it:
+    /// the pane is the person's then, as the browser and simulator tools
+    /// count it (BrowserTools' and SimulatorTools' carryOut). Read in
+    /// bindings: the windows, their tabs, panes and session ids it reads are
+    /// followed.
+    function paneHolder(sessionId) {
+        if (!sessionId) return null
+        for (var w = 0; w < windows.length; w++) {
+            var win = windows[w]
+            // A window that is going reads as null.
+            if (!win || win.tabIdOfSession(sessionId) === null) continue
+            var asker = win.askerOfSession(sessionId)
+            return { title: asker ? asker.title : "" }
+        }
+        return null
+    }
+
     /// Open the tab an AI tool asked for, and tell the daemon what came of it.
     ///
     /// The answer is sent when the new tab HAS a daemon session id, not when the

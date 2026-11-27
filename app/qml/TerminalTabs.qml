@@ -771,11 +771,13 @@ Item {
     }
 
     /// The panes of the tab at `index` handed over to an AI tool, as
-    /// [{ session, ownerTitle }] in pane order. `handovers` is the daemon's
-    /// list (sessionManager.handovers). `paneCount` is the tab repeater's count,
-    /// passed so that a binding calling this is read again once the tab's panes
-    /// exist; the panes, their terminals and session ids are read here, so the
-    /// binding follows those as well.
+    /// [{ session, ownerTitle }] in pane order: each terminal that `handovers`,
+    /// the daemon's list (sessionManager.handovers), names, and each browser
+    /// or simulator pane its header marks (SplitPane.handedOver), whose
+    /// session is "". `paneCount` is the tab repeater's count, passed so that
+    /// a binding calling this is read again once the tab's panes exist; the
+    /// panes, their terminals and session ids are read here, so the binding
+    /// follows those as well.
     function handedOverPanes(index, handovers, paneCount) {
         var out = []
         if (!handovers || index < 0 || index >= paneCount) return out
@@ -783,6 +785,10 @@ Item {
         if (!rootPane) return out
         var leaves = rootPane.allLeaves()
         for (var j = 0; j < leaves.length; j++) {
+            if (leaves[j].browser || leaves[j].simulator) {
+                out = out.concat(leaves[j].handedOver)
+                continue
+            }
             var t = leaves[j].terminal
             var id = t ? t.sessionId : ""
             if (id && handovers[id] !== undefined)
@@ -791,13 +797,16 @@ Item {
         return out
     }
 
-    /// What the handed-over marker of a tab with these panes says.
+    /// What the handed-over marker of a tab with these panes says. A browser
+    /// or simulator pane (session "") has no Take Back from AI, so the way
+    /// back is told only for a terminal's.
     function handoverTooltip(panes) {
         if (!panes || panes.length === 0) return ""
         var owner = panes[0].ownerTitle
         return (owner !== "" ? "Handed over to \"" + owner + "\"."
                              : "Handed over to an AI tool in another tab.")
-               + " Right-click the tab to take it back."
+               + (panes.some(function(pane) { return pane.session !== "" })
+                  ? " Right-click the tab to take it back." : "")
     }
 
     /// The tab's context menu, for the tab at `index`: the tab strip's and the
@@ -807,8 +816,9 @@ Item {
         tabContextMenu.tabIndex = index
         tabContextMenu.hasCustomTitle = (tabsModel.get(index).customTitle !== "")
         // By session, as they are now: the menu can stay open while tabs move.
+        // A browser or simulator pane's AI tool has no session to take back.
         tabContextMenu.handedOverSessions = handedOverPanes(index, sessionManager.handovers, tabRepeater.count).map(
-            function(pane) { return pane.session })
+            function(pane) { return pane.session }).filter(function(session) { return session !== "" })
         var menuRoot = tabRepeater.itemAt(index)
         tabContextMenu.splitTab = !!menuRoot && menuRoot.allLeaves().length > 1
         tabContextMenu.popup()

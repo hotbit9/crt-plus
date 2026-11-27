@@ -24,6 +24,11 @@ class QTimer;
 Q_FORWARD_DECLARE_OBJC_CLASS(NSObject);
 Q_FORWARD_DECLARE_OBJC_CLASS(CRTWebView);
 Q_FORWARD_DECLARE_OBJC_CLASS(CRTWebViewBridge);
+Q_FORWARD_DECLARE_OBJC_CLASS(CRTWebPopup);
+Q_FORWARD_DECLARE_OBJC_CLASS(NSMutableArray);
+Q_FORWARD_DECLARE_OBJC_CLASS(WKWebView);
+Q_FORWARD_DECLARE_OBJC_CLASS(WKWebViewConfiguration);
+Q_FORWARD_DECLARE_OBJC_CLASS(WKWindowFeatures);
 Q_FORWARD_DECLARE_OBJC_CLASS(WKNavigation);
 Q_FORWARD_DECLARE_OBJC_CLASS(WKUserContentController);
 
@@ -53,15 +58,30 @@ Q_FORWARD_DECLARE_OBJC_CLASS(WKUserContentController);
 ///
 /// Keyboard: the page keeps the keyboard only while this item has QML active
 /// focus. When active focus moves to another item, typing goes back to Qt;
-/// when this item gains active focus, typing goes to the page. A click in the
-/// page gives it the keyboard at once and emits `pageFocused`; the pane should
+/// when this item gains active focus, typing goes to the page, or to the
+/// newest window it opened. A click in the page, or in a window it opened,
+/// gives it the keyboard at once and emits `pageFocused`; the pane should
 /// answer with forceActiveFocus() on this item. fillPasswords() gives this
 /// item active focus itself.
 ///
+/// A window the page opens (a script's window.open, or a form or link aimed at
+/// a new window by script, as a sign-in does) shows over the pane, within it,
+/// its own size or less, the pane's page dimmed around it and out of reach of
+/// clicks, with its address above it and a button that closes it. It is
+/// placed, hidden, shown and frozen with the page, and goes with it to
+/// another window. It closes as its page calls window.close(), as the person
+/// clicks its button or presses Command-W while it has the keyboard, or as
+/// this item goes. Its alerts and file chooser are sheets on the window, only
+/// while it has the keyboard; otherwise they are answered as cancelled, as is
+/// a file chooser an AI tool's action asks for, as the page's is. While one
+/// is open the page is never given up. AI tools' actions act on the page
+/// alone.
+///
 /// The page's JavaScript dialogs (alert, confirm, prompt) and file chooser are
-/// shown as sheets on the window, only while the page has the keyboard: a
-/// dialog opened by a page in the background waits, the page stopped, until
-/// the page has the keyboard (the person clicks in it, or this item gains
+/// shown as sheets on the window, only while the page, or a window it opened,
+/// has the keyboard, so the person is at the pane: a dialog opened by a page
+/// in the background waits, the page stopped, until the page or such a
+/// window has the keyboard (the person clicks in it, or this item gains
 /// active focus), and a file chooser it asks for meanwhile is answered as
 /// cancelled. From a page's second dialog on, the sheet offers to answer
 /// that page's further dialogs as cancelled, until it navigates. An AI tool
@@ -330,7 +350,11 @@ public:
     struct FileChooser;
     void nativeDialogOpened(PageDialog *dialog);
     void nativeFileChooserOpened(FileChooser *chooser);
-    // A click or key the person gave the page itself.
+    // Whether a file chooser the page, or a window it opened, asks for now
+    // is an AI tool's doing, which is answered with nothing chosen; its
+    // actions are told so.
+    bool nativeFileChooserByAi();
+    // A click or key the person gave the page itself, or a window it opened.
     void nativePersonInput();
     // Whether the page shows a login field, as its script reports it; false
     // as a new page replaces it. Each call also looks for the AutoFill item
@@ -348,6 +372,13 @@ public:
     // answer to send back, or, with `error` set, none.
     QVariant nativeBookmarksRequest(const QVariant &body, QString *error);
     void movePointerBy(double dx, double dy);
+    // A window the page, or a window it opened, opens (CRTWebPopup): its web
+    // view, made from `configuration` as WebKit requires, shown over the pane
+    // and placed, hidden and pictured with the page; nil once the item is
+    // going. The item keeps it until it closes (nativePopupClosed), and
+    // closes it as it goes.
+    WKWebView *nativeOpenPopup(WKWebViewConfiguration *configuration, WKWindowFeatures *features);
+    void nativePopupClosed(CRTWebPopup *popup);
 
 signals:
     void urlChanged();
@@ -491,8 +522,9 @@ private:
     quint64 m_lastActionId = 0;   // ids are never reused, so a late answer finds nothing
     QTimer *m_actionTimer = nullptr;   // polls WAIT and NAVIGATE while one runs
     // When an AI tool's last action that runs the page's own code ended, and
-    // when the person last clicked or typed in the page (ms, monotonic; -1:
-    // never), to tell whose doing a file chooser the page asks for is.
+    // when the person last clicked or typed in the page, or a window it
+    // opened (ms, monotonic; -1: never), to tell whose doing a file chooser
+    // the page, or such a window, asks for is.
     qint64 m_lastAiGestureMs = -1;
     qint64 m_lastPersonInputMs = -1;
 
@@ -512,6 +544,9 @@ private:
     CRTWebView *m_webView = nullptr;
     CRTWebViewBridge *m_bridge = nullptr;
     WKUserContentController *m_contentController = nullptr;
+    // The windows the page and its windows opened that are open (CRTWebPopup),
+    // retained, the newest last; nil until the first.
+    NSMutableArray *m_popups = nullptr;
     QList<QMetaObject::Connection> m_ancestorConnections;
     QList<QMetaObject::Connection> m_windowConnections;
     // Set first thing in the destructor, so nothing WebKit reports while the
@@ -574,6 +609,10 @@ private:
     QRectF m_pageRect;
     QImage m_snapshot;            // read in updatePaintNode, with the GUI thread blocked
     bool m_snapshotDirty = false;
+    // The windows the page opened, frozen with it: one picture of the item's
+    // size over the page's; null when it opened none. Read as m_snapshot is.
+    QImage m_popupsPicture;
+    bool m_popupsPictureDirty = false;
     quint64 m_freezeGeneration = 0;
     // The freeze generation of the snapshot in the scene: written in
     // updatePaintNode and read in frameSwapped, both on the render thread.
