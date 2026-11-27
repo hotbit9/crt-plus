@@ -727,6 +727,11 @@ QtObject {
         win.badgeCountChanged.connect(_updateDockBadge)
         windows = windows.concat([win])
         win.visible = true
+        // Again once shown: showing a window whose content runs under the
+        // title bar takes 20 points off its width and height (measured with
+        // Qt 6 on macOS 26), so one that filled the screen came back short.
+        // A size set after it is shown stays.
+        if (winState.geometry && !winState.fullscreen) win.restoreGeometry(winState.geometry)
         _activateWindowAndFocus(win)
         Qt.callLater(function() {
             win.restoreTabs(winState.tabs, winState.activeTabIndex, winState.customWindowTitle,
