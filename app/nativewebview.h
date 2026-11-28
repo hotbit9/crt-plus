@@ -141,6 +141,11 @@ public:
     /// shows again at once.
     bool frozen() const { return m_frozen; }
     void setFrozen(bool on);
+    /// While frozen: QML draws over all of the item from the next frame on,
+    /// so no picture is needed under it meanwhile, and the native view is
+    /// hidden now, not once the picture is in the scene. The picture still
+    /// comes, and stands in from then on, as while a dialog waits.
+    Q_INVOKABLE void hideUnderCover();
 
     /// Whether Safari's Web Inspector can attach to the page. On by default.
     bool inspectable() const;

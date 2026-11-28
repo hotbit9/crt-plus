@@ -259,8 +259,11 @@ Item {
     // follows its pane's size as it changes, and lays itself out again live.
     // Nor can one page's view be drawn over another's in a given order: a page
     // under the expanded pane (_coveredByExpandedPane) is frozen too, and its
-    // picture is drawn under that pane.
-    readonly property bool _browserFrozen: terminalTabs.browsersFrozen || _coveredByExpandedPane
+    // picture is drawn under that pane. While another pane of the tab takes
+    // the expanded one's place, a page frozen as it starts stays frozen
+    // (_frozenHeld, _expandPane): between the two, none is expanded.
+    readonly property bool _browserFrozen: terminalTabs.browsersFrozen || _coveredByExpandedPane || _frozenHeld
+    property bool _frozenHeld: false
     // The dim overlay does not reach the page either: the page is drawn as
     // see-through as the overlay is dark, over the black behind it.
     readonly property real _browserOpacity: parentSplitPane
@@ -276,10 +279,12 @@ Item {
     readonly property string _browserError: browser ? browser._loadError : ""
 
     // ---- A pane expanded over the other panes of its tab ----
-    // The two expand glyphs of a terminal or browser pane's header
+    // The three expand glyphs of a terminal or browser pane's header
     // (toggleExpanded) draw the pane over others: "wide" over the panes
     // beside it, from the tab's left edge to its right, keeping its own top
-    // and bottom; "whole" over the whole tab, the sidebar left out. Only the
+    // and bottom; "tall" over the panes above and below it, from the tab's
+    // top edge to its bottom, keeping its own left and right; "whole" over
+    // the whole tab, the sidebar left out. Only the
     // pane's own items reach past its place (paneArea, the terminal's and the
     // page's margins): the panes it covers keep their places and sizes, so
     // their terminals are not moved or resized. Its own terminal takes the
@@ -291,8 +296,8 @@ Item {
     // other, from wherever it is drawn then. Before a layout change it goes
     // back at once: the change moves the panes itself.
     //
-    // On the root: the leaf expanded, null for none, and how: "wide" or
-    // "whole". What the glyphs show; set as the pane sets out.
+    // On the root: the leaf expanded, null for none, and how: "wide", "tall"
+    // or "whole". What the glyphs show; set as the pane sets out.
     property Item _expandedPane: null
     property string _expandMode: ""
     // On the root: the leaf drawn past its place, raised: the expanded pane,
@@ -339,6 +344,7 @@ Item {
         if (_expandedPane !== p) return p._rectInRoot
         if (_expandMode === "whole") return Qt.rect(0, 0, width, height)
         var r = p._rectInRoot
+        if (_expandMode === "tall") return Qt.rect(r.x, 0, r.width, height)
         return Qt.rect(0, r.y, width, r.height)
     }
     readonly property rect _expandShown: {
@@ -358,8 +364,8 @@ Item {
         return Qt.rect(x, y, Math.max(a.x + a.width, b.x + b.width) - x,
                        Math.max(a.y + a.height, b.y + b.height) - y)
     }
-    // How this leaf is expanded, as its glyphs show it: "wide", "whole", or
-    // "" while it is not (or is going back).
+    // How this leaf is expanded, as its glyphs show it: "wide", "tall",
+    // "whole", or "" while it is not (or is going back).
     readonly property string expandedMode: _expandDrawn && _rootPane()._expandedPane === splitPaneRoot
                                            ? _rootPane()._expandMode : ""
     // This leaf is drawn past its place: expanded, or going back.
@@ -403,8 +409,11 @@ Item {
         return Math.max(0, s.y + s.height - r.y - r.height)
     }
     // Which expand glyphs apply: "whole" to a terminal or browser pane of a
-    // split, "wide" to one with a pane beside it. A pane as high as the tab
-    // has only "whole": widened, it would cover the tab all the same.
+    // split, "wide" to one with a pane beside it, "tall" to one with a pane
+    // above or below it. A pane as high as the tab has no "wide", and one as
+    // wide as the tab no "tall": either would cover the tab all the same, as
+    // "whole" does. So the two show together or not at all: on a pane with
+    // panes both beside it and above or below it.
     readonly property bool _canExpandWhole: isLeaf && _alive && !!parentSplitPane && (!!terminal || !!browser)
     readonly property bool _canExpandWide: {
         if (!_canExpandWhole) return false
@@ -412,6 +421,13 @@ Item {
         var beside = r.x > 0.5 || root.width - r.x - r.width > 0.5
         var fullHeight = r.y <= 0.5 && root.height - r.y - r.height <= 0.5
         return beside && !fullHeight
+    }
+    readonly property bool _canExpandTall: {
+        if (!_canExpandWhole) return false
+        var root = _rootPane(), r = _rectInRoot
+        var aboveOrBelow = r.y > 0.5 || root.height - r.y - r.height > 0.5
+        var fullWidth = r.x <= 0.5 && root.width - r.x - r.width <= 0.5
+        return aboveOrBelow && !fullWidth
     }
     // This pane is under the drawn pane, all of it or a part of it, or will
     // be once it has grown (the root's _expandBlocked): from the moment it
@@ -425,9 +441,9 @@ Item {
             && r.y < e.y + e.height - 0.5 && r.y + r.height > e.y + 0.5
     }
 
-    /// The expand glyph `mode` ("wide" or "whole") of pane `leaf` (called on
-    /// root): the pane is expanded so, or goes back to its place when it is
-    /// already. The other glyph's way switches to this one.
+    /// The expand glyph `mode` ("wide", "tall" or "whole") of pane `leaf`
+    /// (called on root): the pane is expanded so, or goes back to its place
+    /// when it is already. Another glyph's way switches to this one.
     function toggleExpanded(leaf, mode) {
         if (_expandedPane && _expandedPane === leaf && _expandMode === mode) _retractPane(true)
         else _expandPane(leaf, mode)
@@ -439,11 +455,33 @@ Item {
     /// root are raised over their siblings: the panes beside each, and a
     /// split's dividers, which SplitView draws over its contentItem, where its
     /// panes are. Nothing is moved. Not while a pane of the tab is being
-    /// split. Another pane drawn past its place goes back at once.
-    function _expandPane(leaf, mode) {
+    /// split. Another pane drawn past its place goes back at once. With
+    /// `instant`, it is drawn where it goes from the start (the expand lock's:
+    /// TerminalTabs._expandLockTab, and _releaseExpandLock in the tabs not
+    /// shown).
+    function _expandPane(leaf, mode, instant) {
         if (!leaf || leaf._rootPane() !== splitPaneRoot || _rearrangeBlocked()) return false
-        if (!(mode === "whole" ? leaf._canExpandWhole : mode === "wide" && leaf._canExpandWide)) return false
-        if (_drawnPane && _drawnPane !== leaf) _retractPane(false)
+        if (!(mode === "whole" ? leaf._canExpandWhole
+              : mode === "wide" ? leaf._canExpandWide
+              : mode === "tall" && leaf._canExpandTall)) return false
+        // Between the other pane going back and this one being drawn, none
+        // is, and a page under them both would be uncovered: thawed, a
+        // native view shows at once (NativeWebView.frozen), over everything,
+        // and frozen again under this one, it stays over it until its new
+        // picture comes. So a page frozen now stays so until this one is
+        // drawn where it goes, then follows what covers it; this pane's own
+        // page then shows at once where it is drawn, not first in its place.
+        var held = []
+        if (_drawnPane && _drawnPane !== leaf) {
+            var leaves = allLeaves()
+            for (var i = 0; i < leaves.length; i++) {
+                if (leaves[i].browser && leaves[i]._browserFrozen) {
+                    leaves[i]._frozenHeld = true
+                    held.push(leaves[i])
+                }
+            }
+            _retractPane(false)
+        }
         // Its terminal stops passing its size on before the pane moves at all
         // (a hidden header is shown as it is drawn past its place).
         _movingPane = leaf
@@ -464,7 +502,29 @@ Item {
         }
         _expandMode = mode
         _expandedPane = leaf
+        // At once, it still takes a move's time to get there, in name: its
+        // session gets its size at the end, as after a move (_movingPane),
+        // and not before the tab's panes are laid out again, which SplitView
+        // and StackLayout do on the next frame, as after a layout change.
+        if (instant === true) _expandFrom = _expandTarget
         expandMotion.start()
+        for (var j = 0; j < held.length; j++) held[j]._frozenHeld = false
+        // Drawn where it goes at once, it covers all of each page within its
+        // target from the next frame on, so such a page needs no picture
+        // under it meanwhile and is hidden now (NativeWebView.hideUnderCover),
+        // rather than shown over it until its picture comes. The page of the
+        // pane that was expanded is one: put back under this one, it froze
+        // only now.
+        if (instant === true) {
+            var t = _expandTarget, all = allLeaves()
+            for (var k = 0; k < all.length; k++) {
+                var under = all[k], r = under._rectInRoot
+                if (under !== leaf && under.browser && under._browserFrozen
+                        && r.x >= t.x - 0.5 && r.y >= t.y - 0.5
+                        && r.x + r.width <= t.x + t.width + 0.5 && r.y + r.height <= t.y + t.height + 0.5)
+                    under.browser.hideUnderCover()
+            }
+        }
         return true
     }
 
@@ -681,8 +741,10 @@ Item {
     function focusPane(leaf, showBorder, acknowledge, fade) {
         // A pane under the expanded pane is not focused out of sight: a click
         // on its card in the sidebar, or any other way to it, puts the
-        // expanded pane back first.
-        if (leaf && leaf._coveredByExpandedPane) leaf._rootPane()._retractPane(true)
+        // expanded pane back first. Under the window's expand lock, the lock
+        // puts this one over the tab instead, once it has the focus.
+        var expandLocked = terminalTabs.expandLocked
+        if (leaf && leaf._coveredByExpandedPane && !expandLocked) leaf._rootPane()._retractPane(true)
         var leaves = allLeaves()
         for (var i = 0; i < leaves.length; i++) {
             // The Behavior on _dimShown reads _easeDim only when _dimShown is
@@ -695,6 +757,7 @@ Item {
             leaves[i].isFocused = (leaves[i] === leaf)
             leaves[i]._easeDim = false
         }
+        if (expandLocked) terminalTabs._expandLockFocused(leaf)
         if (leaf && leaf.terminal && leaf._alive) {
             leaf.terminal.activate()
             _emitFocusedSignals(leaf)
@@ -2070,8 +2133,8 @@ Item {
     // its name and its branch, with the remote's url as the tooltip), a
     // sparkles glyph while the pane is handed over to an AI
     // tool, a red dot while it asks for attention, a badge while it holds a note,
-    // the expand glyphs of a terminal or browser pane (wide and whole, each
-    // shown where it applies: toggleExpanded), and a close glyph. It is drawn
+    // the expand glyphs of a terminal or browser pane (wide, tall and whole,
+    // each shown where it applies: toggleExpanded), and a close glyph. It is drawn
     // as part of the pane's frame, in the colour of
     // the frame's top edge, with the title in the profile's pane header title
     // colour, or without one in the screen's text colour, dimmed while another
@@ -2241,13 +2304,17 @@ Item {
                 opacity: hovered ? 1.0 : 0.7
             }
 
-            // Expand: over the panes beside, then over the whole tab; lit
-            // (paneHeader.litTint) and drawn pointing inward while the pane
-            // is expanded so, until it sets out back. A glyph is fitted into
-            // a square, and one as wide as wide's is drawn the shorter and
-            // thinner for it: in a square of 13, wide's arrows are as heavy
-            // as whole's in one of 11 (measured). Its inward ones are
-            // triangles, filled: the inward arrows are drawn thinner still.
+            // Expand: over the panes beside, over the panes above and below,
+            // then over the whole tab; lit (paneHeader.litTint) and drawn
+            // pointing inward while the pane is expanded so, until it sets
+            // out back. A glyph is fitted into a square, and one as wide as
+            // wide's is drawn the shorter and thinner for it: in a square of
+            // 13, wide's arrows are as heavy as whole's in one of 11
+            // (measured). Its inward ones are triangles, filled: the inward
+            // arrows are drawn thinner still. Tall's are wide's on end: its
+            // arrows, in a square of 13, as long as wide's and near as broad
+            // (measured); and, as no symbol has the triangles one above the
+            // other, wide's inward ones turned a quarter.
             HeaderGlyph {
                 id: paneExpandWideGlyph
                 readonly property bool on: splitPaneRoot.expandedMode === "wide"
@@ -2258,6 +2325,20 @@ Item {
                 dark: paneHeader.darkBackground
                 tint: on ? paneHeader.litTint : ""
                 hovered: paneHeaderMouse.overExpandWide
+                anchors.verticalCenter: parent.verticalCenter
+                opacity: on || hovered ? 1.0 : 0.6
+            }
+            HeaderGlyph {
+                id: paneExpandTallGlyph
+                readonly property bool on: splitPaneRoot.expandedMode === "tall"
+                visible: on || splitPaneRoot._canExpandTall
+                symbol: on ? "arrowtriangle.right.fill.and.line.vertical.and.arrowtriangle.left.fill"
+                           : "arrow.up.and.down"
+                rotation: on ? 90 : 0
+                pointSize: 13
+                dark: paneHeader.darkBackground
+                tint: on ? paneHeader.litTint : ""
+                hovered: paneHeaderMouse.overExpandTall
                 anchors.verticalCenter: parent.verticalCenter
                 opacity: on || hovered ? 1.0 : 0.6
             }
@@ -2299,23 +2380,31 @@ Item {
             readonly property bool overNoteBadge: _over(paneNoteBadge)
             readonly property bool overClose: _over(paneCloseGlyph)
             readonly property bool overExpandWide: _over(paneExpandWideGlyph)
+            readonly property bool overExpandTall: _over(paneExpandTallGlyph)
             readonly property bool overExpandWhole: _over(paneExpandWholeGlyph)
+            readonly property bool overExpand: overExpandWide || overExpandTall || overExpandWhole
             readonly property bool overHandover: _over(paneHandoverGlyph)
             readonly property bool overRepo: _over(paneHeaderRepo)
-            cursorShape: (overNoteBadge || overClose || overExpandWide || overExpandWhole)
+            cursorShape: (overNoteBadge || overClose || overExpand)
                          ? Qt.PointingHandCursor : Qt.ArrowCursor
             onClicked: {
                 if (overClose) {
                     splitPaneRoot._rootPane().closePane(splitPaneRoot)
                     return
                 }
+                // The glyph clicked, and how the pane was expanded, read before
+                // it takes the focus: under the expand lock that alone expands
+                // it, and moves its glyphs.
+                var expandMode = overExpandWide ? "wide" : overExpandTall ? "tall"
+                               : overExpandWhole ? "whole" : ""
+                var shownMode = splitPaneRoot.expandedMode
                 splitPaneRoot._rootPane().focusPane(splitPaneRoot)
                 if (overNoteBadge)
                     terminalTabs.openPaneNoteDialog(splitPaneRoot)
-                else if (overExpandWide || overExpandWhole)
-                    splitPaneRoot._rootPane().toggleExpanded(splitPaneRoot, overExpandWide ? "wide" : "whole")
+                else if (expandMode !== "")
+                    terminalTabs.togglePaneExpanded(splitPaneRoot, expandMode, shownMode)
             }
-            onDoubleClicked: if (!overClose && !overExpandWide && !overExpandWhole)
+            onDoubleClicked: if (!overClose && !overExpand)
                                  terminalTabs.openRenamePaneDialog(splitPaneRoot)
 
             // The repository's remote url, whole.
@@ -2329,15 +2418,19 @@ Item {
             }
 
             // What the expand glyph under the pointer does, and its key (the
-            // Pane menu's expandPaneWideAction and expandPaneWholeAction).
+            // Pane menu's expandPaneWideAction, expandPaneTallAction and
+            // expandPaneWholeAction).
             ToolTip {
-                visible: paneHeaderMouse.overExpandWide || paneHeaderMouse.overExpandWhole
+                visible: paneHeaderMouse.overExpand
                 delay: 500
                 contentItem: Text {
                     textFormat: Text.PlainText
                     text: paneHeaderMouse.overExpandWide
                           ? (paneExpandWideGlyph.on ? qsTr("Restore Pane Width (⌥⇧⌘↩)")
                                                     : qsTr("Expand Across Tab (⌥⇧⌘↩)"))
+                          : paneHeaderMouse.overExpandTall
+                          ? (paneExpandTallGlyph.on ? qsTr("Restore Pane Height (⌃⇧⌘↩)")
+                                                    : qsTr("Expand Top to Bottom (⌃⇧⌘↩)"))
                           : (paneExpandWholeGlyph.on ? qsTr("Restore Pane Size (⇧⌘↩)")
                                                      : qsTr("Expand Over Whole Tab (⇧⌘↩)"))
                 }
@@ -2755,15 +2848,16 @@ Item {
                 Keys.onPressed: function(event) {
                     _deleting = event.key === Qt.Key_Backspace || event.key === Qt.Key_Delete
                                 || event.matches(StandardKey.Cut)
-                    // The pane's expand keys (Shift+Cmd+Return, with Option or
-                    // without) reach the field only where they do not apply,
-                    // and then do nothing: Return with them would open the
-                    // address, as Return does.
+                    // The pane's expand keys (Shift+Cmd+Return, with Option,
+                    // Control or neither) reach the field only where they do
+                    // not apply, and then do nothing: Return with them would
+                    // open the address, as Return does.
                     var mods = event.modifiers & (Qt.ShiftModifier | Qt.ControlModifier
                                                   | Qt.AltModifier | Qt.MetaModifier)
                     if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
                             && (mods === (Qt.ShiftModifier | Qt.MetaModifier)
-                                || mods === (Qt.ShiftModifier | Qt.AltModifier | Qt.MetaModifier))) {
+                                || mods === (Qt.ShiftModifier | Qt.AltModifier | Qt.MetaModifier)
+                                || mods === (Qt.ShiftModifier | Qt.ControlModifier | Qt.MetaModifier))) {
                         event.accepted = true
                         return
                     }

@@ -206,14 +206,20 @@ Menu {
     }
 
     // -- The pane over the others (the Pane menu's expand items) --
-    // Only in a split tab: on a tab's only pane neither applies, ever.
-    readonly property bool _expandItemsShown: expandPaneWideAction.enabled || expandPaneWholeAction.enabled
+    // Only in a split tab: on a tab's only pane none applies, ever.
+    readonly property bool _expandItemsShown: expandPaneWideAction.enabled || expandPaneTallAction.enabled
+                                              || expandPaneWholeAction.enabled
     MenuSeparator {
         visible: contextmenu._expandItemsShown
         height: visible ? implicitHeight : 0
     }
     MenuItem {
         action: expandPaneWideAction
+        visible: contextmenu._expandItemsShown
+        height: visible ? implicitHeight : 0
+    }
+    MenuItem {
+        action: expandPaneTallAction
         visible: contextmenu._expandItemsShown
         height: visible ? implicitHeight : 0
     }

@@ -3093,13 +3093,183 @@ Item {
         return !!(rootPane && _canRearrange() && rootPane.swapWithSibling(paneMenuLeaf(currentIndex)))
     }
 
-    /// Pane > Expand Across Tab or Expand Over Whole Tab (`mode` "wide" or
-    /// "whole"), from the menu or its shortcut: the current tab's focused
-    /// pane, as a click on its header's expand glyph (SplitPane
-    /// toggleExpanded), which refuses a way that does not apply.
+    /// Pane > Expand Across Tab, Expand Top to Bottom or Expand Over Whole Tab
+    /// (`mode` "wide", "tall" or "whole"), from the menu or its shortcut: the
+    /// current tab's focused pane, as a click on its header's expand glyph
+    /// (togglePaneExpanded).
     function toggleFocusedPaneExpanded(mode) {
         var leaf = paneMenuLeaf(currentIndex)
-        if (leaf && leaf.parentSplitPane) leaf._rootPane().toggleExpanded(leaf, mode)
+        if (leaf) togglePaneExpanded(leaf, mode, leaf.expandedMode)
+    }
+
+    /// The expand glyph `mode` ("wide", "tall" or "whole") of pane `leaf`, or
+    /// the Pane menu's item or key for it: the pane expanded so, or back in
+    /// its place (SplitPane toggleExpanded, which refuses a way that does not
+    /// apply). `shownMode` is how it was expanded as it was asked, before a
+    /// click focused it: under the expand lock the focus alone expands it.
+    /// While the lock is on, the person takes over from it: the lock is let
+    /// go, as by its button, and this pane ends up as asked.
+    function togglePaneExpanded(leaf, mode, shownMode) {
+        if (!leaf || !leaf.parentSplitPane) return
+        if (!expandLocked) {
+            leaf._rootPane().toggleExpanded(leaf, mode)
+            return
+        }
+        _releaseExpandLock({ leaf: leaf, mode: shownMode === mode ? "" : mode })
+    }
+
+    // ---- The expand lock (the window bar's lock button: TitleBar) ----
+    // While it is on, the pane shown takes the whole tab: in every tab of the
+    // window, the focused pane is expanded over it ("whole": SplitPane
+    // toggleExpanded), as the lock is turned on, as a pane gets the focus,
+    // whether from its card in the sidebar, the keyboard or a click, and
+    // again once a layout change has put it back in its place. A tab is so
+    // already when it is selected. The sidebar is shown for it, to pick
+    // panes from. A pane that cannot be expanded, a simulator pane or a
+    // tab's only pane, is shown in its place, nothing over it.
+    //
+    // Only the tab in front, as the lock is turned on, grows to it: every
+    // other expansion is at once (SplitPane._expandPane `instant`), not to
+    // show the tab as it is laid out on the way. Grown from its place, as
+    // without the lock, a pane picked showed the tab so for a moment; and a
+    // tab picked in the sidebar is shown, under its fade, from the moment it
+    // is selected (_fadeSwitch).
+    //
+    // Let go, every tab of the window goes back to the pane it had expanded
+    // as the lock was turned on, the same way, if that still can be, else
+    // to none; and the sidebar goes back to how it was, unless the person
+    // showed or hid it meanwhile. A pane's expand glyph, or its Pane menu
+    // item or key, lets it go too (togglePaneExpanded). The window's own,
+    // and not saved: a window comes back unlocked, with the sidebar as it
+    // was before the lock.
+    property bool expandLocked: false
+    // What each tab had expanded as the lock was turned on: the content of
+    // the pane (its terminal or page), found again by _leafOfTerminal, as a
+    // swap moves it to another pane; and how ("wide", "tall" or "whole").
+    property var _expandLockBefore: []
+    // The lock showed the sidebar, and hides it again when let go. Cleared
+    // once the person shows or hides it (TerminalWindow.toggleSidebar): their
+    // choice stands.
+    property bool _expandLockShowedSidebar: false
+    // The pane the lock expands in the tab in front: its focused one. A
+    // focus set outside SplitPane.focusPane, as a split and a restore set
+    // it, and a tab selected, are followed once the turn is over
+    // (Qt.callLater): a change of focus sets each pane's isFocused in turn.
+    readonly property Item _expandLockTarget: expandLocked ? paneMenuLeaf(currentIndex) : null
+    on_ExpandLockTargetChanged: if (expandLocked) Qt.callLater(_applyExpandLock)
+
+    /// The window bar's lock button: the expand lock on, or off.
+    function toggleExpandLock() {
+        if (expandLocked) {
+            _releaseExpandLock(null)
+            return
+        }
+        var before = []
+        for (var i = 0; i < tabRepeater.count; i++) {
+            var root = tabRepeater.itemAt(i)
+            var p = root ? root._expandedPane : null
+            var content = p ? (p.terminal || p.browser) : null
+            if (content) before.push({ content: content, mode: root._expandMode })
+        }
+        _expandLockBefore = before
+        _expandLockShowedSidebar = !terminalWindow.sidebarShown
+        expandLocked = true
+        if (_expandLockShowedSidebar) terminalWindow.slideSidebar(true)
+        _applyExpandLock(true)
+    }
+
+    /// The expand lock let go: by its button, `asked` null; or by an expand
+    /// glyph, menu item or key of pane `asked.leaf` (togglePaneExpanded),
+    /// which ends up as that asked: expanded `asked.mode`, or, for "", in its
+    /// place.
+    function _releaseExpandLock(asked) {
+        expandLocked = false
+        expandLockRetry.stop()
+        // Each pane expanded before, where it is now. One gone, or no longer
+        // in this window, reads as null: its tab goes back to none.
+        var back = []
+        for (var j = 0; j < _expandLockBefore.length; j++) {
+            var leaf = _leafOfTerminal(_expandLockBefore[j].content)
+            if (leaf) back.push({ leaf: leaf, mode: _expandLockBefore[j].mode })
+        }
+        if (asked) back.push(asked)
+        _expandLockBefore = []
+        var shown = currentRootSplitPane()
+        for (var k = 0; k < tabRepeater.count; k++) {
+            var r = tabRepeater.itemAt(k)
+            if (!r) continue
+            // The last for the tab: the pane asked for, over the one before.
+            var want = null
+            for (var b = 0; b < back.length; b++)
+                if (back[b].leaf._rootPane() === r) want = back[b]
+            if (want && want.mode !== "" && r._expandedPane === want.leaf && r._expandMode === want.mode)
+                continue
+            // Moving, in the tab shown; at once in the others.
+            if (!(want && want.mode !== "" && r._expandPane(want.leaf, want.mode, r !== shown)))
+                r._retractPane(r === shown)
+        }
+        if (_expandLockShowedSidebar && terminalWindow.sidebarShown) terminalWindow.slideSidebar(false)
+        _expandLockShowedSidebar = false
+    }
+
+    /// While the expand lock is on: in every tab, the focused pane over the
+    /// whole tab, or, when it cannot be, nothing over it. At once, but for
+    /// the tab in front with `growFront`, as the lock is turned on. Waits for
+    /// the sidebar to be all the way in and the tabs beside it laid out
+    /// (sidebarSlide), as it is when the lock has just shown it: expanded
+    /// first, a pane's session got the size of the tab the sidebar was still
+    /// to narrow, then that one. And, tried again a moment later, while a
+    /// tab's panes cannot change: while a tab or pane is being added, or a
+    /// pane of the tab split (_canRearrange, SplitPane._rearrangeBlocked).
+    function _applyExpandLock(growFront) {
+        if (!expandLocked) return
+        if (terminalWindow.sidebarShown && !sidebarSlide.laidOut) return
+        if (!_canRearrange()) {
+            expandLockRetry.restart()
+            return
+        }
+        var front = currentRootSplitPane(), blocked = false
+        for (var i = 0; i < tabRepeater.count; i++) {
+            var instant = !(growFront === true && tabRepeater.itemAt(i) === front)
+            if (!_expandLockTab(i, instant)) blocked = true
+        }
+        if (blocked) expandLockRetry.restart()
+    }
+    function _expandLockLaidOut() { _applyExpandLock(true) }
+
+    /// SplitPane.focusPane, under the expand lock: pane `leaf` has the focus,
+    /// and is put over its tab at once, here and now. A tab the sidebar
+    /// selects is shown from the same turn on (_fadeSwitch, then
+    /// TabSidebar._selectPaneCard), and a frame drawn before a later turn
+    /// would show it as it was.
+    function _expandLockFocused(leaf) {
+        if (!expandLocked || !leaf) return
+        if (terminalWindow.sidebarShown && !sidebarSlide.laidOut) return
+        var root = leaf._rootPane()
+        for (var i = 0; i < tabRepeater.count; i++) {
+            if (tabRepeater.itemAt(i) !== root) continue
+            if (!_canRearrange() || !_expandLockTab(i, true)) expandLockRetry.restart()
+            return
+        }
+    }
+
+    /// Tab `index`'s focused pane over the whole tab, or nothing over it when
+    /// it cannot be: `instant` or moving. False while the tab's panes cannot
+    /// change.
+    function _expandLockTab(index, instant) {
+        var root = tabRepeater.itemAt(index)
+        var leaf = paneMenuLeaf(index)
+        if (!root || !leaf || !leaf._alive || leaf._rootPane() !== root) return true
+        if (root._rearrangeBlocked()) return false
+        if (root._expandedPane === leaf && root._expandMode === "whole") return true
+        if (leaf._canExpandWhole) root._expandPane(leaf, "whole", instant)
+        else root._retractPane(!instant)
+        return true
+    }
+    Timer {
+        id: expandLockRetry
+        interval: 100
+        onTriggered: tabsRoot._applyExpandLock()
     }
 
     /// Rotate Split: the parent split of the current tab's focused pane turns,
@@ -4182,6 +4352,11 @@ Item {
     SidebarSlide {
         id: sidebarSlide
         Component.onCompleted: follow(terminalWindow.sidebarShown, false)
+        // The expand lock waits for it (_applyExpandLock); once the tabs
+        // have their new size, for the pane in front to grow from where it
+        // is now. A function of its own: Qt.callLater runs a function once
+        // a turn, with the arguments it was last given.
+        onLaidOutChanged: if (laidOut && tabsRoot.expandLocked) Qt.callLater(tabsRoot._expandLockLaidOut)
     }
     Connections {
         target: terminalWindow
@@ -4611,6 +4786,7 @@ Item {
         // The Pane menu's, which act on the current tab's focused pane: the
         // right click that opens this menu focuses the field's pane first.
         MenuItem { action: expandPaneWideAction }
+        MenuItem { action: expandPaneTallAction }
         MenuItem { action: expandPaneWholeAction }
     }
     /// The address menu of browser pane `pane`, at the point (x, y) of its
@@ -5510,6 +5686,9 @@ Item {
                         tabsRoot.broadcastAllTabMetadata()
                         if (sendNow)
                             tabsRoot.sendTabPaneMetas(index)
+                        // The change put the expanded pane back in its place
+                        // (SplitPane): the expand lock expands its pane again.
+                        if (tabsRoot.expandLocked) Qt.callLater(tabsRoot._applyExpandLock)
                     }
                     onBadgeCountChanged: {
                         var count = totalBadgeCount()

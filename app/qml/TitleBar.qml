@@ -156,8 +156,10 @@ Rectangle {
     // Shows or hides the tab sidebar, as View > Show Sidebar (Hide Sidebar)
     // does: it triggers that action, and its tooltip has the action's text
     // and shortcut. The tab sidebar's top bar has it too, in full screen.
+    // Lit while the expand lock (ExpandLockButton) has it shown.
     component SidebarButton: BarButton {
         symbol: "sidebar.left"
+        lit: terminalTabs.expandLocked && terminalWindow.sidebarShown
         text: sidebarAction.text
         shortcutKeys: String(sidebarAction.shortcut)
         onClicked: sidebarAction.trigger()
@@ -225,13 +227,26 @@ Rectangle {
         }
     }
 
+    // The expand lock (TerminalTabs.toggleExpandLock), lit while it is on:
+    // every pane the window shows takes its whole tab, picked from the
+    // sidebar it shows.
+    component ExpandLockButton: BarButton {
+        property QtObject tabs: null
+        readonly property bool on: !!tabs && tabs.expandLocked
+        symbol: "arrow.up.left.and.arrow.down.right.rectangle"
+        lit: on
+        text: on ? qsTr("Unlock Full Expand") : qsTr("Lock Full Expand")
+        onClicked: if (tabs) tabs.toggleExpandLock()
+    }
+
     // The buttons at the bar's right end: the bell, with the window's unread
     // count, which selects the next tab that shows a badge; the browser,
     // as Pane > Split Right with Browser…, whose menu, held down, turns
     // Block Ads and Trackers on and off; the simulator, as Pane > Split Right
     // with Simulator, lit while the tab in front has a simulator pane; the
-    // split buttons; and the +, as Shell > New Tab. The tab sidebar's top bar has
-    // them too, in full screen. `tabs` is the window's TerminalTabs.
+    // expand lock; the split buttons; and the +, as Shell > New Tab. The tab
+    // sidebar's top bar has them too, in full screen. `tabs` is the window's
+    // TerminalTabs.
     // The + shows no shortcut: New Tab's is a standard key, which
     // String(shortcut) gives as a number.
     component TrailingButtons: Row {
@@ -261,6 +276,10 @@ Rectangle {
             text: splitSimulatorRightAction.text
             enabled: splitSimulatorRightAction.enabled
             onClicked: splitSimulatorRightAction.trigger()
+        }
+        ExpandLockButton {
+            tabs: trailing.tabs
+            dark: trailing.dark
         }
         SplitButtons {
             dark: trailing.dark

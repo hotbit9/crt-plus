@@ -80,6 +80,7 @@ MenuBar {
         MenuItem { action: paneHeaderAction }
         MenuSeparator {}
         MenuItem { action: expandPaneWideAction }
+        MenuItem { action: expandPaneTallAction }
         MenuItem { action: expandPaneWholeAction }
         MenuSeparator {}
         MenuItem { action: nextPaneAction }

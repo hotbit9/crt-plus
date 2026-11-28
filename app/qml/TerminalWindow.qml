@@ -304,7 +304,8 @@ ApplicationWindow {
         state.geometry = {"x": x, "y": y + titleBarHeight,
                           "width": width, "height": height - titleBarHeight}
         state.fullscreen = fullscreen
-        state.sidebarShown = sidebarShown
+        // As it was before the expand lock showed it: the lock is not saved.
+        state.sidebarShown = sidebarShown && !terminalTabs._expandLockShowedSidebar
         state.sidebarWidth = sidebarWidth
         state.defaultProfileString = defaultProfileString
         return state
@@ -370,15 +371,24 @@ ApplicationWindow {
     // Its width, set by dragging its edge (TabSidebar). It starts as
     // appSettings.sidebarWidth, which follows the last one set.
     property real sidebarWidth: appSettings.defaultSidebarWidth
-    // True only while toggleSidebar() changes sidebarShown: the sidebar then
+    // True only while slideSidebar() changes sidebarShown: the sidebar then
     // slides in or out (TerminalTabs). Set any other way, as a restore sets
     // it, the sidebar shows or hides at once.
     property bool _sidebarSlides: false
     function toggleSidebar() {
-        _sidebarSlides = true
-        sidebarShown = !sidebarShown
-        _sidebarSlides = false
+        slideSidebar(!sidebarShown)
         appSettings.sidebarShown = sidebarShown
+        // The person's choice, which stands once the expand lock that showed
+        // the sidebar is let go (TerminalTabs._releaseExpandLock).
+        terminalTabs._expandLockShowedSidebar = false
+    }
+    /// The sidebar shown or hidden, sliding, as Show Sidebar and Hide Sidebar
+    /// do, without making it the one new windows start with: the expand
+    /// lock's (TerminalTabs.toggleExpandLock).
+    function slideSidebar(shown) {
+        _sidebarSlides = true
+        sidebarShown = shown
+        _sidebarSlides = false
     }
 
     menuBar: WindowMenu { }
@@ -800,12 +810,14 @@ ApplicationWindow {
             checked = Qt.binding(function() { return _menuPaneInSplit && _menuPane.paneHeaderShown })
         }
     }
-    // The focused pane over the panes beside it, or over the whole tab, as
-    // its header's expand glyphs draw it (SplitPane.toggleExpanded): only
-    // where that way applies, and again to put it back; the other one turns
-    // it the other way. The whole tab on Shift+Cmd+Return, other terminals'
-    // key for a pane over its tab; not Cmd+Return alone, which pages take to
-    // send what is typed in them.
+    // The focused pane over the panes beside it, over the panes above and
+    // below it, or over the whole tab, as its header's expand glyphs draw it
+    // (SplitPane.toggleExpanded): only where that way applies, and again to
+    // put it back; another one turns it that way. Each lets the window's
+    // expand lock go, as the glyphs do (TerminalTabs.togglePaneExpanded).
+    // The whole tab on Shift+Cmd+Return, other terminals' key for a pane over
+    // its tab; not Cmd+Return alone, which pages take to send what is typed
+    // in them. Across with Option added, top to bottom with Control.
     Action {
         id: expandPaneWideAction
         text: _menuPaneInSplit && _menuPane.expandedMode === "wide" ? qsTr("Restore Pane Width")
@@ -813,6 +825,14 @@ ApplicationWindow {
         shortcut: "Meta+Alt+Shift+Return"
         enabled: _menuPaneInSplit && (_menuPane.expandedMode === "wide" || _menuPane._canExpandWide)
         onTriggered: terminalTabs.toggleFocusedPaneExpanded("wide")
+    }
+    Action {
+        id: expandPaneTallAction
+        text: _menuPaneInSplit && _menuPane.expandedMode === "tall" ? qsTr("Restore Pane Height")
+                                                                    : qsTr("Expand Top to Bottom")
+        shortcut: "Ctrl+Meta+Shift+Return"
+        enabled: _menuPaneInSplit && (_menuPane.expandedMode === "tall" || _menuPane._canExpandTall)
+        onTriggered: terminalTabs.toggleFocusedPaneExpanded("tall")
     }
     Action {
         id: expandPaneWholeAction

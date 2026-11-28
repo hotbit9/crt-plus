@@ -5486,6 +5486,15 @@ QSGNode *NativeWebView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
     return opacityNode;
 }
 
+// No frame shows the page while what is drawn over it covers it all, so it
+// need not wait for its picture as setFrozen's does (as while a dialog waits).
+// Hidden before its picture comes, the page shows nothing where it is, which
+// is only right while it is covered so.
+void NativeWebView::hideUnderCover()
+{
+    hideBehindSnapshot();
+}
+
 // GUI thread, once a frame that may hold the picture has been presented.
 void NativeWebView::hideBehindSnapshot()
 {
