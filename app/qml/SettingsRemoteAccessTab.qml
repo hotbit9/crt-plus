@@ -253,6 +253,31 @@ Flickable {
             }
         }
 
+        // CONNECTED PANES //////////////////////////////////////////////////////
+        // Whether a pane a device is attached to is locked on this Mac
+        // (appSettings.lockRemotePanes, TerminalContainer). Applies at once,
+        // also to panes a device is attached to now.
+        SectionHeader {
+            text: qsTr("Connected Panes")
+            visible: remoteAccessBackend.enabled
+        }
+
+        StyledCheckBox {
+            text: qsTr("Lock a pane while a device is connected to it")
+            Layout.fillWidth: true
+            visible: remoteAccessBackend.enabled
+            onCheckedChanged: appSettings.lockRemotePanes = checked
+            Binding on checked { value: appSettings.lockRemotePanes }
+        }
+
+        Label {
+            Layout.fillWidth: true
+            wrapMode: Text.WordWrap
+            opacity: 0.6
+            visible: remoteAccessBackend.enabled
+            text: qsTr("On, the pane is covered on this Mac and takes no typing until you choose Restore Control, which disconnects the device from it. Off, the pane stays live here as well: you and the device both see it and can type in it. Binoculars on its tab or its header, or “Shared” in the window's title, show that a device is connected; clicking the binoculars on the pane's header, or right-clicking the pane, disconnects it.")
+        }
+
         // PORT /////////////////////////////////////////////////////////////////
         SectionHeader {
             text: qsTr("Network")

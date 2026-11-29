@@ -2447,7 +2447,9 @@ Item {
     // then, on the right, the repository its folder is in (where it is hosted,
     // its name and its branch, with the remote's url as the tooltip), a
     // sparkles glyph while the pane is handed over to an AI
-    // tool, a red dot while it asks for attention, a badge while it holds a note,
+    // tool, binoculars while a remote client is attached to a pane left
+    // unlocked (appSettings.lockRemotePanes off), a red dot while it asks
+    // for attention, a badge while it holds a note,
     // the expand glyphs of a terminal or browser pane (wide, tall and whole,
     // each shown where it applies: toggleExpanded), and a close glyph. It is drawn
     // as part of the pane's frame, in the colour of
@@ -2456,7 +2458,8 @@ Item {
     // pane has the focus. Clicking focuses the pane,
     // double-clicking renames it, the note badge opens its note as the tab
     // strip's note glyph does, an expand glyph expands the pane or puts it
-    // back, and the close glyph closes the pane.
+    // back, the binoculars disconnect the device from the pane, and the
+    // close glyph closes the pane.
     Rectangle {
         id: paneHeader
         readonly property QtObject ps: splitPaneRoot.effectiveProfile
@@ -2592,6 +2595,25 @@ Item {
                 opacity: 0.7
             }
 
+            // A remote client attached to this pane's session, while Settings >
+            // Remote Access leaves such a pane live (appSettings.lockRemotePanes
+            // off): the tab strip's marker, lit as an expand glyph that is on
+            // (paneHeader.litTint), the device named in its tooltip. A click
+            // disconnects the device from this pane, as the cover's Restore
+            // Control does on a locked one (TerminalContainer); so does the
+            // terminal's menu (FullContextMenu).
+            HeaderGlyph {
+                id: paneRemoteGlyph
+                visible: !appSettings.lockRemotePanes
+                         && !!splitPaneRoot.terminal && splitPaneRoot.terminal.remoteOwnsSize
+                symbol: "binoculars.fill"
+                pointSize: 12
+                dark: paneHeader.darkBackground
+                tint: paneHeader.litTint
+                hovered: paneHeaderMouse.overRemote
+                anchors.verticalCenter: parent.verticalCenter
+            }
+
             // Asks for attention: a dot, as the header is too low for the bell.
             Rectangle {
                 visible: splitPaneRoot.shownBadgeCount > 0
@@ -2699,8 +2721,9 @@ Item {
             readonly property bool overExpandWhole: _over(paneExpandWholeGlyph)
             readonly property bool overExpand: overExpandWide || overExpandTall || overExpandWhole
             readonly property bool overHandover: _over(paneHandoverGlyph)
+            readonly property bool overRemote: _over(paneRemoteGlyph)
             readonly property bool overRepo: _over(paneHeaderRepo)
-            cursorShape: (overNoteBadge || overClose || overExpand)
+            cursorShape: (overNoteBadge || overClose || overExpand || overRemote)
                          ? Qt.PointingHandCursor : Qt.ArrowCursor
             onClicked: {
                 if (overClose) {
@@ -2713,13 +2736,18 @@ Item {
                 var expandMode = overExpandWide ? "wide" : overExpandTall ? "tall"
                                : overExpandWhole ? "whole" : ""
                 var shownMode = splitPaneRoot.expandedMode
+                var remote = overRemote
                 splitPaneRoot._rootPane().focusPane(splitPaneRoot)
-                if (overNoteBadge)
+                if (remote) {
+                    // Detaches every remote client from this pane's session
+                    // only; the daemon's reply clears the glyph.
+                    if (splitPaneRoot.terminal) splitPaneRoot.terminal.restoreSessionControl()
+                } else if (overNoteBadge)
                     terminalTabs.openPaneNoteDialog(splitPaneRoot)
                 else if (expandMode !== "")
                     terminalTabs.togglePaneExpanded(splitPaneRoot, expandMode, shownMode)
             }
-            onDoubleClicked: if (!overClose && !overExpand)
+            onDoubleClicked: if (!overClose && !overExpand && !overRemote)
                                  terminalTabs.openRenamePaneDialog(splitPaneRoot)
 
             // The repository's remote url, whole.
@@ -2759,6 +2787,21 @@ Item {
                 contentItem: Text {
                     textFormat: Text.PlainText
                     text: terminalTabs.handoverTooltip(splitPaneRoot.handedOver)
+                }
+            }
+
+            // The remote marker's: the device, worded as the cover's title
+            // (TerminalContainer), and what a click does. The device's name
+            // comes from the remote client, drawn as plain text.
+            ToolTip {
+                visible: paneHeaderMouse.overRemote
+                delay: 500
+                contentItem: Text {
+                    readonly property string device: splitPaneRoot.terminal
+                                                     ? (splitPaneRoot.terminal.remoteControllerName || "") : ""
+                    textFormat: Text.PlainText
+                    text: device !== "" ? qsTr("Connected to %1 — click to disconnect").arg(device)
+                                        : qsTr("Remote device connected — click to disconnect")
                 }
             }
         }

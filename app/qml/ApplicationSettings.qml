@@ -69,6 +69,13 @@ QtObject {
     // Closing a tab or window DELETES any note on it, so by default the app asks
     // first. Off for anyone who finds the prompt more annoying than the loss.
     property bool confirmNoteDeletion: true
+    // Whether a pane is locked on this Mac while a remote client is attached to
+    // its session: covered, blurred and its terminal disabled, until Restore
+    // Control detaches the client (TerminalContainer). Off, the pane stays live
+    // here too, and its header and menu tell of the client instead (SplitPane,
+    // FullContextMenu). The lock is the Mac's alone: the daemon takes input
+    // from every attached client either way.
+    property bool lockRemotePanes: true
     // Shared with every client. The Mac sends its value on each connect and each
     // change here; a change made on a remote client arrives through the daemon
     // and is applied WITHOUT being sent back.
@@ -651,6 +658,7 @@ QtObject {
             "burnInQuality": burnInQuality,
             "autoRestoreSessions": autoRestoreSessions,
             "confirmNoteDeletion": confirmNoteDeletion,
+            "lockRemotePanes": lockRemotePanes,
             "attentionChars": attentionChars,
             "autoAnswerPermissions": autoAnswerPermissions,
             "autoAnswerMcp": autoAnswerMcp,
@@ -872,6 +880,9 @@ QtObject {
                 !== undefined ? settings.autoRestoreSessions : autoRestoreSessions
         confirmNoteDeletion = settings.confirmNoteDeletion
                 !== undefined ? settings.confirmNoteDeletion : confirmNoteDeletion
+        // Only a real boolean: anything else keeps the lock on.
+        if (typeof settings.lockRemotePanes === "boolean")
+            lockRemotePanes = settings.lockRemotePanes
 
         attentionChars = settings.attentionChars !== undefined ? settings.attentionChars : attentionChars
 
@@ -2177,7 +2188,7 @@ QtObject {
         var settingsProps = [
             "effectsFrameSkip", "windowScaling", "showTerminalSize", "showMenubar",
             "bloomQuality", "burnInQuality", "autoRestoreSessions", "attentionChars",
-            "confirmNoteDeletion", "aiMayAnswerPrompts", "aiNudges", "aiQuietNotice", "aiQuietNoticeSeconds", "aiToolsSetupOffered", "aiClaudeToolsAllowed", "aiAnswerRules",
+            "confirmNoteDeletion", "lockRemotePanes", "aiMayAnswerPrompts", "aiNudges", "aiQuietNotice", "aiQuietNoticeSeconds", "aiToolsSetupOffered", "aiClaudeToolsAllowed", "aiAnswerRules",
             "aiAnswerAutomatically", "aiMaySendToTabs", "aiMayCloseTabs", "aiMayCloseAnyTab", "aiAllowOutsideTools",
             "aiMayChangeProfiles", "aiMayRenameAny", "aiMaySetAudioInput", "autoAnswerPermissions", "autoAnswerMcp", "scrollSpeed", "unfocusedPaneDim", "paneHeadersShown",
             "sidebarShown", "sidebarWidth", "tabBarWithSidebar", "sidebarColor", "sidebarOpacity",

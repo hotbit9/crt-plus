@@ -80,6 +80,12 @@ ShaderTerminal {
     property alias autoAnswerPhrasesExplicit: terminal.autoAnswerPhrasesExplicit
     readonly property bool remoteControlOverlayVisible: remoteControlLoader.item
                                                      && remoteControlLoader.item.visible
+    // Whether a remote client attached to this pane's session locks the pane
+    // here: the overlay below covers it and its terminal takes no input, until
+    // Restore Control. Settings > Remote Access can leave the pane live instead
+    // (appSettings.lockRemotePanes); bound, so turning it either way applies to
+    // a pane that already has a client attached.
+    readonly property bool remoteLocked: terminal.remoteOwnsSize && appSettings.lockRemotePanes
     property bool sessionSizeActive: true
     property bool backgroundSizeActive: false
     signal sessionFinished()
@@ -276,7 +282,7 @@ ShaderTerminal {
         width: mainShader.width
         height: mainShader.height
         z: 100
-        active: terminal.remoteOwnsSize || (item && item.opacity > 0)
+        active: mainShader.remoteLocked || (item && item.opacity > 0)
         asynchronous: false
 
         sourceComponent: Item {
@@ -289,7 +295,7 @@ ShaderTerminal {
 
             states: State {
                 name: "active"
-                when: terminal.remoteOwnsSize
+                when: mainShader.remoteLocked
                 PropertyChanges { target: remoteControlHost; visible: true; opacity: 1; blurRadius: 64 }
             }
 

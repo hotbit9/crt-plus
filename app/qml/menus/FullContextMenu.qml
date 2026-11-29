@@ -204,6 +204,20 @@ Menu {
         height: visible ? implicitHeight : 0
         onTriggered: sessionManager.takeBackTab(ksession.sessionId)
     }
+    // This pane's session, while a remote client is attached to it and the
+    // pane is left live (appSettings.lockRemotePanes off): what the cover's
+    // Restore Control does on a locked pane (TerminalContainer). The daemon
+    // detaches every remote client from this session only; they stay
+    // connected, and attached to their other sessions. No device name in the
+    // label: it comes from the remote client, and the style's label reads
+    // markup. The pane header's binoculars name it, and a click on them does
+    // the same as this (SplitPane).
+    MenuItem {
+        text: qsTr("Disconnect Device from This Pane")
+        visible: ksession.remoteOwnsSize && !appSettings.lockRemotePanes
+        height: visible ? implicitHeight : 0
+        onTriggered: ksession.restoreSessionControl()
+    }
 
     // -- The pane over the others (the Pane menu's expand items) --
     // Only in a split tab: on a tab's only pane none applies, ever.
