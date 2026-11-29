@@ -1017,6 +1017,70 @@ Item{
             }
         }
 
+        // The device's name at the right end of a prompt a paired device typed to
+        // Claude Code (TerminalDisplay::promptTags, which also says where). Drawn
+        // inside kterminal in the colours of its plain text, so the CRT effects
+        // take it as they take the text. The name is plain text, never markup.
+        Repeater {
+            // A count, not the list: the list is a new one each time a tag
+            // moves, so on every scroll, and a Repeater makes all its items
+            // anew for a new list but keeps them while the count stays.
+            model: kterminal.promptTags.length
+
+            delegate: Rectangle {
+                id: promptTag
+
+                required property int index
+                // Undefined for a moment when the list gets shorter, until the
+                // Repeater drops this item.
+                readonly property var tag: kterminal.promptTags[index]
+                readonly property color ink: kterminal.plainForegroundColor
+                // The first of the prompt's rows with room for the tag at its
+                // right end, a cell clear of its text; else the line under the
+                // prompt, the tag never covering the prompt's words. Only with
+                // no room there either, its last row.
+                readonly property var row: {
+                    if (!tag)
+                        return null
+                    var rows = tag.rows
+                    var room = tag.right - width - kterminal.fontMetrics.width
+                    for (var i = 0; i < rows.length; ++i) {
+                        if (rows[i].free <= room)
+                            return rows[i]
+                    }
+                    if (tag.below && tag.below.free <= room)
+                        return tag.below
+                    return rows.length > 0 ? rows[rows.length - 1] : null
+                }
+
+                visible: row !== null && row.shown
+                height: tag ? Math.max(6, Math.round(tag.height * 0.8)) : 0
+                width: label.width + height
+                radius: height / 2
+                x: tag ? tag.right - width : 0
+                y: row !== null ? row.y + Math.round((tag.height - height) / 2) : 0
+                // Opaque, so text under it (a prompt with no row to spare) does
+                // not show through.
+                color: Qt.tint(kterminal.plainBackgroundColor, Qt.rgba(ink.r, ink.g, ink.b, 0.16))
+                border.width: 1
+                border.color: Qt.rgba(ink.r, ink.g, ink.b, 0.6)
+
+                Text {
+                    id: label
+                    anchors.centerIn: parent
+                    width: Math.min(implicitWidth, Math.max(promptTag.height, kterminal.width * 0.4))
+                    text: !promptTag.tag ? ""
+                          : promptTag.tag.name !== "" ? promptTag.tag.name
+                          : qsTr("Device")
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    color: promptTag.ink
+                    font.family: kterminal.font.family
+                    font.pixelSize: Math.max(5, Math.round(promptTag.height * 0.7))
+                }
+            }
+        }
+
         // Track last applied font parameters to skip redundant recalculations.
         // Profile sync on tab switch re-fires terminalFontChanged even when
         // nothing changed, which would trigger setVTFont → SIGWINCH, causing

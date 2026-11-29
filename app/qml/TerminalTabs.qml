@@ -5546,6 +5546,19 @@ Item {
                                         tabsRoot.openNoteDialog(index, false)
                                     }
                                 }
+
+                                // A double click on the tab's title renames it,
+                                // as Rename Tab… does; not on its close button,
+                                // note or handed-over glyph. After the handler,
+                                // as the prompt waits in a loop of its own.
+                                onDoubleClicked: function(mouse) {
+                                    if (mouse.button !== Qt.LeftButton || _dragged
+                                            || _isOverCloseBtn(mouse.x, mouse.y)
+                                            || overNoteGlyph || overHandoverGlyph)
+                                        return
+                                    var tabIndex = index
+                                    Qt.callLater(function() { tabsRoot.openRenameDialog(tabIndex) })
+                                }
                             }
                         }
                     }

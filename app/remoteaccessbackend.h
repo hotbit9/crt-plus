@@ -47,6 +47,8 @@ class RemoteAccessBackend : public QObject {
     // (a PairingOutcome), deviceName, error}; empty once a device pairs or a new
     // code is asked for.
     Q_PROPERTY(QVariantMap pairingFailure READ pairingFailure NOTIFY pairingFailureChanged)
+    // The most bytes of UTF-8 in a paired device's name: PAIRED_DEVICE_NAME_MAX.
+    Q_PROPERTY(int deviceNameMaxBytes READ deviceNameMaxBytes CONSTANT)
 
 public:
     explicit RemoteAccessBackend(QObject *parent = nullptr);
@@ -68,6 +70,7 @@ public:
     int deviceStoreState() const;
     QString deviceStoreError() const;
     QVariantMap pairingFailure() const;
+    int deviceNameMaxBytes() const;
 
     Q_INVOKABLE void generatePairingCode();
     Q_INVOKABLE void refreshStatus();
@@ -75,6 +78,15 @@ public:
     Q_INVOKABLE void refreshPairedDevices();
     Q_INVOKABLE void disconnectDevice(int clientFd);
     Q_INVOKABLE void revokeDevice(const QString &deviceId);
+    // The name the person gives a paired device on this Mac: control
+    // characters become spaces, spaces at either end go, and it is cut to
+    // PAIRED_DEVICE_NAME_MAX bytes of UTF-8 at a character's boundary. Empty, or
+    // the device's own name, gives it back its own. Sent only when it changes
+    // the name the device has; the daemon answers with the list again.
+    Q_INVOKABLE void renameDevice(const QString &deviceId, const QString &name);
+    // Whether `name` fits in a device's name (PAIRED_DEVICE_NAME_MAX bytes of
+    // UTF-8), for a field to stop where the name would be cut.
+    Q_INVOKABLE bool deviceNameFits(const QString &name) const;
 
 signals:
     void enabledChanged();

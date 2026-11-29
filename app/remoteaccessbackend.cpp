@@ -233,6 +233,51 @@ void RemoteAccessBackend::revokeDevice(const QString &deviceId)
     dc->sendRevokeDevice(deviceId);
 }
 
+void RemoteAccessBackend::renameDevice(const QString &deviceId, const QString &name)
+{
+    auto *dc = DaemonClient::instance();
+    if (!dc->isConnected())
+        return;
+    // As the daemon takes it (auth_custom_name_valid): no control character
+    // (C0, DEL, C1: QChar::Other_Control), no space at either end, at most
+    // PAIRED_DEVICE_NAME_MAX bytes.
+    QString clean = name;
+    for (QChar &c : clean) {
+        if (c.category() == QChar::Other_Control)
+            c = QLatin1Char(' ');
+    }
+    clean = clean.trimmed();
+    QByteArray utf8 = clean.toUtf8();
+    if (utf8.size() > qsizetype(PAIRED_DEVICE_NAME_MAX)) {
+        qsizetype cut = qsizetype(PAIRED_DEVICE_NAME_MAX);
+        while (cut > 0 && (static_cast<uchar>(utf8.at(cut)) & 0xC0) == 0x80)
+            --cut;   // utf8[cut] goes on with the character before it
+        clean = QString::fromUtf8(utf8.left(cut)).trimmed();
+    }
+    for (const QVariant &v : std::as_const(_pairedDevices)) {
+        const QVariantMap device = v.toMap();
+        if (device.value(QStringLiteral("deviceId")).toString() != deviceId)
+            continue;
+        // Its own name back is no name of the person's: the device keeps going
+        // by its own, should it pair again under another.
+        if (clean == device.value(QStringLiteral("ownName")).toString())
+            clean.clear();
+        if (clean != device.value(QStringLiteral("customName")).toString())
+            dc->sendDeviceRename(deviceId, clean);
+        return;
+    }
+}
+
+bool RemoteAccessBackend::deviceNameFits(const QString &name) const
+{
+    return name.toUtf8().size() <= qsizetype(PAIRED_DEVICE_NAME_MAX);
+}
+
+int RemoteAccessBackend::deviceNameMaxBytes() const
+{
+    return int(PAIRED_DEVICE_NAME_MAX);
+}
+
 void RemoteAccessBackend::_onPairingCodeReceived(const QString &code, qint64 expiresAt)
 {
     _pairingCode = code;

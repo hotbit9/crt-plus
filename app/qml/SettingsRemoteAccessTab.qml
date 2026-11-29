@@ -34,6 +34,33 @@ Flickable {
     property string revokingDeviceId: ""
     property var remoteAccessBackend: null
 
+    // The paired device whose name is being edited, or "".
+    property string renamingDeviceId: ""
+    // The paired devices as the list shows them. Every new list (statusPollTimer
+    // asks for one every 5 seconds) makes the Repeater build its rows again,
+    // and the name being edited would go with its field: so the list holds
+    // still while a name is edited, and takes the latest when the edit ends --
+    // or when Remote Access is turned off, which ends it.
+    property var latestDevices: remoteAccessBackend.enabled ? remoteAccessBackend.pairedDevices : []
+    property var shownDevices: []
+    onLatestDevicesChanged: {
+        if (!remoteAccessBackend.enabled)
+            renamingDeviceId = ""
+        if (renamingDeviceId === "")
+            shownDevices = latestDevices
+    }
+    onRenamingDeviceIdChanged: if (renamingDeviceId === "") shownDevices = latestDevices
+
+    // A name field's edit ended with the name typed: Return, or the field
+    // losing focus -- also to another row's Rename, whose edit goes on. The
+    // daemon answers with the list (RemoteAccessBackend::renameDevice). Sent
+    // before the edit ends, which builds the rows again.
+    function commitRename(deviceId, text) {
+        remoteAccessBackend.renameDevice(deviceId, text)
+        if (renamingDeviceId === deviceId)
+            renamingDeviceId = ""
+    }
+
     Timer {
         id: revokeResetTimer
         interval: 5000
@@ -81,6 +108,19 @@ Flickable {
         return qsTr("Revoking…")
     }
 
+    // Under a paired device's name: while it is edited, how the edit ends;
+    // otherwise, with a name the person gave it, the one it gave itself. That
+    // name goes in last, so a "%1" in it stays text.
+    function renameNoteText(renaming, customName, ownName) {
+        if (renaming)
+            return ownName === ""
+                   ? qsTr("OK or Return renames it, Cancel or Escape leaves it. Left empty, it goes by its own name.")
+                   : qsTr("OK or Return renames it, Cancel or Escape leaves it. Left empty, it goes by its own name, “%1”.").arg(ownName)
+        if (customName === "" || ownName === "")
+            return ""
+        return ownName
+    }
+
     function deviceIconSymbol(name) {
         if (!name) return "desktopcomputer"
         var lower = name.toLowerCase()
@@ -92,6 +132,7 @@ Flickable {
 
     // Refresh status and device list when tab becomes visible
     Component.onCompleted: {
+        shownDevices = latestDevices
         if (remoteAccessBackend.enabled) {
             remoteAccessBackend.refreshStatus()
             remoteAccessBackend.refreshDevices()
@@ -461,9 +502,11 @@ Flickable {
         }
 
         Repeater {
-            model: remoteAccessBackend.enabled ? remoteAccessBackend.pairedDevices : []
+            model: shownDevices
 
             Rectangle {
+                id: deviceRow
+                property bool renaming: renamingDeviceId !== "" && renamingDeviceId === modelData.deviceId
                 Layout.fillWidth: true
                 Layout.leftMargin: 4
                 Layout.rightMargin: 4
@@ -493,7 +536,9 @@ Flickable {
                             // provider returns a pixmap with a larger intrinsic size.
                             width: 24
                             height: 24
-                            source: "image://sfsymbol/" + deviceIconSymbol(modelData.deviceName) + "?size=24&mono=1&dark=" + (isDark ? "1" : "0")
+                            // By the name the device gave itself: one the person gives it
+                            // says nothing of what it is.
+                            source: "image://sfsymbol/" + deviceIconSymbol(modelData.ownName || modelData.deviceName) + "?size=24&mono=1&dark=" + (isDark ? "1" : "0")
                             sourceSize.width: 24
                             sourceSize.height: 24
                             fillMode: Image.PreserveAspectFit
@@ -506,10 +551,65 @@ Flickable {
                         Layout.fillWidth: true
                         spacing: 2
 
+                        // Filling the width lets the column take the row's room in
+                        // every row; a column with no such child stops at its own
+                        // width, and the row spreads what is left between its items.
                         Label {
+                            visible: !deviceRow.renaming
+                            Layout.fillWidth: true
+                            elide: Text.ElideRight
                             textFormat: Text.PlainText
                             text: modelData.deviceName || qsTr("Unknown Device")
                             font.bold: true
+                        }
+
+                        // The name the Mac calls the device by, in its place while
+                        // it is edited (Rename): Return or leaving the field keeps
+                        // it, Escape drops it, empty gives the device its own.
+                        TextField {
+                            id: nameField
+                            visible: deviceRow.renaming
+                            Layout.fillWidth: true
+                            selectByMouse: true
+                            // In characters; deviceNameFits holds it to the bytes
+                            // the daemon takes (PAIRED_DEVICE_NAME_MAX).
+                            maximumLength: remoteAccessBackend.deviceNameMaxBytes
+                            property string lastFit: ""
+                            onTextChanged: {
+                                if (remoteAccessBackend.deviceNameFits(text)) {
+                                    lastFit = text
+                                    return
+                                }
+                                var at = cursorPosition - (text.length - lastFit.length)
+                                text = lastFit
+                                cursorPosition = Math.max(0, Math.min(at, text.length))
+                            }
+                            // From Rename to Escape or the edit's end: the field
+                            // also loses focus as it hides, which ends nothing then.
+                            property bool editing: false
+                            // The edit's two ends, for the keys and OK / Cancel alike.
+                            function commitEdit() {
+                                if (!editing)
+                                    return
+                                editing = false
+                                commitRename(modelData.deviceId, text)
+                            }
+                            function cancelEdit() {
+                                editing = false
+                                if (renamingDeviceId === modelData.deviceId)
+                                    renamingDeviceId = ""
+                            }
+                            onEditingFinished: commitEdit()
+                            Keys.onEscapePressed: cancelEdit()
+                        }
+
+                        Label {
+                            visible: text !== ""
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                            opacity: 0.6
+                            textFormat: Text.PlainText
+                            text: renameNoteText(deviceRow.renaming, modelData.customName || "", modelData.ownName || "")
                         }
 
                         RowLayout {
@@ -556,56 +656,97 @@ Flickable {
                         }
                     }
 
-                    // Disconnect button (only when connected)
-                    Button {
-                        visible: modelData.connected
-                        text: qsTr("Disconnect")
+                    // The row's buttons, together at its right end: spaced alike
+                    // whichever of them show.
+                    RowLayout {
+                        spacing: 6
                         Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
-                        contentItem: Label { text: parent.text; color: "#e53935"; horizontalAlignment: Text.AlignHCenter }
-                        onClicked: remoteAccessBackend.disconnectDevice(modelData.fd)
-                    }
 
-                    // Invisible spacer when not connected to keep labels aligned
-                    Item {
-                        visible: !modelData.connected
-                        implicitWidth: disconnectSizer.implicitWidth + 6
-                        implicitHeight: disconnectSizer.implicitHeight
-                        Button { id: disconnectSizer; text: qsTr("Disconnect"); visible: false }
-                    }
+                        // Disconnect button (only when connected)
+                        Button {
+                            visible: modelData.connected
+                            text: qsTr("Disconnect")
+                            Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+                            contentItem: Label { text: parent.text; color: "#e53935"; horizontalAlignment: Text.AlignHCenter }
+                            onClicked: remoteAccessBackend.disconnectDevice(modelData.fd)
+                        }
 
-                    // Revoke / Cancel buttons
-                    Button {
-                        visible: !revokeBtn.confirming
-                        text: qsTr("Revoke")
-                        contentItem: Label { text: parent.text; color: palette.text; horizontalAlignment: Text.AlignHCenter }
-                        Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
-                        onClicked: {
-                            revokingDeviceId = modelData.deviceId
-                            revokeResetTimer.restart()
+                        // Invisible spacer when not connected to keep labels aligned
+                        Item {
+                            visible: !modelData.connected
+                            implicitWidth: disconnectSizer.implicitWidth
+                            implicitHeight: disconnectSizer.implicitHeight
+                            Button { id: disconnectSizer; text: qsTr("Disconnect"); visible: false }
                         }
-                    }
-                    Button {
-                        id: revokeBtn
-                        property bool confirming: revokingDeviceId === modelData.deviceId
-                        visible: confirming
-                        text: qsTr("Confirm")
-                        palette.button: "#e53935"
-                        contentItem: Label { text: parent.text; color: "#ffffff"; horizontalAlignment: Text.AlignHCenter }
-                        Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
-                        onClicked: {
-                            revokingDeviceId = ""
-                            revokeResetTimer.stop()
-                            remoteAccessBackend.revokeDevice(modelData.deviceId)
+
+                        Button {
+                            visible: !deviceRow.renaming
+                            text: qsTr("Rename")
+                            contentItem: Label { text: parent.text; color: palette.text; horizontalAlignment: Text.AlignHCenter }
+                            Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+                            onClicked: {
+                                nameField.text = modelData.deviceName || ""
+                                nameField.editing = true
+                                renamingDeviceId = modelData.deviceId
+                                nameField.forceActiveFocus()
+                                nameField.selectAll()
+                            }
                         }
-                    }
-                    Button {
-                        visible: revokeBtn.confirming
-                        text: qsTr("Cancel")
-                        contentItem: Label { text: parent.text; color: palette.text; horizontalAlignment: Text.AlignHCenter }
-                        Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
-                        onClicked: {
-                            revokingDeviceId = ""
-                            revokeResetTimer.stop()
+
+                        // OK / Cancel while the name is edited, in place of Rename and
+                        // Revoke. Neither takes focus, so the field keeps it: a click on
+                        // Cancel ends no edit by focus, which would keep the name.
+                        Button {
+                            visible: deviceRow.renaming
+                            focusPolicy: Qt.NoFocus
+                            text: qsTr("OK")
+                            contentItem: Label { text: parent.text; color: palette.text; horizontalAlignment: Text.AlignHCenter }
+                            Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+                            onClicked: nameField.commitEdit()
+                        }
+                        Button {
+                            visible: deviceRow.renaming
+                            focusPolicy: Qt.NoFocus
+                            text: qsTr("Cancel")
+                            contentItem: Label { text: parent.text; color: palette.text; horizontalAlignment: Text.AlignHCenter }
+                            Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+                            onClicked: nameField.cancelEdit()
+                        }
+
+                        // Revoke / Cancel buttons
+                        Button {
+                            visible: !revokeBtn.confirming && !deviceRow.renaming
+                            text: qsTr("Revoke")
+                            contentItem: Label { text: parent.text; color: palette.text; horizontalAlignment: Text.AlignHCenter }
+                            Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+                            onClicked: {
+                                revokingDeviceId = modelData.deviceId
+                                revokeResetTimer.restart()
+                            }
+                        }
+                        Button {
+                            id: revokeBtn
+                            property bool confirming: revokingDeviceId === modelData.deviceId
+                            visible: confirming && !deviceRow.renaming
+                            text: qsTr("Confirm")
+                            palette.button: "#e53935"
+                            contentItem: Label { text: parent.text; color: "#ffffff"; horizontalAlignment: Text.AlignHCenter }
+                            Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+                            onClicked: {
+                                revokingDeviceId = ""
+                                revokeResetTimer.stop()
+                                remoteAccessBackend.revokeDevice(modelData.deviceId)
+                            }
+                        }
+                        Button {
+                            visible: revokeBtn.confirming && !deviceRow.renaming
+                            text: qsTr("Cancel")
+                            contentItem: Label { text: parent.text; color: palette.text; horizontalAlignment: Text.AlignHCenter }
+                            Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+                            onClicked: {
+                                revokingDeviceId = ""
+                                revokeResetTimer.stop()
+                            }
                         }
                     }
                 }

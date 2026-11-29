@@ -34,7 +34,7 @@
 inline constexpr uint8_t PROTOCOL_VERSION = 3;
 
 // Version of the protocol between the app and the daemon, checked at HELLO.
-inline constexpr uint16_t LOCAL_PROTOCOL_VERSION = 1;
+inline constexpr uint16_t LOCAL_PROTOCOL_VERSION = 2;
 
 // Size of a message header.
 inline constexpr size_t HEADER_SIZE = 5;
@@ -222,9 +222,26 @@ enum MsgType : uint8_t {
     MSG_TAB_NOTICE              = 0xA7, // App -> daemon: a notice for a session's AI tool
 
     MSG_TAB_TURN                = 0xA8, // Daemon -> app: whether a hook-reported turn is under way
+
+    MSG_PROMPT_SOURCE           = 0xA9, // Daemon -> app: who typed the prompts Claude Code was given in a session
+
+    MSG_DEVICE_RENAME           = 0xAA, // App -> daemon: the name the person gives a paired device on this Mac
 };
 
 inline constexpr uint32_t TAB_TURN_LEN = SESSION_ID_LEN + 1;  // 37
+
+// MSG_PROMPT_SOURCE: [36B session_id][1B op][2B count], then each prompt
+// [4B seq][8B unix_ms][1B flags][1B name_len][name][2B text_len][text].
+inline constexpr uint32_t PROMPT_SOURCE_FIXED       = SESSION_ID_LEN + 1 + 2;   // 39
+inline constexpr uint32_t PROMPT_SOURCE_ENTRY_FIXED = 4 + 8 + 1 + 1 + 2;        // 16
+inline constexpr uint8_t  PROMPT_SOURCE_LIST        = 0x01;   // all the session keeps: the app's list is these
+inline constexpr uint8_t  PROMPT_SOURCE_ADD         = 0x02;   // one more, after those
+inline constexpr uint8_t  PROMPT_FROM_DEVICE        = 0x01;   // a paired device typed it; name is the device's
+inline constexpr uint8_t  PROMPT_TEXT_WHOLE         = 0x02;   // text is all of the prompt, not only its start
+inline constexpr uint8_t  PROMPT_SOURCE_FLAGS_ALL   = PROMPT_FROM_DEVICE | PROMPT_TEXT_WHOLE;
+inline constexpr size_t   PROMPT_SOURCE_MAX         = 200;    // prompts a session keeps, the oldest dropped
+inline constexpr size_t   PROMPT_SOURCE_TEXT_MAX    = 512;    // bytes of a prompt's text, UTF-8
+inline constexpr size_t   PROMPT_SOURCE_NAME_MAX    = 127;    // bytes of a device's name, UTF-8
 
 inline constexpr uint32_t PANE_SPLIT_LEN = SESSION_ID_LEN + 1;  // 37
 
@@ -406,6 +423,10 @@ enum PairedStoreState : uint8_t {
     PAIRED_STORE_SAVING   = 1,  // a change is being written
     PAIRED_STORE_RETRYING = 2,  // the last save failed; the daemon tries again
 };
+
+// MSG_DEVICE_RENAME: the longest name the person may give a paired device, in
+// bytes of UTF-8 -- as long as a prompt's tag carries (PROMPT_SOURCE_NAME_MAX).
+inline constexpr size_t PAIRED_DEVICE_NAME_MAX = 127;
 
 // MSG_PAIRING_USED: why a device that proved it knew the code is not paired.
 enum PairingOutcome : uint8_t {
@@ -616,6 +637,9 @@ inline constexpr uint32_t CAP2_REMOTE_BROWSING = (1u << 22);
 
 // CRT Plus's own notices (MSG_TAB_NOTICE) and hook-reported turns (MSG_TAB_TURN).
 inline constexpr uint32_t CAP2_APP_NOTICE = (1u << 23);
+
+// Who typed the prompts Claude Code was given in a session: MSG_PROMPT_SOURCE.
+inline constexpr uint32_t CAP2_PROMPT_SOURCE = (1u << 24);
 
 // MSG_NOTE_PREFS flag: ask before closing a tab, pane or window with a note.
 inline constexpr uint8_t NOTE_PREF_CONFIRM_DELETE = 0x01;
