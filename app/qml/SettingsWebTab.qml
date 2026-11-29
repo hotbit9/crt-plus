@@ -75,7 +75,7 @@ Flickable {
             TextField {
                 id: homePageField
                 Layout.fillWidth: true
-                placeholderText: qsTr("None")
+                placeholderText: qsTr("Start Page")
                 text: appSettings.webHomePage
                 // An address as the address field takes one (Utils.browserUrl),
                 // saved as it opens; words with a space between them are none
@@ -101,7 +101,7 @@ Flickable {
                 wrapMode: Text.WordWrap
                 opacity: 0.7
                 text: homePageField.valid
-                      ? qsTr("Split with Browser opens it, and the toolbar shows a Home button. Empty, Split with Browser asks for an address.")
+                      ? qsTr("Split with Browser and the toolbar's Home button open it. Empty, they open the start page.")
                       : qsTr("Not an address.")
             }
             Label {

@@ -87,6 +87,16 @@ var sidebarMotionDuration = 200;
 // (SplitPane), in ms.
 var paneExpandDuration = 200;
 
+// How long a new pane takes to slide in beside the one split, and a pane
+// to grow over the room of one closed beside it (SplitPane), in ms: as long
+// as an expand.
+var paneSlideDuration = paneExpandDuration;
+
+// A browser pane's page zoom in percent, as Zoom In and Zoom Out step it:
+// Safari's steps (SplitPane's browserComponent zoomBy). From a zoom between
+// two, as Settings > Web > Page Zoom's 67 or 110, the next one either way.
+var browserZoomSteps = [50, 75, 85, 100, 115, 125, 150, 175, 200, 250, 300];
+
 // The marks drawn before a git branch, by where its repository is hosted
 // (the app's GitBranch::hostOfUrl): an SVG path, the size of the square it
 // is drawn in, and its name for VoiceOver. GitHub's mark and Bitbucket's,
@@ -263,8 +273,8 @@ var searchEngines = {
 };
 
 /* A browser pane's address for `text` as the person typed it, in its address
- * field or in Split with Browser's dialog: as typed when it names its scheme
- * ("https://...", "file:///...", "about:blank"); otherwise http:// for this
+ * field or on its start page (BrowserStartPage): as typed when it names its
+ * scheme ("https://...", "file:///...", "about:blank"); otherwise http:// for this
  * computer or an IP address ("localhost:3000", "192.168.1.5:8080",
  * "[::1]:5173"), where development servers seldom have a certificate, and
  * https:// for any other host. "" for nothing.

@@ -356,11 +356,13 @@ QtObject {
     // macOS's appearance is (SplitPane's paneHeader).
     property string webToolbarTheme: "auto"
     // The address a new browser pane the person opens goes to, and the
-    // toolbar's Home button; "" for none: Split with Browser then asks for
-    // one (TerminalTabs.openBrowserSplit). Kept as Utils.browserUrl makes it.
+    // toolbar's Home button; "" for none: both then open the start page
+    // (BrowserStartPage; TerminalTabs.openBrowserSplit). Kept as
+    // Utils.browserUrl makes it.
     property string webHomePage: ""
     // Browser panes' page zoom in percent, webZoomLevels' steps
-    // (NativeWebView.defaultZoom).
+    // (NativeWebView.defaultZoom), unless a pane has its own from Zoom In
+    // and Zoom Out (SplitPane's browserComponent zoomPercent).
     readonly property var webZoomLevels: [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200]
     property int webDefaultZoom: 100
     // Where text typed in a browser pane's address field that is no address

@@ -241,7 +241,7 @@ Rectangle {
 
     // The buttons at the bar's right end: the bell, with the window's unread
     // count, which selects the next tab that shows a badge; the browser,
-    // as Pane > Split Right with Browser…, whose menu, held down, turns
+    // as Pane > Split Right with Browser, whose menu, held down, turns
     // Block Ads and Trackers on and off; the simulator, as Pane > Split Right
     // with Simulator, lit while the tab in front has a simulator pane; the
     // expand lock; the split buttons; and the +, as Shell > New Tab. The tab

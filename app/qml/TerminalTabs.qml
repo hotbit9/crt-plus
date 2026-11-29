@@ -2941,10 +2941,10 @@ Item {
     /// Whether something is drawn over this window's panes now: the tab
     /// strip's menu, the browser button's menu, a simulator pane's device or
     /// audio input menu, a page's site, address, history or bookmarks menu, a
-    /// terminal's menu, the sidebar's pane menu, the dim popup, Split with
-    /// Browser's dialog, Clear Browsing Data's question or New Folder's
-    /// (_askingForPage), or the sidebar sliding in or out (it moves the panes
-    /// without moving the page).
+    /// terminal's menu, the sidebar's pane menu, the dim popup, Clear
+    /// Browsing Data's question or New Folder's (_askingForPage), or the
+    /// sidebar sliding in or out (it moves the panes without moving the
+    /// page).
     readonly property bool browsersFrozen: tabContextMenu.visible || paneDimPopup.visible || _askingForPage
                                            || browserMenu.visible || simulatorMenu.visible || siteMenu.visible
                                            || addressMenu.visible
@@ -2953,8 +2953,8 @@ Item {
                                            || !!_paneMenuShown
                                            || (!!sidebarLoader.item && !!sidebarLoader.item.paneMenuShown)
                                            || sidebarSlide._animation.running
-    // Split with Browser's dialog, Clear Browsing Data's question or a new
-    // bookmarks folder's (_bookmarkInNewFolder) is up.
+    // Clear Browsing Data's question or a new bookmarks folder's
+    // (_bookmarkInNewFolder) is up.
     property bool _askingForPage: false
     // The terminal's menu (FullContextMenu) open now, or null: each terminal
     // has its own, which tells of itself through paneMenuShown().
@@ -2966,29 +2966,15 @@ Item {
 
     /// Split with Browser: split the current tab's focused pane
     /// `orientation` with a browser pane opening Settings > Web > Home Page;
-    /// without one, ask for an address first. The address offered is on this
-    /// computer, at the port used last; text that is no address is searched
-    /// for.
+    /// without one, on its start page (BrowserStartPage), which offers this
+    /// computer's server at the port used last, and searches for text that
+    /// is no address.
     function openBrowserSplit(orientation) {
         var leaf = paneMenuLeaf(currentIndex)
         if (!leaf || leaf._splitting) return
-        var url = appSettings.webHomePage
-        if (url === "") {
-            _askingForPage = true
-            var text = ""
-            try {
-                text = nativeAlert.prompt(qsTr("Split with Browser"), qsTr("Address:"),
-                                          "http://localhost:" + appSettings.browserLastPort)
-            } finally {
-                _askingForPage = false
-            }
-            url = Utils.browserUrl(text, appSettings.webSearchEngine)
-        }
-        if (url === "") return
-        // A prompt, when there was one, ran a nested event loop: the pane can
-        // have closed, been split, or gone with its tab meanwhile.
         if (!leaf._alive || !leaf.isLeaf || _indexOfRootPane(leaf._rootPane()) < 0) return
-        rememberBrowserPort(url)
+        var url = appSettings.webHomePage
+        if (url !== "") rememberBrowserPort(url)
         if (leaf.split(orientation, { paneKind: "browser", url: url }))
             broadcastAllTabMetadata()
     }

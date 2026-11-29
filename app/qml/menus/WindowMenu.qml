@@ -109,6 +109,7 @@ MenuBar {
         MenuSeparator { }
         MenuItem { action: zoomIn }
         MenuItem { action: zoomOut }
+        MenuItem { action: actualPageSizeAction }
     }
     Menu {
         id: windowMenu

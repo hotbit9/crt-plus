@@ -2027,6 +2027,11 @@ NativeWebView::NativeWebView(QQuickItem *parent)
         // Shown once it is placed over the item in a window.
         m_webView.hidden = YES;
         m_webView.inspectable = YES;
+        // Pinch and smart zoom, as in Safari: off by default on macOS. The
+        // gestures go to the view under the pointer, this one, before Qt's
+        // view under it sees them; while the page is frozen the view is
+        // hidden and takes none.
+        m_webView.allowsMagnification = YES;
         m_bridge = [[CRTWebViewBridge alloc] initWithOwner:this webView:m_webView];
         [m_contentController addScriptMessageHandler:m_bridge name:ConsoleHandlerName];   // retains m_bridge
         [m_contentController addScriptMessageHandlerWithReply:m_bridge
@@ -2291,7 +2296,7 @@ void NativeWebView::setDefaultZoom(qreal zoom)
 {
     if (qIsNaN(zoom))
         return;
-    zoom = qBound<qreal>(0.5, zoom, 2.0);
+    zoom = qBound<qreal>(0.5, zoom, 3.0);
     if (qFuzzyCompare(zoom, m_defaultZoom))
         return;
     m_defaultZoom = zoom;
@@ -5493,6 +5498,12 @@ QSGNode *NativeWebView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
 void NativeWebView::hideUnderCover()
 {
     hideBehindSnapshot();
+}
+
+void NativeWebView::resetMagnification()
+{
+    if (m_webView && m_webView.magnification != 1.0)
+        m_webView.magnification = 1.0;
 }
 
 // GUI thread, once a frame that may hold the picture has been presented.

@@ -147,6 +147,13 @@ public:
     /// comes, and stands in from then on, as while a dialog waits.
     Q_INVOKABLE void hideUnderCover();
 
+    /// The trackpad's pinch, and its two-finger double tap (smart zoom),
+    /// magnify the page as in Safari: WebKit's own magnification, over the
+    /// page zoom (defaultZoom), which it leaves as it is. This puts it back
+    /// to none, as Safari's View > Actual Size does (with the page zoom:
+    /// SplitPane's browserComponent actualSize).
+    Q_INVOKABLE void resetMagnification();
+
     /// Whether Safari's Web Inspector can attach to the page. On by default.
     bool inspectable() const;
     void setInspectable(bool on);
@@ -176,7 +183,8 @@ public:
     void setFixedViewport(const QSize &size);
 
     /// The page's zoom while it follows the item (Settings > Web > Page
-    /// Zoom), 0.5 to 2. A fixed viewport (fixedViewport) sets its own zoom,
+    /// Zoom, or the pane's own from Zoom In and Zoom Out), 0.5 to 3. A fixed
+    /// viewport (fixedViewport) sets its own zoom,
     /// which puts the page at the size in CSS pixels an AI tool asked for, and
     /// this one then waits until the page follows the item again.
     qreal defaultZoom() const { return m_defaultZoom; }

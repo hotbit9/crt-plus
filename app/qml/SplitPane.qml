@@ -190,7 +190,7 @@ Item {
     // Never the tab's name: that one belongs to the tab.
     readonly property string paneHeaderTitle: {
         if (paneName !== "") return paneName
-        if (browser) return browser.title || browser.address
+        if (browser) return browser.startPageShown ? qsTr("Start Page") : (browser.title || browser.address)
         if (simulator) return simulator.shownName
         if (!terminal) return ""
         return terminalTabs.paneAutoTitle(terminal.title, terminal.currentDir,
@@ -261,8 +261,12 @@ Item {
     // under the expanded pane (_coveredByExpandedPane) is frozen too, and its
     // picture is drawn under that pane. While another pane of the tab takes
     // the expanded one's place, a page frozen as it starts stays frozen
-    // (_frozenHeld, _expandPane): between the two, none is expanded.
+    // (_frozenHeld, _expandPane): between the two, none is expanded. A page
+    // with nothing to show is under its start page (BrowserStartPage), drawn
+    // in the scene over it; a new pane's page while the pane slides in
+    // (_slideRole "enter"), which moves it without moving its native view.
     readonly property bool _browserFrozen: terminalTabs.browsersFrozen || _coveredByExpandedPane || _frozenHeld
+                                           || (!!browser && browser.startPageShown) || _slideRole === "enter"
     property bool _frozenHeld: false
     // The dim overlay does not reach the page either: the page is drawn as
     // see-through as the overlay is dark, over the black behind it.
@@ -270,10 +274,13 @@ Item {
         ? 1 - paneDim * _dimShown * (1 - terminalWindow.translucency) : 1
     // While the address field has the keyboard, focusing the pane leaves it
     // there; so while its menu has it for a while (addressInput._menuUp),
-    // which gives it back on closing. Read when asked: the field focusing the
-    // pane from its own onActiveFocusChanged runs before a binding on its
-    // activeFocus would follow.
-    function _addressEditing() { return addressInput.activeFocus || addressInput._menuUp }
+    // which gives it back on closing, and while the start page's field has
+    // it. Read when asked: the field focusing the pane from its own
+    // onActiveFocusChanged runs before a binding on its activeFocus would
+    // follow.
+    function _addressEditing() {
+        return addressInput.activeFocus || addressInput._menuUp || (!!browser && browser.startPageTyping())
+    }
     // Why the address asked for last could not be opened, "" when nothing
     // failed. The page shown before stays on screen, so the toolbar says so.
     readonly property string _browserError: browser ? browser._loadError : ""
@@ -393,20 +400,23 @@ Item {
     }
     // How far the drawn pane reaches past its place on each side, to where
     // it is drawn now (the root's _expandShown). None while it is in its
-    // place.
-    readonly property real _expandLeft: _expandDrawn
-        ? Math.max(0, _rectInRoot.x - _rootPane()._expandShown.x) : 0
+    // place. A pane sliding or growing (_slideRole) is drawn by them too:
+    // past its place, or, below 0, inside it.
+    readonly property real _expandLeft: (_expandDrawn
+        ? Math.max(0, _rectInRoot.x - _rootPane()._expandShown.x) : 0) + _slideLeft
     readonly property real _expandRight: {
-        if (!_expandDrawn) return 0
+        var slide = _slideRight
+        if (!_expandDrawn) return slide
         var s = _rootPane()._expandShown, r = _rectInRoot
-        return Math.max(0, s.x + s.width - r.x - r.width)
+        return Math.max(0, s.x + s.width - r.x - r.width) + slide
     }
-    readonly property real _expandUp: _expandDrawn
-        ? Math.max(0, _rectInRoot.y - _rootPane()._expandShown.y) : 0
+    readonly property real _expandUp: (_expandDrawn
+        ? Math.max(0, _rectInRoot.y - _rootPane()._expandShown.y) : 0) + _slideUp
     readonly property real _expandDown: {
-        if (!_expandDrawn) return 0
+        var slide = _slideDown
+        if (!_expandDrawn) return slide
         var s = _rootPane()._expandShown, r = _rectInRoot
-        return Math.max(0, s.y + s.height - r.y - r.height)
+        return Math.max(0, s.y + s.height - r.y - r.height) + slide
     }
     // Which expand glyphs apply: "whole" to a terminal or browser pane of a
     // split, "wide" to one with a pane beside it, "tall" to one with a pane
@@ -441,6 +451,279 @@ Item {
             && r.y < e.y + e.height - 0.5 && r.y + r.height > e.y + 0.5
     }
 
+    // ---- A new pane sliding in, and a pane growing over a closed one's room ----
+    // As a split makes a pane (_splitNow), the new pane slides in from the
+    // side it opens on ("enter": moved by its transform, all of it), while
+    // the pane split, drawn over the new one's room at first, gives that room
+    // up ("room"). As a pane closes (removeChild), the pane that takes its
+    // room is drawn where it was at first and grows into it ("grow"); a split
+    // taking it grows by its wrapper's margins, its panes "held". Over the
+    // closed pane's room meanwhile, its background (_slideFill). Only in the
+    // tab shown, and not under the window's expand lock, whose panes cover
+    // the tab. Drawn by the expand offsets, as an expanded pane is: a
+    // terminal keeps its session's size until the end (_slideHold), and gets
+    // its last size once; a page beside a new pane follows its pane as when a
+    // divider is dragged, while the new pane's page is frozen as it slides
+    // (_browserFrozen). Like an expand, it is the person's view, not the
+    // layout: before a layout change or an expand it ends at once, drawn
+    // where it goes (_settleSlides).
+    //
+    // This pane's part in it: "enter", "room", "grow", "held" or "".
+    property string _slideRole: ""
+    // "enter" and "room": how the split was made, side by side or stacked.
+    property int _slideOrientation: Qt.Horizontal
+    // "grow": where the pane was drawn, in its own coordinates.
+    property rect _slideFrom: Qt.rect(0, 0, 0, 0)
+    // A closed pane's room, in this pane's coordinates, and its background.
+    property rect _slideFill: Qt.rect(0, 0, 0, 0)
+    property color _slideFillColor: "black"
+    // On the root: how far the slide has come, 0 to 1; 1 at rest.
+    property real _slideProgress: 1
+    // On the root: what the slide set, for _settleSlides to put back, and
+    // the slide's token, which a slide settled meanwhile no longer has.
+    property var _slideParts: []
+    property var _slideToken: null
+    NumberAnimation {
+        id: slideMotion
+        target: splitPaneRoot
+        property: "_slideProgress"
+        from: 0
+        to: 1
+        duration: Utils.paneSlideDuration
+        easing.type: Easing.OutCubic
+        // Not when stopped part way: _settleSlides stopped it.
+        onFinished: splitPaneRoot._settleSlides()
+    }
+    // How much of the slide is left for this pane, 1 to 0: 0 for a pane not
+    // in one, so that nothing but the slide's panes reads the root's
+    // progress.
+    readonly property real _slideLeftover: _slideRole === "" || _slideRole === "held"
+        ? 0 : 1 - _rootPane()._slideProgress
+    readonly property bool _slideAcross: _slideOrientation === Qt.Horizontal
+    // "enter" and "room": where the pane is in the split it is half of, as
+    // _rectInRoot sums it (the SplitView's items in between).
+    readonly property point _slideAt: {
+        if (_slideRole !== "enter" && _slideRole !== "room") return Qt.point(0, 0)
+        var x = 0, y = 0
+        for (var p = splitPaneRoot; p && p !== parentSplitPane; p = p.parent) {
+            x += p.x
+            y += p.y
+        }
+        return Qt.point(x, y)
+    }
+    // "room": past its place over the new pane's room, which lies after it
+    // in its split; "grow": inside its place, at the rect it was drawn at.
+    readonly property real _slideLeft: _slideRole === "grow" ? -_slideFrom.x * _slideLeftover : 0
+    readonly property real _slideUp: _slideRole === "grow" ? -_slideFrom.y * _slideLeftover : 0
+    readonly property real _slideRight: {
+        var t = _slideLeftover
+        if (t === 0) return 0
+        if (_slideRole === "grow") return -(width - _slideFrom.x - _slideFrom.width) * t
+        if (_slideRole === "room" && _slideAcross && parentSplitPane)
+            return Math.max(0, parentSplitPane.width - _slideAt.x - width) * t
+        return 0
+    }
+    readonly property real _slideDown: {
+        var t = _slideLeftover
+        if (t === 0) return 0
+        if (_slideRole === "grow") return -(height - _slideFrom.y - _slideFrom.height) * t
+        if (_slideRole === "room" && !_slideAcross && parentSplitPane)
+            return Math.max(0, parentSplitPane.height - _slideAt.y - height) * t
+        return 0
+    }
+    // "enter": from just past the split's far edge to its place.
+    // Drawn moved, not laid out so: a page's native view, which takes no
+    // transform (NativeWebView.syncNativeFrame), is frozen meanwhile.
+    transform: Translate {
+        x: splitPaneRoot._slideRole === "enter" && splitPaneRoot._slideAcross && splitPaneRoot.parentSplitPane
+           ? Math.max(0, splitPaneRoot.parentSplitPane.width - splitPaneRoot._slideAt.x)
+             * splitPaneRoot._slideLeftover : 0
+        y: splitPaneRoot._slideRole === "enter" && !splitPaneRoot._slideAcross && splitPaneRoot.parentSplitPane
+           ? Math.max(0, splitPaneRoot.parentSplitPane.height - splitPaneRoot._slideAt.y)
+             * splitPaneRoot._slideLeftover : 0
+    }
+    // This leaf's terminal keeps its session's size (terminalComponent).
+    readonly property bool _slideHold: isLeaf && (_slideRole === "room" || _slideRole === "grow"
+                                                  || _slideRole === "held")
+
+    /// On the root: whether a pane made or closed now slides: in the tab
+    /// shown, laid out, and not under the expand lock (TerminalTabs), which
+    /// draws the focused pane over the whole tab at once.
+    function _slideAllowed() {
+        return visible && terminalWindow.visible && !inBackgroundTab && !terminalWindow._restoreMode
+            && width > 0 && height > 0 && !terminalTabs.expandLocked
+    }
+
+    /// On the root: a split of `pane` (_splitNow), which has made SplitView
+    /// `sv` and `room`, the half that takes what the pane shows, not moved
+    /// there yet; `orientation` as the split's. Set before anything moves: a
+    /// terminal passes its size on at once as its item is resized
+    /// (TerminalDisplay::updateImageSize), so the pane holds its terminal's
+    /// on the way into `room`, which holds it then. The new pane joins once
+    /// made (_slideEnter). Drawn as it was until the slide starts
+    /// (_startSlide): the new pane's terminal runs a nested event loop as it
+    /// starts, whose frames show the pane as it was, the new one not in yet.
+    /// Returns the slide's token, or null when it does not slide.
+    function _beginSplitSlide(pane, sv, room, orientation) {
+        _settleSlides()
+        if (!_slideAllowed()) return null
+        pane._slideRole = "held"
+        room._slideOrientation = orientation
+        room._slideRole = "room"
+        // The new pane is past the split's edge at first: none of it is
+        // drawn over the panes beyond.
+        pane.clip = true
+        // The divider would be drawn over the room the pane split covers.
+        sv.handlesHidden = true
+        _slideParts = [{ item: pane, role: true }, { item: room, role: true },
+                       { item: pane, clip: true }, { item: sv, handles: true }]
+        _slideProgress = 0
+        var token = { valid: true }
+        _slideToken = token
+        return token
+    }
+
+    /// On the root: `enter`, the new pane of the split slide `token`, made
+    /// but showing nothing yet, slides in.
+    function _slideEnter(token, enter, orientation) {
+        if (!token || _slideToken !== token) return
+        enter._slideOrientation = orientation
+        enter._slideRole = "enter"
+        _slideParts = _slideParts.concat([{ item: enter, role: true }])
+    }
+
+    /// On the root: a close in `pane` (removeChild) that gives its room to
+    /// `survivor`, its other half, drawn at `from` in its coordinates, a pane
+    /// if `survivorIsLeaf`, else a split; the closed one was drawn at `fill`,
+    /// in `fillColor`. Set before the survivor is promoted, which resizes it
+    /// to the whole pane at once: its terminals are held from then. A pane
+    /// survivor's terminal goes to `pane`, which grows; a split survivor
+    /// grows by its margins as the wrapper it becomes, its panes held.
+    function _beginGrowSlide(pane, survivor, survivorIsLeaf, from, fill, fillColor) {
+        if (!_slideAllowed() || from.width <= 0 || from.height <= 0) return
+        var parts = []
+        if (survivorIsLeaf) {
+            survivor._slideRole = "held"
+            parts.push({ item: survivor, held: true })
+            pane._slideFrom = from
+            pane._slideRole = "grow"
+            parts.push({ item: pane, role: true })
+        } else {
+            // In effect once it fills the pane (_reparentAsWrapper).
+            var root = splitPaneRoot
+            survivor.anchors.leftMargin = Qt.binding(function() { return from.x * (1 - root._slideProgress) })
+            survivor.anchors.topMargin = Qt.binding(function() { return from.y * (1 - root._slideProgress) })
+            survivor.anchors.rightMargin = Qt.binding(function() {
+                return Math.max(0, pane.width - from.x - from.width) * (1 - root._slideProgress)
+            })
+            survivor.anchors.bottomMargin = Qt.binding(function() {
+                return Math.max(0, pane.height - from.y - from.height) * (1 - root._slideProgress)
+            })
+            parts.push({ item: survivor, margins: true })
+            var leaves = survivor.allLeaves()
+            for (var i = 0; i < leaves.length; i++) {
+                leaves[i]._slideRole = "held"
+                parts.push({ item: leaves[i], held: true })
+            }
+        }
+        pane._slideFillColor = fillColor
+        pane._slideFill = fill
+        parts.push({ item: pane, fill: true })
+        _slideParts = parts
+        _slideProgress = 0
+        _slideToken = { valid: true }
+        // Its first step is on the next frame, once the promotion is done.
+        slideMotion.start()
+    }
+
+    /// On the root: a slide set up but not started (_beginSplitSlide, with
+    /// no _startSlide after it) ends here.
+    function _settleUnstartedSlide() {
+        if (_slideToken && !slideMotion.running) _settleSlides()
+    }
+
+    /// On the root: the split's slide starts, unless it was settled
+    /// meanwhile, as by a layout change in the nested event loop.
+    function _startSlide(token) {
+        if (!token || _slideToken !== token) return
+        // The tab may have gone to the background meanwhile.
+        if (!_slideAllowed()) {
+            _settleSlides()
+            return
+        }
+        slideMotion.start()
+    }
+
+    /// The background of `pane`, closing, drawn over its room while the pane
+    /// taking it grows (_beginGrowSlide): a terminal's profile's; none for a
+    /// page or a simulated screen, whose room shows the window then, as the
+    /// room between panes does.
+    function _slideFillColorOf(pane) {
+        if (pane.isLeaf && !pane.terminal) return "transparent"
+        var ps = pane.effectiveProfile
+        return ps ? ps.backgroundColor : "transparent"
+    }
+
+    /// On the root: a slide drawn so far ends here, its panes drawn where
+    /// they go: before a layout change or an expand, and at its end. The
+    /// terminals held get their sizes once the panes are; those of a split
+    /// that grew (held), only once its SplitView has laid them out, which it
+    /// does on the next frame, not as its size changes (slideReleaseTimer).
+    /// A pane gone meanwhile reads as null and is left.
+    function _settleSlides() {
+        _releaseHeldSlides()
+        slideMotion.stop()
+        _slideToken = null
+        _slideProgress = 1
+        var parts = _slideParts
+        _slideParts = []
+        var held = []
+        for (var i = 0; i < parts.length; i++) {
+            var p = parts[i], item = p.item
+            if (!item) continue
+            if (p.role) item._slideRole = ""
+            if (p.held) held.push(item)
+            if (p.clip) item.clip = false
+            if (p.handles) item.handlesHidden = false
+            if (p.fill) item._slideFill = Qt.rect(0, 0, 0, 0)
+            if (p.margins) {
+                item.anchors.leftMargin = 0
+                item.anchors.topMargin = 0
+                item.anchors.rightMargin = 0
+                item.anchors.bottomMargin = 0
+            }
+        }
+        if (held.length > 0) {
+            _slideHeld = held
+            slideReleaseTimer.restart()
+        }
+    }
+    property var _slideHeld: []
+    function _releaseHeldSlides() {
+        slideReleaseTimer.stop()
+        var held = _slideHeld
+        _slideHeld = []
+        for (var i = 0; i < held.length; i++)
+            if (held[i] && held[i]._slideRole === "held") held[i]._slideRole = ""
+    }
+    Timer {
+        id: slideReleaseTimer
+        // A frame or two at 60 Hz, past the SplitView's next layout.
+        interval: 50
+        onTriggered: splitPaneRoot._releaseHeldSlides()
+    }
+    // Over a closed pane's room while the pane taking it grows over it: its
+    // background, under everything of this pane.
+    Rectangle {
+        x: splitPaneRoot._slideFill.x
+        y: splitPaneRoot._slideFill.y
+        width: splitPaneRoot._slideFill.width
+        height: splitPaneRoot._slideFill.height
+        color: splitPaneRoot._slideFillColor
+        z: -3
+        visible: width > 0 && height > 0 && color.a > 0
+    }
+
     /// The expand glyph `mode` ("wide", "tall" or "whole") of pane `leaf`
     /// (called on root): the pane is expanded so, or goes back to its place
     /// when it is already. Another glyph's way switches to this one.
@@ -464,6 +747,8 @@ Item {
         if (!(mode === "whole" ? leaf._canExpandWhole
               : mode === "wide" ? leaf._canExpandWide
               : mode === "tall" && leaf._canExpandTall)) return false
+        // A pane sliding in or growing is drawn where it goes first.
+        _settleSlides()
         // Between the other pane going back and this one being drawn, none
         // is, and a page under them both would be uncovered: thawed, a
         // native view shows at once (NativeWebView.frozen), over everything,
@@ -897,12 +1182,16 @@ Item {
             return _splitNow(orientation, newTermProps, keepFocus)
         } finally {
             _splitting = false
+            // A split that stopped part way never started its slide: its
+            // panes are drawn where they go, and their terminals let go.
+            _rootPane()._settleUnstartedSlide()
         }
     }
 
     function _splitNow(orientation, newTermProps, keepFocus) {
         // An expanded pane goes back to its place, at once, before the layout
-        // changes.
+        // changes, and a pane sliding or growing is drawn where it goes.
+        _rootPane()._settleSlides()
         _rootPane()._retractPane(false)
         var wasFocused = isFocused
         // A tab's only pane has no header to take the choice from (a browser's
@@ -930,6 +1219,8 @@ Item {
             "isFocused": false,
             "_skipAutoCreate": true
         })
+        // The slide, set up before anything moves (_beginSplitSlide).
+        var slide = _rootPane()._beginSplitSlide(splitPaneRoot, sv, c1, orientation)
         c1.paneProfileSettings = existingProfile
         // The original terminal keeps its pane's name, including one kept
         // unseen while this was its tab's only pane. A tab's only pane with
@@ -973,6 +1264,11 @@ Item {
             "isFocused": false,
             "_skipAutoCreate": true
         })
+        // It slides in, set before what it shows is made: a page made frozen
+        // never shows its native view over the panes, and the frames drawn
+        // while a terminal starts (a nested event loop) show this pane as it
+        // was.
+        _rootPane()._slideEnter(slide, c2, orientation)
         var termProps = newTermProps || {}
         if (termProps.paneKind === "browser") {
             // A web page: no profile, terminal or shell. Its name, dim and
@@ -1087,6 +1383,7 @@ Item {
             // Focus the new pane (suppress border flash during split)
             _rootPane().focusPane(c2, false)
         }
+        _rootPane()._startSlide(slide)
         _rootPane().paneLayoutChanged(true)
         return c2
     }
@@ -1138,10 +1435,20 @@ Item {
     /// second way to get that wrong.
     function removeChild(deadChild, keepSessions) {
         // An expanded pane goes back to its place first, at once: it may be
-        // the one closing, and the items it raised may become a wrapper.
+        // the one closing, and the items it raised may become a wrapper. A
+        // slide ends first too: its panes may be these.
+        _rootPane()._settleSlides()
         _rootPane()._retractPane(false)
         var survivor = (deadChild === child1) ? child2 : child1
         var oldSv = splitView
+        // Where both are drawn, for the survivor to grow from over the
+        // closed one's room (_beginGrowSlide), before either moves.
+        var survivorAt = survivor.mapToItem(splitPaneRoot, 0, 0)
+        var growFrom = Qt.rect(survivorAt.x, survivorAt.y, survivor.width, survivor.height)
+        var deadAt = deadChild.mapToItem(splitPaneRoot, 0, 0)
+        var deadRoom = Qt.rect(deadAt.x, deadAt.y, deadChild.width, deadChild.height)
+        var deadColor = _slideFillColorOf(deadChild)
+        var survivorWasLeaf = survivor.isLeaf
 
         // Hide and destroy the dead child ONLY (NOT the SplitView yet — hiding
         // the SplitView would hide the survivor's subtree, causing its
@@ -1156,6 +1463,10 @@ Item {
             _destroyTree(deadChild)
         }
         deadChild.destroy()
+
+        // The survivor grows into the room, from before it is promoted
+        // (_beginGrowSlide).
+        _rootPane()._beginGrowSlide(splitPaneRoot, survivor, survivorWasLeaf, growFrom, deadRoom, deadColor)
 
         if (survivor.isLeaf) {
             // Leaf promotion: wrap survivor so its terminal never moves
@@ -1342,6 +1653,7 @@ Item {
     function swapLeaves(a, b) {
         if (a === b || !_isSplitLeafOfThisTab(a) || !_isSplitLeafOfThisTab(b) || _rearrangeBlocked())
             return false
+        _settleSlides()
         _retractPane(false)
         var siblings = a.parentSplitPane === b.parentSplitPane
         var ratio = siblings ? a.parentSplitPane._splitRatio() : 0
@@ -1413,6 +1725,7 @@ Item {
         var sv = p.splitView
         if (!sv || sv.count !== 2 || sv.itemAt(0) !== p.child1 || sv.itemAt(1) !== p.child2)
             return false
+        _settleSlides()
         _retractPane(false)
         var ratio = p._splitRatio()
         // Reorders the two within their SplitView: nothing is reparented.
@@ -1431,6 +1744,7 @@ Item {
         if (!_isSplitLeafOfThisTab(leaf) || _rearrangeBlocked()) return false
         var p = leaf.parentSplitPane
         if (!p.splitView) return false
+        _settleSlides()
         _retractPane(false)
         var ratio = p._splitRatio()
         var turned = (p.splitOrientation === Qt.Horizontal) ? Qt.Vertical : Qt.Horizontal
@@ -1467,6 +1781,7 @@ Item {
         var side = leaf
         while (side.parentSplitPane !== p) side = side.parentSplitPane
         var ratio = (side === p.child1) ? share : 1 - share
+        _settleSlides()
         // A ratio held from a restore is re-applied on every resize: it takes the new one.
         if (p._restoredRatio > 0) p._restoredRatio = ratio
         p._applySplitRatio(ratio)
@@ -2693,14 +3008,14 @@ Item {
                 enabled: !!splitPaneRoot.browser
                 onClicked: splitPaneRoot._browserButton(function(b) { if (b.loading) b.stop(); else b.reload() })
             }
-            // Settings > Web > Home Page, shown while there is one.
+            // Settings > Web > Home Page; without one, the start page
+            // (BrowserStartPage), at about:blank, which Back leaves.
             BrowserButton {
                 symbol: "house"
                 label: qsTr("Home")
                 dark: paneHeader.darkBackground
-                visible: appSettings.webHomePage !== ""
                 enabled: !!splitPaneRoot.browser
-                onClicked: splitPaneRoot.openBrowserAddress(appSettings.webHomePage)
+                onClicked: splitPaneRoot.openBrowserAddress(appSettings.webHomePage || "about:blank")
             }
             // The pages opened last and the bookmarks, in menus with the other
             // browser menus (TerminalTabs).
@@ -2805,8 +3120,10 @@ Item {
                 // The page's address, shown while nothing is being typed in:
                 // without "https://", "www." and a lone trailing "/", as a
                 // browser shows it, and the bookmarks manager's as its name.
-                // Typing in starts from the whole address.
-                readonly property string pageUrl: splitPaneRoot.browser ? splitPaneRoot.browser.address : ""
+                // Typing in starts from the whole address. None for the start
+                // page: the field is empty, with its placeholder.
+                readonly property string pageUrl: splitPaneRoot.browser && !splitPaneRoot.browser.startPageShown
+                                                  ? splitPaneRoot.browser.address : ""
                 readonly property string shownUrl: splitPaneRoot.browser && splitPaneRoot.browser.bookmarksShown
                                                    ? qsTr("Bookmarks")
                                                    : Utils.shownUrl(pageUrl)
@@ -2914,6 +3231,18 @@ Item {
                     if (splitPaneRoot.browser) splitPaneRoot.browser.forceActiveFocus()
                 }
             }
+            // What an empty field is for, as a browser's says.
+            Text {
+                anchors.fill: addressInput
+                verticalAlignment: Text.AlignVCenter
+                visible: addressInput.text === "" && !addressInput.inputMethodComposing
+                textFormat: Text.PlainText
+                text: qsTr("Search or enter address")
+                elide: Text.ElideRight
+                font.pixelSize: addressInput.font.pixelSize
+                color: paneHeader.textColor
+                opacity: 0.45
+            }
             // A right click in the field opens its menu (TerminalTabs
             // showAddressMenu) as it is pressed, as a terminal's does. The
             // right button alone: the field keeps every other click, and its
@@ -2992,9 +3321,10 @@ Item {
     Rectangle {
         id: simulatorFooter
         visible: splitPaneRoot.simulatorFooterHeight > 0
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.bottom: parent.bottom
+        // At the bottom of where the pane is drawn while it slides or grows.
+        anchors.left: paneArea.left
+        anchors.right: paneArea.right
+        anchors.bottom: paneArea.bottom
         height: splitPaneRoot.simulatorFooterHeight
         z: 99
         clip: true
@@ -3396,9 +3726,13 @@ Item {
     Component {
         id: splitViewComponent
         SplitView {
+            id: paneSplitView
             // The pane this split belongs to: dragging the divider ends the hold
             // of its restored ratio.
             property Item ownerPane: null
+            // While a new pane slides in (_beginSplitSlide): the pane split is
+            // drawn over the divider's place.
+            property bool handlesHidden: false
             onResizingChanged: if (resizing && ownerPane) ownerPane._restoredRatio = 0
             anchors.fill: parent
             handle: Rectangle {
@@ -3406,6 +3740,8 @@ Item {
                 implicitWidth: splitPaneRoot._splitHandleSize
                 implicitHeight: splitPaneRoot._splitHandleSize
                 color: SplitHandle.pressed ? "#666666" : (SplitHandle.hovered ? "#555555" : "#444444")
+                // Not `visible`, which SplitView sets as its item's is.
+                opacity: paneSplitView.handlesHidden ? 0 : 1
                 // Under an expanded pane, a divider is drawn under it and
                 // takes no press, hover or cursor there. SplitView finds the
                 // divider pressed among its children whatever is drawn over
@@ -3443,12 +3779,13 @@ Item {
             // Nor while its pane moves to or from being expanded: the session
             // gets the size it lands at once, at the end, not every size on
             // the way (SplitPane._expandMoving).
+            // Nor while it slides or grows (SplitPane._slideHold).
             sessionSizeActive: splitPaneRoot._rootPane().shouldHaveFocus
-                               && !(_owningPane && _owningPane._expandMoving)
+                               && !(_owningPane && (_owningPane._expandMoving || _owningPane._slideHold))
             // A tab in the background has the shown tab's size, not a
             // transient one, so it sets the PTY size while hidden.
             backgroundSizeActive: splitPaneRoot._rootPane().inBackgroundTab
-                                  && !(_owningPane && _owningPane._expandMoving)
+                                  && !(_owningPane && (_owningPane._expandMoving || _owningPane._slideHold))
         }
     }
 
@@ -3507,7 +3844,10 @@ Item {
             // new address of a page it starts to load before it tells that it
             // is loading.
             property string _recordedUrl: ""
-            onUrlChanged: recordTimer.restart()
+            onUrlChanged: {
+                _leavingStartPage = false
+                recordTimer.restart()
+            }
             Timer {
                 id: recordTimer
                 interval: 0
@@ -3535,7 +3875,10 @@ Item {
             // the page's it was opened over, where Close goes back to, so
             // that a paired device stays on that page; opening the manager
             // is each side's own. AI tools are shown `url` and `title`.
-            readonly property string remoteAddress: _isManager() ? _webAddress : address
+            // The start page's, as about:blank, which remote clients open as
+            // the home page when there is none they can open
+            // (main.qml _remoteBrowserEnv).
+            readonly property string remoteAddress: (_isManager() ? _webAddress : address) || "about:blank"
             readonly property string remoteTitle: _isManager() ? _webTitle : (title || "")
             property string _webAddress: ""
             property string _webTitle: ""
@@ -3552,7 +3895,75 @@ Item {
             }
             function openAddress(a) {
                 _requestedUrl = a
+                _leavingStartPage = startPageShown && !_isStartAddress(a)
                 url = a
+            }
+
+            // ---- The start page (BrowserStartPage) ----
+            // Shown while the page has nothing to show: made with no address,
+            // as Split with Browser makes it without a home page, or at
+            // about:blank, as Home goes to without one, and Back can come
+            // back to. Not over the bookmarks manager, nor in a page an AI
+            // tool opened, which may write into a blank page of its own. The
+            // pane freezes the page under it (_browserFrozen); it covers all
+            // of the page, so the native view goes at once, not once its
+            // picture is drawn, which a blank page needs none of. Saved and
+            // put back as its address is: "" or about:blank.
+            readonly property bool startPageShown: !bookmarksShown && !_leavingStartPage && openedBy === ""
+                                                   && _isStartAddress(address)
+            // An address asked for from the start page, until the page shows
+            // it: from about:blank, `url` reads that one until the load
+            // starts, and the start page goes as it is asked.
+            property bool _leavingStartPage: false
+            function _isStartAddress(a) { return a === "" || a === "about:blank" }
+            /// Whether the start page's field has the keyboard (SplitPane
+            /// _addressEditing).
+            function startPageTyping() { return startPage.typing() }
+            onStartPageShownChanged: if (startPageShown && frozen) hideUnderCover()
+            // So is a page made in a pane sliding in (SplitPane _slideRole),
+            // which has had nothing to show yet: its picture is drawn as it
+            // comes.
+            onFrozenChanged: if (frozen && (startPageShown || (!!_owningPane && _owningPane._slideRole === "enter")))
+                                 hideUnderCover()
+            // The keyboard given to the page goes to the start page's field
+            // while it is shown.
+            onActiveFocusChanged: if (activeFocus && startPageShown) startPage.takeKeyboard()
+            BrowserStartPage {
+                id: startPage
+                anchors.fill: parent
+                page: webPage
+                shown: webPage.startPageShown
+            }
+
+            // ---- The page's zoom ----
+            // Its own, from Zoom In and Zoom Out (TerminalWindow), in Safari's
+            // steps (Utils.browserZoomSteps), over Settings > Web > Page Zoom;
+            // 0 follows that setting. It goes with the page through splits,
+            // swaps and promotions, but is not saved with the layout: a page
+            // put back, as at launch, follows the setting again. A pinch's
+            // magnification is the view's own, over this one; Actual Page
+            // Size puts both back.
+            property int zoomPercent: 0
+            readonly property int shownZoomPercent: zoomPercent > 0 ? zoomPercent : appSettings.webDefaultZoom
+            readonly property var _zoomSteps: Utils.browserZoomSteps
+            readonly property bool canZoomIn: shownZoomPercent < _zoomSteps[_zoomSteps.length - 1]
+            readonly property bool canZoomOut: shownZoomPercent > _zoomSteps[0]
+            /// One step in (`by` > 0) or out: to the next of the steps past
+            /// the zoom shown, from one between two too.
+            function zoomBy(by) {
+                var steps = _zoomSteps, now = shownZoomPercent, i
+                if (by > 0) {
+                    for (i = 0; i < steps.length; i++)
+                        if (steps[i] > now) { zoomPercent = steps[i]; return }
+                } else {
+                    for (i = steps.length - 1; i >= 0; i--)
+                        if (steps[i] < now) { zoomPercent = steps[i]; return }
+                }
+            }
+            /// Actual Page Size: the setting's zoom, and no magnification.
+            function actualSize() {
+                zoomPercent = 0
+                resetMagnification()
             }
             property string _loadError: ""
             onLoadFailed: function(failedUrl, error) { _loadError = error || qsTr("The page could not be opened.") }
@@ -3638,7 +4049,7 @@ Item {
             frozen: !!_owningPane && _owningPane._browserFrozen
             nativeOpacity: _owningPane ? _owningPane._browserOpacity : 1
             contentBlocking: appSettings.browserBlockAds
-            defaultZoom: appSettings.webDefaultZoom / 100
+            defaultZoom: shownZoomPercent / 100
         }
     }
 
@@ -4198,13 +4609,15 @@ Item {
             }
 
             // Inside the focus border, which a pane in a split has, between
-            // the header and the footer, which cover the border.
+            // the header and the footer, which cover the border. Where its
+            // pane is drawn while it slides or grows (paneArea); a simulator
+            // pane is never expanded.
             readonly property real _inset: _owningPane && _owningPane.parentSplitPane ? 1 : 0
             anchors.fill: parent
-            anchors.topMargin: _owningPane ? _owningPane.paneHeaderHeight : 0
-            anchors.leftMargin: _inset
-            anchors.rightMargin: _inset
-            anchors.bottomMargin: _owningPane ? _owningPane.simulatorFooterHeight : _inset
+            anchors.topMargin: _owningPane ? _owningPane.paneHeaderHeight - _owningPane._expandUp : 0
+            anchors.leftMargin: _inset - (_owningPane ? _owningPane._expandLeft : 0)
+            anchors.rightMargin: _inset - (_owningPane ? _owningPane._expandRight : 0)
+            anchors.bottomMargin: _owningPane ? _owningPane.simulatorFooterHeight - _owningPane._expandDown : _inset
             // The pane's Simulator Frame's borders, drawn over the edges of
             // this item (SplitPane's paneFrame): the room for the screen is
             // inside them.

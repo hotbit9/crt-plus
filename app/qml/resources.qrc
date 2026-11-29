@@ -38,9 +38,11 @@
         <file>ProfileSettings.qml</file>
         <file>TerminalContainer.qml</file>
         <file>SplitPane.qml</file>
+        <file>BrowserStartPage.qml</file>
         <file>TerminalTabs.qml</file>
         <file>TabActions.js</file>
         <file>images/crt256.png</file>
+        <file>images/scanlines.png</file>
         <file>browser-blocklist.txt</file>
         <file>bookmarks-page.html</file>
         <file>bookmarks-page.js</file>

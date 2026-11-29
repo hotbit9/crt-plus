@@ -19,6 +19,9 @@
 *******************************************************************************/
 import QtQuick 2.2
 import QtQuick.Window 2.1
+// Shortcut arrived in QtQuick 2.5, after the 2.2 imported above; Qt 6 refuses
+// it under 2.2 ("Shortcut is not a type"), so it comes in by its own name.
+import QtQuick as QQ
 import QtQuick.Controls 2.3
 
 import "menus"
@@ -409,8 +412,8 @@ ApplicationWindow {
             }
         }
     }
-    // Split with Browser, guarded as _splitGuarded is. Its dialog opens once
-    // the menu or the key that asked for it has been handled.
+    // Split with Browser, guarded as _splitGuarded is, once the menu or the
+    // key that asked for it has been handled.
     function _splitWithBrowserGuarded(orientation) {
         var now = Date.now()
         if (now - _lastSplitTime < 300) return
@@ -640,17 +643,61 @@ ApplicationWindow {
         shortcut: "Ctrl+Meta+Up"
         enabled: sidebarShown
     }
+    // Zoom In and Zoom Out: with a browser pane focused, its page's zoom, in
+    // Safari's steps (browserComponent zoomBy); else the terminals' text
+    // size, as ever. Their keys, Command-+ and Command--, are the same for
+    // both, so a terminal keeps them as they were. The pane is looked up as
+    // the key comes: the binding of _menuPane may not have followed a focus
+    // moved in the same turn.
+    function _focusedPage() {
+        var leaf = terminalTabs.paneMenuLeaf(terminalTabs.currentIndex)
+        return leaf && leaf.browser ? leaf.browser : null
+    }
+    readonly property bool _pageFocused: !!(_menuPane && _menuPane.browser)
     Action {
         id: zoomIn
         text: qsTr("Zoom In")
         shortcut: StandardKey.ZoomIn
-        onTriggered: appSettings.incrementScaling()
+        enabled: !_pageFocused || _menuPane.browser.canZoomIn
+        onTriggered: {
+            var page = terminalWindow._focusedPage()
+            if (page) page.zoomBy(1)
+            else appSettings.incrementScaling()
+        }
     }
     Action {
         id: zoomOut
         text: qsTr("Zoom Out")
         shortcut: StandardKey.ZoomOut
-        onTriggered: appSettings.decrementScaling()
+        enabled: !_pageFocused || _menuPane.browser.canZoomOut
+        onTriggered: {
+            var page = terminalWindow._focusedPage()
+            if (page) page.zoomBy(-1)
+            else appSettings.decrementScaling()
+        }
+    }
+    // Command-= zooms a page in too, as in Safari: Zoom In's standard key is
+    // Command-+, which takes Shift on most keyboards. Only while a browser
+    // pane is focused: a terminal never had it.
+    QQ.Shortcut {
+        sequence: "Meta+="
+        enabled: terminalWindow._pageFocused
+        onActivated: zoomIn.trigger()
+    }
+    // The focused browser pane's page at its actual size, as Safari's Actual
+    // Size: the zoom back to Settings > Web > Page Zoom's, and the pinch's
+    // magnification to none (browserComponent actualSize). Command-0 is no
+    // other item's; it does nothing while the focused pane is not a browser
+    // pane.
+    Action {
+        id: actualPageSizeAction
+        text: qsTr("Actual Page Size")
+        shortcut: "Meta+0"
+        enabled: _pageFocused
+        onTriggered: {
+            var page = terminalWindow._focusedPage()
+            if (page) page.actualSize()
+        }
     }
     Action {
         id: showAboutAction
@@ -712,17 +759,18 @@ ApplicationWindow {
         shortcut: "Meta+Shift+D"
         onTriggered: _splitGuarded(Qt.Vertical)
     }
-    // A web page beside the focused pane, at an address asked for. Not on
-    // Cmd+Opt+D, which shows and hides the Dock, nor Ctrl+Cmd+D (Look Up).
+    // A web page beside the focused pane: Settings > Web > Home Page, else
+    // the start page (TerminalTabs.openBrowserSplit). Not on Cmd+Opt+D,
+    // which shows and hides the Dock, nor Ctrl+Cmd+D (Look Up).
     Action {
         id: splitBrowserRightAction
-        text: qsTr("Split Right with Browser…")
+        text: qsTr("Split Right with Browser")
         shortcut: "Meta+Alt+B"
         onTriggered: _splitWithBrowserGuarded(Qt.Horizontal)
     }
     Action {
         id: splitBrowserDownAction
-        text: qsTr("Split Down with Browser…")
+        text: qsTr("Split Down with Browser")
         shortcut: "Meta+Alt+Shift+B"
         onTriggered: _splitWithBrowserGuarded(Qt.Vertical)
     }
