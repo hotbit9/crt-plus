@@ -32,6 +32,21 @@
 #     phrases, still only with the phrase on and the pointer on option 1; a
 #     shell is neither an AI nor a remote login, so it gets nothing.
 #
+#   * Claude Code's folder-trust question (detectClaudeTrustPrompt): the box as
+#     2.1.318 drew it in a PTY matches with the pointer on "No, exit", and after
+#     the Down with it on "Yes, I trust this folder" as the same box; a box that
+#     lists what the folder sets up (hooks, MCP servers), the backstop's other
+#     "No", numbered or extra options, one Esc pressed, anything between the
+#     folder's path and the question, or anything drawn under it does not; and
+#     neither the permission path nor the daemon's recogniser takes any of it.
+#     claudeTrustStep, which decides every key of that answer: a Down only with
+#     the pointer on "No, exit", Return only for the same box with the pointer
+#     moved onto the yes within the step window (a look before the redraw looks
+#     again), nothing after a key of the person's or while they type, one Up
+#     when a decline would leave the pointer on the yes, the latch let go when
+#     the question leaves the screen; and the keys' bytes in either cursor-key
+#     mode.
+#
 # The detector is Qt (QString/QVector) plus shared/prompt_block.cpp, which the
 # daemon uses too, so we link QtCore only.
 # Usage: ./scripts/test-appaa-detector.sh
@@ -81,6 +96,10 @@ static void expectReject(const char *name, const QVector<QString> &rows, const c
     if (ok && wantFail && *wantFail) ok = diag.failReason.contains(QString::fromLatin1(wantFail));
     std::printf("[%s] %s: matched=%d failReason=\"%s\"\n", ok ? "PASS" : "FAIL", name,
                 m.matched, diag.failReason.toUtf8().constData());
+    if (!ok) ++g_fail;
+}
+static void expectTrue(const char *name, bool ok) {
+    std::printf("[%s] %s\n", ok ? "PASS" : "FAIL", name);
     if (!ok) ++g_fail;
 }
 int main(int argc, char **argv) {
@@ -276,10 +295,6 @@ int main(int argc, char **argv) {
     // for, so no scan saw it and the second box read as the one already
     // answered, latched for as long as it waited.
     {
-        auto expectTrue = [&](const char *name, bool ok) {
-            std::printf("[%s] %s\n", ok ? "PASS" : "FAIL", name);
-            if (!ok) ++g_fail;
-        };
         QVector<QString> mcpBox = grid({
             "(dashed rule)",
             " About the fixture_crash_reports — Get Crash Report Summar… Tool:",
@@ -468,10 +483,6 @@ int main(int argc, char **argv) {
     // a remote login alone, for a Windows host's ConPTY) or not known. Screens
     // read from Claude Code 2.1.326 at 120x40.
     {
-        auto expectTrue = [&](const char *name, bool ok) {
-            std::printf("[%s] %s\n", ok ? "PASS" : "FAIL", name);
-            if (!ok) ++g_fail;
-        };
         // Asked for the box's lines, the AI replied with them; the cursor is in
         // the input box, row 19.
         QVector<QString> reply = grid({
@@ -573,6 +584,351 @@ int main(int argc, char **argv) {
             const bool f2 = L.feed(edit, 32);
             expectTrue("quoted_box_declined_then_real_box_answered", !f1 && f2);
         }
+    }
+
+    // --- Claude Code's folder-trust question ------------------------------------
+    // The rows Claude Code 2.1.318 drew in a 40x85 PTY (the bytes are the remote
+    // client's TrustPromptCapture), from the shell line that started it: the
+    // options unnumbered, the pointer on "No, exit", the cursor on its row. The
+    // Down redraw rewrites the two option rows alone, the pointer on the yes.
+    {
+        auto check = [&](const char *name, bool ok, const ClaudeTrustMatch &t) {
+            std::printf("[%s] %s: shown=%d matched=%d onYes=%d qrow=%d lastrow=%d failReason=\"%s\"\n",
+                        ok ? "PASS" : "FAIL", name, t.shown, t.matched, t.onYes, t.questionRow,
+                        t.lastRow, t.failReason.toUtf8().constData());
+            if (!ok) ++g_fail;
+        };
+        auto reject = [&](const char *name, const QVector<QString> &rows, const char *why) {
+            const ClaudeTrustMatch t = detectClaudeTrustPrompt(rows);
+            check(name, t.shown && !t.matched && t.failReason == QString::fromLatin1(why), t);
+        };
+        auto with = [](QVector<QString> rows, int at, const char *row) {
+            rows[at] = QString::fromUtf8(row);
+            return rows;
+        };
+        auto inserted = [](QVector<QString> rows, int at, const char *row) {
+            rows.insert(at, QString::fromUtf8(row));
+            return rows;
+        };
+        const QVector<QString> start = grid({
+            "user@mac ~ % claude",
+            "",
+            "─────────────────────────────────────────────────────────────────────────────────────",
+            " Accessing workspace:",
+            "",
+            " /private/tmp/claude-501/tp-6sib6uua",
+            "",
+            " Quick safety check: Is this a project you created or one you trust? (Like your own",
+            " code, a well-known open source project, or work from your team). If not, take a",
+            " moment to review what's in this folder first.",
+            "",
+            " Claude Code'll be able to read, edit, and execute files here.",
+            "",
+            " Security guide",
+            "",
+            " ❯ No, exit",
+            "   Yes, I trust this folder",
+            "",
+            " Enter to confirm · Esc to cancel",
+            "", "", "", "", "",
+        });
+        const QVector<QString> down = with(with(start, 15, "   No, exit"), 16, " ❯ Yes, I trust this folder");
+
+        const ClaudeTrustMatch s = detectClaudeTrustPrompt(start);
+        check("trust_2_1_318_pointer_on_no", s.matched && !s.onYes && s.questionRow == 7 && s.lastRow == 18, s);
+        const ClaudeTrustMatch d = detectClaudeTrustPrompt(down);
+        check("trust_2_1_318_after_down_pointer_on_yes_same_box", d.matched && d.onYes && d.hash == s.hash, d);
+        const ClaudeTrustMatch other = detectClaudeTrustPrompt(with(start, 5, " /Users/me/src/other"));
+        check("trust_other_folder_other_box", other.matched && other.hash != s.hash, other);
+        // The home folder's sentence, wrapped.
+        const ClaudeTrustMatch home = detectClaudeTrustPrompt(inserted(
+            with(start, 11, " Claude Code'll be able to read, edit, and execute files here. This is your home folder, so"),
+            12, " Yes lasts for this session only."));
+        check("trust_home_folder", home.matched && !home.onYes, home);
+        // Wrapped at another width, and drawn without its gaps.
+        const ClaudeTrustMatch narrow = detectClaudeTrustPrompt(grid({
+            "─────────────────────────────────────────────────────────",
+            " Accessing workspace:",
+            " /private/tmp/claude-501/tp-6sib6uua",
+            " Quick safety check: Is this a project you created or one",
+            " you trust? (Like your own code, a well-known open source",
+            " project, or work from your team). If not, take a moment to",
+            " review what's in this folder first.",
+            " Claude Code'll be able to read, edit, and execute files",
+            " here.",
+            " Security guide",
+            "",
+            " ❯ No, exit",
+            "   Yes, I trust this folder",
+            "",
+            " Enter to confirm · Esc to cancel",
+        }));
+        check("trust_narrow_and_gapless", narrow.matched && !narrow.onYes, narrow);
+        // The same box re-wrapped by a resize: already dealt with, not a new one.
+        check("trust_rewrapped_same_box", narrow.hash == s.hash, narrow);
+
+        // What the folder sets up for itself is listed between the question and
+        // the options: such a box is the person's.
+        reject("trust_with_hooks_left", inserted(start, 13,
+               " ⚠ This folder configures hooks that can run commands without asking, declared in .claude/settings.json"),
+               "text");
+        reject("trust_with_mcp_servers_left", inserted(start, 13, " .mcp.json here or above (MCP servers)"), "text");
+        reject("trust_reworded_left", with(start, 9, " moment to review this folder first."), "text");
+        reject("trust_without_title_left", with(start, 3, " Opening workspace:"), "title");
+        // Between the title and the question, the folder's path alone, wrapped
+        // or not: a line set apart from it -- a warning about the folder -- or
+        // no path at all is not the box.
+        {
+            const ClaudeTrustMatch wrapped = detectClaudeTrustPrompt(inserted(start, 6, " /more/of/a/long/path"));
+            check("trust_wrapped_path", wrapped.matched && !wrapped.onYes, wrapped);
+        }
+        reject("trust_warning_under_path_left", inserted(start, 7,
+               " ⚠ This folder has settings of its own in .claude/settings.local.json"), "above_question");
+        reject("trust_without_path_left", with(start, 5, ""), "above_question");
+        // The options exactly as drawn.
+        reject("trust_backstop_no_continue_left", with(start, 15, " ❯ No, continue without these permissions"), "options");
+        reject("trust_numbered_left", with(with(start, 15, " ❯ 1. No, exit"), 16, "   2. Yes, I trust this folder"),
+               "options");
+        reject("trust_two_pointers_left", with(start, 16, " ❯ Yes, I trust this folder"), "pointer");
+        reject("trust_no_pointer_left", with(start, 15, "   No, exit"), "pointer");
+        reject("trust_options_apart_left", with(start, 16, "       Yes, I trust this folder"), "option_column");
+        reject("trust_third_option_left", inserted(start, 17, "   Yes, and remember for every folder"), "footer");
+        // "Press Esc again to exit": one Esc has been pressed.
+        reject("trust_esc_pressed_left", with(start, 18, " Press Esc again to exit"), "footer");
+        // A box quoted in a reply, an input box under it.
+        reject("trust_quoted_box_left", with(start, 20, " > "), "below_footer");
+        {
+            const ClaudeTrustMatch none = detectClaudeTrustPrompt(grid({"user@mac ~ % ls", "a b c", "user@mac ~ % "}));
+            check("trust_no_question_not_shown", !none.shown && !none.matched, none);
+        }
+        // The permission-prompt path takes none of it, and holds no latch for it.
+        expectTrue("trust_box_not_a_permission_box", !detectAutoAnswerPrompt(start).matched);
+        expectTrue("trust_box_no_known_permission_question", autoAnswerQuestionGone(start));
+        // Nor is it a question for the daemon's recogniser (find_prompt in
+        // shared/prompt_block.cpp), which the daemon answers listed questions with.
+        {
+            QStringList lines;
+            for (const QString &row : start) lines.append(row);
+            expectTrue("trust_box_not_a_prompt_for_the_daemon", !autoAnswerPromptOnScreen(lines.join(QLatin1Char('\n'))));
+        }
+        {
+            const auto text = [](const QVector<QString> &rows) {
+                QStringList lines;
+                for (const QString &row : rows) lines.append(row);
+                return lines.join(QLatin1Char('\n'));
+            };
+            // Wherever its pointer is, and whatever else it lists: the boxes the
+            // switch leaves to the person are no prompt for the daemon either.
+            expectTrue("trust_box_on_yes_not_a_prompt_for_the_daemon", !autoAnswerPromptOnScreen(text(down)));
+            expectTrue("trust_box_with_hooks_not_a_prompt_for_the_daemon",
+                       !autoAnswerPromptOnScreen(text(inserted(start, 13,
+                           " ⚠ This folder configures hooks that can run commands without asking, declared in .claude/settings.json"))));
+            expectTrue("trust_box_numbered_not_a_prompt_for_the_daemon",
+                       !autoAnswerPromptOnScreen(text(with(with(start, 15, " ❯ 1. No, exit"), 16, "   2. Yes, I trust this folder"))));
+            // It is the live question all the same: a question answered earlier,
+            // further up the screen, is not handed out in its place.
+            QVector<QString> under = start;
+            under.insert(0, QStringLiteral(" Do you want to proceed?"));
+            under.insert(1, QStringLiteral(" ❯ 1. Yes"));
+            under.insert(2, QStringLiteral("   2. No"));
+            under.insert(3, QString());
+            {
+                QVector<QString> earlierAlone = under.mid(0, 3);
+                expectTrue("trust_box_earlier_question_is_a_prompt_alone", autoAnswerPromptOnScreen(text(earlierAlone)));
+            }
+            expectTrue("trust_box_earlier_question_not_handed_out", !autoAnswerPromptOnScreen(text(under)));
+            // And a question, for whoever must keep out of one: no notice is
+            // pasted into it, nor is the badge of a tab showing it cleared.
+            expectTrue("trust_box_still_a_question_for_the_nudge", question_on_screen(text(start).toStdString()));
+            expectTrue("trust_box_on_yes_still_a_question_for_the_nudge", question_on_screen(text(down).toStdString()));
+            // Each half alone is another program's: Antigravity CLI asks with the
+            // very same options under a question of its own, and the words of
+            // Claude Code's question in an AI's output over a list do not make it one.
+            expectTrue("trust_options_under_another_question_still_a_prompt",
+                       autoAnswerPromptOnScreen(text(with(with(with(start, 7, " Do you trust the contents of this project?"),
+                                                                8, ""), 9, ""))));
+            expectTrue("trust_words_over_another_list_still_a_prompt",
+                       autoAnswerPromptOnScreen(text(grid({
+                           "Quick safety check: Is this a project you created or one you trust?",
+                           "",
+                           "Do you want to proceed?",
+                           "› 1. Yes",
+                           "  2. No",
+                       }))));
+        }
+
+        // --- claudeTrustStep: every key the trust answer sends, and when --------
+        // A look is the box as detectClaudeTrustPrompt read it, the cursor at it,
+        // Claude Code in the tab and the person's last key (0: none), at `now`.
+        auto look = [](const ClaudeTrustMatch &box, qint64 now, qint64 typedAt = 0,
+                       bool cursorAtBox = true, bool claudeInTab = true) {
+            ClaudeTrustLook l;
+            l.box = box;
+            l.cursorAtBox = box.matched && cursorAtBox;
+            l.claudeInTab = claudeInTab;
+            l.now = now;
+            l.typedAt = typedAt;
+            return l;
+        };
+        auto stepIs = [](const ClaudeTrustStep &st, ClaudeTrustStep::Action a, const char *reason = "") {
+            return st.action == a && st.reason == QString::fromUtf8(reason);
+        };
+        const ClaudeTrustMatch gone = detectClaudeTrustPrompt(grid({"user@mac ~ % claude", "user@mac ~ % "}));
+        // The same folder's box, the pointer moved by the Down; another folder's,
+        // the pointer on the yes.
+        const ClaudeTrustMatch otherYes = detectClaudeTrustPrompt(with(down, 5, " /Users/me/src/other"));
+        const ClaudeTrustMatch hooks = detectClaudeTrustPrompt(inserted(start, 13,
+            " ⚠ This folder configures hooks that can run commands without asking, declared in .claude/settings.json"));
+        expectTrue("step_fixtures", !gone.shown && otherYes.matched && otherYes.onYes && otherYes.hash != s.hash
+                                    && hooks.shown && !hooks.matched);
+        const qint64 T = 100000;   // the look that sends the Down
+        const qint64 STEP = kClaudeTrustStepMs;
+        const ClaudeTrustState fresh;
+        const ClaudeTrustStep sentDown = claudeTrustStep(fresh, look(s, T));
+        const ClaudeTrustState afterDown = sentDown.next;
+
+        // A Down only with the pointer on "No, exit", once per box.
+        expectTrue("step_down_pointer_on_no",
+                   stepIs(sentDown, ClaudeTrustStep::Down) && afterDown.hash == s.hash && afterDown.keyAt == T
+                   && !afterDown.keyUp);
+        {
+            const ClaudeTrustStep st = claudeTrustStep(fresh, look(d, T));
+            expectTrue("step_pointer_on_yes_declined_no_key",
+                       stepIs(st, ClaudeTrustStep::Decline, "pointer_not_on_no") && st.next.hash == d.hash
+                       && st.next.keyAt == 0);
+            expectTrue("step_pointer_on_yes_latched_no_key_later",
+                       stepIs(claudeTrustStep(st.next, look(d, T + 10000)), ClaudeTrustStep::None));
+        }
+        expectTrue("step_box_not_matched_declined",
+                   stepIs(claudeTrustStep(fresh, look(hooks, T)), ClaudeTrustStep::Decline,
+                          "trust_box_not_matched failed=text"));
+        expectTrue("step_cursor_not_at_box_declined",
+                   stepIs(claudeTrustStep(fresh, look(s, T, 0, false)), ClaudeTrustStep::Decline,
+                          "cursor_not_at_prompt"));
+        {   // The foreground not yet known to be Claude Code: three looks again, a
+            // second apart, then the box is declined.
+            ClaudeTrustState st;
+            bool waited = true;
+            for (int i = 0; i < kAutoAnswerFgRetries; ++i) {
+                const ClaudeTrustStep w = claudeTrustStep(st, look(s, T + i * 1000, 0, true, false));
+                waited = waited && stepIs(w, ClaudeTrustStep::Wait) && w.waitMs == kAutoAnswerFgRetryMs;
+                st = w.next;
+            }
+            expectTrue("step_foreground_unknown_looks_again", waited && st.fgRetries == kAutoAnswerFgRetries);
+            expectTrue("step_foreground_not_claude_declined",
+                       stepIs(claudeTrustStep(st, look(s, T + 5000, 0, true, false)), ClaudeTrustStep::Decline,
+                              "foreground_not_claude"));
+        }
+
+        // Return only for the same box with the pointer moved onto the yes.
+        {
+            const ClaudeTrustStep st = claudeTrustStep(afterDown, look(d, T + 500));
+            expectTrue("step_return_same_box_pointer_on_yes",
+                       stepIs(st, ClaudeTrustStep::Return) && st.next.keyAt == 0 && st.next.hash == s.hash);
+            expectTrue("step_return_once_per_box", stepIs(claudeTrustStep(st.next, look(d, T + 900)), ClaudeTrustStep::None)
+                                                   && stepIs(claudeTrustStep(st.next, look(s, T + 900)), ClaudeTrustStep::None));
+        }
+        expectTrue("step_other_box_after_down_declined_no_up",
+                   stepIs(claudeTrustStep(afterDown, look(otherYes, T + 500)), ClaudeTrustStep::Decline,
+                          "box_changed_after_down"));
+        expectTrue("step_box_gone_after_down_nothing_sent",
+                   stepIs(claudeTrustStep(afterDown, look(gone, T + 500)), ClaudeTrustStep::None));
+
+        // Nothing sent after a key of the person's, the pointer on the yes or not.
+        expectTrue("step_person_key_after_down_declined_no_up",
+                   stepIs(claudeTrustStep(afterDown, look(d, T + 500, T + 100)), ClaudeTrustStep::Decline,
+                          "person_typed_after_down"));
+        expectTrue("step_person_key_with_the_down_counts",
+                   stepIs(claudeTrustStep(afterDown, look(d, T + 500, T)), ClaudeTrustStep::Decline,
+                          "person_typed_after_down"));
+        expectTrue("step_person_key_pointer_not_moved_no_look_again",
+                   stepIs(claudeTrustStep(afterDown, look(s, T + 300, T + 100)), ClaudeTrustStep::Decline,
+                          "person_typed_after_down"));
+
+        // The step window: Return up to kClaudeTrustStepMs after the Down; after
+        // that the pointer the Down moved is put back.
+        expectTrue("step_window_edge_returns",
+                   stepIs(claudeTrustStep(afterDown, look(d, T + STEP)), ClaudeTrustStep::Return));
+        {
+            const ClaudeTrustStep st = claudeTrustStep(afterDown, look(d, T + STEP + 1));
+            expectTrue("step_window_past_up", stepIs(st, ClaudeTrustStep::Up, "look_too_late_after_down")
+                                              && st.next.keyUp && st.next.keyAt == T + STEP + 1);
+        }
+
+        // Look again versus decline: a look before the Down's redraw waits for it
+        // until the window is up, then declines; the pointer on "No, exit" needs
+        // no Up.
+        {
+            const ClaudeTrustStep early = claudeTrustStep(afterDown, look(s, T + 50));
+            expectTrue("step_not_moved_yet_looks_again",
+                       stepIs(early, ClaudeTrustStep::Wait) && early.waitMs == STEP - 50
+                       && early.next.keyAt == T && early.next.hash == s.hash);
+            expectTrue("step_redraw_after_look_again_returns",
+                       stepIs(claudeTrustStep(early.next, look(d, T + 600)), ClaudeTrustStep::Return));
+            const ClaudeTrustStep late = claudeTrustStep(early.next, look(s, T + STEP));
+            expectTrue("step_not_moved_in_window_declined",
+                       stepIs(late, ClaudeTrustStep::Decline, "pointer_not_moved_by_down") && late.next.keyAt == 0);
+        }
+
+        // An Up on a decline that leaves the pointer on the yes, checked by the
+        // look after it; one only.
+        {
+            const ClaudeTrustStep up = claudeTrustStep(afterDown, look(d, T + 500, 0, false));
+            expectTrue("step_up_on_decline", stepIs(up, ClaudeTrustStep::Up, "cursor_not_at_prompt_after_down")
+                                             && up.next.keyUp && up.next.keyAt == T + 500);
+            const qint64 U = T + 500;
+            const ClaudeTrustStep back = claudeTrustStep(up.next, look(s, U + 400));
+            expectTrue("step_up_verified", stepIs(back, ClaudeTrustStep::None) && back.next.keyAt == 0
+                                           && !back.next.keyUp && back.next.hash == s.hash);
+            expectTrue("step_up_verified_box_stays_latched",
+                       stepIs(claudeTrustStep(back.next, look(s, U + 5000)), ClaudeTrustStep::None));
+            const ClaudeTrustStep wait = claudeTrustStep(up.next, look(d, U + 100));
+            expectTrue("step_up_not_moved_yet_looks_again",
+                       stepIs(wait, ClaudeTrustStep::Wait) && wait.waitMs == STEP - 100);
+            const ClaudeTrustStep failed = claudeTrustStep(up.next, look(d, U + STEP));
+            expectTrue("step_up_not_verified_declined",
+                       stepIs(failed, ClaudeTrustStep::Decline, "up_not_verified after=cursor_not_at_prompt_after_down")
+                       && failed.next.keyAt == 0);
+            expectTrue("step_one_up_only",
+                       stepIs(claudeTrustStep(failed.next, look(d, U + STEP + 1000, 0, false)), ClaudeTrustStep::None));
+            expectTrue("step_person_key_after_up_declined",
+                       stepIs(claudeTrustStep(up.next, look(d, U + 400, U + 100)), ClaudeTrustStep::Decline,
+                              "up_not_verified after=cursor_not_at_prompt_after_down"));
+            const ClaudeTrustStep goneUp = claudeTrustStep(up.next, look(gone, U + 400));
+            expectTrue("step_question_gone_before_up_checked",
+                       stepIs(goneUp, ClaudeTrustStep::Decline,
+                              "up_not_verified question_gone after=cursor_not_at_prompt_after_down")
+                       && goneUp.next.hash == 0 && goneUp.next.keyAt == 0);
+        }
+
+        // The latch goes when the question leaves the screen: the next box is
+        // answered, even one that reads the same.
+        {
+            const ClaudeTrustState answered = claudeTrustStep(afterDown, look(d, T + 500)).next;
+            const ClaudeTrustStep left = claudeTrustStep(answered, look(gone, T + 3000));
+            expectTrue("step_latch_reset_when_question_gone",
+                       stepIs(left, ClaudeTrustStep::None) && left.next.hash == 0 && left.next.keyAt == 0);
+            expectTrue("step_same_box_again_answered",
+                       stepIs(claudeTrustStep(left.next, look(s, T + 6000)), ClaudeTrustStep::Down));
+        }
+
+        // The typing hold-off: no key while the person typed in the last
+        // kClaudeTrustTypingMs, and the box not latched meanwhile.
+        {
+            const ClaudeTrustStep held = claudeTrustStep(fresh, look(s, T, T - 1000));
+            expectTrue("step_typing_hold_off",
+                       stepIs(held, ClaudeTrustStep::Wait) && held.waitMs == kClaudeTrustTypingMs - 1000
+                       && held.next.hash == 0 && held.next.keyAt == 0);
+            expectTrue("step_typing_hold_off_over",
+                       stepIs(claudeTrustStep(held.next, look(s, T + kClaudeTrustTypingMs - 1000, T - 1000)),
+                              ClaudeTrustStep::Down));
+        }
+
+        // The keys' bytes follow the cursor-key mode (DECCKM).
+        expectTrue("trust_keys_normal_mode", claudeTrustKey(false, false) == QStringLiteral("\x1b[B")
+                                             && claudeTrustKey(true, false) == QStringLiteral("\x1b[A"));
+        expectTrue("trust_keys_application_mode", claudeTrustKey(false, true) == QStringLiteral("\x1bOB")
+                                                  && claudeTrustKey(true, true) == QStringLiteral("\x1bOA"));
     }
 
     // --- The prompt path: the AI programs other than Claude Code ----------------

@@ -460,6 +460,11 @@ QtObject {
         sessionManager.setAutoAnswerMcp(autoAnswerMcp)
         _sendTabRules()
     }
+    // Whether Claude Code's folder-trust question is answered "Yes, I trust this
+    // folder" in every tab, those the person opened included, whatever
+    // autoAnswerPermissions says (KSession). Off as shipped.
+    property bool autoAnswerClaudeTrust: false
+    onAutoAnswerClaudeTrustChanged: sessionManager.setAutoAnswerClaudeTrust(autoAnswerClaudeTrust)
     // User-editable auto-answer trigger phrases: [{ id, text, enabled }, ...].
     // Seeded from the detector's OWN variant table via
     // sessionManager.autoAnswerDefaultPhrases(), so the settings list can never
@@ -662,6 +667,7 @@ QtObject {
             "attentionChars": attentionChars,
             "autoAnswerPermissions": autoAnswerPermissions,
             "autoAnswerMcp": autoAnswerMcp,
+            "autoAnswerClaudeTrust": autoAnswerClaudeTrust,
             "aiMayAnswerPrompts": aiMayAnswerPrompts,
             "aiNudges": aiNudges,
             "aiQuietNotice": aiQuietNotice,
@@ -887,6 +893,7 @@ QtObject {
         attentionChars = settings.attentionChars !== undefined ? settings.attentionChars : attentionChars
 
         autoAnswerPermissions = settings.autoAnswerPermissions !== undefined ? settings.autoAnswerPermissions : autoAnswerPermissions
+        autoAnswerClaudeTrust = settings.autoAnswerClaudeTrust !== undefined ? settings.autoAnswerClaudeTrust : autoAnswerClaudeTrust
         aiMayAnswerPrompts = settings.aiMayAnswerPrompts !== undefined ? settings.aiMayAnswerPrompts : aiMayAnswerPrompts
         aiNudges = settings.aiNudges !== undefined ? settings.aiNudges : aiNudges
         aiQuietNotice = settings.aiQuietNotice !== undefined ? settings.aiQuietNotice : aiQuietNotice
@@ -2190,7 +2197,7 @@ QtObject {
             "bloomQuality", "burnInQuality", "autoRestoreSessions", "attentionChars",
             "confirmNoteDeletion", "lockRemotePanes", "aiMayAnswerPrompts", "aiNudges", "aiQuietNotice", "aiQuietNoticeSeconds", "aiToolsSetupOffered", "aiClaudeToolsAllowed", "aiAnswerRules",
             "aiAnswerAutomatically", "aiMaySendToTabs", "aiMayCloseTabs", "aiMayCloseAnyTab", "aiAllowOutsideTools",
-            "aiMayChangeProfiles", "aiMayRenameAny", "aiMaySetAudioInput", "autoAnswerPermissions", "autoAnswerMcp", "scrollSpeed", "unfocusedPaneDim", "paneHeadersShown",
+            "aiMayChangeProfiles", "aiMayRenameAny", "aiMaySetAudioInput", "autoAnswerPermissions", "autoAnswerMcp", "autoAnswerClaudeTrust", "scrollSpeed", "unfocusedPaneDim", "paneHeadersShown",
             "sidebarShown", "sidebarWidth", "tabBarWithSidebar", "sidebarColor", "sidebarOpacity",
             "sidebarUseProfileColors", "sidebarCardColor", "sidebarCardBorderColor",
             "sidebarCardSelectedBorderColor", "sidebarCardTitleColor", "sidebarCardTextColor", "sidebarSelectionStrength", "sidebarUnselectedTextOpacity", "sidebarSelectedBorderWidth", "sidebarShowSessionIcons",
@@ -2218,6 +2225,7 @@ QtObject {
         pushAutoAnswerPhrases()
         autoAnswerPhrasesChanged.connect(pushAutoAnswerPhrases)
         sessionManager.setAutoAnswerMcp(autoAnswerMcp)
+        sessionManager.setAutoAnswerClaudeTrust(autoAnswerClaudeTrust)
         // The WIRE push is deferred; the matcher push above must not be.
         autoAnswerPhrasesChanged.connect(function() { Qt.callLater(sendAutoAnswerPhrases) })
 

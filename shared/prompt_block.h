@@ -63,6 +63,17 @@ struct PromptBlock {
 // "0. Dismiss"). A numbered list that does not start
 // at option 1 (its top is off the screen) is NOT handed out: an answer given by
 // number would land on another option than the one shown beside that number.
+//
+// Nor is Claude Code's folder-trust question ("Quick safety check: ..." over
+// "Yes, I trust this folder"), whatever its box lists: the app answers that one
+// by itself, under a switch of its own, with keys it checks one look at a time,
+// and only that switch may. Every answerer of a listed question reads the screen
+// with this function -- the daemon's, a helper's keys and the check the daemon
+// makes of them, the app's prompt path -- and a row of the person's list that
+// happened to fit that box (its question reads "Security guide") would have
+// one of them press keys into it too. The box is the live question all the same,
+// so nothing further up is handed out in its place, and question_on_screen still
+// counts it: no notice is typed into it.
 bool find_prompt(const std::string &screen, PromptBlock &block);
 
 // The person's list of answerable questions (MSG_TAB_RULES) is matched with the

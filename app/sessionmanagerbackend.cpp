@@ -1637,3 +1637,8 @@ void SessionManagerBackend::setAutoAnswerMcp(bool on)
 {
     Konsole::setAutoAnswerMcp(on);
 }
+
+void SessionManagerBackend::setAutoAnswerClaudeTrust(bool on)
+{
+    Konsole::setAutoAnswerClaudeTrust(on);
+}

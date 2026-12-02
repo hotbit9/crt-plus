@@ -261,6 +261,20 @@ StackView {
                 text: qsTr("When OFF, prompts for MCP tools are left for you, both here and when CRT Plus answers listed questions by itself; other prompts are still answered. A prompt is known as an MCP tool's by the “(MCP)” beside the tool's name. In a short window that line can scroll out of view, and the prompt is then answered like any other.")
             }
 
+            StyledCheckBox {
+                text: qsTr("Trust folders when Claude Code asks")
+                Layout.fillWidth: true
+                onCheckedChanged: appSettings.autoAnswerClaudeTrust = checked
+                Binding on checked { value: appSettings.autoAnswerClaudeTrust }
+            }
+
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                opacity: 0.6
+                text: qsTr("When ON, CRT Plus answers Claude Code's “Quick safety check” with “Yes, I trust this folder” in every tab running Claude Code on this Mac — tabs you opened yourself included — whether or not permission prompts are auto-approved. Claude Code can then read, edit and run the files in that folder. CRT Plus moves the pointer to that answer, checks it moved, then presses Return; when it cannot, and you have pressed no key in that tab since, it moves the pointer back to “No, exit”. It answers each question once and waits while you type in that tab on this Mac. A question that also lists hooks, MCP servers, approved tools or other settings of the folder's own, or one worded differently, is left to you. Leave OFF unless you trust every folder you start Claude Code in.")
+            }
+
             SectionHeader {
                 text: qsTr("Tools Outside CRT Plus")
             }
@@ -321,7 +335,7 @@ StackView {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 opacity: 0.6
-                text: qsTr("Each AI has its own wording. A phrase answers option 1 when the question contains it; a question row names the answer an AI tool may give. Choose an AI to see and change its phrases and questions.")
+                text: qsTr("Each AI has its own wording. A phrase answers option 1 when the question contains it and the pointer is on option 1; for Claude Code, the question has to begin with the phrase and option 1 with “Yes”. A question row names the answer an AI tool may give. Choose an AI to see and change its phrases and questions.")
             }
 
             Repeater {

@@ -121,6 +121,10 @@ public:
     /// Whether Claude Code's boxes for MCP tools are answered (Settings > AI), for
     /// the in-process matcher; process-global like the phrases.
     Q_INVOKABLE void setAutoAnswerMcp(bool on);
+    /// Whether Claude Code's folder-trust question is answered "Yes, I trust this
+    /// folder" in every tab (Settings > AI), for the in-process sessions;
+    /// process-global like the MCP switch. Switching it on looks at every tab once.
+    Q_INVOKABLE void setAutoAnswerClaudeTrust(bool on);
 
     /// Serialize the phrase list and push it to the daemon for relay to remote
     /// clients. Applies the SAME drop rules as setAutoAnswerPhrases (blank id or

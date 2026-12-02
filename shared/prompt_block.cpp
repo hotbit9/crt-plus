@@ -306,6 +306,44 @@ std::string folded(const std::string &s) {
     return out;
 }
 
+// Whether a row of the Claude Code box over row `line` passes `test`, given the
+// row with its border removed: the rows over `line` up to the box's top rule (a
+// row of U+2500 alone) or a finished call of the transcript ("⏺"), or the top of
+// the screen. Its own rows only: a dashed rule inside the box does not end the search.
+template <typename Test>
+bool claude_box_row(const std::vector<std::string> &lines, size_t line, Test test) {
+    static const std::string kBoxTop = "\xe2\x94\x80";   // ─
+    static const std::string kCall = "\xe2\x8f\xba";     // ⏺
+    for (size_t i = std::min(line, lines.size()); i-- > 0;) {
+        size_t col = 0;
+        const std::string row = strip_border(lines[i], col);
+        if (row.compare(0, kCall.size(), kCall) == 0) return false;
+        bool top = !row.empty() && row.size() % kBoxTop.size() == 0;
+        for (size_t at = 0; top && at < row.size(); at += kBoxTop.size())
+            top = row.compare(at, kBoxTop.size(), kBoxTop) == 0;
+        if (top) return false;
+        if (test(row)) return true;
+    }
+    return false;
+}
+
+// Whether `block` is Claude Code's folder-trust question: "Yes, I trust this
+// folder" among its options, and a row of the same box over them opening with
+// the question's own words, "Quick safety check:". Both, because each alone is
+// another program's too: Antigravity CLI asks its trust question with the very
+// same options, and the words can stand in an AI's output over a list of its own.
+// Any box with both is that question, whatever else it lists -- hooks, MCP
+// servers, a home folder, other options -- and however it is laid out.
+bool claude_trust_box(const std::vector<std::string> &lines, const PromptBlock &block) {
+    static const std::string kQuestion = "Quick safety check:";
+    static const std::string kYes = "yes, i trust this folder";   // as label_core gives it
+    const bool yes = std::any_of(block.options.begin(), block.options.end(),
+                                 [](const PromptOption &option) { return label_core(option.label) == kYes; });
+    return yes && claude_box_row(lines, block.first_line, [](const std::string &row) {
+               return row.compare(0, kQuestion.size(), kQuestion) == 0;
+           });
+}
+
 }  // namespace
 
 // An option's label without the description some menus put in a second column.
@@ -390,6 +428,8 @@ bool answer_names_option(const PromptBlock &block, size_t target, const std::str
 // passed over: it is the live question, and it is not handed out, because an
 // answer given by number would land on another option. Looking further up the
 // screen instead would answer a question that is no longer the one being asked.
+// Claude Code's folder-trust question is not handed out, nor passed over, the
+// same way: see prompt_block.h.
 bool find_prompt(const std::string &screen, PromptBlock &block) {
     const std::vector<std::string> lines = split_lines(screen);
     unsigned candidates = 0;
@@ -399,7 +439,7 @@ bool find_prompt(const std::string &screen, PromptBlock &block) {
         PromptBlock found;
         bool whole = false;
         if (!prompt_at(lines, i, found, whole)) continue;
-        if (!whole) return false;
+        if (!whole || claude_trust_box(lines, found)) return false;
         block = found;
         return true;
     }
@@ -445,21 +485,9 @@ bool options_side_by_side(const std::string &line) {
 
 bool claude_mcp_tool_box(const std::string &screen, size_t line) {
     static const std::string kMarker = "(MCP)";
-    static const std::string kBoxTop = "\xe2\x94\x80";   // ─
-    static const std::string kCall = "\xe2\x8f\xba";     // ⏺
-    const std::vector<std::string> lines = split_lines(screen);
-    for (size_t i = std::min(line, lines.size()); i-- > 0;) {
-        size_t col = 0;
-        const std::string row = strip_border(lines[i], col);
-        if (row.compare(0, kCall.size(), kCall) == 0) return false;
-        bool top = !row.empty() && row.size() % kBoxTop.size() == 0;
-        for (size_t at = 0; top && at < row.size(); at += kBoxTop.size())
-            top = row.compare(at, kBoxTop.size(), kBoxTop) == 0;
-        if (top) return false;
-        if (row.size() >= kMarker.size() && row.compare(row.size() - kMarker.size(), kMarker.size(), kMarker) == 0)
-            return true;
-    }
-    return false;
+    return claude_box_row(split_lines(screen), line, [](const std::string &row) {
+        return row.size() >= kMarker.size() && row.compare(row.size() - kMarker.size(), kMarker.size(), kMarker) == 0;
+    });
 }
 
 bool question_on_screen(const std::string &screen) {
