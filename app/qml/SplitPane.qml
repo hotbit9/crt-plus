@@ -5595,24 +5595,26 @@ Item {
                 // a device whatever its appearance and the pane's. The screen
                 // is fitted in `screen` as SimulatorView fits it, turned as
                 // the device is held, its size as seen; its corners are
-                // see-through, so the body shows in them. The screen's
-                // corner is not known: about 14% of its short side on a tall
-                // screen, 4.5% on a squarer one, a close enough fit
-                // (estimated, not measured).
+                // see-through, so the body shows in them. Each corner of the
+                // body is the screen's corner (SimulatorView's topLeftRadius
+                // and the others: the device type's own, and a corner may
+                // differ from the rest) grown by the bezel, so the bezel is
+                // as wide round the corners as along the sides.
                 Rectangle {
                     readonly property real _scale: screen.screenSize.width > 0 && screen.screenSize.height > 0
                             ? Math.min(screen.width / screen.screenSize.width, screen.height / screen.screenSize.height) : 0
                     readonly property real _w: screen.screenSize.width * _scale
                     readonly property real _h: screen.screenSize.height * _scale
-                    readonly property real _short: Math.min(_w, _h)
                     readonly property real _bezel: 10
-                    readonly property real _corner: _short * (Math.max(_w, _h) > _short * 1.7 ? 0.14 : 0.045)
                     visible: screen.status === SimulatorView.Live && _scale > 0
                     x: screen.x + (screen.width - _w) / 2 - _bezel
                     y: screen.y + (screen.height - _h) / 2 - _bezel
                     width: _w + 2 * _bezel
                     height: _h + 2 * _bezel
-                    radius: _corner + _bezel
+                    topLeftRadius: screen.topLeftRadius * _scale + _bezel
+                    topRightRadius: screen.topRightRadius * _scale + _bezel
+                    bottomRightRadius: screen.bottomRightRadius * _scale + _bezel
+                    bottomLeftRadius: screen.bottomLeftRadius * _scale + _bezel
                     color: "#0b0b0c"
                     border.width: 1
                     border.color: appRoot.simulatorPaneDark ? "#48484a" : "#2c2c2e"

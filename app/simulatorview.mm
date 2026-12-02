@@ -796,6 +796,65 @@ uint64_t screenID(id display)
     return answers(properties, "screenID") ? call<unsigned int>(properties, "screenID") : 0;
 }
 
+// The radii of the rounded corners of `display`, a main display of a device
+// of type `deviceType`, in pixels of its framebuffer, which is `surfaceSize`
+// and upright: top left, top right, bottom right, bottom left. From the
+// device type's capabilities, which give each display's in points, found by
+// its screen ID; the screen's mask has the same (measured: 18 points on a
+// screen of 1024 by 1366 points at 2 pixels a point, 62 on one of 402 by
+// 874 at 3, within a pixel of the see-through corners of a masked
+// screenshot). A display's corners can differ: a foldable device's cover
+// screen has 8 points on its left and 59 on its right, as its mask has
+// them, left as the entry's width and height run. Those are taken to be
+// the framebuffer's; for a framebuffer of other proportions, which way the
+// corners turn is not known, and each gets the smallest. When the display
+// is not found, or its entry gives no corners, a device with one main
+// display (`onlyMain`) has its DeviceCornerRadius at every corner; all are
+// 0 when nothing says.
+std::array<qreal, 4> displayCornerRadii(id deviceType, id display, QSize surfaceSize, double scale, bool onlyMain)
+{
+    auto number = [](id value, double &result) {
+        if (![value isKindOfClass:[NSNumber class]])
+            return false;
+        result = [(NSNumber *)value doubleValue];
+        return true;
+    };
+    // { "capabilities": { "DeviceCornerRadius": …, "displays": [ … ] } }, as
+    // the device type's capabilities.plist has it (measured, Xcode 27).
+    id all = answers(deviceType, "capabilities") ? call<id>(deviceType, "capabilities") : nil;
+    id capabilities = [all isKindOfClass:[NSDictionary class]] ? [(NSDictionary *)all objectForKey:@"capabilities"] : nil;
+    if (![capabilities isKindOfClass:[NSDictionary class]])
+        return {};
+    const uint64_t screen = screenID(display);
+    id displays = [(NSDictionary *)capabilities objectForKey:@"displays"];
+    if (screen && [displays isKindOfClass:[NSArray class]]) {
+        for (id entry in (NSArray *)displays) {
+            double entryScreen = 0;
+            if (![entry isKindOfClass:[NSDictionary class]] || !number(entry[@"screenID"], entryScreen)
+                || uint64_t(entryScreen) != screen)
+                continue;
+            std::array<double, 4> points;
+            if (!number(entry[@"cornerRadiusUL"], points[0]) || !number(entry[@"cornerRadiusUR"], points[1])
+                || !number(entry[@"cornerRadiusLR"], points[2]) || !number(entry[@"cornerRadiusLL"], points[3]))
+                break;
+            double own = 0, width = 0, height = 0;
+            const double pixels = number(entry[@"scale"], own) && own > 0 ? own : scale;
+            const bool asGiven = number(entry[@"width"], width) && number(entry[@"height"], height)
+                                 && QSize(int(width), int(height)) == surfaceSize;
+            const double smallest = *std::min_element(points.begin(), points.end());
+            std::array<qreal, 4> radii;
+            for (int i = 0; i < 4; ++i)
+                radii[i] = std::max(0.0, (asGiven ? points[i] : smallest) * pixels);
+            return radii;
+        }
+    }
+    double radius = 0;
+    if (!onlyMain || !number([(NSDictionary *)capabilities objectForKey:@"DeviceCornerRadius"], radius))
+        return {};
+    const qreal pixels = std::max(0.0, radius * scale);
+    return {pixels, pixels, pixels, pixels};
+}
+
 // ---- how the device is held ------------------------------------------------------
 
 bool sideways(SimulatorView::Orientation orientation)
@@ -1170,6 +1229,9 @@ struct SimulatorView::Session : std::enable_shared_from_this<Session>
         id display = nil;                 // its main display, retained, for the input queue
         QSize screenSize;                 // in the device's own coordinates, upright
         QSizeF pointSize;
+        // Its corners' radii in pixels, upright (displayCornerRadii()); 0 while
+        // `surface` is the plain one, whose corners are square.
+        std::array<qreal, 4> cornerRadii{};
         double scale = 0;                 // pixels per point
         // Of a device with more than one main display, the screen ID of the
         // one attached to; 0 for a device with one.
@@ -1606,6 +1668,9 @@ void SimulatorView::Session::attach(id device, id io)
         setStatus(Failed, QStringLiteral("CoreSimulator gives the device's screen no scale"));
         return;
     }
+    const QSize surfaceSize(int(IOSurfaceGetWidth(surface)), int(IOSurfaceGetHeight(surface)));
+    const std::array<qreal, 4> radii =
+        masked ? displayCornerRadii(deviceType, display, surfaceSize, scale, mains.count == 1) : std::array<qreal, 4>{};
 
     // Live before the callbacks are registered, so that none is missed.
     const quint64 attachment = ++attachments;
@@ -1625,8 +1690,9 @@ void SimulatorView::Session::attach(id device, id io)
         [published.display release];
         published.display = display;
         published.scale = scale;
-        published.screenSize = QSize(int(IOSurfaceGetWidth(surface)), int(IOSurfaceGetHeight(surface)));
+        published.screenSize = surfaceSize;
         published.pointSize = QSizeF(published.screenSize) / scale;
+        published.cornerRadii = radii;
         published.displayID = displayID;
         published.touchTarget = primary ? 0 : displayID;
         published.primary = primary;
@@ -2447,6 +2513,7 @@ void SimulatorView::Session::setStatus(Status status, const QString &message)
         published.display = nil;
         published.screenSize = QSize();
         published.pointSize = QSizeF();
+        published.cornerRadii = {};
         published.scale = 0;
         published.displayID = 0;
         published.touchTarget = 0;
@@ -2544,8 +2611,8 @@ void SimulatorView::restart()
         m_session = std::make_shared<Session>(this, m_udid, ++m_generation, m_followed);
         m_session->start();
     }
-    takeState(status, message, QString(), QSize(), QSizeF(), Portrait, 0, false, NoPosture, nullptr, false, QString(),
-              false);
+    takeState(status, message, QString(), QSize(), QSizeF(), {}, Portrait, 0, false, NoPosture, nullptr, false,
+              QString(), false);
 }
 
 void SimulatorView::stopSession()
@@ -2567,6 +2634,7 @@ void SimulatorView::pull(quint64 generation)
     QString deviceName;
     QSize screenSize;
     QSizeF pointSize;
+    std::array<qreal, 4> cornerRadii;
     Orientation orientation;
     int displayId;
     bool foldable;
@@ -2584,6 +2652,7 @@ void SimulatorView::pull(quint64 generation)
         deviceName = session.published.deviceName;
         screenSize = session.published.screenSize;
         pointSize = session.published.pointSize;
+        cornerRadii = session.published.cornerRadii;
         orientation = session.published.orientation;
         displayId = int(session.published.displayID);
         foldable = session.published.foldable;
@@ -2599,19 +2668,19 @@ void SimulatorView::pull(quint64 generation)
         frontApp = session.published.frontApp;
         homeScreen = session.published.homeScreen;
     }
-    takeState(status, message, deviceName, screenSize, pointSize, orientation, displayId, foldable, posture, surface,
-              masked, frontApp, homeScreen);
+    takeState(status, message, deviceName, screenSize, pointSize, cornerRadii, orientation, displayId, foldable, posture,
+              surface, masked, frontApp, homeScreen);
 }
 
-// Takes over `surface`, which the caller retained. `screenSize` and
-// `pointSize` are the screen's own, upright, and are kept as seen, turned
-// as `orientation`.
+// Takes over `surface`, which the caller retained. `screenSize`,
+// `pointSize` and `cornerRadii` are the screen's own, upright, and are kept
+// as seen, turned as `orientation`.
 // Every property is set before any signal is emitted: a handler may set
 // `udid` again.
 void SimulatorView::takeState(Status status, const QString &message, const QString &deviceName, const QSize &screenSize,
-                              const QSizeF &pointSize, Orientation orientation, int displayId, bool foldable,
-                              Posture posture, IOSurfaceRef surface, bool masked, const QString &frontApp,
-                              bool homeScreen)
+                              const QSizeF &pointSize, const std::array<qreal, 4> &cornerRadii,
+                              Orientation orientation, int displayId, bool foldable, Posture posture,
+                              IOSurfaceRef surface, bool masked, const QString &frontApp, bool homeScreen)
 {
     const bool newSurface = surface != m_surface;
     std::swap(surface, m_surface);
@@ -2620,9 +2689,18 @@ void SimulatorView::takeState(Status status, const QString &message, const QStri
         CFRelease(surface);
     const QSize seenScreen = sideways(orientation) ? screenSize.transposed() : screenSize;
     const QSizeF seenPoints = sideways(orientation) ? pointSize.transposed() : pointSize;
+    // Each corner of the picture has the radius of the corner of the
+    // device's own screen that toDevice() puts there.
+    std::array<qreal, 4> seenRadii;
+    const QPointF seenCorners[4] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+    for (int i = 0; i < 4; ++i) {
+        const QPointF own = toDevice(orientation, seenCorners[i]);
+        seenRadii[i] = cornerRadii[own.y() < 0.5 ? (own.x() < 0.5 ? 0 : 1) : (own.x() < 0.5 ? 3 : 2)];
+    }
     const bool nameChanged = deviceName != m_deviceName;
     const bool screenChanged = seenScreen != m_screenSize;
     const bool pointsChanged = seenPoints != m_pointSize;
+    const bool radiiChanged = seenRadii != m_cornerRadii;
     const bool turned = orientation != m_orientation;
     const bool displayChanged = displayId != m_displayId;
     const bool foldableChanged = foldable != m_foldable;
@@ -2632,6 +2710,7 @@ void SimulatorView::takeState(Status status, const QString &message, const QStri
     m_deviceName = deviceName;
     m_screenSize = seenScreen;
     m_pointSize = seenPoints;
+    m_cornerRadii = seenRadii;
     m_orientation = orientation;
     m_displayId = displayId;
     m_foldable = foldable;
@@ -2652,6 +2731,8 @@ void SimulatorView::takeState(Status status, const QString &message, const QStri
         emit screenSizeChanged();
     if (pointsChanged)
         emit pointSizeChanged();
+    if (radiiChanged)
+        emit cornerRadiiChanged();
     if (turned)
         emit orientationChanged();
     if (displayChanged)

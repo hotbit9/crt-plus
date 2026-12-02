@@ -15,6 +15,7 @@
 #include <QVariantList>
 #include <QVariantMap>
 
+#include <array>
 #include <map>
 #include <memory>
 
@@ -83,6 +84,10 @@ class SimulatorView : public QQuickItem
     Q_PROPERTY(QString deviceName READ deviceName NOTIFY deviceNameChanged)
     Q_PROPERTY(QSize screenSize READ screenSize NOTIFY screenSizeChanged)
     Q_PROPERTY(QSizeF pointSize READ pointSize NOTIFY pointSizeChanged)
+    Q_PROPERTY(qreal topLeftRadius READ topLeftRadius NOTIFY cornerRadiiChanged)
+    Q_PROPERTY(qreal topRightRadius READ topRightRadius NOTIFY cornerRadiiChanged)
+    Q_PROPERTY(qreal bottomRightRadius READ bottomRightRadius NOTIFY cornerRadiiChanged)
+    Q_PROPERTY(qreal bottomLeftRadius READ bottomLeftRadius NOTIFY cornerRadiiChanged)
     Q_PROPERTY(Orientation orientation READ orientation NOTIFY orientationChanged)
     Q_PROPERTY(int displayId READ displayId NOTIFY displayIdChanged)
     Q_PROPERTY(bool foldable READ foldable NOTIFY foldableChanged)
@@ -162,6 +167,15 @@ public:
     /// The main display as it is seen, in the device's points, while Live;
     /// empty otherwise.
     QSizeF pointSize() const { return m_pointSize; }
+    /// The radii of the main display's rounded corners as it is seen, in
+    /// pixels, as `screenSize`: the picture is see-through outside them.
+    /// Each corner may have its own. They are the device type's, the ones
+    /// its screen is masked with, while Live; 0 otherwise, for a screen drawn
+    /// without its corners, and when Xcode does not say.
+    qreal topLeftRadius() const { return m_cornerRadii[0]; }
+    qreal topRightRadius() const { return m_cornerRadii[1]; }
+    qreal bottomRightRadius() const { return m_cornerRadii[2]; }
+    qreal bottomLeftRadius() const { return m_cornerRadii[3]; }
     /// How the device is held, as the screen in use runs; Portrait until it
     /// is known.
     Orientation orientation() const { return m_orientation; }
@@ -245,6 +259,7 @@ signals:
     void deviceNameChanged();
     void screenSizeChanged();
     void pointSizeChanged();
+    void cornerRadiiChanged();
     void orientationChanged();
     void displayIdChanged();
     void foldableChanged();
@@ -280,8 +295,9 @@ private:
     void followIfChanged();
     void pull(quint64 generation);
     void takeState(Status status, const QString &message, const QString &deviceName, const QSize &screenSize,
-                   const QSizeF &pointSize, Orientation orientation, int displayId, bool foldable,
-                   Posture posture, IOSurfaceRef surface, bool masked, const QString &frontApp, bool homeScreen);
+                   const QSizeF &pointSize, const std::array<qreal, 4> &cornerRadii, Orientation orientation,
+                   int displayId, bool foldable, Posture posture, IOSurfaceRef surface, bool masked,
+                   const QString &frontApp, bool homeScreen);
     QRectF screenRect() const;
     QPointF onDevice(QPointF seen) const;
     void moveTouch(QPointF position);
@@ -299,6 +315,7 @@ private:
     QString m_deviceName;
     QSize m_screenSize;                   // as seen: turned with the device
     QSizeF m_pointSize;                   // likewise
+    std::array<qreal, 4> m_cornerRadii{};   // likewise: top left, top right, bottom right, bottom left
     Orientation m_orientation = Portrait;   // also how the picture is turned
     int m_displayId = 0;
     bool m_foldable = false;
