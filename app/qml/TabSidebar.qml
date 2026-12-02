@@ -105,7 +105,7 @@ Rectangle {
     property bool commandHeld: false
     HoverHandler { id: sidebarHover }
     Timer {
-        interval: 80
+        interval: Utils.modifierPollInterval
         repeat: true
         running: sidebarHover.hovered
         onTriggered: sidebar.commandHeld = fileIO.isCommandPressed()
@@ -739,6 +739,10 @@ Rectangle {
         MenuItem { action: expandPaneWideAction }
         MenuItem { action: expandPaneTallAction }
         MenuItem { action: expandPaneWholeAction }
+        MenuItem { action: expandPaneLeftAction }
+        MenuItem { action: expandPaneRightAction }
+        MenuItem { action: expandPaneUpAction }
+        MenuItem { action: expandPaneDownAction }
         MenuSeparator { }
         MenuItem { action: detachPaneAction }
     }

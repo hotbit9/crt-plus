@@ -92,6 +92,22 @@ var paneExpandDuration = 200;
 // as an expand.
 var paneSlideDuration = paneExpandDuration;
 
+// How often, in ms, the keys held are looked at where no key event comes
+// (fileIO.isOptionPressed, isCommandPressed): over a pane's header or the tab
+// sidebar while a terminal has the keyboard, and while the terminal's menu is
+// open.
+var modifierPollInterval = 80;
+
+// The keys held for a step of a split pane's expansion, as bits (SplitPane's
+// paneHeaderMouse.stepKeys): Option, Command, or both.
+var expandStepOption = 1;
+var expandStepCommand = 2;
+var expandStepBoth = expandStepOption | expandStepCommand;
+
+// How faint a control is drawn while it can do nothing: a browser pane's
+// toolbar button, a pane's expand glyph (SplitPane).
+var disabledOpacity = 0.3;
+
 // A browser pane's page zoom in percent, as Zoom In and Zoom Out step it:
 // Safari's steps (SplitPane's browserComponent zoomBy). From a zoom between
 // two, as Settings > Web > Page Zoom's 67 or 110, the next one either way.

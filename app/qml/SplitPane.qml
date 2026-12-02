@@ -56,11 +56,14 @@ Item {
     // The profile the pane is drawn in: its own, else the window's.
     readonly property QtObject effectiveProfile: paneProfileSettings || terminalWindow.profileSettings
     property Item splitView: null
-    // The share of a restored split that its first child had when saved, or the
-    // half of a split made in a tab not shown yet, held until the person drags
-    // its divider (0: none). SplitView keeps the first child's size
-    // in pixels and gives the second whatever is left, so a ratio applied while the
-    // window is still reaching its size, or to a tab not shown yet, would drift.
+    // The share of a restored split that its first child had when saved, or
+    // the half of a split made in a tab not shown yet (0: none), held until
+    // its divider is dragged, or one beside it that resizes it, as it is
+    // dragged (_holdNeighbourSide) and as it is let go or moved for an AI
+    // tool (_resizeNeighbourSide), or one of its row with Cmd held
+    // (_sizeRun). SplitView keeps the first child's size in pixels and gives
+    // the second whatever is left, so a ratio applied while the window is
+    // still reaching its size, or to a tab not shown yet, would drift.
     property real _restoredRatio: 0
     onWidthChanged: {
         if (_restoredRatio > 0) _applySplitRatio(_restoredRatio)
@@ -291,7 +294,9 @@ Item {
     // beside it, from the tab's left edge to its right, keeping its own top
     // and bottom; "tall" over the panes above and below it, from the tab's
     // top edge to its bottom, keeping its own left and right; "whole" over
-    // the whole tab, the sidebar left out. Only the
+    // the whole tab, the sidebar left out. "wide" and "tall" also go one pane
+    // at a time (_expandStepTo): with Option or Command held on the glyph,
+    // or the Pane menu's Expand One Pane items. Only the
     // pane's own items reach past its place (paneArea, the terminal's and the
     // page's margins): the panes it covers keep their places and sizes, so
     // their terminals are not moved or resized. Its own terminal takes the
@@ -307,6 +312,13 @@ Item {
     // or "whole". What the glyphs show; set as the pane sets out.
     property Item _expandedPane: null
     property string _expandMode: ""
+    // On the root, for "wide" and "tall": how many panes the expanded pane
+    // covers that way before it (left, above) and after it (right, below),
+    // each one step (_expandRun); -1 for all of them, to the tab's edge, as
+    // the glyph clicked with no key held, its menu item, its key and the
+    // expand lock expand it. Set with _expandMode.
+    property int _expandBefore: -1
+    property int _expandAfter: -1
     // On the root: the leaf drawn past its place, raised: the expanded pane,
     // and one going back, until it is in its place.
     property Item _drawnPane: null
@@ -351,8 +363,12 @@ Item {
         if (_expandedPane !== p) return p._rectInRoot
         if (_expandMode === "whole") return Qt.rect(0, 0, width, height)
         var r = p._rectInRoot
-        if (_expandMode === "tall") return Qt.rect(r.x, 0, r.width, height)
-        return Qt.rect(0, r.y, width, r.height)
+        if (_expandMode === "tall") {
+            var top = _expandReach(p, false, false)
+            return Qt.rect(r.x, top, r.width, _expandReach(p, false, true) - top)
+        }
+        var left = _expandReach(p, true, false)
+        return Qt.rect(left, r.y, _expandReach(p, true, true) - left, r.height)
     }
     readonly property rect _expandShown: {
         var to = _expandTarget, t = _expandProgress
@@ -422,23 +438,42 @@ Item {
     // split, "wide" to one with a pane beside it, "tall" to one with a pane
     // above or below it. A pane as high as the tab has no "wide", and one as
     // wide as the tab no "tall": either would cover the tab all the same, as
-    // "whole" does. So the two show together or not at all: on a pane with
-    // panes both beside it and above or below it.
+    // "whole" does; unless it has more than one pane that way, which "wide"
+    // or "tall" also covers one at a time (_expandStepTo), and "whole" does
+    // not. Two panes side by side, or stacked, show "whole" alone.
     readonly property bool _canExpandWhole: isLeaf && _alive && !!parentSplitPane && (!!terminal || !!browser)
-    readonly property bool _canExpandWide: {
+    readonly property bool _canExpandWide: _canExpandAlong(true)
+    readonly property bool _canExpandTall: _canExpandAlong(false)
+    /// Whether "wide" (`horizontal`) or "tall" applies to this pane
+    /// (_canExpandWide, _canExpandTall): it has a pane that way, and more
+    /// than one when it reaches both of the tab's edges the other way.
+    function _canExpandAlong(horizontal) {
         if (!_canExpandWhole) return false
         var root = _rootPane(), r = _rectInRoot
-        var beside = r.x > 0.5 || root.width - r.x - r.width > 0.5
-        var fullHeight = r.y <= 0.5 && root.height - r.y - r.height <= 0.5
-        return beside && !fullHeight
+        var start = horizontal ? r.x : r.y, size = horizontal ? r.width : r.height
+        var across = horizontal ? r.y : r.x, acrossSize = horizontal ? r.height : r.width
+        var rootSize = horizontal ? root.width : root.height
+        var rootAcross = horizontal ? root.height : root.width
+        var beside = start > 0.5 || rootSize - start - size > 0.5
+        var edgeToEdge = across <= 0.5 && rootAcross - across - acrossSize <= 0.5
+        if (!beside) return false
+        if (!edgeToEdge) return true
+        var run = _expandRun(splitPaneRoot, horizontal)
+        return run.before.length + run.after.length > 1
     }
-    readonly property bool _canExpandTall: {
-        if (!_canExpandWhole) return false
-        var root = _rootPane(), r = _rectInRoot
-        var aboveOrBelow = r.y > 0.5 || root.height - r.y - r.height > 0.5
-        var fullWidth = r.x <= 0.5 && root.width - r.x - r.width <= 0.5
-        return aboveOrBelow && !fullWidth
-    }
+    // A step of this pane's expansion one pane left, right, up or down
+    // (_expandStepTo), null where it does nothing: the glyph's arrows and the
+    // Pane menu's Expand One Pane items, each named for what it does then
+    // (TerminalTabs.expandStepName). Wherever the pane has a pane that way,
+    // whether its glyph shows or not.
+    readonly property var _expandStepLeft: _canExpandWhole ? _rootPane()._expandStepTo(splitPaneRoot, true, false) : null
+    readonly property var _expandStepRight: _canExpandWhole ? _rootPane()._expandStepTo(splitPaneRoot, true, true) : null
+    readonly property var _expandStepUp: _canExpandWhole ? _rootPane()._expandStepTo(splitPaneRoot, false, false) : null
+    readonly property var _expandStepDown: _canExpandWhole ? _rootPane()._expandStepTo(splitPaneRoot, false, true) : null
+    readonly property bool _canExpandLeft: !!_expandStepLeft
+    readonly property bool _canExpandRight: !!_expandStepRight
+    readonly property bool _canExpandUp: !!_expandStepUp
+    readonly property bool _canExpandDown: !!_expandStepDown
     // This pane is under the drawn pane, all of it or a part of it, or will
     // be once it has grown (the root's _expandBlocked): from the moment it
     // sets out, so that a page under it is frozen before it is drawn over.
@@ -732,6 +767,110 @@ Item {
         else _expandPane(leaf, mode)
     }
 
+    /// The panes beside pane `leaf` along "wide" (`horizontal`) or "tall",
+    /// each one step of its expansion: { before: left of it or above it,
+    /// after: right of it or below it }, nearest first. Found going up from
+    /// the leaf: each split that way above it has its other half on one
+    /// side, and that half's panes that way, in order; a half split the
+    /// other way is one step, as a pane is. Read from the tree, not from
+    /// where the panes are drawn.
+    function _expandRun(leaf, horizontal) {
+        var before = [], after = []
+        for (var n = leaf; n && n.parentSplitPane; n = n.parentSplitPane) {
+            var s = n.parentSplitPane
+            if ((s.splitOrientation === Qt.Horizontal) !== horizontal) continue
+            if (n === s.child2) before = before.concat(_expandRunOf(s.child1, horizontal).reverse())
+            else if (n === s.child1) after = after.concat(_expandRunOf(s.child2, horizontal))
+        }
+        return { before: before, after: after }
+    }
+    /// The steps of `node` along "wide" (`horizontal`) or "tall"
+    /// (_expandRun), in order: its halves' when it is split that way, else
+    /// the node itself.
+    function _expandRunOf(node, horizontal) {
+        if (!node) return []
+        if (node.isLeaf || (node.splitOrientation === Qt.Horizontal) !== horizontal) return [node]
+        return _expandRunOf(node.child1, horizontal).concat(_expandRunOf(node.child2, horizontal))
+    }
+
+    /// How many panes of `run` (_expandRun) a pane expanded over `before`
+    /// and `after` panes each side (-1 for every one) covers: never more
+    /// than there are. { before, after }.
+    function _expandCounts(run, before, after) {
+        return { before: before < 0 ? run.before.length : Math.min(before, run.before.length),
+                 after: after < 0 ? run.after.length : Math.min(after, run.after.length) }
+    }
+
+    /// Where the expanded pane `leaf` reaches along "wide" (`horizontal`) or
+    /// "tall" (called on root), in the root's coordinates: before it (its
+    /// left or top edge), or `atEnd` after it (its right or bottom edge).
+    /// The tab's edge while it covers every pane that way (-1); else the far
+    /// edge of the last pane it covers, its own edge for none. Each item
+    /// above that pane is read, as for _rectInRoot, so it follows the
+    /// dividers and the window.
+    function _expandReach(leaf, horizontal, atEnd) {
+        var count = atEnd ? _expandAfter : _expandBefore
+        var size = horizontal ? width : height
+        if (count < 0) return atEnd ? size : 0
+        var run = _expandRun(leaf, horizontal)
+        var panes = atEnd ? run.after : run.before
+        if (count >= panes.length) return atEnd ? size : 0
+        var item = count === 0 ? leaf : panes[count - 1]
+        var start = _offsetAlong(item, splitPaneRoot, horizontal)
+        return atEnd ? start + _sizeAlong(item, horizontal) : start
+    }
+
+    /// A step of pane `leaf`'s expansion along "wide" (`horizontal`) or
+    /// "tall" (called on root): toward its end (right, down) with `toEnd`,
+    /// else toward its start (left, up). The step gives back the outermost
+    /// pane it covers on the other side, if it covers one; else it covers
+    /// the next pane its way. So each way moves the expansion that way, and
+    /// a pane with panes on both sides grows toward one, then the other.
+    /// From the pane's place unless it is expanded that way now, in part or
+    /// all the way. Returns { before, after, back }: the panes it covers then
+    /// on each side (both 0: back in its place), and whether the step gave
+    /// one back; null when it can do nothing.
+    function _expandStepTo(leaf, horizontal, toEnd) {
+        if (!leaf || !leaf._canExpandWhole) return null
+        var run = _expandRun(leaf, horizontal)
+        var b = 0, a = 0
+        if (_expandedPane === leaf && _expandMode === (horizontal ? "wide" : "tall")) {
+            var now = _expandCounts(run, _expandBefore, _expandAfter)
+            b = now.before
+            a = now.after
+        }
+        var back = toEnd ? b > 0 : a > 0
+        if (toEnd) {
+            if (b > 0) b--
+            else if (a < run.after.length) a++
+            else return null
+        } else {
+            if (a > 0) a--
+            else if (b < run.before.length) b++
+            else return null
+        }
+        return { before: b, after: a, back: back }
+    }
+
+    /// Pane `leaf` expanded `mode` over `before` and `after` panes each side
+    /// (_expandPane), or, for mode "" or where it cannot be, the pane
+    /// expanded back in its place (called on root): at once with `instant`,
+    /// else moving there. How TerminalTabs ends a step (stepPaneExpanded), a
+    /// restore (restorePaneExpanded) and the expand lock let go
+    /// (_releaseExpandLock).
+    function _showExpanded(leaf, mode, before, after, instant) {
+        if (mode !== "" && _expandPane(leaf, mode, instant === true, before, after)) return
+        _retractPane(instant !== true)
+    }
+
+    /// Whether pane `leaf`, expanded "wide" (`horizontal`) or "tall" over
+    /// `before` and `after` panes (-1 for every one), covers any.
+    function _expandStepCovers(leaf, horizontal, before, after) {
+        if (!leaf._canExpandWhole) return false
+        var n = _expandCounts(_expandRun(leaf, horizontal), before, after)
+        return n.before + n.after > 0
+    }
+
     /// Move pane `leaf` over others, as `mode` says (called on root), from
     /// where it is drawn now. Its items reach past its place; for them to be
     /// drawn over the other panes, the leaf and each item above it up to the
@@ -741,12 +880,18 @@ Item {
     /// split. Another pane drawn past its place goes back at once. With
     /// `instant`, it is drawn where it goes from the start (the expand lock's:
     /// TerminalTabs._expandLockTab, and _releaseExpandLock in the tabs not
-    /// shown).
-    function _expandPane(leaf, mode, instant) {
+    /// shown). "wide" and "tall" over `before` and `after` panes each side
+    /// (_expandBefore, _expandAfter), all of them when not given: a step
+    /// (_expandStepTo) is taken wherever the pane has panes that way, whether
+    /// its glyph shows or not, as long as it covers one.
+    function _expandPane(leaf, mode, instant, before, after) {
         if (!leaf || leaf._rootPane() !== splitPaneRoot || _rearrangeBlocked()) return false
+        var b = mode === "whole" || before === undefined ? -1 : before
+        var a = mode === "whole" || after === undefined ? -1 : after
         if (!(mode === "whole" ? leaf._canExpandWhole
-              : mode === "wide" ? leaf._canExpandWide
-              : mode === "tall" && leaf._canExpandTall)) return false
+              : mode !== "wide" && mode !== "tall" ? false
+              : b >= 0 || a >= 0 ? _expandStepCovers(leaf, mode === "wide", b, a)
+              : mode === "wide" ? leaf._canExpandWide : leaf._canExpandTall)) return false
         // A pane sliding in or growing is drawn where it goes first.
         _settleSlides()
         // Between the other pane going back and this one being drawn, none
@@ -786,6 +931,8 @@ Item {
             _drawnPane = leaf
         }
         _expandMode = mode
+        _expandBefore = b
+        _expandAfter = a
         _expandedPane = leaf
         // At once, it still takes a move's time to get there, in name: its
         // session gets its size at the end, as after a move (_movingPane),
@@ -822,6 +969,8 @@ Item {
             expandMotion.stop()
             _expandedPane = null
             _expandMode = ""
+            _expandBefore = -1
+            _expandAfter = -1
             _expandProgress = 1
             _putBack()
             _movingPane = null
@@ -836,6 +985,8 @@ Item {
         _expandProgress = 0
         _expandedPane = null
         _expandMode = ""
+        _expandBefore = -1
+        _expandAfter = -1
         expandMotion.start()
     }
 
@@ -1208,7 +1359,7 @@ Item {
 
         // Create SplitView
         var sv = splitViewComponent.createObject(splitPaneRoot, {
-            "orientation": orientation
+            "orientation": orientation, "ownerPane": splitPaneRoot
         })
 
         // Create child1 — gets existing terminal and shares existing profile.
@@ -1439,6 +1590,12 @@ Item {
         // slide ends first too: its panes may be these.
         _rootPane()._settleSlides()
         _rootPane()._retractPane(false)
+        // A divider of this split, or of one inside it, held down: its
+        // SplitView is destroyed below, or the panes under it laid out
+        // anew, and no release will end the drag (_endDividerDrag).
+        var drag = _rootPane()._dividerDrag
+        if (drag && (!drag.owner._alive || _isWithinPane(drag.owner, splitPaneRoot)))
+            _rootPane()._endDividerDrag(true)
         var survivor = (deadChild === child1) ? child2 : child1
         var oldSv = splitView
         // Where both are drawn, for the survivor to grow from over the
@@ -1771,22 +1928,45 @@ Item {
 
     /// Move a divider for an AI tool: in the split splitToSizeOf(`leaf`,
     /// `axis`) finds, the side holding `leaf` gets `share` (0.05 to 0.95) of
-    /// it, as if the person had dragged that divider. No pane moves and no
-    /// focus changes. Returns false, changing nothing, when there is no such
-    /// split, `share` is out of range, or a pane of this tab is being split.
+    /// it, as if the person had dragged that divider: only the panes beside
+    /// it change, and it stops where one of those it shrinks is down to
+    /// _paneMinimumSize (_neighbourLimits). No pane moves and no focus
+    /// changes. Returns the share that side has then: `share`, or what it
+    /// got where the divider stopped short of it. -1, changing nothing, when
+    /// there is no such split, `share` is out of range, or a pane of this
+    /// tab is being split.
     function sizeSplitOf(leaf, share, axis) {
-        if (typeof share !== "number" || !(share >= 0.05 && share <= 0.95) || _rearrangeBlocked()) return false
+        if (typeof share !== "number" || !(share >= 0.05 && share <= 0.95) || _rearrangeBlocked()) return -1
         var p = splitToSizeOf(leaf, axis)
-        if (!p || !p.splitView) return false
+        if (!p || !p.splitView || !p.child1 || !p.child2) return -1
         var side = leaf
         while (side.parentSplitPane !== p) side = side.parentSplitPane
+        // The first side's share, as asked, then as it is.
         var ratio = (side === p.child1) ? share : 1 - share
         _settleSlides()
-        // A ratio held from a restore is re-applied on every resize: it takes the new one.
-        if (p._restoredRatio > 0) p._restoredRatio = ratio
-        p._applySplitRatio(ratio)
+        var horizontal = p.splitOrientation === Qt.Horizontal
+        var whole = _sizeAlong(p, horizontal)
+        if (whole > 0 && _sizeAlong(p.child1, horizontal) + _sizeAlong(p.child2, horizontal) > 0) {
+            var limits = _neighbourLimits(p, horizontal)
+            var to = Math.max(limits.least, Math.min(limits.most, whole * ratio))
+            // Nowhere to go for a first side of nothing (a window that was
+            // too small), the other with no room: it is there already (0).
+            if (to > 0) {
+                _placeDivider(p, horizontal, to)
+                // A ratio held from a restore is re-applied on every resize:
+                // it takes the new one.
+                if (p._restoredRatio > 0) p._restoredRatio = to / whole
+            }
+            ratio = to / whole
+        } else {
+            // A split not laid out yet, in a tab never shown or just split in
+            // the background (_placeHiddenPanes), has no panes' sizes to
+            // keep: the ratio alone, which it holds until it has a size.
+            if (p._restoredRatio > 0) p._restoredRatio = ratio
+            p._applySplitRatio(ratio)
+        }
         paneLayoutChanged(true)
-        return true
+        return (side === p.child1) ? ratio : 1 - ratio
     }
 
     /// The share of this branch that its first child has. A tab that was
@@ -1864,6 +2044,576 @@ Item {
         }
         _placeHiddenSplit(node.child1)
         _placeHiddenSplit(node.child2)
+    }
+
+    // --- Dragging a divider ------------------------------------------------
+    //
+    // SplitView gives every change in a split's size to its last item, so
+    // the divider of A | (B | C), dragged, took its room from C, past B.
+    // While a divider is dragged, each split beside it gives the change to
+    // its pane touching the divider instead (_holdNeighbourSide): only the
+    // panes on either side of the divider change, every other pane keeps its
+    // size, and it stops where one of the two is down to _paneMinimumSize.
+    // A divider moved for an AI tool (sizeSplitOf) moves the same way.
+    //
+    // With Cmd held as it is pressed, the whole row (or column) the divider
+    // is in changes instead, however its splits nest (_moveRunDivider): the
+    // panes on each side of the divider grow or shrink together, each in
+    // proportion to the size it had. In A | B | C with B twice as wide as C,
+    // the first divider dragged gives A all of the change, and B twice what
+    // it gives C; the second, C all of it, A and B in proportion. A pane of
+    // the row split the other way changes as a whole, a row inside it in
+    // proportion too. The dividers of other rows lined up with it, as a
+    // grid's are, follow it, each row changing the same way. All of them
+    // stop where the first can go no further: where a pane that shrinks is
+    // down to _paneMinimumSize.
+    //
+    // A divider dragged near another one turned the same way, elsewhere in
+    // the tab, goes exactly where that one is and stays there until the
+    // pointer moves a little further (_snapDividerDrag): lined up, a later
+    // drag with Cmd moves them together.
+    //
+    // On the tab's root pane, the drag in progress: null when none. A pane
+    // it holds that was destroyed meanwhile does not read as null there,
+    // only its properties as undefined: each is checked by its _alive.
+    property var _dividerDrag: null
+
+    // The size, along the divider's axis, below which moving a divider
+    // shrinks no pane: it stays in sight. Only for moving a divider, never
+    // set as SplitView's minimumWidth or minimumHeight: SplitView keeps an
+    // item at its minimum even when its split is smaller, laying the items
+    // out past the split's edge, as a window or tab too small for its panes
+    // is. A pane made smaller than this otherwise, by a window, a split or a
+    // restore, is not shrunk further by a divider, nor made larger by one.
+    readonly property real _paneMinimumSize: 60
+
+    // How near a dragged divider comes to another one before it goes exactly
+    // where that one is (_snapDividerDrag); and how far the pointer must then
+    // be from there before the divider follows it again: a little further,
+    // so a pointer resting at the edge does not make it jump back and forth.
+    readonly property real _dividerSnapDistance: 8
+    readonly property real _dividerSnapRelease: 10
+
+    function _sizeAlong(item, horizontal) {
+        return horizontal ? item.width : item.height
+    }
+    function _setPreferredAlong(item, horizontal, size) {
+        if (horizontal) item.SplitView.preferredWidth = size
+        else item.SplitView.preferredHeight = size
+    }
+    function _setFillAlong(item, horizontal, fill) {
+        if (horizontal) item.SplitView.fillWidth = fill
+        else item.SplitView.fillHeight = fill
+    }
+    /// Where `item` starts in `root` along a split's axis: as laid out, not
+    /// as a slide draws it (summed as _rectInRoot sums it).
+    function _offsetAlong(item, root, horizontal) {
+        var at = 0
+        for (var p = item; p && p !== root; p = p.parent)
+            at += horizontal ? p.x : p.y
+        return at
+    }
+    /// Where the divider of `split` is in `root` along its axis, as laid
+    /// out: its first child's far edge.
+    function _dividerOffset(split, root, horizontal) {
+        return _offsetAlong(split.child1, root, horizontal) + _sizeAlong(split.child1, horizontal)
+    }
+    /// Whether pane `a` is pane `b` or one inside it.
+    function _isWithinPane(a, b) {
+        for (var p = a; p; p = p.parentSplitPane)
+            if (p === b) return true
+        return false
+    }
+
+    /// `node` lies beside a divider being dragged, the divider at its right
+    /// or bottom edge when `atEnd`, else at its left or top: let only its
+    /// panes touching the divider take the change. A split side by side with
+    /// the divider's gives it to its child next to the divider, the other
+    /// held at the size it has; a split across it passes it to both
+    /// children. Each first child made to fill, the change going to it, is
+    /// added to `fills`, for _endDividerDrag to hand back to the last.
+    function _holdNeighbourSide(node, horizontal, atEnd, fills) {
+        if (!node || node.isLeaf || !node.child1 || !node.child2) return
+        if ((node.splitOrientation === Qt.Horizontal) !== horizontal) {
+            _holdNeighbourSide(node.child1, horizontal, atEnd, fills)
+            _holdNeighbourSide(node.child2, horizontal, atEnd, fills)
+            return
+        }
+        var near = atEnd ? node.child2 : node.child1
+        var far = atEnd ? node.child1 : node.child2
+        // An item not filling its split is laid out at its preferred size,
+        // which it lacks when SplitView squeezed it into a split too small:
+        // it is held at the size it has, so nothing moves as the fill does.
+        _setPreferredAlong(far, horizontal, _sizeAlong(far, horizontal))
+        // A ratio held from a restore would be put back on every resize,
+        // changing both its sides.
+        node._restoredRatio = 0
+        if (near === node.child1) {
+            _setFillAlong(near, horizontal, true)
+            fills.push(near)
+        }
+        _holdNeighbourSide(near, horizontal, atEnd, fills)
+    }
+
+    /// Size `node`, beside a divider moved for an AI tool (sizeSplitOf) or
+    /// let go (_placeDivider), to `size` along its axis as dragging the
+    /// divider would: only its panes touching the divider change. The sizes
+    /// are set at once, as preferred sizes, both children's: no drag holds a
+    /// fill meanwhile (_holdNeighbourSide), and whichever of them fills gets
+    /// what it has. Read from the panes kept as they are, which no divider
+    /// moved, never from `node`'s: a split SplitView has not laid out again
+    /// since its size changed still has its children at their old sizes.
+    function _resizeNeighbourSide(node, horizontal, atEnd, size) {
+        if (!node || node.isLeaf || !node.child1 || !node.child2) return
+        if ((node.splitOrientation === Qt.Horizontal) !== horizontal) {
+            _resizeNeighbourSide(node.child1, horizontal, atEnd, size)
+            _resizeNeighbourSide(node.child2, horizontal, atEnd, size)
+            return
+        }
+        var near = atEnd ? node.child2 : node.child1
+        var far = atEnd ? node.child1 : node.child2
+        var nearSize = size - _splitHandleSize - _sizeAlong(far, horizontal)
+        _setPreferredAlong(far, horizontal, _sizeAlong(far, horizontal))
+        _setPreferredAlong(near, horizontal, nearSize)
+        node._restoredRatio = 0
+        _resizeNeighbourSide(near, horizontal, atEnd, nearSize)
+    }
+
+    /// How far the panes of `node` that touch a divider at its end
+    /// (`atEnd`) or its start can shrink, as _holdNeighbourSide lets them:
+    /// each down to _paneMinimumSize. Only those panes shrink, so a split's
+    /// other panes do not count, whatever room they have.
+    function _neighbourRoom(node, horizontal, atEnd) {
+        if (!node) return 0
+        if (node.isLeaf || !node.child1 || !node.child2)
+            return Math.max(0, _sizeAlong(node, horizontal) - _paneMinimumSize)
+        if ((node.splitOrientation === Qt.Horizontal) !== horizontal)
+            return Math.min(_neighbourRoom(node.child1, horizontal, atEnd),
+                            _neighbourRoom(node.child2, horizontal, atEnd))
+        return _neighbourRoom(atEnd ? node.child2 : node.child1, horizontal, atEnd)
+    }
+
+    /// How far the divider of `split` can be moved, as the size of its first
+    /// child along the divider's axis: { least, most }, as far as the panes
+    /// touching it on each side can shrink (_neighbourRoom). Never past where
+    /// it is: a side with no room holds it there.
+    function _neighbourLimits(split, horizontal) {
+        var first = _sizeAlong(split.child1, horizontal)
+        return { least: first - _neighbourRoom(split.child1, horizontal, true),
+                 most: first + _neighbourRoom(split.child2, horizontal, false) }
+    }
+
+    /// The split heading the row (or column) `split`'s divider is in: the
+    /// highest above it, or itself, reached through splits turned as it is.
+    function _runRoot(split) {
+        var r = split
+        while (r.parentSplitPane && r.parentSplitPane.splitOrientation === split.splitOrientation)
+            r = r.parentSplitPane
+        return r
+    }
+
+    /// `pane` as a drag with Cmd held finds it as it is pressed, a node of a
+    /// tree: `size`, its size along the divider's axis. A split turned as the
+    /// divider is (`run`) is part of the row its children make up: `places`,
+    /// the row's places under it, first to last, `pane` their sizes added up
+    /// and `hand` its dividers'. Anything else is one place in a row, `pane`
+    /// its size: a pane, or a split turned the other way, each of its
+    /// children as long as it is. `to`: the size it is given (_spreadRun).
+    function _runAtPress(pane, horizontal) {
+        var size = _sizeAlong(pane, horizontal)
+        var node = { item: pane, size: size, run: false, c1: null, c2: null,
+                     places: null, pane: size, hand: 0, to: size }
+        if (!pane.isLeaf && pane.child1 && pane.child2) {
+            node.c1 = _runAtPress(pane.child1, horizontal)
+            node.c2 = _runAtPress(pane.child2, horizontal)
+            node.run = (pane.splitOrientation === Qt.Horizontal) === horizontal
+        }
+        if (node.run) {
+            node.places = _runPlaces(node, [])
+            node.pane = _placesSize(node.places)
+            node.hand = node.c1.hand + node.c2.hand + _splitHandleSize
+        }
+        return node
+    }
+
+    /// Add to `out` the places of the row under `node` (_runAtPress), first
+    /// to last, and return it.
+    function _runPlaces(node, out) {
+        if (node.run) {
+            _runPlaces(node.c1, out)
+            _runPlaces(node.c2, out)
+        } else {
+            out.push(node)
+        }
+        return out
+    }
+
+    /// The node of `node`'s tree (_runAtPress) for `item`, or null.
+    function _findRun(node, item) {
+        if (!node) return null
+        if (node.item === item) return node
+        return _findRun(node.c1, item) || _findRun(node.c2, item)
+    }
+
+    /// Whether every pane `node` (_runAtPress) holds is still there, as it
+    /// was.
+    function _runIntact(node) {
+        if (!node.item._alive) return false
+        return !node.c1 || (node.item.child1 === node.c1.item && node.item.child2 === node.c2.item
+                            && _runIntact(node.c1) && _runIntact(node.c2))
+    }
+
+    function _placesSize(places) {
+        var total = 0
+        for (var i = 0; i < places.length; i++) total += places[i].pane
+        return total
+    }
+
+    /// How far `places`, side by side in a row, `total` their sizes added
+    /// up, can shrink together, each in proportion to its size
+    /// (_spreadPlaces), before a pane among them is down to
+    /// _paneMinimumSize: not at all when one already is.
+    function _placesRoom(places, total) {
+        var room = Infinity
+        for (var i = 0; i < places.length; i++)
+            if (places[i].pane > 0) room = Math.min(room, _runRoom(places[i]) * total / places[i].pane)
+        return room < Infinity ? room : 0
+    }
+    /// The same for `node` (_runAtPress) alone.
+    function _runRoom(node) {
+        if (node.run) return _placesRoom(node.places, node.pane)
+        if (node.c1) return Math.min(_runRoom(node.c1), _runRoom(node.c2))
+        return Math.max(0, node.size - _paneMinimumSize)
+    }
+
+    /// Give `places`, side by side in a row, `total` their sizes added up,
+    /// `size` between them, each the share it had of their sizes (all the
+    /// same share when they had none), and the panes inside each their
+    /// sizes in it (_spreadRun).
+    function _spreadPlaces(places, total, size, horizontal) {
+        for (var i = 0; i < places.length; i++)
+            _spreadRun(places[i], total > 0 ? size * places[i].pane / total : size / places.length, horizontal)
+    }
+    /// Give `node` (_runAtPress) `size`: a row's places under it each in
+    /// proportion, set on its splits (_sizeRun); a split turned the other
+    /// way, all of it to each child.
+    function _spreadRun(node, size, horizontal) {
+        node.to = size
+        if (node.run) {
+            _spreadPlaces(node.places, node.pane, size - node.hand, horizontal)
+            _sizeRun(node, horizontal)
+        } else if (node.c1) {
+            _spreadRun(node.c1, size, horizontal)
+            _spreadRun(node.c2, size, horizontal)
+        }
+    }
+    /// Set the sizes the places of the row under `node` (_runAtPress) were
+    /// given on its splits, both children's as preferred sizes, as
+    /// _placeDivider does: whichever child fills gets what it has. Returns
+    /// `node`'s size.
+    function _sizeRun(node, horizontal) {
+        if (!node.run) return node.to
+        node.to = _sizeRun(node.c1, horizontal) + _splitHandleSize + _sizeRun(node.c2, horizontal)
+        // A ratio held from a restore would be put back as its size changes.
+        node.item._restoredRatio = 0
+        _setPreferredAlong(node.c1.item, horizontal, node.c1.to)
+        _setPreferredAlong(node.c2.item, horizontal, node.c2.to)
+        return node.to
+    }
+
+    /// Put the divider of a split a drag with Cmd held moves (`entry`, one
+    /// of the drag's splits) at `at` in the root pane: the places of its row
+    /// before it, and those after it, each grow or shrink in proportion to
+    /// the size they had as it was pressed. False, changing nothing, when a
+    /// pane of its row is gone or no longer where it was.
+    function _placeRunDivider(entry, horizontal, at) {
+        if (!_runIntact(entry.run)) return false
+        _spreadPlaces(entry.before, entry.paneBefore, entry.paneBefore + at - entry.at, horizontal)
+        _spreadPlaces(entry.after, entry.paneAfter, entry.paneAfter - (at - entry.at), horizontal)
+        _sizeRun(entry.run, horizontal)
+        return true
+    }
+
+    /// Add to `splits` the splits under `node` with dividers turned as
+    /// `horizontal` says, at `at` in `root` to within a divider's width; but
+    /// none inside or holding one already there, whose divider moves with it.
+    function _collectAlignedSplits(node, root, horizontal, at, splits) {
+        if (!node || node.isLeaf || !node.child1 || !node.child2 || !node.splitView) return
+        if ((node.splitOrientation === Qt.Horizontal) === horizontal
+                && Math.abs(_dividerOffset(node, root, horizontal) - at) <= _splitHandleSize) {
+            var apart = true
+            for (var i = 0; i < splits.length && apart; i++)
+                apart = !_isWithinPane(node, splits[i]) && !_isWithinPane(splits[i], node)
+            if (apart) splits.push(node)
+        }
+        _collectAlignedSplits(node.child1, root, horizontal, at, splits)
+        _collectAlignedSplits(node.child2, root, horizontal, at, splits)
+    }
+
+    /// Add to `out` where in `root` the dividers under `node` turned as
+    /// `horizontal` says are, but those of the splits in `moving` and none
+    /// under a split in `rowHeads`: the rows a drag with Cmd held resizes,
+    /// whose dividers all move with it.
+    function _collectDividers(node, root, horizontal, moving, out, rowHeads) {
+        if (!node || node.isLeaf || !node.child1 || !node.child2 || !node.splitView) return
+        if (rowHeads.indexOf(node) >= 0) return
+        if ((node.splitOrientation === Qt.Horizontal) === horizontal && moving.indexOf(node) < 0)
+            out.push(_dividerOffset(node, root, horizontal))
+        _collectDividers(node.child1, root, horizontal, moving, out, rowHeads)
+        _collectDividers(node.child2, root, horizontal, moving, out, rowHeads)
+    }
+
+    /// Whether (`x`, `y`), in this pane, is on the divider of a split under
+    /// `node`, where SplitView takes a press to drag it: its first child's
+    /// far edge, a divider wide, across the whole split. Not under the pane
+    /// an expansion draws over it, where the divider's handle takes no press
+    /// (its containmentMask).
+    function _isOnDivider(node, x, y) {
+        if (!node || node.isLeaf || !node.child1 || !node.child2 || !node.splitView) return false
+        var sv = node.splitView
+        if (!sv.visible) return false
+        var horizontal = node.splitOrientation === Qt.Horizontal
+        var p = sv.mapFromItem(splitPaneRoot, x, y)
+        var along = horizontal ? p.x : p.y, across = horizontal ? p.y : p.x
+        var at = _sizeAlong(node.child1, horizontal)
+        if (along >= at && along < at + _splitHandleSize
+                && across >= 0 && across < (horizontal ? sv.height : sv.width))
+            return !_underExpandedPane(splitPaneRoot, Qt.point(x, y))
+        return _isOnDivider(node.child1, x, y) || _isOnDivider(node.child2, x, y)
+    }
+
+    /// This split's divider was pressed (its SplitView's resizing). With
+    /// `byRow` (Cmd held), its whole row changes, and the rows of the
+    /// dividers lined up with it.
+    function _beginDividerDrag(byRow) {
+        // Dragging the divider ends the hold of its restored ratio.
+        _restoredRatio = 0
+        var root = _rootPane()
+        // One not ended, its split gone while it was dragged.
+        root._endDividerDrag(true)
+        if (!child1 || !child2) return
+        var horizontal = splitOrientation === Qt.Horizontal
+        // Where the divider is as it is pressed. Nothing below lays a split
+        // out: SplitView does that at its next polish.
+        var here = _dividerOffset(splitPaneRoot, root, horizontal)
+        var splits = [splitPaneRoot]
+        if (byRow) _collectAlignedSplits(root, root, horizontal, here, splits)
+        // from: where the divider is as it is pressed; lo, hi: as far as it
+        // goes; targets: where the dividers it snaps to are; snapped: the
+        // one it is at, or null (_snapDividerDrag). All in the root pane.
+        // With `byRow`, at: where the drag last put it (_moveRunDivider);
+        // first: this split's first child as it was pressed (_runAtPress),
+        // which SplitView sizes as the divider is dragged.
+        var drag = { owner: splitPaneRoot, horizontal: horizontal, splits: [], fills: [], limited: child1,
+                     from: here, lo: 0, hi: 0, targets: [], snapped: null, byRow: byRow, at: here,
+                     first: null }
+        var lo = -Infinity, hi = Infinity
+        // The splits heading the rows taken.
+        var rowHeads = []
+        for (var i = 0; i < splits.length; i++) {
+            var s = splits[i]
+            var entry = { pane: s, start: _offsetAlong(s.child1, root, horizontal) }
+            if (byRow) {
+                // Two splits of one row, neither inside the other, have two
+                // dividers between them, and are never lined up but in a
+                // layout too small for its panes, which SplitView lays out
+                // past its edge: then the one found later moves with the
+                // row taken already.
+                var head = _runRoot(s), apart = true
+                for (var j = 0; j < rowHeads.length && apart; j++)
+                    apart = !_isWithinPane(head, rowHeads[j]) && !_isWithinPane(rowHeads[j], head)
+                if (!apart) continue
+                rowHeads.push(head)
+                // run: the row as it is pressed; before, after: its places
+                // on each side of the divider, paneBefore and paneAfter
+                // their sizes added up; at: where the divider is.
+                entry.run = _runAtPress(head, horizontal)
+                var places = entry.run.places
+                var cut = places.indexOf(_runPlaces(_findRun(entry.run, s.child2), [])[0])
+                entry.before = places.slice(0, cut)
+                entry.after = places.slice(cut)
+                entry.paneBefore = _placesSize(entry.before)
+                entry.paneAfter = _placesSize(entry.after)
+                entry.at = _dividerOffset(s, root, horizontal)
+                entry.least = entry.at - _placesRoom(entry.before, entry.paneBefore)
+                entry.most = entry.at + _placesRoom(entry.after, entry.paneAfter)
+            } else {
+                var limits = _neighbourLimits(s, horizontal)
+                entry.least = entry.start + limits.least
+                entry.most = entry.start + limits.most
+                _holdNeighbourSide(s.child1, horizontal, true, drag.fills)
+                _holdNeighbourSide(s.child2, horizontal, false, drag.fills)
+            }
+            drag.splits.push(entry)
+            lo = Math.max(lo, entry.least)
+            hi = Math.min(hi, entry.most)
+        }
+        if (byRow) drag.first = _findRun(drag.splits[0].run, child1)
+        // This divider goes no further than where the first of the dividers
+        // can go no further; never past where it is now: one lined up a
+        // little to its side, without room toward it, lines up as far as it
+        // can (_moveRunDivider). SplitView moves it with the pointer, keeping
+        // its first child between that child's limits, set to stop it there.
+        drag.lo = Math.min(lo, here)
+        drag.hi = Math.max(hi, here)
+        // With `byRow`, the drag puts this divider where the pointer is
+        // itself (_snapDividerDrag), SplitView only holding it there: this
+        // split moves as the panes before it in the row change size, and
+        // SplitView would put the divider where the pointer was in the
+        // split, not in the window (QQuickSplitViewPrivate::handleMove keeps
+        // the point in the split's own coordinates), off the pointer by as
+        // much as the split moved since the last move.
+        if (byRow) _pinDividerDrag(drag, _sizeAlong(child1, horizontal))
+        else _limitDividerDrag(drag, drag.lo, drag.hi)
+        // The other dividers turned this way, but only those it can reach:
+        // snapped to one, no pane is smaller than the limits keep it.
+        var others = []
+        _collectDividers(root, root, horizontal, splits, others, rowHeads)
+        for (i = 0; i < others.length; i++)
+            if (others[i] >= drag.lo && others[i] <= drag.hi) drag.targets.push(others[i])
+        root._dividerDrag = drag
+    }
+
+    /// Set the limits of `item`, the first child of a split whose divider
+    /// is dragged, along the divider's axis: `min` and `max`, or `undefined`
+    /// for none, as no split's item has any.
+    function _setDragLimits(item, horizontal, min, max) {
+        if (horizontal) {
+            item.SplitView.minimumWidth = min
+            item.SplitView.maximumWidth = max
+        } else {
+            item.SplitView.minimumHeight = min
+            item.SplitView.maximumHeight = max
+        }
+    }
+
+    /// Keep the divider dragged in `drag` between `lo` and `hi`, in the root
+    /// pane, as its first child's limits; `lo` and `hi` one place pin it.
+    /// Made from where that child started in the root pane as the divider
+    /// was pressed (its entry's `start`), which holds to the end: a drag
+    /// without Cmd moves only panes inside its split, never the split. One
+    /// with Cmd moves the split with its row, and pins the divider instead
+    /// (_pinDividerDrag).
+    function _limitDividerDrag(drag, lo, hi) {
+        if (!drag.limited._alive) return
+        var start = drag.splits[0].start
+        _setDragLimits(drag.limited, drag.horizontal, lo - start, hi - start)
+    }
+
+    /// Hold the first child of the split dragged in `drag` at `size`, as
+    /// its limits: a drag with Cmd held places the divider itself.
+    function _pinDividerDrag(drag, size) {
+        if (drag.limited._alive) _setDragLimits(drag.limited, drag.horizontal, size, size)
+    }
+
+    /// With Cmd held, put the divider dragged in `drag` at `at` in the root
+    /// pane, and each lined up with it as near there as its own row lets
+    /// it, every row changing in proportion (_placeRunDivider). False when
+    /// the dragged divider's row is gone or no longer as it was.
+    function _moveRunDivider(drag, at) {
+        drag.at = at
+        var placed = false
+        for (var i = 0; i < drag.splits.length; i++) {
+            var s = drag.splits[i]
+            var done = _placeRunDivider(s, drag.horizontal, i === 0 ? at : Math.max(s.least, Math.min(s.most, at)))
+            if (i === 0) placed = done
+        }
+        return placed
+    }
+
+    /// The pointer dragging this split's divider is `moved` from where it
+    /// was pressed, along the divider's axis (told by the root pane's
+    /// dividerPointer). Within _dividerSnapDistance of another divider (the
+    /// drag's targets), the divider goes exactly where that one is, pinned
+    /// there by its limits, until the pointer is further from it than
+    /// _dividerSnapRelease; elsewhere it follows the pointer, as SplitView
+    /// moves it. With Cmd held, it is put there, or where the pointer is
+    /// within its limits, its row and those lined up with it changing
+    /// (_moveRunDivider), and pinned there. Told after SplitView laid the
+    /// split out for the move: a pin set or taken away and the sizes set
+    /// take effect at the next layout, before the frame is drawn, or at the
+    /// release (_endDividerDrag).
+    function _snapDividerDrag(moved) {
+        var drag = _rootPane()._dividerDrag
+        if (!drag || drag.owner !== splitPaneRoot) return
+        var at = drag.from + moved
+        var to = null
+        if (drag.snapped !== null && Math.abs(at - drag.snapped) <= _dividerSnapRelease) {
+            to = drag.snapped
+        } else {
+            for (var i = 0; i < drag.targets.length; i++) {
+                var t = drag.targets[i]
+                if (Math.abs(at - t) <= _dividerSnapDistance
+                        && (to === null || Math.abs(at - t) < Math.abs(at - to)))
+                    to = t
+            }
+        }
+        if (drag.byRow) {
+            drag.snapped = to
+            if (_moveRunDivider(drag, to !== null ? to : Math.max(drag.lo, Math.min(drag.hi, at))))
+                _pinDividerDrag(drag, drag.first.to)
+            return
+        }
+        if (to === drag.snapped) return
+        drag.snapped = to
+        if (to === null) _limitDividerDrag(drag, drag.lo, drag.hi)
+        else _limitDividerDrag(drag, to, to)
+    }
+
+    /// Put the divider of split `node` `first` from the split's start, as a
+    /// drag leaves it: only the panes touching the divider change. The split
+    /// itself has the size it had: only dividers inside it moved.
+    function _placeDivider(node, horizontal, first) {
+        if (!node._alive || !node.child1 || !node.child2) return
+        var second = _sizeAlong(node, horizontal) - _splitHandleSize - first
+        _resizeNeighbourSide(node.child1, horizontal, true, first)
+        _resizeNeighbourSide(node.child2, horizontal, false, second)
+        _setPreferredAlong(node.child1, horizontal, first)
+        _setPreferredAlong(node.child2, horizontal, second)
+    }
+
+    /// On the root: the divider was let go. Each split back to SplitView's
+    /// own way, its last item filling; the divider where it was last laid
+    /// out, or where it snapped to, its panes sized as the drag sized them
+    /// (_placeDivider), or with Cmd held every row where the drag last put
+    /// it (_moveRunDivider); and the divider's limits gone. Two sizes are
+    /// read here: each fill's own, held as its preferred size until the
+    /// divider's panes are sized (and kept when the drag is stale); and the
+    /// dragged split's first child's, which SplitView laid out for the last
+    /// move itself. Every other size is set from what the drag worked out:
+    /// let go before SplitView laid out the last move everywhere (a split
+    /// inside one the move resized, a row's other splits, or a pin, wait for
+    /// the next frame), the panes still have the sizes from before, and the
+    /// last items, filling again, would take it.
+    ///
+    /// With `stale`, the drag was not let go: its split went away, or the
+    /// panes it found as it was pressed changed, before a release. SplitView
+    /// says nothing then: its resizing ends only at a release it gets
+    /// (QQuickSplitViewPrivate::handleRelease), and neither hiding nor
+    /// destroying it ends it. The last items fill again and the limits go;
+    /// nothing is put where the drag found it, which the panes no longer are.
+    function _endDividerDrag(stale) {
+        var drag = _dividerDrag
+        if (!drag) return
+        _dividerDrag = null
+        var horizontal = drag.horizontal
+        for (var i = 0; i < drag.fills.length; i++) {
+            var item = drag.fills[i]
+            if (!item._alive) continue
+            _setPreferredAlong(item, horizontal, _sizeAlong(item, horizontal))
+            _setFillAlong(item, horizontal, false)
+        }
+        var owner = drag.splits[0]
+        if (stale !== true) {
+            if (drag.byRow) {
+                _moveRunDivider(drag, drag.at)
+            } else if (owner.pane._alive && owner.pane.child1) {
+                var at = drag.snapped !== null ? drag.snapped
+                                               : owner.start + _sizeAlong(owner.pane.child1, horizontal)
+                _placeDivider(owner.pane, horizontal, at - owner.start)
+            }
+        }
+        if (drag.limited._alive) _setDragLimits(drag.limited, horizontal, undefined, undefined)
     }
 
     /// Move terminal `t` into leaf `leaf`, as _splitNow() moves the one it
@@ -2458,7 +3208,8 @@ Item {
     // pane has the focus. Clicking focuses the pane,
     // double-clicking renames it, the note badge opens its note as the tab
     // strip's note glyph does, an expand glyph expands the pane or puts it
-    // back, the binoculars disconnect the device from the pane, and the
+    // back (wide's and tall's one pane at a time with Option or Command
+    // held), the binoculars disconnect the device from the pane, and the
     // close glyph closes the pane.
     Rectangle {
         id: paneHeader
@@ -2651,33 +3402,34 @@ Item {
             // arrows are drawn thinner still. Tall's are wide's on end: its
             // arrows, in a square of 13, as long as wide's and near as broad
             // (measured); and, as no symbol has the triangles one above the
-            // other, wide's inward ones turned a quarter.
-            HeaderGlyph {
+            // other, wide's inward ones turned a quarter. With Option, Command
+            // or both held over wide's or tall's, it shows what a click does
+            // then (ExpandGlyph).
+            ExpandGlyph {
                 id: paneExpandWideGlyph
-                readonly property bool on: splitPaneRoot.expandedMode === "wide"
-                visible: on || splitPaneRoot._canExpandWide
-                symbol: on ? "arrowtriangle.right.fill.and.line.vertical.and.arrowtriangle.left.fill"
-                           : "arrow.left.and.right"
-                pointSize: 13
+                horizontal: true
+                shownMode: splitPaneRoot.expandedMode
+                applies: splitPaneRoot._canExpandWide
+                canStart: splitPaneRoot._canExpandLeft
+                canEnd: splitPaneRoot._canExpandRight
+                stepKeys: paneHeaderMouse.stepKeys
                 dark: paneHeader.darkBackground
-                tint: on ? paneHeader.litTint : ""
+                litTint: paneHeader.litTint
                 hovered: paneHeaderMouse.overExpandWide
                 anchors.verticalCenter: parent.verticalCenter
-                opacity: on || hovered ? 1.0 : 0.6
             }
-            HeaderGlyph {
+            ExpandGlyph {
                 id: paneExpandTallGlyph
-                readonly property bool on: splitPaneRoot.expandedMode === "tall"
-                visible: on || splitPaneRoot._canExpandTall
-                symbol: on ? "arrowtriangle.right.fill.and.line.vertical.and.arrowtriangle.left.fill"
-                           : "arrow.up.and.down"
-                rotation: on ? 90 : 0
-                pointSize: 13
+                horizontal: false
+                shownMode: splitPaneRoot.expandedMode
+                applies: splitPaneRoot._canExpandTall
+                canStart: splitPaneRoot._canExpandUp
+                canEnd: splitPaneRoot._canExpandDown
+                stepKeys: paneHeaderMouse.stepKeys
                 dark: paneHeader.darkBackground
-                tint: on ? paneHeader.litTint : ""
+                litTint: paneHeader.litTint
                 hovered: paneHeaderMouse.overExpandTall
                 anchors.verticalCenter: parent.verticalCenter
-                opacity: on || hovered ? 1.0 : 0.6
             }
             HeaderGlyph {
                 id: paneExpandWholeGlyph
@@ -2725,7 +3477,33 @@ Item {
             readonly property bool overRepo: _over(paneHeaderRepo)
             cursorShape: (overNoteBadge || overClose || overExpand || overRemote)
                          ? Qt.PointingHandCursor : Qt.ArrowCursor
-            onClicked: {
+            // Option and Command held while the pointer is over the wide or
+            // tall expand glyph, which then shows what a click does:
+            // Utils.expandStepOption, expandStepCommand, or expandStepBoth;
+            // 0 for neither. No key reaches the header (the terminal has the
+            // keyboard), and a key pressed or let go moves no pointer, so
+            // they are looked at while the pointer is there, as the sidebar
+            // looks at Command for its links. Command is Meta here
+            // (AA_MacDontSwapCtrlAndMeta), as fileIO reads it.
+            property int stepKeys: 0
+            Timer {
+                interval: Utils.modifierPollInterval
+                repeat: true
+                triggeredOnStart: true
+                running: paneHeaderMouse.overExpandWide || paneHeaderMouse.overExpandTall
+                onTriggered: paneHeaderMouse.stepKeys = (fileIO.isOptionPressed() ? Utils.expandStepOption : 0)
+                                                        | (fileIO.isCommandPressed() ? Utils.expandStepCommand : 0)
+                onRunningChanged: if (!running) paneHeaderMouse.stepKeys = 0
+            }
+            /// stepKeys for the keys of a click's `modifiers`.
+            function _stepKeysOf(modifiers) {
+                return ((modifiers & Qt.AltModifier) ? Utils.expandStepOption : 0)
+                     | ((modifiers & Qt.MetaModifier) ? Utils.expandStepCommand : 0)
+            }
+            /// A click on the header, Option and Command as its `modifiers`
+            /// held: those of the click itself, not of the last look
+            /// (stepKeys), which can be a moment old.
+            function _click(modifiers) {
                 if (overClose) {
                     splitPaneRoot._rootPane().closePane(splitPaneRoot)
                     return
@@ -2736,6 +3514,7 @@ Item {
                 var expandMode = overExpandWide ? "wide" : overExpandTall ? "tall"
                                : overExpandWhole ? "whole" : ""
                 var shownMode = splitPaneRoot.expandedMode
+                var keys = expandMode === "wide" || expandMode === "tall" ? _stepKeysOf(modifiers) : 0
                 var remote = overRemote
                 splitPaneRoot._rootPane().focusPane(splitPaneRoot)
                 if (remote) {
@@ -2744,11 +3523,25 @@ Item {
                     if (splitPaneRoot.terminal) splitPaneRoot.terminal.restoreSessionControl()
                 } else if (overNoteBadge)
                     terminalTabs.openPaneNoteDialog(splitPaneRoot)
+                else if (keys === Utils.expandStepBoth)
+                    terminalTabs.restorePaneExpanded(splitPaneRoot)
+                else if (keys !== 0)
+                    terminalTabs.stepPaneExpanded(splitPaneRoot, expandMode === "wide",
+                                                  keys === Utils.expandStepCommand)
                 else if (expandMode !== "")
                     terminalTabs.togglePaneExpanded(splitPaneRoot, expandMode, shownMode)
             }
-            onDoubleClicked: if (!overClose && !overExpand && !overRemote)
-                                 terminalTabs.openRenamePaneDialog(splitPaneRoot)
+            onClicked: function(mouse) { _click(mouse.modifiers) }
+            // The second of two quick clicks comes as a double click, and not
+            // as a click: on the wide or tall glyph with Option or Command
+            // held, it is one more step. With neither, it does nothing there,
+            // as before.
+            onDoubleClicked: function(mouse) {
+                if ((overExpandWide || overExpandTall) && _stepKeysOf(mouse.modifiers) !== 0)
+                    _click(mouse.modifiers)
+                else if (!overClose && !overExpand && !overRemote)
+                    terminalTabs.openRenamePaneDialog(splitPaneRoot)
+            }
 
             // The repository's remote url, whole.
             ToolTip {
@@ -2762,20 +3555,41 @@ Item {
 
             // What the expand glyph under the pointer does, and its key (the
             // Pane menu's expandPaneWideAction, expandPaneTallAction and
-            // expandPaneWholeAction).
+            // expandPaneWholeAction); on wide's and tall's, what Option and
+            // Command do there, and, while one is held, what a click does
+            // then, and its key (expandPaneLeftAction and the others).
             ToolTip {
                 visible: paneHeaderMouse.overExpand
                 delay: 500
                 contentItem: Text {
                     textFormat: Text.PlainText
-                    text: paneHeaderMouse.overExpandWide
-                          ? (paneExpandWideGlyph.on ? qsTr("Restore Pane Width (⌥⇧⌘↩)")
-                                                    : qsTr("Expand Across Tab (⌥⇧⌘↩)"))
-                          : paneHeaderMouse.overExpandTall
-                          ? (paneExpandTallGlyph.on ? qsTr("Restore Pane Height (⌃⇧⌘↩)")
-                                                    : qsTr("Expand Top to Bottom (⌃⇧⌘↩)"))
-                          : (paneExpandWholeGlyph.on ? qsTr("Restore Pane Size (⇧⌘↩)")
-                                                     : qsTr("Expand Over Whole Tab (⇧⌘↩)"))
+                    text: {
+                        var m = paneHeaderMouse
+                        if (m.overExpandWide || m.overExpandTall) {
+                            var wide = m.overExpandWide
+                            var g = wide ? paneExpandWideGlyph : paneExpandTallGlyph
+                            if (g.keys === Utils.expandStepOption || g.keys === Utils.expandStepCommand) {
+                                var toEnd = g.keys === Utils.expandStepCommand
+                                return terminalTabs.expandStepName(splitPaneRoot, wide, toEnd)
+                                     + (wide ? (toEnd ? " (⌥⇧⌘→)" : " (⌥⇧⌘←)") : (toEnd ? " (⌥⇧⌘↓)" : " (⌥⇧⌘↑)"))
+                            }
+                            if (g.keys === Utils.expandStepBoth) {
+                                var shown = splitPaneRoot.expandedMode
+                                return shown === "whole" ? qsTr("Restore Pane Size")
+                                     : shown === "tall" || (shown === "" && !wide) ? qsTr("Restore Pane Height")
+                                     : qsTr("Restore Pane Width")
+                            }
+                            if (wide)
+                                return (g.on ? qsTr("Restore Pane Width (⌥⇧⌘↩)")
+                                             : qsTr("Expand Across Tab (⌥⇧⌘↩)"))
+                                       + "\n" + qsTr("⌥-click: one pane left, ⌘-click: one pane right, ⌥⌘-click: restore")
+                            return (g.on ? qsTr("Restore Pane Height (⌃⇧⌘↩)")
+                                         : qsTr("Expand Top to Bottom (⌃⇧⌘↩)"))
+                                   + "\n" + qsTr("⌥-click: one pane up, ⌘-click: one pane down, ⌥⌘-click: restore")
+                        }
+                        return paneExpandWholeGlyph.on ? qsTr("Restore Pane Size (⇧⌘↩)")
+                                                       : qsTr("Expand Over Whole Tab (⇧⌘↩)")
+                    }
                 }
             }
 
@@ -3524,6 +4338,41 @@ Item {
         }
     }
 
+    // A pane header's wide expand glyph (`horizontal`), or its tall one,
+    // drawn as wide's on end. Shown while it is expanded that way (`on`,
+    // from `shownMode`: its pane's expandedMode) or while that way applies
+    // (`applies`), lit in `litTint` while on. With Option, Command or both
+    // held over it (`stepKeys`: the header's), it shows what a click does
+    // then: an arrow, left or up, right or down, for a step that way
+    // (_expandStepTo), faint where it does nothing (`canStart`, `canEnd`);
+    // or the inward triangles, for back in its place however it is
+    // expanded, faint while it is not.
+    component ExpandGlyph: HeaderGlyph {
+        property bool horizontal: true
+        property string shownMode: ""
+        property bool applies: false
+        property bool canStart: false
+        property bool canEnd: false
+        property int stepKeys: 0
+        property string litTint: ""
+        readonly property bool on: shownMode === (horizontal ? "wide" : "tall")
+        // The keys held while the pointer is over it, else 0.
+        readonly property int keys: hovered ? stepKeys : 0
+        readonly property bool can: keys === Utils.expandStepOption ? canStart
+                                  : keys === Utils.expandStepCommand ? canEnd
+                                  : keys !== Utils.expandStepBoth || shownMode !== ""
+        readonly property bool inward: keys === Utils.expandStepBoth || (keys === 0 && on)
+        visible: on || applies
+        symbol: keys === Utils.expandStepOption ? (horizontal ? "arrow.left" : "arrow.up")
+              : keys === Utils.expandStepCommand ? (horizontal ? "arrow.right" : "arrow.down")
+              : inward ? "arrowtriangle.right.fill.and.line.vertical.and.arrowtriangle.left.fill"
+              : horizontal ? "arrow.left.and.right" : "arrow.up.and.down"
+        rotation: inward && !horizontal ? 90 : 0
+        pointSize: 13
+        tint: on && can ? litTint : ""
+        opacity: !can ? Utils.disabledOpacity : on || hovered ? 1.0 : 0.6
+    }
+
     // A browser pane's toolbar button: an SF Symbol in a round hover spot,
     // faint while it can do nothing. A disabled one leaves its clicks to the
     // header (focus the pane). `lit` draws the symbol in the system's blue,
@@ -3559,7 +4408,7 @@ Item {
             width: button.symbolSize
             height: button.symbolSize
             fillMode: Image.PreserveAspectFit
-            opacity: !button.enabled ? 0.3 : 0.9
+            opacity: !button.enabled ? Utils.disabledOpacity : 0.9
         }
         MouseArea {
             id: buttonMouse
@@ -3765,18 +4614,63 @@ Item {
         onEntered: function(drag) { drag.accepted = true }
     }
 
+    // The pointer dragging a divider of this tab, from where it was pressed,
+    // which SplitView keeps to itself: a divider snapped to another stays
+    // pinned there while the pointer moves on (_snapDividerDrag), and one
+    // dragged with Cmd held is put where it is, its row resized around it
+    // (_moveRunDivider). Laid over the splits: a handler inside a split
+    // never sees its divider pressed, SplitView takes the press first
+    // (childMouseEventFilter, which
+    // QQuickDeliveryAgentPrivate::deliverPressOrReleaseEvent calls before
+    // any handler), and over the panes an expansion raises (_expandRaisedZ).
+    // Passive: the press and every move still go where they did; it hears
+    // each move after SplitView laid the split out for it. Only a press on a
+    // divider reaches it, so a drag anywhere else in the tab, such as a
+    // selection in a terminal, has nothing more to go through. On the tab's
+    // root pane alone: a promoted survivor's wrapper has no parent pane
+    // either, but its halves are the pane's that took them over.
+    Item {
+        id: dividerPointer
+        anchors.fill: parent
+        z: splitPaneRoot._expandRaisedZ + 1
+        visible: !splitPaneRoot.parentSplitPane && !splitPaneRoot.isLeaf && !!splitPaneRoot.child1
+                 && splitPaneRoot.child1.parentSplitPane === splitPaneRoot
+        containmentMask: QtObject {
+            function contains(point: point) : bool {
+                return splitPaneRoot._isOnDivider(splitPaneRoot, point.x, point.y)
+            }
+        }
+        PointHandler {
+            onPointChanged: {
+                var drag = splitPaneRoot._dividerDrag
+                if (drag && drag.owner._alive)
+                    drag.owner._snapDividerDrag(drag.horizontal
+                        ? point.scenePosition.x - point.scenePressPosition.x
+                        : point.scenePosition.y - point.scenePressPosition.y)
+            }
+        }
+    }
+
     // Dynamic components for split children
     Component {
         id: splitViewComponent
         SplitView {
             id: paneSplitView
-            // The pane this split belongs to: dragging the divider ends the hold
-            // of its restored ratio.
+            // The pane this split belongs to, which sets up a drag of its
+            // divider (_beginDividerDrag).
             property Item ownerPane: null
             // While a new pane slides in (_beginSplitSlide): the pane split is
             // drawn over the divider's place.
             property bool handlesHidden: false
-            onResizingChanged: if (resizing && ownerPane) ownerPane._restoredRatio = 0
+            // Resizing turns on as the divider is pressed, before it moves
+            // (QQuickSplitViewPrivate::handlePress), and off as it is let go.
+            // Cmd is Meta here (AA_MacDontSwapCtrlAndMeta), as
+            // fileIO.isCommandPressed() reads it.
+            onResizingChanged: {
+                if (!ownerPane) return
+                if (resizing) ownerPane._beginDividerDrag(fileIO.isCommandPressed())
+                else ownerPane._rootPane()._endDividerDrag()
+            }
             anchors.fill: parent
             handle: Rectangle {
                 id: splitHandle
@@ -4787,7 +5681,9 @@ Item {
             return
         }
         // Branch: build tree structure (similar to split() but from saved state)
-        var sv = splitViewComponent.createObject(splitPaneRoot, {"orientation": tree.orientation})
+        var sv = splitViewComponent.createObject(splitPaneRoot, {
+            "orientation": tree.orientation, "ownerPane": splitPaneRoot
+        })
         // Each child made with the focus it was saved with: attaching a
         // pane's terminal runs a nested event loop, and a pane focused then
         // because none was (focusedLeaf) would take the tab's profile, which
@@ -4815,7 +5711,6 @@ Item {
         }
         splitView = sv; child1 = c1; child2 = c2; splitOrientation = tree.orientation
         _restoredRatio = ratio
-        sv.ownerPane = splitPaneRoot
         c1.restoreFromTree(tree.child1, tabMeta)
         c2.restoreFromTree(tree.child2, tabMeta)
         if (!parentSplitPane) {

@@ -890,6 +890,45 @@ ApplicationWindow {
         enabled: _menuPaneInSplit && (_menuPane.expandedMode === "whole" || _menuPane._canExpandWhole)
         onTriggered: terminalTabs.toggleFocusedPaneExpanded("whole")
     }
+    // The focused pane's expansion one pane left, right, up or down, as its
+    // header's wide or tall glyph clicked with Option or Command held
+    // (TerminalTabs.stepPaneExpanded): a pane given back on the other side
+    // first, then one more covered that way. Only while that does
+    // something, and named for what it does then: Uncover One Pane on the
+    // Right for a step left that gives one back (TerminalTabs.expandStepName).
+    // Option, Shift and Command with an arrow: Across's keys with the arrow
+    // for Return. Not Control with an arrow, which macOS takes for Mission
+    // Control and Spaces, and with Command for the sidebar's cards and the
+    // text system's writing direction; nor Option and Command alone, which
+    // other terminals give to moving between panes.
+    Action {
+        id: expandPaneLeftAction
+        text: terminalTabs.expandStepName(_menuPane, true, false)
+        shortcut: "Meta+Alt+Shift+Left"
+        enabled: _menuPaneInSplit && _menuPane._canExpandLeft
+        onTriggered: terminalTabs.stepFocusedPaneExpanded(true, false)
+    }
+    Action {
+        id: expandPaneRightAction
+        text: terminalTabs.expandStepName(_menuPane, true, true)
+        shortcut: "Meta+Alt+Shift+Right"
+        enabled: _menuPaneInSplit && _menuPane._canExpandRight
+        onTriggered: terminalTabs.stepFocusedPaneExpanded(true, true)
+    }
+    Action {
+        id: expandPaneUpAction
+        text: terminalTabs.expandStepName(_menuPane, false, false)
+        shortcut: "Meta+Alt+Shift+Up"
+        enabled: _menuPaneInSplit && _menuPane._canExpandUp
+        onTriggered: terminalTabs.stepFocusedPaneExpanded(false, false)
+    }
+    Action {
+        id: expandPaneDownAction
+        text: terminalTabs.expandStepName(_menuPane, false, true)
+        shortcut: "Meta+Alt+Shift+Down"
+        enabled: _menuPaneInSplit && _menuPane._canExpandDown
+        onTriggered: terminalTabs.stepFocusedPaneExpanded(false, true)
+    }
     Action {
         id: renamePaneAction
         text: qsTr("Rename Pane…")

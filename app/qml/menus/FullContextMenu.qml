@@ -19,6 +19,7 @@
 *******************************************************************************/
 import QtQuick 2.2
 import QtQuick.Controls 2.3
+import "../utils.js" as Utils
 
 Menu {
     id: contextmenu
@@ -46,7 +47,7 @@ Menu {
     property bool hasClipboardText: false
 
     Timer {
-        interval: 80; repeat: true
+        interval: Utils.modifierPollInterval; repeat: true
         running: contextmenu.visible
         onTriggered: contextmenu.optionHeld = fileIO.isOptionPressed()
     }
@@ -227,21 +228,19 @@ Menu {
         visible: contextmenu._expandItemsShown
         height: visible ? implicitHeight : 0
     }
-    MenuItem {
-        action: expandPaneWideAction
-        visible: contextmenu._expandItemsShown
+    // One of them, shown with the others (`shown`).
+    component ExpandItem: MenuItem {
+        property bool shown: false
+        visible: shown
         height: visible ? implicitHeight : 0
     }
-    MenuItem {
-        action: expandPaneTallAction
-        visible: contextmenu._expandItemsShown
-        height: visible ? implicitHeight : 0
-    }
-    MenuItem {
-        action: expandPaneWholeAction
-        visible: contextmenu._expandItemsShown
-        height: visible ? implicitHeight : 0
-    }
+    ExpandItem { action: expandPaneWideAction; shown: contextmenu._expandItemsShown }
+    ExpandItem { action: expandPaneTallAction; shown: contextmenu._expandItemsShown }
+    ExpandItem { action: expandPaneWholeAction; shown: contextmenu._expandItemsShown }
+    ExpandItem { action: expandPaneLeftAction; shown: contextmenu._expandItemsShown }
+    ExpandItem { action: expandPaneRightAction; shown: contextmenu._expandItemsShown }
+    ExpandItem { action: expandPaneUpAction; shown: contextmenu._expandItemsShown }
+    ExpandItem { action: expandPaneDownAction; shown: contextmenu._expandItemsShown }
 
     // -- Submenus mirroring the menu bar --
     MenuSeparator {}

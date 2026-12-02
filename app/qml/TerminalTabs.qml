@@ -3104,6 +3104,63 @@ Item {
         _releaseExpandLock({ leaf: leaf, mode: shownMode === mode ? "" : mode })
     }
 
+    /// Pane > Expand One Pane Left, Right, Up or Down, from the menu or its
+    /// shortcut: the current tab's focused pane, as its header's wide
+    /// (`horizontal`) or tall glyph clicked with Option, or with Command for
+    /// `toEnd` (stepPaneExpanded).
+    function stepFocusedPaneExpanded(horizontal, toEnd) {
+        var leaf = paneMenuLeaf(currentIndex)
+        if (leaf) stepPaneExpanded(leaf, horizontal, toEnd)
+    }
+
+    /// The wide (`horizontal`) or tall expand glyph of pane `leaf` clicked
+    /// with Option held, toward its start (left, up), or with Command, toward
+    /// its end (`toEnd`: right, down), or the Pane menu's item or key for it:
+    /// the pane's expansion moves one pane that way (SplitPane._expandStepTo),
+    /// which gives a pane back on the other side first; nothing when it
+    /// cannot. Under the expand lock, whose pane covers the whole tab, the
+    /// step is from the pane's place, and the lock is let go with it, as a
+    /// click with no key held lets it go (togglePaneExpanded).
+    function stepPaneExpanded(leaf, horizontal, toEnd) {
+        if (!leaf || !leaf.parentSplitPane) return
+        var root = leaf._rootPane()
+        var to = root._expandStepTo(leaf, horizontal, toEnd)
+        if (!to) return
+        // A step that leaves it covering none puts it back in its place.
+        var mode = to.before === 0 && to.after === 0 ? "" : horizontal ? "wide" : "tall"
+        if (!expandLocked) root._showExpanded(leaf, mode, to.before, to.after, false)
+        else _releaseExpandLock({ leaf: leaf, mode: mode, before: to.before, after: to.after })
+    }
+
+    /// The name of a step of pane `leaf`'s expansion (stepPaneExpanded) one
+    /// pane left (`horizontal`), right (`toEnd` too), up or down, as the Pane
+    /// menu's item and the expand glyph's tooltip give it: what the step does
+    /// now, one more pane covered that way, or one given back on the other
+    /// side (SplitPane._expandStepTo's `back`).
+    function expandStepName(leaf, horizontal, toEnd) {
+        var step = !leaf ? null : horizontal ? (toEnd ? leaf._expandStepRight : leaf._expandStepLeft)
+                                             : (toEnd ? leaf._expandStepDown : leaf._expandStepUp)
+        var back = !!step && step.back
+        if (horizontal && toEnd) return back ? qsTr("Uncover One Pane on the Left") : qsTr("Expand One Pane Right")
+        if (horizontal) return back ? qsTr("Uncover One Pane on the Right") : qsTr("Expand One Pane Left")
+        if (toEnd) return back ? qsTr("Uncover One Pane Above") : qsTr("Expand One Pane Down")
+        return back ? qsTr("Uncover One Pane Below") : qsTr("Expand One Pane Up")
+    }
+
+    /// The wide or tall expand glyph of pane `leaf` clicked with Option and
+    /// Command held: the pane back in its place, however far and whichever
+    /// way it is expanded, moving there; nothing when it is not expanded.
+    /// Under the expand lock, the lock is let go, this pane in its place.
+    function restorePaneExpanded(leaf) {
+        if (!leaf || !leaf.parentSplitPane) return
+        if (!expandLocked) {
+            var root = leaf._rootPane()
+            if (root._expandedPane === leaf) root._showExpanded(leaf, "", 0, 0, false)
+            return
+        }
+        _releaseExpandLock({ leaf: leaf, mode: "" })
+    }
+
     // ---- The expand lock (the window bar's lock button: TitleBar) ----
     // While it is on, the pane shown takes the whole tab: in every tab of the
     // window, the focused pane is expanded over it ("whole": SplitPane
@@ -3125,13 +3182,14 @@ Item {
     // as the lock was turned on, the same way, if that still can be, else
     // to none; and the sidebar goes back to how it was, unless the person
     // showed or hid it meanwhile. A pane's expand glyph, or its Pane menu
-    // item or key, lets it go too (togglePaneExpanded). The window's own,
-    // and not saved: a window comes back unlocked, with the sidebar as it
-    // was before the lock.
+    // item or key, lets it go too (togglePaneExpanded, stepPaneExpanded,
+    // restorePaneExpanded). The window's own, and not saved: a window comes
+    // back unlocked, with the sidebar as it was before the lock.
     property bool expandLocked: false
     // What each tab had expanded as the lock was turned on: the content of
     // the pane (its terminal or page), found again by _leafOfTerminal, as a
-    // swap moves it to another pane; and how ("wide", "tall" or "whole").
+    // swap moves it to another pane; and how ("wide", "tall" or "whole"),
+    // over how many panes each side (SplitPane._expandBefore, _expandAfter).
     property var _expandLockBefore: []
     // The lock showed the sidebar, and hides it again when let go. Cleared
     // once the person shows or hides it (TerminalWindow.toggleSidebar): their
@@ -3155,7 +3213,8 @@ Item {
             var root = tabRepeater.itemAt(i)
             var p = root ? root._expandedPane : null
             var content = p ? (p.terminal || p.browser) : null
-            if (content) before.push({ content: content, mode: root._expandMode })
+            if (content) before.push({ content: content, mode: root._expandMode,
+                                       before: root._expandBefore, after: root._expandAfter })
         }
         _expandLockBefore = before
         _expandLockShowedSidebar = !terminalWindow.sidebarShown
@@ -3165,9 +3224,10 @@ Item {
     }
 
     /// The expand lock let go: by its button, `asked` null; or by an expand
-    /// glyph, menu item or key of pane `asked.leaf` (togglePaneExpanded),
-    /// which ends up as that asked: expanded `asked.mode`, or, for "", in its
-    /// place.
+    /// glyph, menu item or key of pane `asked.leaf` (togglePaneExpanded,
+    /// stepPaneExpanded, restorePaneExpanded), which ends up as that asked:
+    /// expanded `asked.mode`, over `asked.before` and `asked.after` panes
+    /// when given (all of them when not), or, for "", in its place.
     function _releaseExpandLock(asked) {
         expandLocked = false
         expandLockRetry.stop()
@@ -3176,7 +3236,8 @@ Item {
         var back = []
         for (var j = 0; j < _expandLockBefore.length; j++) {
             var leaf = _leafOfTerminal(_expandLockBefore[j].content)
-            if (leaf) back.push({ leaf: leaf, mode: _expandLockBefore[j].mode })
+            if (leaf) back.push({ leaf: leaf, mode: _expandLockBefore[j].mode,
+                                  before: _expandLockBefore[j].before, after: _expandLockBefore[j].after })
         }
         if (asked) back.push(asked)
         _expandLockBefore = []
@@ -3184,15 +3245,17 @@ Item {
         for (var k = 0; k < tabRepeater.count; k++) {
             var r = tabRepeater.itemAt(k)
             if (!r) continue
-            // The last for the tab: the pane asked for, over the one before.
-            var want = null
+            // The last for the tab: the pane asked for, over the one before;
+            // none, its place.
+            var want = { leaf: null, mode: "" }
             for (var b = 0; b < back.length; b++)
                 if (back[b].leaf._rootPane() === r) want = back[b]
-            if (want && want.mode !== "" && r._expandedPane === want.leaf && r._expandMode === want.mode)
+            if (want.mode !== "" && r._expandedPane === want.leaf && r._expandMode === want.mode
+                    && r._expandBefore === (want.before === undefined ? -1 : want.before)
+                    && r._expandAfter === (want.after === undefined ? -1 : want.after))
                 continue
             // Moving, in the tab shown; at once in the others.
-            if (!(want && want.mode !== "" && r._expandPane(want.leaf, want.mode, r !== shown)))
-                r._retractPane(r === shown)
+            r._showExpanded(want.leaf, want.mode, want.before, want.after, r !== shown)
         }
         if (_expandLockShowedSidebar && terminalWindow.sidebarShown) terminalWindow.slideSidebar(false)
         _expandLockShowedSidebar = false
@@ -3277,14 +3340,18 @@ Item {
     /// section 13), by `op`: "swap" the panes running `paneSessionId` and
     /// `otherSessionId`, "rotate" the parent split of the pane running
     /// `paneSessionId`, or "size" a split around it, its side getting
-    /// `percent` % of the split `axis` names (SplitPane.splitToSizeOf).
+    /// `percent` % of the split `axis` names (SplitPane.splitToSizeOf), or
+    /// as near to it as the divider goes: it stops where a pane it shrinks
+    /// is down to its minimum size (SplitPane.sizeSplitOf).
     /// `expectedTabId` is the tab the daemon has for that pane, or empty.
     /// Checked as it is carried out, in the protocol's order, and returns the
     /// outcome: "refused" for a pane in no tab here, "tab changed" when a pane
     /// is not in that tab (with no tab id, when the two are not in one tab),
     /// "not split" for a rotation of a tab's only pane and for a size with no
     /// such split, "refused" when the tree cannot change now, else "ok" -- by
-    /// which time every pane of the tab has sent its META.
+    /// which time every pane of the tab has sent its META. A size that
+    /// stopped short of `percent` is "ok" too: the answer has no room for
+    /// the share reached, and no status says so.
     function arrangePanesForAgent(op, paneSessionId, otherSessionId, expectedTabId, percent, axis) {
         if (op !== "swap" && op !== "rotate" && op !== "size") return "refused"
         var swap = op === "swap"
@@ -3300,7 +3367,7 @@ Item {
         if (op === "size" && leaf && !rootPane.splitToSizeOf(leaf, axis)) return "not split"
         if (!_canRearrange()) return "refused"
         var done = op === "rotate" ? rootPane.rotateSplitOf(leaf)
-                 : op === "size" ? rootPane.sizeSplitOf(leaf, percent / 100, axis)
+                 : op === "size" ? rootPane.sizeSplitOf(leaf, percent / 100, axis) >= 0
                  : rootPane.swapLeaves(leaf, _leafOfTerminal(_terminalForSession(otherSessionId)))
         return done ? "ok" : "refused"
     }
@@ -4774,6 +4841,10 @@ Item {
         MenuItem { action: expandPaneWideAction }
         MenuItem { action: expandPaneTallAction }
         MenuItem { action: expandPaneWholeAction }
+        MenuItem { action: expandPaneLeftAction }
+        MenuItem { action: expandPaneRightAction }
+        MenuItem { action: expandPaneUpAction }
+        MenuItem { action: expandPaneDownAction }
     }
     /// The address menu of browser pane `pane`, at the point (x, y) of its
     /// address field `field`, where it was right clicked (SplitPane).

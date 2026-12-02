@@ -82,6 +82,10 @@ MenuBar {
         MenuItem { action: expandPaneWideAction }
         MenuItem { action: expandPaneTallAction }
         MenuItem { action: expandPaneWholeAction }
+        MenuItem { action: expandPaneLeftAction }
+        MenuItem { action: expandPaneRightAction }
+        MenuItem { action: expandPaneUpAction }
+        MenuItem { action: expandPaneDownAction }
         MenuSeparator {}
         MenuItem { action: nextPaneAction }
         MenuItem { action: previousPaneAction }

@@ -467,7 +467,9 @@ signals:
     /// `paneSessionId`, or to "size" a split around that pane: its side gets
     /// `percent` % (5 to 95) of the split `axis` names -- "width" or "height"
     /// for the nearest split above it with its panes side by side or stacked,
-    /// "" for its own parent split. `otherSessionId` is empty but for a swap,
+    /// "" for its own parent split -- or as near to it as the divider goes,
+    /// stopping where a pane it shrinks is down to its minimum size, still
+    /// answered OK. `otherSessionId` is empty but for a swap,
     /// `percent` 0 and `axis` empty but for a size. `expectedTabId`: the tab
     /// the daemon has for that pane, or empty when it has none. Answer with
     /// answerPaneArrange().
