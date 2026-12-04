@@ -3483,7 +3483,13 @@ Item {
         var move = function(ps) {
             if (!ps || seen.indexOf(ps) >= 0) return
             seen.push(ps)
+            // Renumbered, not another profile: a pane keeps a frame Size and
+            // Radius of its own, which a change of index drops
+            // (ProfileSettings).
+            var frameSize = ps.paneFrameSize, screenRadius = ps.paneScreenRadius
             ps.currentProfileIndex = ProfileTools.indexAfterRemoval(ps.currentProfileIndex, removed)
+            ps.paneFrameSize = frameSize
+            ps.paneScreenRadius = screenRadius
         }
         for (var i = 0; i < tabsModel.count; i++) {
             var row = tabsModel.get(i).profileIndex
@@ -4838,6 +4844,13 @@ Item {
         MenuSeparator { }
         // The Pane menu's, which act on the current tab's focused pane: the
         // right click that opens this menu focuses the field's pane first.
+        // Reset Frame only while the pane has a frame Size or Radius of its
+        // own.
+        MenuItem {
+            action: resetFrameAction
+            visible: resetFrameAction.enabled
+            height: visible ? implicitHeight : 0
+        }
         MenuItem { action: expandPaneWideAction }
         MenuItem { action: expandPaneTallAction }
         MenuItem { action: expandPaneWholeAction }

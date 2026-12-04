@@ -44,7 +44,7 @@ Rectangle {
     readonly property QtObject _iconProfile: QtObject {
         readonly property color backgroundColor: appSettings.backgroundColor
         readonly property color fontColor: appSettings.fontColor
-        readonly property real _frameSize: 0
+        readonly property real frameSize: 0
     }
     readonly property var _prompt: ({ kind: "prompt", half: "" })
     readonly property var _columns: ({ kind: "columns", half: "" })

@@ -73,6 +73,23 @@ QtObject {
     property string promptCharacters: "$, #, %, >"
     readonly property real totalFontScaling: appSettings.baseFontScaling * fontScaling
     property int currentProfileIndex: -1
+    // A pane's own frame Size and Screen Radius (0 to 1 each), set by
+    // dragging its frame's corners (SplitPane.setPaneFrame); -1 for the
+    // profile's (_frameSize, _screenRadius). Not part of the profile: never
+    // composed, loaded or synced with Settings, so Settings shows and edits
+    // the profile's. Another profile applied to the pane drops both; the
+    // profile's Size changed, the Size, and its Radius changed, the Radius
+    // (TerminalTabs.remapProfileIndices renumbers the index, keeping both).
+    property real paneFrameSize: -1
+    property real paneScreenRadius: -1
+    readonly property real _shownFrameSize: paneFrameSize >= 0 ? paneFrameSize : _frameSize
+    readonly property real _shownScreenRadius: paneScreenRadius >= 0 ? paneScreenRadius : _screenRadius
+    on_FrameSizeChanged: paneFrameSize = -1
+    on_ScreenRadiusChanged: paneScreenRadius = -1
+    onCurrentProfileIndexChanged: {
+        paneFrameSize = -1
+        paneScreenRadius = -1
+    }
 
     // Font properties aliased to own FontManager
     property alias rasterization: fontManager.rasterization
@@ -98,7 +115,7 @@ QtObject {
     // lets the black behind the frame through. With no frame, the screen's
     // background darkened.
     readonly property color frameTopColor: {
-        if (_frameSize <= 0)
+        if (_shownFrameSize <= 0)
             return Utils.mix(backgroundColor, Qt.rgba(0, 0, 0, 1), 0.5)
         if (flatFrame)
             return frameTint
@@ -106,10 +123,10 @@ QtObject {
     }
 
     property real frameShininess: Utils.frameShininessFromSetting(_frameShininess)
-    property real frameSize: Utils.frameSizeFromSetting(_frameSize)
-    property real screenRadius: Utils.lint(4.0, 120.0, _screenRadius)
+    property real frameSize: Utils.frameSizeFromSetting(_shownFrameSize)
+    property real screenRadius: Utils.screenRadiusFromSetting(_shownScreenRadius)
     property real margin: Utils.lint(1.0, 40.0, _margin) + (1.0 - Math.SQRT1_2) * screenRadius
-    readonly property bool frameEnabled: ambientLight > 0 || _frameSize > 0 || screenCurvature > 0
+    readonly property bool frameEnabled: ambientLight > 0 || _shownFrameSize > 0 || screenCurvature > 0
 
     // OWN FONT MANAGER
     property FontManager fontManager: FontManager {

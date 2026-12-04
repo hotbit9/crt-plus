@@ -133,6 +133,18 @@ function frameShininessFromSetting(shininess) {
     return shininess * 0.5;
 }
 
+// A profile's Screen Radius setting (0 to 1) as the frame shader takes it, in
+// pixels; and the setting, clamped to its range, that gives `pixels`: a
+// frame's corner dragged with Command held (SplitPane's frameCornerDrag).
+function screenRadiusFromSetting(radius) {
+    return lint(4.0, 120.0, radius);
+}
+
+function screenRadiusSetting(pixels) {
+    var least = screenRadiusFromSetting(0);
+    return clamp((pixels - least) / (screenRadiusFromSetting(1) - least), 0, 1);
+}
+
 // The frame's colour as TerminalFrame draws it: the frame colour itself when
 // solid, otherwise mostly the screen's text and background colours,
 // darkened, with a little of the frame colour, more of it with Ambient Light.
@@ -172,6 +184,18 @@ function frameSideBorder(frameSize, windowScale, width, height) {
     return Math.min(1024 * frameSize / (1 + 2 * f), 0.25 * Math.min(width, height));
 }
 
+// The frame Size setting (0 to 1) that gives left and right borders `border`
+// thick (frameSideBorder, before its cap), clamped to the setting's range: a
+// frame's corner dragged (SplitPane's frameCornerDrag).
+function frameSettingForSideBorder(border, windowScale) {
+    if (!(border > 0))
+        return 0;
+    var room = 1024 - 2 * border * windowScale;
+    if (room <= 0)
+        return 1;
+    return clamp(border / room / frameSizeFromSetting(1), 0, 1);
+}
+
 // That frame shrinks the image less along the longer axis than along the shorter
 // one. This is how much more terminal grid the longer axis needs (1 on the shorter
 // axis) to draw glyphs at the shorter axis's scale on both axes.
@@ -187,6 +211,12 @@ function frameGridScale(frameSize, windowScale, width, height, topBottom) {
 function panelFrameRadius(setting) {
     var t = Number(setting);
     return isFinite(t) ? lint(0, 120, clamp(t, 0, 1)) : 0;
+}
+
+// The other way round: the setting, clamped to its range, that gives a
+// `pixels` radius.
+function panelFrameRadiusSetting(pixels) {
+    return clamp(pixels / panelFrameRadius(1), 0, 1);
 }
 
 function strToColor(s){

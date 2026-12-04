@@ -391,8 +391,9 @@ Item{
     // The frame's colour for remote clients, sent in the META: as TerminalFrame
     // draws it (frameTint, which follows the frame colour, solidFrameColor,
     // ambientLight and the font and background colours), or the screen's
-    // background colour when the profile has no frame.
-    readonly property color metaFrameColor: profileSettings && profileSettings._frameSize > 0
+    // background colour when the pane has no frame (frameSize: from the
+    // pane's own Size when it has one, else the profile's).
+    readonly property color metaFrameColor: profileSettings && profileSettings.frameSize > 0
                                             ? profileSettings.frameTint : profileSettings.backgroundColor
     onMetaFrameColorChanged: Qt.callLater(_sendMeta)
     onWindowIdChanged: Qt.callLater(_sendMeta)

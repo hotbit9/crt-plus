@@ -78,6 +78,7 @@ MenuBar {
         MenuItem { action: rotateSplitAction }
         MenuItem { action: dimPanesAction }
         MenuItem { action: paneHeaderAction }
+        MenuItem { action: resetFrameAction }
         MenuSeparator {}
         MenuItem { action: expandPaneWideAction }
         MenuItem { action: expandPaneTallAction }

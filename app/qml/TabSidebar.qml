@@ -730,6 +730,11 @@ Rectangle {
         MenuItem { action: paneNoteAction }
         MenuItem { action: paneHeaderAction }
         MenuItem {
+            action: resetFrameAction
+            visible: resetFrameAction.enabled
+            height: visible ? implicitHeight : 0
+        }
+        MenuItem {
             text: qsTr("Take Back from AI")
             visible: paneMenu.handedOverSessions.length > 0
             height: visible ? implicitHeight : 0
@@ -1258,7 +1263,7 @@ Rectangle {
         // that a dark body is not ringed in a light line (the frame colour
         // remote clients get in the session's META,
         // PreprocessedTerminal.metaFrameColor, is the body's then too).
-        readonly property bool framed: !!profile && profile._frameSize > 0
+        readonly property bool framed: !!profile && profile.frameSize > 0
         readonly property color frame: !framed ? fill
                                      : theme ? theme.iconFrame(profile.frameTint) : profile.frameTint
 

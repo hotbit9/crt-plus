@@ -219,6 +219,15 @@ Menu {
         height: visible ? implicitHeight : 0
         onTriggered: ksession.restoreSessionControl()
     }
+    // The pane's frame back at its profile's Size and Radius, while it has
+    // either of its own (its corners dragged, SplitPane's frameCornerDrag).
+    // The action acts on the focused pane, which the right click opening
+    // this menu made this one, as the expand items below do.
+    MenuItem {
+        action: resetFrameAction
+        visible: resetFrameAction.enabled
+        height: visible ? implicitHeight : 0
+    }
 
     // -- The pane over the others (the Pane menu's expand items) --
     // Only in a split tab: on a tab's only pane none applies, ever.
@@ -275,8 +284,8 @@ Menu {
     }
     // The menu bar's Pane menu, in groups: how the pane looks, the splits
     // and how they are laid out, moving between panes, the pane's name and
-    // note, and the pane leaving its tab. Its expand items are in the menu
-    // itself, above.
+    // note, and the pane leaving its tab. Its expand items, and Reset
+    // Frame, are in the menu itself, above.
     Menu {
         palette: contextmenu.palette
         title: qsTr("Pane")

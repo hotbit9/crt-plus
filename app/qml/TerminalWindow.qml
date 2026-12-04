@@ -858,6 +858,15 @@ ApplicationWindow {
             checked = Qt.binding(function() { return _menuPaneInSplit && _menuPane.paneHeaderShown })
         }
     }
+    // The focused pane's frame back at its profile's Size and Radius
+    // (Settings' for a browser or simulator pane), from ones of its own: a
+    // tab's only pane's too (SplitPane.hasOwnFrame).
+    Action {
+        id: resetFrameAction
+        text: qsTr("Reset Frame")
+        enabled: !!_menuPane && _menuPane.hasOwnFrame
+        onTriggered: _menuPane.setPaneFrame(-1, -1)
+    }
     // The focused pane over the panes beside it, over the panes above and
     // below it, or over the whole tab, as its header's expand glyphs draw it
     // (SplitPane.toggleExpanded): only where that way applies, and again to
