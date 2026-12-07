@@ -1499,12 +1499,11 @@ Rectangle {
         // A click on the chevron: the only click that folds the panes.
         signal disclosureClicked()
         // The note button's tooltip and name, Tab Note… or Pane Note…; ""
-        // for none. Shown on the selected card and on the card under the
-        // pointer, at the top of the column kept at the end of the title's
+        // for none. Shown on every card that has one, with a note or
+        // without, at the top of the column kept at the end of the title's
         // row (_trailingWidth), so the title never runs under it.
         property string noteActionText: ""
         readonly property bool _noteButton: noteActionText !== ""
-        readonly property bool _noteShown: _noteButton && (selected || _hovered)
         // A tab's card: its row, which a drag on the card moves up or down
         // the list, with the panes' cards listed under it, to move the tab
         // (sidebar._startMove). Null on a pane's card, which does not move.
@@ -1978,9 +1977,7 @@ Rectangle {
                 Item {
                     id: noteButton
                     objectName: "noteButton"
-                    // Left in while hidden, for VoiceOver.
                     visible: card._noteButton
-                    readonly property bool shown: card._noteShown
                     width: 12
                     height: 12
                     parent: card
@@ -1995,10 +1992,11 @@ Rectangle {
 
                     Image {
                         anchors.fill: parent
-                        visible: noteButton.shown
-                        // Brighter under the pointer, as the title.
+                        // Brighter under the pointer, as the title; on a
+                        // dimmed card dimmed with its text, as the chevron
+                        // is (card._ink), now that it shows there too.
                         readonly property color _colour: !card.theme ? "white"
-                            : noteHover.hovered ? card.theme.titleColor : card.theme.summaryColor
+                            : noteHover.hovered ? card.theme.titleColor : card._ink(card.theme.summaryColor)
                         source: visible ? "image://sfsymbol/note.text?size=12&mono=1&color="
                                           + String(_colour).substring(1) : ""
                         sourceSize: Qt.size(24, 24)
@@ -2008,7 +2006,7 @@ Rectangle {
                         id: noteMouse
                         anchors.fill: parent
                         anchors.margins: -3
-                        enabled: noteButton.shown
+                        enabled: card._noteButton
                         acceptedButtons: Qt.LeftButton
                         onPressed: card.buttonPressed()
                         onClicked: card.noteAsked()
@@ -2017,7 +2015,7 @@ Rectangle {
                     }
                     HoverHandler {
                         id: noteHover
-                        enabled: noteButton.shown
+                        enabled: card._noteButton
                         margin: 3
                         cursorShape: Qt.PointingHandCursor
                     }
@@ -2031,7 +2029,7 @@ Rectangle {
 
                 // A split tab's: points down while its panes are listed,
                 // centred on the card's whole height, and, on a card too
-                // short for both, slid below the note button while it shows. A symbol, not a
+                // short for both, below the note button. A symbol, not a
                 // glyph: drawn centred in its square, it turns about its own
                 // middle. A click on it lists or folds the panes
                 // (card.disclosureClicked); a press on it selects no text and
@@ -2045,7 +2043,7 @@ Rectangle {
                     height: 11
                     x: card.width - card._edge - (card._trailingWidth + width) / 2
                     y: Math.max(Math.round((card.height - height) / 2),
-                                card._noteShown ? noteButton.y + noteButton.height + 2 : 0)
+                                card._noteButton ? noteButton.y + noteButton.height + 2 : 0)
                     Behavior on y { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
                     source: visible ? "image://sfsymbol/chevron.right?size=11&mono=1&color="
                                       + String(card.theme ? card._ink(card.theme.summaryColor) : "#ffffff").substring(1) : ""
@@ -2741,8 +2739,13 @@ Rectangle {
                                 branchHost: sidebar.branchHostOf(leaf)
                                 repoUrl: sidebar.repoUrlOf(leaf)
                                 // Only a daemon that keeps tab notes has pane
-                                // notes, as Pane Note… has it.
-                                noteActionText: sessionManager.panesSupported ? qsTr("Pane Note…") : ""
+                                // notes, as Pane Note… has it, and only a pane
+                                // with a session: a browser or simulator pane
+                                // has none, and the button,
+                                // shown on every card that has one, would do
+                                // nothing (TerminalTabs.openPaneNoteDialog).
+                                noteActionText: sessionManager.panesSupported && !!leaf && !!leaf.terminal
+                                                ? qsTr("Pane Note…") : ""
                                 // Its tab's division with its own part tinted.
                                 readonly property var region: sidebar.paneRegion(row.places[index], row.glyph)
                                 readonly property bool _browser: !!leaf && leaf.isBrowser

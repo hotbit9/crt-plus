@@ -3604,8 +3604,10 @@ Item {
         if (idx < 0 || idx >= tabsModel.count) return
         var rootPane = tabRepeater.itemAt(idx)
         var unsaved = _tabHasUnsavedDraft(idx)
-        // The glyph shows the tab's note: its own once the daemon keeps tab
-        // notes, else the note of any of its panes, as it always has.
+        // Whether the tab has a note: its own once the daemon keeps tab notes,
+        // else the note of any of its panes, as it always has. The tab's note
+        // glyph shows on every tab, noted or not; only an unsaved draft
+        // (noteUnsaved) changes it.
         var noted = sessionManager.panesSupported
                   ? sessionManager.tabNoteText(tabsModel.get(idx).tabUuid) !== ""
                   : !!(rootPane && rootPane.anyLeafHasNote())
@@ -5461,17 +5463,19 @@ Item {
                                     opacity: 0.7
                                 }
 
-                                // Note indicator (SF Symbol note.text) -- also the
-                                // quickest way to open the note it stands for.
+                                // Note button (SF Symbol note.text), on every
+                                // tab, with a note or without: the quickest way
+                                // to open the tab's note, or to start one, as
+                                // Tab Note… does. Drawn as the other glyphs are,
+                                // the same whether or not there is a note.
                                 Image {
                                     id: noteGlyph
-                                    visible: model.hasNote
                                     // A different glyph while text is waiting to
                                     // be saved, so an unsaved draft is visible
                                     // without opening anything.
-                                    source: visible ? "image://sfsymbol/"
+                                    source: "image://sfsymbol/"
                                             + (model.noteUnsaved ? "note.text.badge.plus" : "note.text")
-                                            + "?size=14&mono=1&dark=" + (tabsRoot.isDark ? "1" : "0") : ""
+                                            + "?size=14&mono=1&dark=" + (tabsRoot.isDark ? "1" : "0")
                                     sourceSize: Qt.size(28, 28)
                                     Layout.preferredWidth: 14
                                     Layout.preferredHeight: 14
@@ -5518,7 +5522,9 @@ Item {
                                 acceptedButtons: Qt.LeftButton | Qt.RightButton
                                 hoverEnabled: true
 
-                                /// True while the pointer is over the note glyph.
+                                /// True while the pointer is over the note glyph,
+                                /// which every tab has, noted or not: a click on
+                                /// it opens the tab's note (onClicked).
                                 ///
                                 /// Hit-tested here rather than with a MouseArea on
                                 /// the glyph itself: this one fills the tab and is
