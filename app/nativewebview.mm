@@ -39,6 +39,8 @@
 #include <cmath>
 #include <cstring>
 #include <fcntl.h>
+#include <libproc.h>
+#include <mach/mach_time.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -103,6 +105,36 @@ static const int FillPollMs = 20;
 // enough that a pane left in a background tab frees its WebContent process
 // within a working session.
 static const int DiscardAfterMs = 10 * 60 * 1000;
+// WebKit may suspend a page out of view once it has had it so this many
+// seconds (limitHiddenPages), unless it is held.
+static const int SuspendAfterSeconds = 2;
+// How busy a page out of view is, is asked this often. One that uses BusyCpu
+// of a core or more, BusyChecks times in a row, is limited: twice what the
+// busiest of ten ordinary pages used (measured: news, maps, a dashboard, video;
+// 5% at most in any 10 seconds, 2% on average), a third of what a game does.
+static const int BusyCheckMs = 10 * 1000;
+static const int BusyChecks = 2;
+static const double BusyCpu = 0.10;
+// A limited page is woken this often, and WebKit takes 3 to 4 seconds to
+// suspend it again, whatever the app does (measured). No longer than the 20
+// seconds that a server which asks the page itself whether it is there, as
+// Socket.IO's, gives it to answer: each 44 seconds, they hung up (measured).
+static const int LimitedCycleMs = 20 * 1000;
+// One that used less of a core than this many seconds in such a cycle is no
+// longer busy (measured: 0.03 at most for a page with two WebSockets and an
+// event stream, 0.5 at least for a game).
+static const double LightCycleSeconds = 0.15;
+// One an AI tool used is not limited this long after, so that what the action
+// set off, as a request and what its answer shows, is done by the next.
+static const int FreeAfterActionMs = 30 * 1000;
+// Nor is one that sends or fetches something, as far as WebKit tells: a
+// download is an answer of this many bytes or more; what a page posts as text
+// shorter than SmallPostBytes is none, as one that asks for news.
+static const qint64 DownloadBytes = 1000 * 1000;
+static const qint64 SmallPostBytes = 64 * 1024;
+// Counted this long at most: WebKit does not tell of one cut short, as by a
+// new page (measured).
+static const int TransferMaxMs = 2 * 60 * 1000;
 // A page given up shows again once its new load ends, or once this has
 // passed, its picture standing in until then.
 static const int RestoreCoverMs = 3000;
@@ -621,6 +653,27 @@ static NSArray<NSNotificationName> *windowChanges()
     }
     webView = nil;
     owner = nullptr;
+}
+
+// _WKResourceLoadDelegate, WebKit's own (setLoadDelegate): `load` has its
+// resourceLoadID, originalHTTPMethod and resourceType.
+- (void)webView:(WKWebView *)view resourceLoad:(NSObject *)load didSendRequest:(NSURLRequest *)request
+{
+    if (owner)
+        owner->nativeLoadSent(load, request);
+}
+
+- (void)webView:(WKWebView *)view resourceLoad:(NSObject *)load didReceiveResponse:(NSURLResponse *)response
+{
+    if (owner)
+        owner->nativeLoadAnswered(load, response);
+}
+
+- (void)webView:(WKWebView *)view resourceLoad:(NSObject *)load didCompleteWithError:(NSError *)error
+       response:(NSURLResponse *)response
+{
+    if (owner)
+        owner->nativeLoadEnded(load);
 }
 
 - (void)windowChanged:(NSNotification *)note
@@ -1989,6 +2042,83 @@ static QString clipped(const QString &text, int max)
     return s + QStringLiteral("…");
 }
 
+// WebKit's own and private: its settings, each with a key, and turning one on
+// for pages. Asked for before use.
+@interface WKPreferences (CRTFeatures)
++ (NSArray *)_features;
+- (void)_setEnabled:(BOOL)on forFeature:(id)feature;
+@end
+
+// WebKit's setting that a page waits for the GPU process without a time limit,
+// or nil.
+static id gpuWaitFeature()
+{
+    if (![WKPreferences respondsToSelector:@selector(_features)]
+        || ![WKPreferences instancesRespondToSelector:@selector(_setEnabled:forFeature:)])
+        return nil;
+    for (id feature in [WKPreferences _features]) {
+        if ([feature respondsToSelector:@selector(key)]
+            && [[feature key] isEqual:@"ChildProcessDebuggabilityEnabled"])
+            return [feature retain];
+    }
+    return nil;
+}
+
+// WebKit's own and private: the process a page runs in, and a delegate told of
+// each thing the page loads or sends. Asked for before use.
+@interface WKWebView (CRTProcess)
+- (pid_t)_webProcessIdentifier;
+- (void)_setResourceLoadDelegate:(id)delegate;
+@end
+
+// WebKit suspends the process of a page out of view, and with it all the page
+// runs, its timers, workers and WebGL alike, but by itself only 8 minutes
+// later (measured, macOS 26). This makes that SuspendAfterSeconds, for every
+// page, so that which page runs is the app's to say: each is held (holdPage)
+// but for one that is limited (updateLimit). No public setting does: this is
+// WebKit's own for debugging, which it reads from the app's defaults once, so
+// it is set before the first page is made. It is registered, not written.
+// A page suspended as it waits for the GPU process finds, once it runs again,
+// that the wait took longer than the 15 seconds WebKit gives it, and WebKit
+// ends the GPU process as hung: every page in the app shares it, and loses its
+// WebGL (measured: 4 of 54 returns to a WebGL game). So `preferences`, a
+// page's, wait without a limit. False from a WebKit that cannot, or that does
+// not say which process a page runs in: it keeps its 8 minutes.
+static bool limitHiddenPages(WKPreferences *preferences)
+{
+    static const id feature = gpuWaitFeature();
+    if (!feature || ![WKWebView instancesRespondToSelector:@selector(_webProcessIdentifier)])
+        return false;
+    [preferences _setEnabled:YES forFeature:feature];
+    static bool registered = false;
+    if (!registered) {
+        registered = true;
+        [NSUserDefaults.standardUserDefaults
+            registerDefaults:@{@"DebugWebProcessSuspensionDelay": @(SuspendAfterSeconds)}];
+    }
+    return true;
+}
+
+static void setLoadDelegate(WKWebView *view, id delegate)
+{
+    if ([view respondsToSelector:@selector(_setResourceLoadDelegate:)])
+        [view _setResourceLoadDelegate:delegate];
+}
+
+// The CPU time a process has used, in seconds, or -1.
+static double processCpuSeconds(pid_t pid)
+{
+    rusage_info_v0 usage;
+    if (pid <= 0 || proc_pid_rusage(pid, RUSAGE_INFO_V0, reinterpret_cast<rusage_info_t *>(&usage)) != 0)
+        return -1;
+    static const double tick = [] {   // its times are in the machine's ticks
+        mach_timebase_info_data_t base;
+        mach_timebase_info(&base);
+        return double(base.numer) / base.denom / 1e9;
+    }();
+    return double(usage.ri_user_time + usage.ri_system_time) * tick;
+}
+
 NativeWebView::NativeWebView(QQuickItem *parent)
     : QQuickItem(parent)
 {
@@ -1996,6 +2126,7 @@ NativeWebView::NativeWebView(QQuickItem *parent)
         setFlag(ItemHasContents, true);
 
         WKWebViewConfiguration *config = [[[WKWebViewConfiguration alloc] init] autorelease];
+        m_canLimit = limitHiddenPages(config.preferences);
         config.applicationNameForUserAgent = userAgentApplicationName();
         // A page opens a window only on the person's click or key, as in
         // Safari: WebKit lets any script open one by default on macOS, and
@@ -2039,6 +2170,7 @@ NativeWebView::NativeWebView(QQuickItem *parent)
                                                          name:BookmarksHandlerName];   // retains m_bridge
         m_webView.navigationDelegate = m_bridge;
         m_webView.UIDelegate = m_bridge;
+        setLoadDelegate(m_webView, m_bridge);
     }
     s_liveViews.insert(this);
     compileBlockList();
@@ -2080,6 +2212,7 @@ NativeWebView::~NativeWebView()
         [m_bridge detach];
         m_webView.navigationDelegate = nil;
         m_webView.UIDelegate = nil;
+        setLoadDelegate(m_webView, nil);
         [m_webView stopLoading];
         releaseKeyboard();   // else the window itself is left with the keyboard
         [m_webView removeFromSuperview];
@@ -3350,6 +3483,7 @@ void NativeWebView::runAction(int action, const QVariantMap &args, int timeoutMs
     // In use: the page is given up only once it has been away as long again.
     if (m_discardTimer && m_discardTimer->isActive())
         m_discardTimer->start();
+    updateLimit();
     if (PendingAction *a = pendingAction(id))
         a->started = true;
     updateActionTimer();
@@ -3436,6 +3570,8 @@ void NativeWebView::finishAction(quint64 id, int status, const QJsonObject &resu
     updateActionTimer();
     if (m_discardTimer && m_discardTimer->isActive())
         m_discardTimer->start();   // as runAction
+    m_lastActionMs = monotonicMs();
+    updateLimit();
 
     QJsonObject answer = result;
     if (fileChooserCancelled)
@@ -3653,6 +3789,7 @@ void NativeWebView::nativeNavigationEnded(WKNavigation *navigation, NavigationEn
 {
     if (m_tearingDown)
         return;
+    updateLimit();   // holds the new page, if the old one was held
     QList<quint64> ids;
     for (const auto &entry : m_actions) {
         const PendingAction &a = *entry.second;
@@ -5373,6 +5510,7 @@ void NativeWebView::setFrozen(bool on)
     if (m_frozen == on)
         return;
     m_frozen = on;
+    updateLimit();
     const quint64 generation = ++m_freezeGeneration;
     emit frozenChanged();
 
@@ -5519,7 +5657,14 @@ void NativeWebView::hideBehindSnapshot()
     }
 }
 
-// ---- away: the page's media suspended, the page given up and loaded again ---
+// ---- away: a busy page limited, its media suspended, given up and loaded again ---
+
+// WebKit's own and private: what of the page is muted, bit 0 its audio. Asked
+// for before each use, so a WebKit without them leaves the audio as it is.
+@interface WKWebView (CRTPageMuted)
+- (NSInteger)_mediaMutedState;
+- (void)_setPageMuted:(NSInteger)state;
+@end
 
 void NativeWebView::nativeWindowChanged()
 {
@@ -5537,11 +5682,22 @@ bool NativeWebView::pageAway() const
     }
 }
 
+// In front of the person: not away, nor its window covered.
+bool NativeWebView::pageShown() const
+{
+    @autoreleasepool {
+        return !pageAway() && (m_webView.window.occlusionState & NSWindowOcclusionStateVisible);
+    }
+}
+
 // WebKit itself stops drawing a page whose view is hidden or whose window is
-// minimized or covered, and runs its timers once a second (measured: 0 frames
-// a second and at most 0.5% CPU, from 60 and 5 to 14% shown). Its media plays
-// on: suspended here while the page is not shown. A page away for
-// DiscardAfterMs is given up; one that comes back loads again.
+// minimized or covered, and slows its timers, which stops most pages
+// (measured: at most 0.5% CPU, from 5 to 14% shown). Not all: workers run on,
+// and so does a loop whose timers are set from a message port's event
+// (measured: a game at 50 frames a second and 50% CPU, as when shown). So a
+// page that stays busy is limited (updateLimit). Its media plays on: suspended
+// here while the page is not shown. A page away for DiscardAfterMs is given
+// up; one that comes back loads again.
 void NativeWebView::updateActivity()
 {
     if (m_tearingDown)
@@ -5550,10 +5706,6 @@ void NativeWebView::updateActivity()
     if (!away && m_discardedState) {
         restorePage();   // which comes back here
         return;
-    }
-    bool shown = false;
-    @autoreleasepool {
-        shown = !away && (m_webView.window.occlusionState & NSWindowOcclusionStateVisible);
     }
     if (!away) {
         if (m_discardTimer)
@@ -5568,13 +5720,225 @@ void NativeWebView::updateActivity()
         if (!m_discardTimer->isActive())
             m_discardTimer->start();
     }
-    suspendMedia(!shown);
+    suspendMedia(!pageShown());
+    updateLimit();
+}
+
+// The hold's script world. Kept: WebKit forgets a world, and letGo with it,
+// once no one has it.
+static WKContentWorld *holdWorld()
+{
+    static WKContentWorld *const world = [[WKContentWorld worldWithName:@"crtPlusHold"] retain];
+    return world;
+}
+
+// A page out of view runs on: a chat stays connected, a dashboard follows its
+// source. One that keeps a core busy meanwhile is limited: WebKit suspends its
+// process, which then takes no CPU, and it is woken for a few seconds in each
+// LimitedCycleMs, in which its timers run and what came for it is read and
+// answered. Shown, or asked anything by an AI tool, it goes on at once where
+// it was; no longer busy, it runs on as any other. This sees to the hold and
+// the timer as the page is shown, hidden, used or loaded; checkLimit decides.
+void NativeWebView::updateLimit()
+{
+    if (m_tearingDown || !m_canLimit)
+        return;
+    const bool shown = pageShown();
+    if (shown || m_discardedState) {
+        m_limited = false;
+        m_hidden = false;
+        if (m_limitTimer)
+            m_limitTimer->stop();
+        holdPage(shown && m_frozen);
+        return;
+    }
+    if (!m_hidden) {
+        m_hidden = true;
+        m_busyChecks = 0;
+        setLimited(false);
+    } else if (m_limited && (!m_actions.empty() || m_frozen)) {
+        setLimited(false);
+    } else if (!m_limited) {
+        holdPage(true);
+    }
+}
+
+void NativeWebView::setLimited(bool on)
+{
+    m_limited = on;
+    cpuUsed(nullptr);   // counts from here
+    holdPage(!on);
+    if (!m_limitTimer) {
+        m_limitTimer = new QTimer(this);
+        m_limitTimer->setSingleShot(true);
+        m_limitTimer->setTimerType(Qt::PreciseTimer);
+        connect(m_limitTimer, &QTimer::timeout, this, &NativeWebView::checkLimit);
+    }
+    startLimitTimer();
+}
+
+// Limited pages wake together, by the clock: two that share a process would
+// else keep each other awake.
+void NativeWebView::startLimitTimer()
+{
+    m_limitTimer->start(m_limited ? int(LimitedCycleMs - monotonicMs() % LimitedCycleMs) : BusyCheckMs);
+}
+
+void NativeWebView::checkLimit()
+{
+    if (m_tearingDown || !m_hidden)
+        return;
+    qint64 ms = 0;
+    const double used = cpuUsed(&ms);
+    const bool free = runsFree(ms);
+    if (m_limited) {
+        // The first cycle may be a short one, which says little.
+        if (free || (used >= 0 && used < LightCycleSeconds && ms > LimitedCycleMs / 2)) {
+            m_busyChecks = BusyChecks - 1;   // limited again at the first busy check
+            setLimited(false);
+            return;
+        }
+        @autoreleasepool {
+            [m_webView evaluateJavaScript:@"0" inFrame:nil inContentWorld:holdWorld() completionHandler:nil];
+        }
+        startLimitTimer();
+        return;
+    }
+    m_busyChecks = used >= BusyCpu * ms / 1000.0 ? qMin(m_busyChecks + 1, BusyChecks) : 0;
+    if (m_busyChecks == BusyChecks && !free)
+        setLimited(true);
+    else
+        startLimitTimer();
+}
+
+// The CPU time the page's process used since this was last asked, in seconds,
+// and how long ago that was; -1 when it was another process, or none.
+double NativeWebView::cpuUsed(qint64 *ms)
+{
+    const pid_t pid = [m_webView _webProcessIdentifier];
+    const qint64 now = monotonicMs();
+    const double seconds = processCpuSeconds(pid);
+    const double used = pid == m_cpuPid && seconds >= 0 && m_cpuSeconds >= 0 ? seconds - m_cpuSeconds : -1;
+    if (ms)
+        *ms = now - m_cpuMs;
+    m_cpuPid = pid;
+    m_cpuSeconds = seconds;
+    m_cpuMs = now;
+    return used;
+}
+
+// Those WebKit has told nothing more of for too long.
+static void dropOldTransfers(QHash<quint64, qint64> &transfers, qint64 now)
+{
+    transfers.removeIf([now](const auto &transfer) { return now - transfer.value() > TransferMaxMs; });
+}
+
+// Whether the page runs on however busy it is: in use, sending or fetching
+// something now or a fifth of the last `ms`, as a file sent in parts is, or in
+// one process with a page that is shown, whose CPU time it would be.
+bool NativeWebView::runsFree(qint64 ms)
+{
+    const qint64 now = monotonicMs();
+    if (!m_transfers.isEmpty()) {
+        m_transferMs += now - m_transferSinceMs;
+        m_transferSinceMs = now;
+        dropOldTransfers(m_transfers, now);
+    }
+    const bool transferred = !m_transfers.isEmpty() || m_transferMs * 5 >= qMax(ms, qint64(1));
+    m_transferMs = 0;
+    if (transferred || !m_actions.empty() || m_frozen || m_popups.count
+        || (m_lastActionMs >= 0 && now - m_lastActionMs < FreeAfterActionMs))
+        return true;
+    for (const NativeWebView *view : std::as_const(s_liveViews)) {
+        if (view != this && view->pageShown() && [view->m_webView _webProcessIdentifier] == m_cpuPid)
+            return true;
+    }
+    return false;
+}
+
+// A request sent is an upload until it is answered, if it may carry a file:
+// WebKit gives the body of one that is text, and none of one that is data.
+void NativeWebView::nativeLoadSent(NSObject *load, NSURLRequest *request)
+{
+    NSString *method = request.HTTPMethod;
+    const bool sends = [method isEqualToString:@"POST"] || [method isEqualToString:@"PUT"]
+        || [method isEqualToString:@"PATCH"];
+    if (sends && (!request.HTTPBody || qint64(request.HTTPBody.length) >= SmallPostBytes))
+        setTransfer(load, true);
+}
+
+// An answer long enough is a download until it ends. Not one for media, which
+// WebKit leaves open while it has enough to play.
+void NativeWebView::nativeLoadAnswered(NSObject *load, NSURLResponse *response)
+{
+    static const int Media = 7;   // _WKResourceLoadInfoResourceTypeMedia
+    setTransfer(load, response.expectedContentLength >= DownloadBytes
+                          && [[load valueForKey:@"resourceType"] integerValue] != Media);
+}
+
+void NativeWebView::nativeLoadEnded(NSObject *load)
+{
+    setTransfer(load, false);
+}
+
+void NativeWebView::setTransfer(NSObject *load, bool on)
+{
+    const quint64 id = [[load valueForKey:@"resourceLoadID"] unsignedLongLongValue];
+    const bool had = !m_transfers.isEmpty();
+    const qint64 now = monotonicMs();
+    if (on) {
+        dropOldTransfers(m_transfers, now);
+        m_transfers.insert(id, now);
+    } else {
+        m_transfers.remove(id);
+    }
+    if (had)
+        m_transferMs += now - m_transferSinceMs;
+    m_transferSinceMs = now;
+}
+
+// Keeps WebKit from suspending the page while it is out of view: it suspends
+// none that still owes the app a script's answer (measured), so one waits in
+// the page, in a world of its own, until it is let go. It also lets go by
+// itself as its page is left, and nativeNavigationEnded holds the next: one
+// left waiting in a page that is gone kept the next from ever being suspended,
+// as letGo is not there (measured). The public setting for this,
+// inactiveSchedulingPolicy, changes nothing once the page's process runs
+// (measured, macOS 26), so it cannot follow what the page does.
+void NativeWebView::holdPage(bool on)
+{
+    if (on == m_held)
+        return;
+    @autoreleasepool {
+        if (!on) {
+            m_held = false;
+            [m_webView evaluateJavaScript:@"letGo()" inFrame:nil inContentWorld:holdWorld() completionHandler:nil];
+            return;
+        }
+        if (m_discardedState || !m_webView.URL)
+            return;   // no page to hold
+        m_held = true;
+        const quint64 serial = ++m_holdSerial;
+        QPointer<NativeWebView> self(this);
+        [m_webView callAsyncJavaScript:@"await new Promise(done => { globalThis.letGo = done;"
+                                    " addEventListener('pagehide', done, { once: true }); })"
+                             arguments:nil
+                               inFrame:nil
+                        inContentWorld:holdWorld()
+                     completionHandler:^(id, NSError *) {
+                         if (self && self->m_holdSerial == serial)
+                             self->m_held = false;
+                     }];
+    }
 }
 
 // Once each way, as WebKit asks. Whether the page has media playing is asked
 // just before, for mayDiscard: WebKit answers the two in the order sent, and
 // answers Suspended after (measured). Its Playing means media the page has,
 // even paused (measured: an audio element that never played).
+// Web Audio that the page starts once suspended plays all the same, and WebKit
+// suspends no process that is heard: muted, it is not heard and is suspended
+// (measured).
 void NativeWebView::suspendMedia(bool on)
 {
     // A page given up has none, and loads again unsuspended.
@@ -5589,6 +5953,11 @@ void NativeWebView::suspendMedia(bool on)
                 if (self && self->m_webView == view)
                     self->m_mediaWasPlaying = state == WKMediaPlaybackStatePlaying;
             }];
+        }
+        if ([m_webView respondsToSelector:@selector(_mediaMutedState)]
+            && [m_webView respondsToSelector:@selector(_setPageMuted:)]) {
+            const NSInteger muted = [m_webView _mediaMutedState];
+            [m_webView _setPageMuted:on ? muted | 1 : muted & ~NSInteger(1)];
         }
         [m_webView setAllMediaPlaybackSuspended:on completionHandler:nil];
     }
@@ -5661,11 +6030,13 @@ void NativeWebView::releasePage(const QImage &picture)
             roundCorners(view, m_cornerRadius);
         view.navigationDelegate = m_bridge;
         view.UIDelegate = m_bridge;
+        setLoadDelegate(view, m_bridge);
         [m_bridge moveToWebView:view];
         releaseKeyboard();
         old->owner = nullptr;
         old.navigationDelegate = nil;
         old.UIDelegate = nil;
+        setLoadDelegate(old, nil);
         [old stopLoading];
         [old.superview addSubview:view positioned:NSWindowAbove relativeTo:old];
         [old removeFromSuperview];
@@ -5676,6 +6047,10 @@ void NativeWebView::releasePage(const QImage &picture)
     m_snapshotDirty = true;
     m_mediaSuspended = false;
     m_mediaWasPlaying = false;
+    m_held = false;   // the hold ends with the old view
+    ++m_holdSerial;
+    m_transfers.clear();
+    updateLimit();
     syncNativeFrame();
     update();
 }

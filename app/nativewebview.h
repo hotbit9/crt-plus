@@ -6,6 +6,7 @@
 #define NATIVEWEBVIEW_H
 
 #include <QDateTime>
+#include <QHash>
 #include <QImage>
 #include <QJSValue>
 #include <QJsonObject>
@@ -26,6 +27,8 @@ Q_FORWARD_DECLARE_OBJC_CLASS(CRTWebView);
 Q_FORWARD_DECLARE_OBJC_CLASS(CRTWebViewBridge);
 Q_FORWARD_DECLARE_OBJC_CLASS(CRTWebPopup);
 Q_FORWARD_DECLARE_OBJC_CLASS(NSMutableArray);
+Q_FORWARD_DECLARE_OBJC_CLASS(NSURLRequest);
+Q_FORWARD_DECLARE_OBJC_CLASS(NSURLResponse);
 Q_FORWARD_DECLARE_OBJC_CLASS(WKWebView);
 Q_FORWARD_DECLARE_OBJC_CLASS(WKWebViewConfiguration);
 Q_FORWARD_DECLARE_OBJC_CLASS(WKWindowFeatures);
@@ -47,7 +50,10 @@ Q_FORWARD_DECLARE_OBJC_CLASS(WKUserContentController);
 /// A page away from sight (its item hidden, as in a background tab, or its
 /// window minimized or covered) draws nothing and runs its timers once a
 /// second, as WebKit does by itself, and its media is suspended until it shows
-/// again. One away from the window's view, or in a minimized window, for ten
+/// again. It runs on otherwise, its connections with it, unless it keeps a core
+/// busy: then it is suspended, and woken for a few seconds three times a
+/// minute, until it is busy no more, is shown or is used by an AI tool. One
+/// away from the window's view, or in a minimized window, for ten
 /// minutes is given up, its WebContent process with it, unless it has media,
 /// playing or not (WebKit tells no more), a dialog or file chooser waits, or an
 /// AI tool's action ran in that time. Its address, title and history stay, a
@@ -377,6 +383,10 @@ public:
     void nativePageCommitted();
     // A window was minimized or restored, or became covered or uncovered.
     void nativeWindowChanged();
+    // The page sent a request, was answered, or was done with it.
+    void nativeLoadSent(NSObject *load, NSURLRequest *request);
+    void nativeLoadAnswered(NSObject *load, NSURLResponse *response);
+    void nativeLoadEnded(NSObject *load);
     // Whether a navigation of the page to the bookmarks manager's scheme, of
     // `navigationType` (a WKNavigationType), may go ahead: only as the one
     // the item has just started itself (willNavigate).
@@ -454,7 +464,16 @@ private:
     void hideBehindSnapshot();
     // The page shown, away, given up and loaded again (updateActivity).
     bool pageAway() const;
+    bool pageShown() const;
     void updateActivity();
+    void updateLimit();
+    void setLimited(bool on);
+    void startLimitTimer();
+    void checkLimit();
+    double cpuUsed(qint64 *ms);
+    bool runsFree(qint64 ms);
+    void setTransfer(NSObject *load, bool on);
+    void holdPage(bool on);
     void suspendMedia(bool on);
     bool mayDiscard() const;
     void discardPage();
@@ -638,6 +657,32 @@ private:
     bool m_laidOut = false;
     bool m_mediaSuspended = false;
     bool m_mediaWasPlaying = false;
+    // Whether WebKit lets the app say which page out of view runs; whether the
+    // page is out of view, as updateLimit last found it, its window covered or
+    // it away; whether it is limited; how many checks in a row found it busy;
+    // the timer of the next (updateLimit).
+    bool m_canLimit = false;
+    bool m_hidden = false;
+    bool m_limited = false;
+    int m_busyChecks = 0;
+    QTimer *m_limitTimer = nullptr;
+    // The page's process as cpuUsed last asked, the CPU time it had used, and
+    // when that was.
+    int m_cpuPid = 0;
+    double m_cpuSeconds = -1;
+    qint64 m_cpuMs = 0;
+    // What the page sends or fetches now, by WebKit's number for it, and when
+    // each began; until when they are counted, and how long any was under way
+    // since runsFree last asked.
+    QHash<quint64, qint64> m_transfers;
+    qint64 m_transferSinceMs = 0;
+    qint64 m_transferMs = 0;
+    // When an AI tool's action last ended, -1 for never.
+    qint64 m_lastActionMs = -1;
+    // Whether the page is held, and which hold it is, so that an older one's
+    // end finds a newer one (holdPage).
+    bool m_held = false;
+    quint64 m_holdSerial = 0;
     // Runs while the page is away, to give it up (discardPage).
     QTimer *m_discardTimer = nullptr;
     // A page given up: its WebKit interaction state, retained, until it loads
