@@ -52,7 +52,9 @@ Q_FORWARD_DECLARE_OBJC_CLASS(WKUserContentController);
 /// second, as WebKit does by itself, and its media is suspended until it shows
 /// again. It runs on otherwise, its connections with it, unless it keeps a core
 /// busy: then it is suspended, and woken for a few seconds three times a
-/// minute, until it is busy no more, is shown or is used by an AI tool. One
+/// minute, until it is busy no more, is shown or is used by an AI tool. While
+/// one is used, and for half a minute after, it draws and runs its timers as if
+/// it was in sight, unless its window is minimized or hidden. One
 /// away from the window's view, or in a minimized window, for ten
 /// minutes is given up, its WebContent process with it, unless it has media,
 /// playing or not (WebKit tells no more), a dialog or file chooser waits, or an
@@ -466,6 +468,8 @@ private:
     bool pageAway() const;
     bool pageShown() const;
     void updateActivity();
+    void noteUse();
+    void setInUse(bool on);
     void updateLimit();
     void setLimited(bool on);
     void startLimitTimer();
@@ -677,8 +681,9 @@ private:
     QHash<quint64, qint64> m_transfers;
     qint64 m_transferSinceMs = 0;
     qint64 m_transferMs = 0;
-    // When an AI tool's action last ended, -1 for never.
-    qint64 m_lastActionMs = -1;
+    // Whether an AI tool uses the page, and the timer that ends it (noteUse).
+    bool m_inUse = false;
+    QTimer *m_useTimer = nullptr;
     // Whether the page is held, and which hold it is, so that an older one's
     // end finds a newer one (holdPage).
     bool m_held = false;

@@ -124,8 +124,9 @@ static const int LimitedCycleMs = 20 * 1000;
 // longer busy (measured: 0.03 at most for a page with two WebSockets and an
 // event stream, 0.5 at least for a game).
 static const double LightCycleSeconds = 0.15;
-// One an AI tool used is not limited this long after, so that what the action
-// set off, as a request and what its answer shows, is done by the next.
+// One an AI tool used runs on as if in sight, and is not limited, this long
+// after (setInUse), so that what the action set off, as a request and what its
+// answer shows, is done by the next.
 static const int FreeAfterActionMs = 30 * 1000;
 // Nor is one that sends or fetches something, as far as WebKit tells: a
 // download is an answer of this many bytes or more; what a page posts as text
@@ -255,10 +256,19 @@ static NSString *userAgentApplicationName()
 {
 @public
     NativeWebView *owner;   // assign; cleared before the item releases the view
+    // Not hidden, only out of the window (NativeWebView::syncNativeFrame).
+    BOOL offWindow;
 }
 @end
 
 @implementation CRTWebView
+// Not while it is out of the window: AppKit gives the keyboard of a view being
+// hidden to the next one that accepts it.
+- (BOOL)acceptsFirstResponder
+{
+    return !offWindow && [super acceptsFirstResponder];
+}
+
 - (BOOL)becomeFirstResponder
 {
     const BOOL became = [super becomeFirstResponder];
@@ -2652,7 +2662,7 @@ void NativeWebView::syncKeyboard()
             return;
         if (focused != this) {
             releaseKeyboard();
-        } else if (!m_webView.hidden && !pageHasKeyboard()) {
+        } else if (!m_webView.hidden && !m_webView->offWindow && !pageHasKeyboard()) {
             // The newest window the page opened, over it, else the page.
             CRTWebPopup *top = m_popups.lastObject;
             m_takingKeyboard = true;
@@ -3468,6 +3478,7 @@ void NativeWebView::runAction(int action, const QVariantMap &args, int timeoutMs
     pending->bookmarksVisits = m_bookmarksVisits;
     m_actions.emplace(id, std::move(pending));
     QTimer::singleShot(timeoutMs, this, [this, id] { actionTimedOut(id); });
+    noteUse();
 
     // A page given up loads again, and an action that needs the page waits
     // for that load. CONSOLE and DIALOG need none, and DIALOG answers a
@@ -3570,7 +3581,7 @@ void NativeWebView::finishAction(quint64 id, int status, const QJsonObject &resu
     updateActionTimer();
     if (m_discardTimer && m_discardTimer->isActive())
         m_discardTimer->start();   // as runAction
-    m_lastActionMs = monotonicMs();
+    noteUse();
     updateLimit();
 
     QJsonObject answer = result;
@@ -5647,7 +5658,7 @@ void NativeWebView::resetMagnification()
 // GUI thread, once a frame that may hold the picture has been presented.
 void NativeWebView::hideBehindSnapshot()
 {
-    if (!m_frozen || !m_webView || m_webView.hidden)
+    if (!m_frozen || !m_webView || m_webView.hidden || m_webView->offWindow)
         return;
     @autoreleasepool {
         m_webView.hidden = YES;
@@ -5697,7 +5708,8 @@ bool NativeWebView::pageShown() const
 // (measured: a game at 50 frames a second and 50% CPU, as when shown). So a
 // page that stays busy is limited (updateLimit). Its media plays on: suspended
 // here while the page is not shown. A page away for DiscardAfterMs is given
-// up; one that comes back loads again.
+// up; one that comes back loads again. One an AI tool uses runs on as if in
+// sight, but for its media (setInUse).
 void NativeWebView::updateActivity()
 {
     if (m_tearingDown)
@@ -5722,6 +5734,55 @@ void NativeWebView::updateActivity()
     }
     suspendMedia(!pageShown());
     updateLimit();
+}
+
+// An AI tool's action begins, or has ended: the page is in use until
+// FreeAfterActionMs after the last has.
+void NativeWebView::noteUse()
+{
+    if (!m_useTimer) {
+        m_useTimer = new QTimer(this);
+        m_useTimer->setSingleShot(true);
+        m_useTimer->setInterval(FreeAfterActionMs);
+        connect(m_useTimer, &QTimer::timeout, this, [this] {
+            if (m_actions.empty())   // else the end of the one under way starts it again
+                setInUse(false);
+        });
+    }
+    m_useTimer->start();
+    setInUse(true);
+}
+
+// WebKit's own and private: whether a page in a covered window is out of view
+// to it, and whether its script is kept from taking the keyboard. Asked for
+// before use.
+@interface WKWebView (CRTInUse)
+- (void)_setWindowOcclusionDetectionEnabled:(BOOL)enabled;
+- (void)_setShouldSuppressFirstResponderChanges:(BOOL)suppress;
+@end
+
+// A page in use draws and runs its timers though it is out of view, as what an
+// AI tool waits for there may need both (measured: out of view, no animation
+// frame comes and timers run once a second). To WebKit it is in view: not
+// hidden, only out of the window (syncNativeFrame), and a window covered, as
+// all are while the screen is locked, does not count. A minimized or hidden
+// window does, whatever is set: its pages stay as they were.
+void NativeWebView::setInUse(bool on)
+{
+    if (on == m_inUse)
+        return;
+    m_inUse = on;
+    // What it used meanwhile says nothing of what it uses out of view: as if
+    // it was hidden now, for updateLimit.
+    if (!on)
+        m_hidden = false;
+    @autoreleasepool {
+        if ([m_webView respondsToSelector:@selector(_setWindowOcclusionDetectionEnabled:)]) {
+            [m_webView _setWindowOcclusionDetectionEnabled:!on];
+            [m_webView viewDidUnhide];   // WebKit looks at the window again only as it or the view changes
+        }
+    }
+    syncNativeFrame();
 }
 
 // The hold's script world. Kept: WebKit forgets a world, and letGo with it,
@@ -5846,8 +5907,7 @@ bool NativeWebView::runsFree(qint64 ms)
     }
     const bool transferred = !m_transfers.isEmpty() || m_transferMs * 5 >= qMax(ms, qint64(1));
     m_transferMs = 0;
-    if (transferred || !m_actions.empty() || m_frozen || m_popups.count
-        || (m_lastActionMs >= 0 && now - m_lastActionMs < FreeAfterActionMs))
+    if (transferred || m_inUse || m_frozen || m_popups.count)
         return true;
     for (const NativeWebView *view : std::as_const(s_liveViews)) {
         if (view != this && view->pageShown() && [view->m_webView _webProcessIdentifier] == m_cpuPid)
@@ -5971,7 +6031,7 @@ void NativeWebView::suspendMedia(bool on)
 // page that waits to hear from it.
 bool NativeWebView::mayDiscard() const
 {
-    if (m_tearingDown || m_discardedState || m_restoring || !pageAway() || m_mediaWasPlaying || !m_actions.empty()
+    if (m_tearingDown || m_discardedState || m_restoring || !pageAway() || m_mediaWasPlaying || m_inUse
         || m_dialog || m_fileChooser || m_frozen || m_bookmarksMayShow || m_bookmarksShown
         || m_deferredUrl.isValid() || m_popups.count)
         return false;
@@ -6297,8 +6357,13 @@ void NativeWebView::syncNativeFrame()
         const QRectF r = mapRectToScene(boundingRect());
         m_laidOut = host && isVisible() && r.width() >= 1 && r.height() >= 1;
         updateActivity();   // a page given up loads again as it comes back
-        const bool snapshotStandsIn = (m_frozen && m_webView.hidden) || pageCovered();
-        const bool hide = !m_laidOut || snapshotStandsIn;
+        const bool wasAway = m_webView.hidden || m_webView->offWindow;
+        const bool snapshotStandsIn = (m_frozen && wasAway) || pageCovered();
+        const bool away = !m_laidOut || snapshotStandsIn;
+        // One an AI tool uses in a background tab is not hidden, only out of
+        // the window (setInUse).
+        const bool offWindow = m_inUse && host && !m_laidOut;
+        const bool hide = away && !offWindow;
         if (host) {
             // A hidden item's geometry need not be its pane's: a split laid
             // out in a tab that has never been shown leaves the page a few
@@ -6311,7 +6376,7 @@ void NativeWebView::syncNativeFrame()
             QSizeF size = r.size();
             if (!isVisible()) {
                 size = lastShownSize();
-            } else if (!hide) {
+            } else if (!away) {
                 m_shownSize = size;
             }
             // The item's rect on the window's whole device pixels: the page
@@ -6348,8 +6413,9 @@ void NativeWebView::syncNativeFrame()
             // Hidden, the page keeps its size but sits left of the window,
             // well past its edge: AppKit still hands a hidden view the drags
             // over it, so files dropped on the terminals it covered went
-            // nowhere.
-            if (hide)
+            // nowhere. One in use there is not hidden, and draws, but shows
+            // nowhere and gets no click either.
+            if (away)
                 f.origin.x = -(NSWidth(f) + OffWindowGap);
             if (m_webView.pageZoom != zoom)
                 m_webView.pageZoom = zoom;
@@ -6361,15 +6427,25 @@ void NativeWebView::syncNativeFrame()
             // at a size it can show at, not at none.
             const QRectF popupRoom = m_laidOut ? pane : QRectF(r.topLeft(), lastShownSize());
             for (CRTWebPopup *popup in m_popups)
-                [popup placeIn:popupRoom hidden:hide];
+                [popup placeIn:popupRoom hidden:away];
         }
-        if (bool(m_webView.hidden) != hide) {
+        m_webView->offWindow = offWindow;
+        // Its script, or that of a window it opened, would take the keyboard
+        // from the tab in front as it focuses a field (measured).
+        if ([m_webView respondsToSelector:@selector(_setShouldSuppressFirstResponderChanges:)]) {
+            [m_webView _setShouldSuppressFirstResponderChanges:offWindow];
+            for (CRTWebPopup *popup in m_popups)
+                [popup.webView _setShouldSuppressFirstResponderChanges:offWindow];
+        }
+        if (bool(m_webView.hidden) != hide)
             m_webView.hidden = hide;
-            // Hiding the page hands its keyboard to the window's view; showing
-            // it again while the item has focus gives it back.
-            if (!hide)
-                scheduleKeyboardSync();
-        }
+        // Hiding the page hands its keyboard on, as is done here for one only
+        // out of the window; showing it again while the item has focus gives
+        // it back.
+        if (offWindow)
+            releaseKeyboard();
+        else if (!away && wasAway)
+            scheduleKeyboardSync();
     }
 }
 
