@@ -163,11 +163,8 @@ Rectangle {
         onTriggered: startPage._blinkOn = !startPage._blinkOn
     }
 
-    FontLoader {
-        id: crtFont
-        source: "fonts/ibm-3278/3270NerdFontMono-Regular.ttf"
-    }
-    readonly property string _family: crtFont.status === FontLoader.Ready ? crtFont.font.family : "Menlo"
+    // A FontLoader would load the font's file again: FontManager has it loaded.
+    readonly property string _family: appSettings.fontManager.fontFamily("IBM_3278") || "Menlo"
     readonly property int _textSize: 16
     FontMetrics {
         id: cell

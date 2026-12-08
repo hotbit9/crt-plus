@@ -31,6 +31,7 @@ public:
     Q_INVOKABLE void beginBatchUpdate();
     Q_INVOKABLE void endBatchUpdate();
     Q_INVOKABLE QString fontFilePath(const QString &fontName) const;
+    Q_INVOKABLE QString fontFamily(const QString &fontName) const;
 
     FontListModel *fontList();
     FontListModel *filteredFontList();

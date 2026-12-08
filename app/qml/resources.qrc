@@ -28,8 +28,8 @@
         <file>SettingsSimulatorTab.qml</file>
         <file>SettingsAITab.qml</file>
         <file>SettingsRemoteAccessTab.qml</file>
-        <file>fonts/apple2/PrintChar21.ttf</file>
-        <file>fonts/ibm-3278/3270NerdFontMono-Regular.ttf</file>
+        <file compression-algorithm="none">fonts/apple2/PrintChar21.ttf</file>
+        <file compression-algorithm="none">fonts/ibm-3278/3270NerdFontMono-Regular.ttf</file>
         <file>Storage.qml</file>
         <file>BrowsingStore.qml</file>
         <file>SimulatorIdle.qml</file>
@@ -55,15 +55,15 @@
         <file>RemoteBrowser.js</file>
         <file>RemoteBrowsing.js</file>
         <file>images/allNoise512.png</file>
-        <file>fonts/fixedsys-excelsior/FSEX301-L2.ttf</file>
-        <file>fonts/cozette/CozetteVector.ttf</file>
-        <file>fonts/greybeard/Greybeard-16px.ttf</file>
-        <file>fonts/gohu/GohuFont11NerdFontMono-Regular.ttf</file>
-        <file>fonts/hack/HackNerdFontMono-Regular.ttf</file>
-        <file>fonts/fira-code/FiraCodeNerdFontMono-Regular.ttf</file>
-        <file>fonts/bigblue-terminal/BigBlueTerm437NerdFontMono-Regular.ttf</file>
-        <file>fonts/iosevka/IosevkaTermNerdFontMono-Regular.ttf</file>
-        <file>fonts/jetbrains-mono/JetBrainsMonoNerdFontMono-Regular.ttf</file>
+        <file compression-algorithm="none">fonts/fixedsys-excelsior/FSEX301-L2.ttf</file>
+        <file compression-algorithm="none">fonts/cozette/CozetteVector.ttf</file>
+        <file compression-algorithm="none">fonts/greybeard/Greybeard-16px.ttf</file>
+        <file compression-algorithm="none">fonts/gohu/GohuFont11NerdFontMono-Regular.ttf</file>
+        <file compression-algorithm="none">fonts/hack/HackNerdFontMono-Regular.ttf</file>
+        <file compression-algorithm="none">fonts/fira-code/FiraCodeNerdFontMono-Regular.ttf</file>
+        <file compression-algorithm="none">fonts/bigblue-terminal/BigBlueTerm437NerdFontMono-Regular.ttf</file>
+        <file compression-algorithm="none">fonts/iosevka/IosevkaTermNerdFontMono-Regular.ttf</file>
+        <file compression-algorithm="none">fonts/jetbrains-mono/JetBrainsMonoNerdFontMono-Regular.ttf</file>
         <file>../icons/32x32/crt-plus.png</file>
         <file>Components/SizedLabel.qml</file>
         <file>Components/StyledCheckBox.qml</file>
@@ -71,16 +71,16 @@
         <file>Components/StyledSlider.qml</file>
         <file>Components/StyledSwitch.qml</file>
         <file>Components/StyledToolTip.qml</file>
-        <file>fonts/atari-400-800/AtariClassic-Regular.ttf</file>
-        <file>fonts/pet-me/PetMe64.ttf</file>
-        <file>fonts/pet-me/PetMe.ttf</file>
+        <file compression-algorithm="none">fonts/atari-400-800/AtariClassic-Regular.ttf</file>
+        <file compression-algorithm="none">fonts/pet-me/PetMe64.ttf</file>
+        <file compression-algorithm="none">fonts/pet-me/PetMe.ttf</file>
         <file>BurnInEffect.qml</file>
         <file>RestoreSessionDialog.qml</file>
         <file>HandoverDialog.qml</file>
-        <file>fonts/terminus/TerminessNerdFontMono-Regular.ttf</file>
-        <file>fonts/departure-mono/DepartureMonoNerdFontMono-Regular.otf</file>
-        <file>fonts/opendyslexic/OpenDyslexicMNerdFontMono-Regular.otf</file>
-        <file>fonts/source-code-pro/SauceCodeProNerdFontMono-Regular.ttf</file>
+        <file compression-algorithm="none">fonts/terminus/TerminessNerdFontMono-Regular.ttf</file>
+        <file compression-algorithm="none">fonts/departure-mono/DepartureMonoNerdFontMono-Regular.otf</file>
+        <file compression-algorithm="none">fonts/opendyslexic/OpenDyslexicMNerdFontMono-Regular.otf</file>
+        <file compression-algorithm="none">fonts/source-code-pro/SauceCodeProNerdFontMono-Regular.ttf</file>
         <file>TerminalFrame.qml</file>
         <file>menus/WindowMenu.qml</file>
         <file>menus/FullContextMenu.qml</file>
@@ -146,12 +146,12 @@
         <file>../shaders/terminal_static_rgb1_bloom1_curve1_shine1.frag.qsb</file>
         <file>../shaders/terminal_frame.frag.qsb</file>
         <file>../shaders/burn_in.frag.qsb</file>
-        <file>fonts/unscii/unscii-8-thin.ttf</file>
-        <file>fonts/unscii/unscii-16-full.ttf</file>
-        <file>fonts/unscii/unscii-8.ttf</file>
-        <file>fonts/msx/MSXFont.ttf</file>
-        <file>fonts/oldschool-pc-fonts/PxPlus_IBM_EGA_8x8.ttf</file>
-        <file>fonts/oldschool-pc-fonts/PxPlus_IBM_VGA8.ttf</file>
-        <file>fonts/oldschool-pc-fonts/PxPlus_IBM_VGA_8x16.ttf</file>
+        <file compression-algorithm="none">fonts/unscii/unscii-8-thin.ttf</file>
+        <file compression-algorithm="none">fonts/unscii/unscii-16-full.ttf</file>
+        <file compression-algorithm="none">fonts/unscii/unscii-8.ttf</file>
+        <file compression-algorithm="none">fonts/msx/MSXFont.ttf</file>
+        <file compression-algorithm="none">fonts/oldschool-pc-fonts/PxPlus_IBM_EGA_8x8.ttf</file>
+        <file compression-algorithm="none">fonts/oldschool-pc-fonts/PxPlus_IBM_VGA8.ttf</file>
+        <file compression-algorithm="none">fonts/oldschool-pc-fonts/PxPlus_IBM_VGA_8x16.ttf</file>
     </qresource>
 </RCC>

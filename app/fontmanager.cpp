@@ -5,6 +5,7 @@
 #include <QFontMetricsF>
 #include <QFileInfo>
 #include <QDir>
+#include <QResource>
 #include <QtGlobal>
 #include <QtMath>
 
@@ -228,7 +229,17 @@ void FontManager::removeFontSubstitution(const QString &family)
 
 void FontManager::populateBundledFonts()
 {
-    m_allFonts.clear();
+    // Every window and every pane's profile has a FontManager, but the font
+    // database is the whole process's, and it adds a font again, with its data,
+    // each time it is given one, even one it has. So the first manager loads the
+    // fonts, and the others take its list.
+    static QVector<FontEntry> loadedFonts;
+    static QSet<QString> loadedFamilies;
+    if (!loadedFonts.isEmpty()) {
+        m_allFonts = loadedFonts;
+        m_bundledFamilies = loadedFamilies;
+        return;
+    }
 
     addBundledFont(
         "TERMINESS_SCALED",
@@ -417,6 +428,9 @@ void FontManager::populateBundledFonts()
         1.0,
         32,
         false);
+
+    loadedFonts = m_allFonts;
+    loadedFamilies = m_bundledFamilies;
 }
 
 void FontManager::addBundledFont(const QString &name,
@@ -611,6 +625,12 @@ QString FontManager::fontFilePath(const QString &fontName) const
     return QString();
 }
 
+QString FontManager::fontFamily(const QString &fontName) const
+{
+    const FontEntry *font = findFontByName(fontName);
+    return font ? font->family : QString();
+}
+
 QString FontManager::resolveFontFamily(const QString &sourcePath)
 {
     const auto cached = m_loadedFamilies.constFind(sourcePath);
@@ -618,7 +638,11 @@ QString FontManager::resolveFontFamily(const QString &sourcePath)
         return cached.value();
     }
 
-    const int fontId = QFontDatabase::addApplicationFont(sourcePath);
+    // The fonts are stored uncompressed (resources.qrc), so this is their data in
+    // the app's own file, of which macOS reads the parts in use and may drop them
+    // again. addApplicationFont(sourcePath) would copy each whole font to memory.
+    const QByteArray data = QResource(sourcePath).uncompressedData();
+    const int fontId = data.isEmpty() ? -1 : QFontDatabase::addApplicationFontFromData(data);
     QString family;
     if (fontId != -1) {
         const QStringList families = QFontDatabase::applicationFontFamilies(fontId);
