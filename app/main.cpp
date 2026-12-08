@@ -259,6 +259,16 @@ int main(int argc, char *argv[])
     // Disable QML disk cache — prevents stale bytecode from previous installs
     qputenv("QML_DISABLE_DISK_CACHE", "1");
 
+    // Qt Quick gives each window a texture for its small pictures to share, the
+    // window's size in pixels rounded up to powers of two: 8192x4096, 129 MB, for
+    // one that fills a 5K display. The pictures here are icons, and 1024x1024, 4 MB,
+    // holds over a thousand of them; one that finds no room gets a texture of its
+    // own. Qt reads these as a window is first shown. One already set is kept.
+    for (const char *side : {"QSG_ATLAS_WIDTH", "QSG_ATLAS_HEIGHT"}) {
+        if (!qEnvironmentVariableIsSet(side))
+            qputenv(side, "1024");
+    }
+
     QQmlApplicationEngine engine;
     engine.setOfflineStoragePath(settingsStoragePath(engine.offlineStoragePath()));
     FileIO fileIO;
