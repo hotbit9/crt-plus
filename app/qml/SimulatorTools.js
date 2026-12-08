@@ -119,10 +119,12 @@ function carryOut(req, env) {
         return
     }
     if (action === a.list) {
-        answer(s.ok, { panes: env.panes().map(function(p) {
-            var entry = entryOf(p, req.requester)
-            return env.sharing ? Sharing.annotate(env.sharing, entry, p) : entry
-        }) })
+        _whenCurrent(env.panes(), false, function() {
+            answer(s.ok, { panes: env.panes().map(function(p) {
+                var entry = entryOf(p, req.requester)
+                return env.sharing ? Sharing.annotate(env.sharing, entry, p) : entry
+            }) })
+        })
         return
     }
     if (action === a.borrow) {
@@ -189,6 +191,53 @@ function carryOut(req, env) {
                                       + env.switchLabel + "\" in CRT Plus Settings > AI" })
         return
     }
+    _whenCurrent([pane], true, function(gone) {
+        if (gone) {
+            answer(s.noPane, { error: "the simulator pane was closed" })
+            return
+        }
+        // Answered here too when it throws: main.qml's carryOutBrowserRequest,
+        // which does that, has returned by now.
+        try {
+            _act(req, args, pane, env)
+        } catch (e) {
+            answer(s.failed, { error: "CRT Plus could not carry that out" })
+            throw e
+        }
+    })
+}
+
+// done(gone) once what each of `panes` says of its device is so now (the
+// pane's agentCurrent) or the pane was closed, `gone` true when one was: one
+// not shown follows its device only for an AI tool, longer with `use`, for
+// one that goes on to use it. At once without panes.
+function _whenCurrent(panes, use, done) {
+    var open = panes.filter(function(p) { return p.item !== null })
+    var left = open.length
+    var gone = false
+    if (left === 0) {
+        done(false)
+        return
+    }
+    open.forEach(function(p) {
+        var item = p.item
+        var onGone = function() {
+            gone = true
+            if (--left === 0) done(gone)
+        }
+        item.gone.connect(onGone)
+        // Never called once the pane is gone.
+        item.agentCurrent(use, function() {
+            item.gone.disconnect(onGone)
+            if (--left === 0) done(gone)
+        })
+    })
+}
+
+// A request carryOut lets the requester make, done in its `pane`.
+function _act(req, args, pane, env) {
+    var a = env.actions, s = env.statuses, answer = env.answer
+    var action = req.action
     if (action === a.screenshot) _screenshot(req, args, pane, env)
     else if (action === a.tap || action === a.swipe || action === a.longPress) _touch(req, args, pane, env)
     else if (action === a.type) _type(req, args, pane, env)
@@ -325,7 +374,10 @@ function _openPane(req, where, udid, env) {
     var s = env.statuses, answer = env.answer
     env.open(where.pane, where.below, udid, req.requester, function(outcome, pane) {
         if (outcome === "ok")
-            answer(s.ok, entryOf(pane, req.requester))
+            _whenCurrent([pane], true, function(gone) {
+                if (gone) answer(s.noPane, { error: "the simulator pane was closed" })
+                else answer(s.ok, entryOf(pane, req.requester))
+            })
         else if (outcome === "no pane")
             answer(s.noPane, { error: "no terminal pane with that id is open in CRT Plus" })
         else if (outcome === "refused")
@@ -399,8 +451,10 @@ function _borrow(req, args, env) {
             _openPane(req, where, udid, env)
         } else if (verdict.kind === "borrowed") {
             var lent = env.panes().filter(function(p) { return p.item === verdict.lease.item })[0]
-            if (lent) answer(s.ok, Sharing.annotate(sh, entryOf(lent, req.requester), lent))
-            else answer(s.noPane, { error: "the simulator pane you borrowed it in was closed" })
+            _whenCurrent(lent ? [lent] : [], true, function(gone) {
+                if (lent && !gone) answer(s.ok, Sharing.annotate(sh, entryOf(lent, req.requester), lent))
+                else answer(s.noPane, { error: "the simulator pane you borrowed it in was closed" })
+            })
         } else if (verdict.kind === "waiting") {
             answer(s.ok, { share: verdict.share })
         } else if (verdict.kind === "refused") {
@@ -829,7 +883,14 @@ function _device(req, args, pane, env) {
     }
     _run(pane, function(finish) {
         item.agentDevice(action, function(ok, error) {
-            finish(ok ? s.ok : s.failed, ok ? entryOf(pane, req.requester) : { error: _said(error) })
+            if (!ok) {
+                finish(s.failed, { error: _said(error) })
+                return
+            }
+            // Again: a boot or a shutdown may outlast the pane's following.
+            _whenCurrent([pane], true, function(gone) {
+                if (!gone) finish(s.ok, entryOf(pane, req.requester))
+            })
         })
     }, s, answer)
 }
@@ -883,7 +944,10 @@ function _show(req, args, pane, env) {
     _run(pane, function(finish, settled) {
         var show = function(udid) {
             pane.item.agentShow(udid, zoom)
-            finish(s.ok, entryOf(pane, req.requester))
+            // Again: it may be another device now.
+            _whenCurrent([pane], true, function(gone) {
+                if (!gone) finish(s.ok, entryOf(pane, req.requester))
+            })
         }
         if (!_given(args.device)) {
             show("")

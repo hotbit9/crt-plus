@@ -5490,10 +5490,18 @@ Item {
             // person's button or menu does it. A `done` is called once, with
             // (ok, error) unless it says otherwise; not once the pane is gone.
 
+            /// done() once what the pane says of its device is so now, or a
+            /// few seconds on when the device does not answer: a pane not
+            /// shown has stopped following it (SimulatorView::follow). With
+            /// `use`, for a tool that goes on to use the device, it is
+            /// followed for a while after. Called before any of the others
+            /// (SimulatorTools' _whenCurrent).
+            function agentCurrent(use, done) { screen.follow(use, done) }
             /// The pane as SIMULATOR_LIST lists it, but for its id, its tab and
-            /// whose it is, which SimulatorTools adds.
+            /// whose it is, which SimulatorTools adds. "live" only while its
+            /// screen is the device's now (agentCurrent).
             function agentState() {
-                var live = screen.status === SimulatorView.Live
+                var live = screen.status === SimulatorView.Live && screen.isCurrent()
                 // As the header says it (shortStatus), but a screen up is
                 // live even while Apple's tool has not said it booted it.
                 var status, problem = ""
@@ -5508,6 +5516,7 @@ Item {
                     case SimulatorView.NotFound: status = "not found"; problem = _centreText; break
                     case SimulatorView.NotBooted: status = "not booted"; break
                     case SimulatorView.Connecting: status = "connecting"; break
+                    case SimulatorView.Live: status = "connecting"; problem = "its screen does not answer"; break
                     default: status = "failed"; problem = screen.statusMessage
                     }
                 }
@@ -5841,7 +5850,8 @@ Item {
                                             : Math.max(0, screenArea.height - 2 * simPane._bodyRoom)
                     udid: simPane.udid
                     // Its screen is followed while it shows: not while its tab is
-                    // not in front (hidden), nor while its window is minimised.
+                    // not in front (hidden), nor while its window is minimised,
+                    // but for an AI tool that uses it (agentCurrent).
                     active: terminalWindow.visibility !== Window.Minimized
                             && terminalWindow.visibility !== Window.Hidden
                     // A press on the screen; the view takes it too, as a touch.

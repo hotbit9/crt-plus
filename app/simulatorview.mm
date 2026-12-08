@@ -1236,13 +1236,13 @@ QPointF ratioIn(const QRectF &rect, const QPointF &position)
 
 struct SimulatorView::Session : std::enable_shared_from_this<Session>
 {
-    Session(SimulatorView *owner, const QString &udid, quint64 generation, bool following);
+    Session(SimulatorView *owner, const QString &udid, quint64 generation, bool following, quint64 request);
     ~Session();
 
     // GUI thread.
     void start();
     void stop();
-    void follow(bool on);
+    void follow(bool on, quint64 request);
     void touch(TouchPhase phase, QPointF ratio);
     void gesture(quint64 id, QPointF from, QPointF to, int durationMs, bool isTap);
     void controlDevice(quint64 id, Control what);
@@ -1251,13 +1251,15 @@ struct SimulatorView::Session : std::enable_shared_from_this<Session>
     // Control queue.
     void begin();
     void poll();
+    void readDevice();
     void followOrientation(id device);
     void followFrontApp();
     void attach(id device, id io);
     bool askDisplayInUse(id device, int64_t timeoutMs, uint64_t &displayID, bool &primary);
     void detach();
     void shutDown();
-    void setFollowing(bool on);
+    void setFollowing(bool on, quint64 request);
+    void setLooked();
     void setDeviceName(const QString &name);
     void setFrontApp(const QString &app, bool homeScreen);
     void setStatus(Status status, const QString &message);
@@ -1320,6 +1322,9 @@ struct SimulatorView::Session : std::enable_shared_from_this<Session>
         // The device has more than one main display, as a foldable device:
         // set at each attach, and kept for the device through every status.
         bool foldable = false;
+        // The last request of the item's the device has been looked at for:
+        // the rest is as it was then, or since.
+        quint64 looked = 0;
         // The app in front, and whether none is (followFrontApp).
         QString frontApp;
         bool homeScreen = false;
@@ -1353,7 +1358,8 @@ struct SimulatorView::Session : std::enable_shared_from_this<Session>
     // Control queue only. `env` is set before the device is first published,
     // so the input queue, which reads the device under `lock`, sees it too.
     Environment *env = nullptr;
-    bool following;       // the item is shown: attach to the screen while booted
+    bool following;       // the item is shown, or an AI tool uses the device: attach to the screen while booted
+    quint64 asked;        // the item's last request, which the next poll looks at the device for
     NSUUID *uuid = nil;
     dispatch_source_t timer = nullptr;
     id screen = nil;      // the main display attached to, retained
@@ -1396,8 +1402,9 @@ struct SimulatorView::Session : std::enable_shared_from_this<Session>
     QPointF touchRatio;
 };
 
-SimulatorView::Session::Session(SimulatorView *owner, const QString &udid, quint64 generation, bool following)
-    : generation(generation), udid(udid), owner(owner), following(following)
+SimulatorView::Session::Session(SimulatorView *owner, const QString &udid, quint64 generation, bool following,
+                                quint64 request)
+    : generation(generation), udid(udid), owner(owner), following(following), asked(request)
 {
     dispatch_queue_attr_t serial =
         dispatch_queue_attr_make_with_autorelease_frequency(DISPATCH_QUEUE_SERIAL, DISPATCH_AUTORELEASE_FREQUENCY_WORK_ITEM);
@@ -1441,12 +1448,13 @@ void SimulatorView::Session::stop()
     dispatch_async(control, ^{ self->shutDown(); });
 }
 
-// The item was shown or hidden: the screen's callbacks stop while it is
-// hidden, and the last frame stays published.
-void SimulatorView::Session::follow(bool on)
+// The item is followed or no longer, as it is shown or hidden: the screen's
+// callbacks stop while it is not, and the last frame stays published. Asked
+// again while it is, the device is looked at at once, for `request`.
+void SimulatorView::Session::follow(bool on, quint64 request)
 {
     std::shared_ptr<Session> self = shared_from_this();
-    dispatch_async(control, ^{ self->setFollowing(on); });
+    dispatch_async(control, ^{ self->setFollowing(on, request); });
 }
 
 void SimulatorView::Session::touch(TouchPhase phase, QPointF ratio)
@@ -1489,11 +1497,13 @@ void SimulatorView::Session::begin()
     }
     if (!env) {
         setStatus(status, message);
+        setLooked();
         return;
     }
     uuid = [[NSUUID alloc] initWithUUIDString:udid.toNSString()];
     if (!uuid) {
         setStatus(NotFound, QStringLiteral("No simulated device has this identifier"));
+        setLooked();
         return;
     }
     bootstrapTail = QByteArray("/") + uuid.UUIDString.UTF8String + "/data/var/run/launchd_bootstrap.plist";
@@ -1508,8 +1518,14 @@ void SimulatorView::Session::begin()
     dispatch_resume(timer);
 }
 
-// Reads the device's state, and attaches to its screen once it is booted.
 void SimulatorView::Session::poll()
+{
+    readDevice();
+    setLooked();
+}
+
+// Reads the device's state, and attaches to its screen once it is booted.
+void SimulatorView::Session::readDevice()
 {
     @try {
         NSDictionary *devices = call<id>(env->deviceSet, "devicesByUDID");
@@ -1892,18 +1908,29 @@ void SimulatorView::Session::shutDown()
     closeService(&Session::displayInfo);
 }
 
-void SimulatorView::Session::setFollowing(bool on)
+void SimulatorView::Session::setFollowing(bool on, quint64 request)
 {
-    if (on == following)
-        return;
     following = on;
-    // Before the timer runs, there is nothing to start or stop.
+    asked = request;
+    // Without the timer, begin() failed and there is nothing to start or
+    // stop: what it said is so still.
     if (!timer)
-        return;
-    if (on)
+        setLooked();
+    else if (on)
         poll();
     else
         detach();
+}
+
+// What is published is so now: the item's last request has been looked at
+// the device for.
+void SimulatorView::Session::setLooked()
+{
+    std::lock_guard<std::mutex> guard(lock);
+    if (published.looked == asked)
+        return;
+    published.looked = asked;
+    postLocked();
 }
 
 void SimulatorView::Session::setDeviceName(const QString &name)
@@ -2650,6 +2677,8 @@ SimulatorView::SimulatorView(QQuickItem *parent)
 {
     setFlag(ItemHasContents, true);
     setAcceptedMouseButtons(Qt::LeftButton);
+    m_use.setSingleShot(true);
+    connect(&m_use, &QTimer::timeout, this, &SimulatorView::followIfChanged);
 }
 
 SimulatorView::~SimulatorView()
@@ -2674,34 +2703,92 @@ void SimulatorView::setActive(bool active)
         return;
     m_active = active;
     followIfChanged();
+    redraw();
     emit activeChanged();
 }
 
 void SimulatorView::itemChange(ItemChange change, const ItemChangeData &value)
 {
     QQuickItem::itemChange(change, value);
-    if (change == ItemVisibleHasChanged)
+    if (change == ItemVisibleHasChanged) {
         followIfChanged();
+        redraw();
+    }
     // The level of the copy a small picture is drawn from (SurfaceNode)
     // depends on the window's pixels.
     if (change == ItemDevicePixelRatioHasChanged)
         update();
 }
 
-// Tells the session when the item is shown or hidden.
+// Drawn anew as it shows again: a small picture is drawn from a copy
+// (SurfaceNode), as old as the frame that last updated it, and no frame
+// comes until the session has attached again, or at all while the screen
+// stands still and was followed for an AI tool meanwhile.
+void SimulatorView::redraw()
+{
+    if (shown())
+        update();
+}
+
+// Tells the session when the item is shown or hidden, and when an AI tool
+// uses the device meanwhile (follow()) and no longer does.
 void SimulatorView::followIfChanged()
 {
     const bool on = following();
     if (on == m_followed)
         return;
     m_followed = on;
+    m_followedSince = ++m_nextRequest;
     if (m_session)
-        m_session->follow(on);
-    // Drawn anew as it shows again: a small picture is drawn from a copy
-    // (SurfaceNode), as old as the frame that last updated it, and no frame
-    // comes until the session has attached again.
-    if (on)
-        update();
+        m_session->follow(on, m_followedSince);
+}
+
+void SimulatorView::follow(bool use, const QJSValue &callback)
+{
+    const quint64 id = ++m_nextRequest;
+    m_follows.emplace(id, Follow{use, callback});
+    const int ms = use ? FollowAfterUseMs : FollowAfterLookMs;
+    if (m_use.remainingTime() < ms)
+        m_use.start(ms);
+    // Looked at now, also when it is followed already, not at the next poll:
+    // the device may have been folded, or shut down, since the last.
+    if (m_followed && m_session)
+        m_session->follow(true, id);
+    else
+        followIfChanged();
+    // Now, if there is no device to look at.
+    QMetaObject::invokeMethod(this, &SimulatorView::answerFollows, Qt::QueuedConnection);
+    QTimer::singleShot(FollowWaitMs, this, [this, id] {
+        const auto it = m_follows.find(id);
+        if (it == m_follows.end())
+            return;
+        const QJSValue late = it->second.callback;
+        m_follows.erase(it);
+        // Not looked at in all that time: not current until it has been.
+        if (m_looked < id)
+            m_followedSince = qMax(m_followedSince, id);
+        late.call();
+    });
+}
+
+void SimulatorView::answerFollows()
+{
+    std::vector<QJSValue> answered;
+    for (auto it = m_follows.begin(); it != m_follows.end();) {
+        const bool waits = m_session && (it->first > m_looked || (it->second.use && m_status == Connecting));
+        if (waits) {
+            ++it;
+        } else {
+            answered.push_back(it->second.callback);
+            it = m_follows.erase(it);
+        }
+    }
+    // An answer may let go of this item, or call follow() again.
+    const QPointer<SimulatorView> self(this);
+    for (const QJSValue &callback : answered) {
+        if (self)
+            callback.call();
+    }
 }
 
 void SimulatorView::restart()
@@ -2721,7 +2808,9 @@ void SimulatorView::restart()
         message = QStringLiteral("No device identifier is set");
     } else {
         m_followed = following();
-        m_session = std::make_shared<Session>(this, m_udid, ++m_generation, m_followed);
+        m_followedSince = ++m_nextRequest;
+        m_looked = 0;
+        m_session = std::make_shared<Session>(this, m_udid, ++m_generation, m_followed, m_followedSince);
         m_session->start();
     }
     takeState(status, message, QString(), QSize(), QSizeF(), {}, Portrait, 0, false, NoPosture, nullptr, false,
@@ -2780,9 +2869,11 @@ void SimulatorView::pull(quint64 generation)
             CFRetain(surface);
         frontApp = session.published.frontApp;
         homeScreen = session.published.homeScreen;
+        m_looked = session.published.looked;
     }
     takeState(status, message, deviceName, screenSize, pointSize, cornerRadii, orientation, displayId, foldable, posture,
               surface, masked, frontApp, homeScreen);
+    answerFollows();
 }
 
 // Takes over `surface`, which the caller retained. `screenSize`,
@@ -2836,7 +2927,7 @@ void SimulatorView::takeState(Status status, const QString &message, const QStri
         endTouch();
     // A new frame, or the device turned, needs drawing only where it can be
     // seen; a new surface needs a new texture either way.
-    if (newSurface || isVisible())
+    if (newSurface || shown())
         update();
     if (nameChanged)
         emit deviceNameChanged();
@@ -3100,7 +3191,7 @@ void SimulatorView::startKeys(const QString &text, int key, int times, const QJS
 void SimulatorView::saveScreenshot(const QJSValue &callback)
 {
     const quint64 id = addRequest(callback);
-    if (m_status != Live || !m_surface) {
+    if (m_status != Live || !m_surface || !isCurrent()) {
         failRequest(id, QStringLiteral("The device's screen is not live"));
         return;
     }
@@ -3169,7 +3260,7 @@ void SimulatorView::startGesture(QPointF from, QPointF to, int durationMs, bool 
     const quint64 id = addRequest(callback);
     const QRectF screen(QPointF(0, 0), m_pointSize);
     QString error;
-    if (m_status != Live)
+    if (m_status != Live || !isCurrent())
         error = QStringLiteral("The device's screen is not live");
     else if (!screen.contains(from) || !screen.contains(to))
         error = QStringLiteral("The point is outside the screen, which is %1 by %2 points")

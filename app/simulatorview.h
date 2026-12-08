@@ -12,6 +12,7 @@
 #include <QSize>
 #include <QSizeF>
 #include <QString>
+#include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
 
@@ -42,7 +43,8 @@ Q_FORWARD_DECLARE_MUTABLE_CF_TYPE(IOSurface);
 ///
 /// The view follows the screen only while it is visible and `active`: hidden,
 /// or with `active` false, as for a minimised window, it stops the screen's
-/// callbacks and keeps the last frame, and takes them up again when shown.
+/// callbacks and keeps the last frame, and takes them up again when shown, or
+/// while an AI tool uses the device (follow()).
 ///
 /// The device is drawn as it is held (`orientation`): turned with it when it
 /// is rotated, by rotateLeft() and rotateRight() or by any other tool, as
@@ -151,6 +153,17 @@ public:
     };
     Q_ENUM(Key)
 
+    /// How long follow() has a device that is not shown followed: after an
+    /// AI tool used it, as long as a web page one used is left to run
+    /// (nativewebview.mm, FreeAfterActionMs), so that a series of steps
+    /// finds it followed; after one only asked how it is, past FollowWaitMs,
+    /// so that several items asked at once are all current as the last is.
+    static constexpr int FollowAfterUseMs = 30000;
+    static constexpr int FollowAfterLookMs = 5000;
+    /// How long follow() waits for the device at most: a tool's call, of 10
+    /// seconds by default, also has a swipe of 5 seconds to make.
+    static constexpr int FollowWaitMs = 4000;
+
     explicit SimulatorView(QQuickItem *parent = nullptr);
     ~SimulatorView() override;
 
@@ -196,6 +209,22 @@ public:
     /// Whether the screen may be followed while the view is visible; true by default.
     bool active() const { return m_active; }
     void setActive(bool active);
+
+    /// For an AI tool, before it reads the device's state or does anything
+    /// here: has the screen followed from now on, though the item is not
+    /// shown, for FollowAfterUseMs, or without `use`, as for a list of the
+    /// devices, for FollowAfterLookMs. `callback` is called once, from the
+    /// event loop, when what the item says of the device is so now: it has
+    /// been looked at since the call, and with `use`, a screen that is not up
+    /// yet, as just after a boot, has come up. Else after FollowWaitMs, and
+    /// isCurrent() is false if the device was not looked at by then. Never
+    /// once the item is destroyed.
+    Q_INVOKABLE void follow(bool use, const QJSValue &callback);
+    /// Whether the status, the frame and what else the item says of the
+    /// device's screen are the device's now: false while it is not followed,
+    /// and until it has been looked at since.
+    Q_INVOKABLE bool isCurrent() const { return !m_session || (m_followed && m_looked >= m_followedSince); }
+
     /// While the device is booted, the name of the app in front on it, as
     /// its home screen names it; two side by side, both, ", " between.
     /// Empty while none is, while that is not known, and while the device
@@ -208,7 +237,8 @@ public:
     /// Puts a finger on the screen at (x, y), in points of the screen as it
     /// is seen (`pointSize`), and lifts it 50 ms later. `callback`, if
     /// given, is called once with (ok, error) when the device has the touch
-    /// or it failed; never once the item is destroyed.
+    /// or it failed, as while not isCurrent(); never once the item is
+    /// destroyed.
     Q_INVOKABLE void tap(qreal x, qreal y, const QJSValue &callback = QJSValue());
     /// Drags a finger from (fromX, fromY) to (toX, toY), in points as for
     /// tap(), over `durationMs`, at most 5 seconds. `callback` as for tap().
@@ -250,7 +280,7 @@ public:
     /// given, is called once with (ok, error, result), `result` a map of the
     /// file's path, its width and height in pixels, and pointWidth and
     /// pointHeight, `pointSize` as the frame was taken; never once the item
-    /// is destroyed.
+    /// is destroyed. Fails while not isCurrent().
     Q_INVOKABLE void saveScreenshot(const QJSValue &callback = QJSValue());
 
 signals:
@@ -291,8 +321,11 @@ private:
 
     void restart();
     void stopSession();
-    bool following() const { return m_active && isVisible(); }
+    bool shown() const { return m_active && isVisible(); }
+    bool following() const { return shown() || m_use.isActive(); }
     void followIfChanged();
+    void redraw();
+    void answerFollows();
     void pull(quint64 generation);
     void takeState(Status status, const QString &message, const QString &deviceName, const QSize &screenSize,
                    const QSizeF &pointSize, const std::array<qreal, 4> &cornerRadii, Orientation orientation,
@@ -329,6 +362,14 @@ private:
     bool m_surfaceMasked = false;         // m_surface has the screen's corners, see-through outside them
     bool m_active = true;
     bool m_followed = false;              // following() as the session was last told
+    quint64 m_followedSince = 0;          // the request it was told with
+    quint64 m_looked = 0;                 // the last request the session has looked at the device for
+    QTimer m_use;                         // runs while an AI tool uses the device: follow()
+    struct Follow {
+        bool use;
+        QJSValue callback;
+    };
+    std::map<quint64, Follow> m_follows;   // follow()'s callbacks not called yet, by request
     bool m_touching = false;              // a press put a finger on the screen, not lifted yet
     QPointF m_touchRatio;                 // where that finger is, as 0-1 of the device's own screen
     quint64 m_nextRequest = 0;
