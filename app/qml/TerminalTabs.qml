@@ -961,6 +961,8 @@ Item {
             done("failed", null, "")
             return
         }
+        // A field the page focuses as it loads leaves the keyboard where it is.
+        if (openedBy) made.browser.noteUse()
         broadcastAllTabMetadata()
         done("ok", made.browser, tabIdOfSession(paneSessionId) || "")
     }
@@ -1104,7 +1106,7 @@ Item {
         } else if (leaf.parentSplitPane) {
             // Kept for Reopen Closed Tab, as the person's close of it is.
             rememberClosedPane(leaf)
-            leaf.parentSplitPane.removeChild(leaf)
+            leaf.parentSplitPane.removeChild(leaf, false, /*keepFocus=*/true)
             broadcastAllTabMetadata()
             done("pane")
         } else {
@@ -1137,7 +1139,7 @@ Item {
         } else if (leaf.parentSplitPane) {
             // Kept for Reopen Closed Tab, as the person's close of it is.
             rememberClosedPane(leaf)
-            leaf.parentSplitPane.removeChild(leaf)
+            leaf.parentSplitPane.removeChild(leaf, false, /*keepFocus=*/true)
             broadcastAllTabMetadata()
             done("pane")
         } else {

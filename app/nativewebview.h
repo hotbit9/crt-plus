@@ -70,7 +70,9 @@ Q_FORWARD_DECLARE_OBJC_CLASS(WKUserContentController);
 /// newest window it opened. A click in the page, or in a window it opened,
 /// gives it the keyboard at once and emits `pageFocused`; the pane should
 /// answer with forceActiveFocus() on this item. fillPasswords() gives this
-/// item active focus itself.
+/// item active focus itself. Out of view, or while an AI tool uses it
+/// (noteUse), the page cannot take the keyboard by script, nor can a window it
+/// opened.
 ///
 /// A window the page opens (a script's window.open, or a form or link aimed at
 /// a new window by script, as a sign-in does) shows over the pane, within it,
@@ -304,6 +306,11 @@ public:
     /// again when it is clicked or this item gains active focus anew.
     Q_INVOKABLE void releaseKeyboard();
 
+    /// An AI tool uses the page: until 30 seconds after, it runs on though out
+    /// of view, and its script does not take the keyboard. runAction calls it
+    /// as an action begins and ends; the pane does as it opens a page for one.
+    Q_INVOKABLE void noteUse();
+
     /// Does one of the page actions an AI tool asks for: `action` is a
     /// BrowserAction from shared/local_protocol.h (NAVIGATE, READ, CLICK, TYPE,
     /// PRESS, WAIT, EVAL, CONSOLE, SCREENSHOT, SCROLL, VIEWPORT, SELECT,
@@ -468,7 +475,6 @@ private:
     bool pageAway() const;
     bool pageShown() const;
     void updateActivity();
-    void noteUse();
     void setInUse(bool on);
     void updateLimit();
     void setLimited(bool on);
@@ -488,6 +494,7 @@ private:
     void startParkedActions();
     bool pageCovered() const { return m_discardedState || m_restoreCover; }
     bool pageHasKeyboard() const;
+    void keepFromKeyboard(bool on);
     void scheduleKeyboardSync();
     void syncKeyboard();
     void fillPasswordsWhenReady(quint64 serial, qint64 deadlineMs);
@@ -592,6 +599,9 @@ private:
     // Set while this item gives the page the keyboard itself, so that change
     // does not emit pageFocused (the pane already knows).
     bool m_takingKeyboard = false;
+    // Frozen: the view that had the keyboard, the page's or that of a window it
+    // opened, to get it back after. Only compared, as the view may be gone.
+    const void *m_hadKeyboard = nullptr;
     bool m_keyboardSyncPending = false;
 
     // Cached so the notify signals fire only on change.

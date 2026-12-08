@@ -309,6 +309,21 @@ Item {
     function _addressEditing() {
         return addressInput.activeFocus || addressInput._menuUp || (!!browser && browser.startPageTyping())
     }
+    /// What the address field has while it is typed in, else null; and the
+    /// typing taken up where it was, in this field or another pane's, for
+    /// removeChild, which takes the keyboard from it.
+    function _addressTyped() {
+        return addressInput.activeFocus ? { text: addressInput.text, from: addressInput.selectionStart,
+                                            to: addressInput.selectionEnd } : null
+    }
+    function _typeAddressOn(typed) {
+        addressInput.forceActiveFocus()
+        // After the field has selected all of it (onActiveFocusChanged).
+        Qt.callLater(function() {
+            addressInput.text = typed.text
+            addressInput.select(typed.from, typed.to)
+        })
+    }
     // Why the address asked for last could not be opened, "" when nothing
     // failed. The page shown before stays on screen, so the toolbar says so.
     readonly property string _browserError: browser ? browser._loadError : ""
@@ -1611,7 +1626,15 @@ Item {
     /// wrapper dance exists because reparenting a live QQuickPaintedItem +
     /// ShaderEffect chain corrupts rendering, and a detach must not become a
     /// second way to get that wrong.
-    function removeChild(deadChild, keepSessions) {
+    ///
+    /// `keepFocus` -- a pane closed for an AI tool -- leaves the focus with the
+    /// pane that has it, as split()'s does, and typing in its address field
+    /// goes on. Otherwise the tab's first pane takes it.
+    function removeChild(deadChild, keepSessions, keepFocus) {
+        var focused = keepFocus
+            ? _rootPane().allLeaves().filter(function(l) { return l.isFocused && !_isWithinPane(l, deadChild) })[0]
+            : undefined
+        var typed = focused ? focused._addressTyped() : null
         // An expanded pane goes back to its place first, at once: it may be
         // the one closing, and the items it raised may become a wrapper. A
         // slide ends first too: its panes may be these.
@@ -1719,8 +1742,18 @@ Item {
             if (leaves[i].simulator)
                 leaves[i].simulator.visible = true
         }
-        if (leaves.length > 0)
+        if (focused === survivor && survivorWasLeaf) focused = splitPaneRoot
+        if (keepFocus && !root.shouldHaveFocus) {
+            // Nothing is activated in a tab or window that is not the
+            // person's: it would take the keyboard from the one that is.
+            var next = focused || leaves[0]
+            for (var j = 0; j < leaves.length; j++) leaves[j].isFocused = (leaves[j] === next)
+        } else if (focused) {
+            root.focusPane(focused, false, false)
+            if (typed) focused._typeAddressOn(typed)
+        } else if (leaves.length > 0) {
             root.focusPane(leaves[0], undefined, false)
+        }
 
         // A MEMBERSHIP change needs an aggregate recompute even when no surviving
         // count changed: removing the pane that held the only badge emits nothing

@@ -2628,9 +2628,37 @@ void NativeWebView::releaseKeyboard()
 {
     @autoreleasepool {
         NSView *host = m_webView.superview;
-        if (host && pageHasKeyboard())
-            [m_webView.window makeFirstResponder:host];
+        if (!host || !pageHasKeyboard())
+            return;
+        if (m_frozen) {
+            m_hadKeyboard = m_webView;
+            for (CRTWebPopup *popup in m_popups) {
+                if ([popup hasKeyboard])
+                    m_hadKeyboard = popup.webView;
+            }
+        }
+        [m_webView.window makeFirstResponder:host];
     }
+}
+
+// WebKit's own and private: whether a page's script is kept from taking the
+// keyboard. Asked for before use.
+@interface WKWebView (CRTKeyboard)
+- (void)_setShouldSuppressFirstResponderChanges:(BOOL)suppress;
+@end
+
+// While the page is out of view, or an AI tool uses it: its script, the tool's
+// actions, or the script of a window it opened would take the keyboard from
+// what the person is at as they focus a field (measured). The field is still
+// the page's focused one, and gets the typing once the page is given the
+// keyboard, as by the person's click. A page that has the keyboard keeps it.
+void NativeWebView::keepFromKeyboard(bool on)
+{
+    if (![m_webView respondsToSelector:@selector(_setShouldSuppressFirstResponderChanges:)])
+        return;
+    [m_webView _setShouldSuppressFirstResponderChanges:on];
+    for (CRTWebPopup *popup in m_popups)
+        [popup.webView _setShouldSuppressFirstResponderChanges:on];
 }
 
 // Coalesced and run from the event loop: QML often moves focus in steps within
@@ -2663,12 +2691,20 @@ void NativeWebView::syncKeyboard()
         if (focused != this) {
             releaseKeyboard();
         } else if (!m_webView.hidden && !m_webView->offWindow && !pageHasKeyboard()) {
-            // The newest window the page opened, over it, else the page.
+            // The newest window the page opened, over it, else the page; but
+            // after a freeze the one of them that had it, if still there.
             CRTWebPopup *top = m_popups.lastObject;
+            WKWebView *view = top && m_hadKeyboard != m_webView ? top.webView : m_webView;
+            for (CRTWebPopup *popup in m_popups) {
+                if (popup.webView == m_hadKeyboard)
+                    view = popup.webView;
+            }
             m_takingKeyboard = true;
-            [nsWindow makeFirstResponder:top ? top.webView : m_webView];
+            [nsWindow makeFirstResponder:view];
             m_takingKeyboard = false;
         }
+        if (!m_frozen)
+            m_hadKeyboard = nullptr;
     }
 }
 
@@ -2754,8 +2790,16 @@ void NativeWebView::fillPasswords()
                     completionHandler:^(id focused, NSError *error) {
             // Nothing more when no field took the focus, the script did not
             // run, or the item has gone.
-            if (self && !error && [focused isKindOfClass:[NSNumber class]] && [focused boolValue])
-                self->fillPasswordsWhenReady(serial, monotonicMs() + FillWaitMs);
+            if (!self || error || ![focused isKindOfClass:[NSNumber class]] || ![focused boolValue])
+                return;
+            // From a window the page opened too, which the field's focus alone
+            // does not take while an AI tool uses the page (keepFromKeyboard).
+            if (self->pageHasKeyboard()) {
+                self->m_takingKeyboard = true;
+                [self->m_webView.window makeFirstResponder:self->m_webView];
+                self->m_takingKeyboard = false;
+            }
+            self->fillPasswordsWhenReady(serial, monotonicMs() + FillWaitMs);
         }];
     }
 }
@@ -5426,8 +5470,9 @@ WKWebView *NativeWebView::nativeOpenPopup(WKWebViewConfiguration *configuration,
     if (m_tearingDown)
         return nil;
     // The page, or a window it opened, had the keyboard as it opened this
-    // one: the person is at it, and the keyboard goes on to the new window.
-    const bool hadKeyboard = pageHasKeyboard();
+    // one: the person is at it, and the keyboard goes on to the new window,
+    // but for one an AI tool's action opened.
+    const bool takesKeyboard = pageHasKeyboard() && !aiGesture();
     CRTWebPopup *popup = [[CRTWebPopup alloc] initWithOwner:this configuration:configuration features:features
                                                 inspectable:m_webView.inspectable];
     if (!m_popups)
@@ -5438,7 +5483,7 @@ WKWebView *NativeWebView::nativeOpenPopup(WKWebViewConfiguration *configuration,
     [popup showIn:m_webView.superview];
     syncNativeFrame();   // over the pane at once, or hidden as the page is
     WKWebView *view = popup.webView;
-    if (hadKeyboard && view.window && !view.hiddenOrHasHiddenAncestor) {
+    if (takesKeyboard && view.window && !view.hiddenOrHasHiddenAncestor) {
         m_takingKeyboard = true;
         [view.window makeFirstResponder:view];
         m_takingKeyboard = false;
@@ -5661,10 +5706,12 @@ void NativeWebView::hideBehindSnapshot()
     if (!m_frozen || !m_webView || m_webView.hidden || m_webView->offWindow)
         return;
     @autoreleasepool {
+        releaseKeyboard();   // not handed on by AppKit (syncNativeFrame)
         m_webView.hidden = YES;
         // The windows it opened with it: they are in the picture too.
         for (CRTWebPopup *popup in m_popups)
             [popup hide];
+        keepFromKeyboard(true);
     }
 }
 
@@ -5736,8 +5783,8 @@ void NativeWebView::updateActivity()
     updateLimit();
 }
 
-// An AI tool's action begins, or has ended: the page is in use until
-// FreeAfterActionMs after the last has.
+// An AI tool's action begins, or has ended, or the page is opened for one: it
+// is in use until FreeAfterActionMs after the last.
 void NativeWebView::noteUse()
 {
     if (!m_useTimer) {
@@ -5754,11 +5801,9 @@ void NativeWebView::noteUse()
 }
 
 // WebKit's own and private: whether a page in a covered window is out of view
-// to it, and whether its script is kept from taking the keyboard. Asked for
-// before use.
+// to it. Asked for before use.
 @interface WKWebView (CRTInUse)
 - (void)_setWindowOcclusionDetectionEnabled:(BOOL)enabled;
-- (void)_setShouldSuppressFirstResponderChanges:(BOOL)suppress;
 @end
 
 // A page in use draws and runs its timers though it is out of view, as what an
@@ -6364,6 +6409,13 @@ void NativeWebView::syncNativeFrame()
         // the window (setInUse).
         const bool offWindow = m_inUse && host && !m_laidOut;
         const bool hide = away && !offWindow;
+        // Before anything is hidden: AppKit hands the keyboard of a view being
+        // hidden on to another page in the window, which then takes the focus
+        // too, or leaves it with the window itself, where the keys typed go
+        // nowhere (both measured). Showing the page again while the item has
+        // focus gives it back, below.
+        if (away)
+            releaseKeyboard();
         if (host) {
             // A hidden item's geometry need not be its pane's: a split laid
             // out in a tab that has never been shown leaves the page a few
@@ -6430,21 +6482,10 @@ void NativeWebView::syncNativeFrame()
                 [popup placeIn:popupRoom hidden:away];
         }
         m_webView->offWindow = offWindow;
-        // Its script, or that of a window it opened, would take the keyboard
-        // from the tab in front as it focuses a field (measured).
-        if ([m_webView respondsToSelector:@selector(_setShouldSuppressFirstResponderChanges:)]) {
-            [m_webView _setShouldSuppressFirstResponderChanges:offWindow];
-            for (CRTWebPopup *popup in m_popups)
-                [popup.webView _setShouldSuppressFirstResponderChanges:offWindow];
-        }
+        keepFromKeyboard(away || m_inUse);
         if (bool(m_webView.hidden) != hide)
             m_webView.hidden = hide;
-        // Hiding the page hands its keyboard on, as is done here for one only
-        // out of the window; showing it again while the item has focus gives
-        // it back.
-        if (offWindow)
-            releaseKeyboard();
-        else if (!away && wasAway)
+        if (!away && wasAway)
             scheduleKeyboardSync();
     }
 }
