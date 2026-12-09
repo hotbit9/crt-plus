@@ -7,6 +7,7 @@
 
 #include <QObject>
 #include <QRectF>
+#include <QVariantList>
 
 class QWindow;
 
@@ -43,9 +44,11 @@ public:
     /// not the key one, as macOS's own sidebars are; `underTerminal`, for a
     /// terminal that shows the desktop through its background while the app
     /// is inactive, in the HUD window material, which adds the least of its
-    /// own colour, and blurred all the while.
+    /// own colour, and blurred all the while. `moreRects` (QRectF each, in
+    /// the same points) have the blurred desktop too, as `blurRect` has it
+    /// when not `underTerminal`: the rooms shortened panes leave.
     Q_INVOKABLE void setBackdrop(QWindow *window, const QRectF &blurRect, bool dark,
-                                 bool underTerminal) const;
+                                 bool underTerminal, const QVariantList &moreRects = QVariantList()) const;
 };
 
 #endif // WINDOWCHROME_H

@@ -67,8 +67,28 @@ Item {
     // it is as wide (TerminalWindow).
     readonly property real sidebarVisibleWidth: sidebarLoader.item ? sidebarLoader.width + sidebarLoader.x : 0
     // Whether its colour is a dark one: the blur under it (TerminalWindow) is
-    // in macOS's dark material then.
-    readonly property bool sidebarIsDark: sidebarLoader.item ? sidebarLoader.item.isDark : true
+    // in macOS's dark material then. Read from the setting while the sidebar
+    // is not made: the rooms shortened panes leave have that blur too
+    // (heightRoomRects).
+    readonly property bool sidebarIsDark: sidebarLoader.item ? sidebarLoader.item.isDark
+        : Utils.isDark(appSettings.sidebarColor || appSettings.defaultSidebarColors.sidebarColor)
+    // The rooms the current tab's shortened panes leave (SplitPane's
+    // _roomRects), in the window's coordinates: TerminalWindow puts the
+    // blurred desktop under them, as under the sidebar, whose background they
+    // are drawn in. Each item's x and y up to the window is read, so it
+    // follows them; the panes are drawn moved while the sidebar slides
+    // (_besideSidebarShift, _stripSlideShift).
+    readonly property var heightRoomRects: {
+        var root = tabRepeater.count > 0 ? tabRepeater.itemAt(currentIndex) : null
+        var rooms = root ? root._roomRects : null
+        if (!rooms || rooms.length === 0) return []
+        var x = _besideSidebarShift, y = _stripSlideShift
+        for (var p = root; p; p = p.parent) {
+            x += p.x
+            y += p.y
+        }
+        return rooms.map(function(r) { return Qt.rect(r.x + x, r.y + y, r.width, r.height) })
+    }
     // The tab strip goes while the sidebar shows (Settings: Show Tab Bar with
     // Sidebar off): up out of view as the sidebar slides in, back down as it
     // slides out.
@@ -5541,15 +5561,15 @@ Item {
     // again. The strip with them in full screen only.
     readonly property real _besideSidebarMargin: sidebarSlide.laidOut ? sidebarLoader.width : 0
     readonly property real _besideSidebarShift: sidebarSlide.laidOut ? 0 : sidebarVisibleWidth
+    // The strip going up or coming down with the sidebar: moved, not laid
+    // out again.
+    readonly property real _stripSlideShift: sidebarSlide.laidOut || !_stripGoesForSidebar ? 0
+        : -Math.round(tabRow.Layout.preferredHeight * sidebarSlide.reveal)
 
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
-        // The strip going up or coming down with the sidebar: moved, not
-        // laid out again.
-        transform: Translate {
-            y: sidebarSlide.laidOut || !tabsRoot._stripGoesForSidebar ? 0 : -Math.round(tabRow.Layout.preferredHeight * sidebarSlide.reveal)
-        }
+        transform: Translate { y: tabsRoot._stripSlideShift }
 
         // Tab bar area (macOS Terminal style).
         // Structure: tabRow > rowLayout > [tabContainer > TabBar, addTabButton]
