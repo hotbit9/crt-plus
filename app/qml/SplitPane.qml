@@ -3898,7 +3898,7 @@ Item {
         // the pane's menu (paneHeaderMenu). Under the header's MouseArea and
         // its buttons, which take the left button alone. A page or a
         // simulated screen has a right click of its own, or none: this is
-        // where Move to is for a browser or simulator pane.
+        // where Move to is for a browser, simulator or Android pane.
         MouseArea {
             anchors.fill: parent
             acceptedButtons: Qt.RightButton
