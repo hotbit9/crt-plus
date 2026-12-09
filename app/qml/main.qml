@@ -2243,6 +2243,8 @@ QtObject {
     function closeWindow(window) {
         var idx = windows.indexOf(window)
         if (idx === -1) return
+        // Read before it is hidden: hiding the key window makes another key.
+        var keyboardWasHere = _keyboardIsIn(window)
 
         if (windowCloseDestroysSessions(window)) {
             window.destroyAllSessions()
@@ -2274,9 +2276,35 @@ QtObject {
         if (windows.length === 0) {
             appSettings.close()
         } else {
-            // Activate a surviving window so macOS picks up its menu bar
             var survivor = windows[Math.min(idx, windows.length - 1)]
-            _activateWindowAndFocus(survivor)
+            // appSettings follows the window the person used last, never one
+            // that is gone, also when none is activated below.
+            if (activeTerminalWindow === window)
+                survivor.followAppSettings()
+            // Activated so macOS picks up its menu bar, only when the person
+            // was in this window. Closed by a remote client or an AI tool, its
+            // shell exiting, or its close button clicked while the person is
+            // elsewhere, bringing a window to the front would take the keyboard
+            // from the one they use, or CRT Plus from the app they use.
+            if (keyboardWasHere)
+                _activateWindowAndFocus(survivor)
         }
+    }
+
+    /// True when the person is in `window`: CRT Plus is the active app and no
+    /// other window of it holds the keyboard. An alert the window shows (as it
+    /// closes it can ask about its notes) is no Qt window: while it is key, Qt
+    /// reports no window active, and the window used last is the one.
+    /// With another app in front, none is: raise() would activate CRT Plus
+    /// (QT_MAC_SET_RAISE_PROCESS).
+    function _keyboardIsIn(window) {
+        if (Qt.application.state !== Qt.ApplicationActive) return false
+        if (window.active) return true
+        if (activeTerminalWindow !== window) return false
+        var others = windows.concat([settingsWindow, handoverDialog, aboutDialog,
+                                     restoreDialogLoader.item])
+        for (var i = 0; i < others.length; i++)
+            if (others[i] && others[i] !== window && others[i].active) return false
+        return true
     }
 }
