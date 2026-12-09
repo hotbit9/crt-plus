@@ -413,12 +413,14 @@ Item {
     /// from its place's (_topCut or _heightCut), as a share of its new
     /// place. Neither is left shorter than _paneMinimumSize, as a divider
     /// leaves them: a smaller room takes the rest from the pane. The pane is
-    /// drawn where it was through the split (_beginSplitSlide).
-    function _paneInRoom(above) {
+    /// drawn where it was through the split (_beginSplitSlide). `props`:
+    /// the new pane's, as split() takes them, for Open iOS Simulator's
+    /// simulator pane; none for a terminal.
+    function _paneInRoom(above, props) {
         var top = _topCut, cut = _heightCut
         if (!((above ? top : cut) > 0)) return
         var place = height
-        if (!split(Qt.Vertical, undefined, false, above)) return
+        if (!split(Qt.Vertical, props, false, above)) return
         var room = place - _splitHandleSize
         var least = Math.min(_paneMinimumSize, room / 2)
         // The first half's height: the pane's, down to where its bottom is
@@ -5332,6 +5334,13 @@ Item {
             MenuItem {
                 text: qsTr("Create a Pane")
                 onTriggered: splitPaneRoot._paneInRoom(roomMenu.above)
+            }
+            // A simulator pane there instead, showing the device the window
+            // bar's simulator button would (Split Right with Simulator's
+            // udid "": the one shown last, else one picked).
+            MenuItem {
+                text: qsTr("Open iOS Simulator")
+                onTriggered: splitPaneRoot._paneInRoom(roomMenu.above, { paneKind: "simulator", udid: "" })
             }
         }
     }
