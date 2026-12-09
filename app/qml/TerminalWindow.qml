@@ -474,12 +474,20 @@ ApplicationWindow {
             return terminalTabs.sidebarIsDark
         return Utils.isDark(profileSettings.backgroundColor)
     }
+    // The rooms shortened panes leave (TerminalTabs.heightRoomRects), drawn in
+    // the sidebar's background: the blurred desktop goes under them too while
+    // Sidebar Opacity lets it show. Under a see-through terminal it is under
+    // all of the window already.
+    readonly property var _roomBlurRects: !_terminalSeeThrough && appSettings.sidebarOpacity < 1
+                                          ? terminalTabs.heightRoomRects : []
     function _updateBackdrop() {
         // Gone while the app quits.
         if (windowChrome)
-            windowChrome.setBackdrop(terminalWindow, _blurRect, _backdropIsDark(), _terminalSeeThrough)
+            windowChrome.setBackdrop(terminalWindow, _blurRect, _backdropIsDark(), _terminalSeeThrough,
+                                     _roomBlurRects)
     }
     on_BlurRectChanged: _updateBackdrop()
+    on_RoomBlurRectsChanged: _updateBackdrop()
     Connections {
         target: terminalTabs
         function onSidebarIsDarkChanged() { terminalWindow._updateBackdrop() }

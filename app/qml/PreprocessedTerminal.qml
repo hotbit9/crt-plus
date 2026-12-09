@@ -1586,8 +1586,8 @@ Item{
                            (y - cc.height * (1+distortion) * distortion) * (kterminal.totalHeight))
         }
     }
-    /// A left-button press with Option alone on the lower half of the pane,
-    /// which the pane held until it knew it was no drag of its height
+    /// A left-button press with Option alone on the lower or upper half of
+    /// the pane, which the pane held until it knew it was no drag of an edge
     /// (SplitPane heightGrip), given now as the mouse area above would have
     /// had it: `kind` "press", "doubleClick", "move" or "release", at `point`
     /// in this item. A press is given as the click ends, so an Option-click

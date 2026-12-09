@@ -71,7 +71,7 @@ static NSView *subviewWithIdentifier(NSView *parent, NSString *identifier)
 // view; the holder keeps it, and it goes with the window. It is found again
 // by its identifier, so it is made once per native window.
 void WindowChrome::setBackdrop(QWindow *window, const QRectF &blurRect, bool dark,
-                               bool underTerminal) const
+                               bool underTerminal, const QVariantList &moreRects) const
 {
     @autoreleasepool {
         // Never for a window without its native one, gone or not made yet:
@@ -130,6 +130,37 @@ void WindowChrome::setBackdrop(QWindow *window, const QRectF &blurRect, bool dar
                                               : NSViewHeightSizable | NSViewMaxXMargin;
             blur.frame = [content convertRect:rect toView:holder];
             blur.hidden = NO;
+        }
+
+        // A view more for each of `moreRects`, as the blur's when it is the
+        // sidebar's, found again by its number; those past them go. Their
+        // places change with the panes', and each change sets them again.
+        for (int i = 0;; ++i) {
+            NSString *identifier = [NSString stringWithFormat:@"%@.%d", BackdropBlurId, i];
+            NSVisualEffectView *more =
+                (NSVisualEffectView *)subviewWithIdentifier(holder, identifier);
+            if (i >= moreRects.size()) {
+                if (!more)
+                    break;
+                [more removeFromSuperview];
+                continue;
+            }
+            if (!more) {
+                more = [[NSVisualEffectView alloc] initWithFrame:NSZeroRect];
+                more.identifier = identifier;
+                more.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+                more.material = NSVisualEffectMaterialSidebar;
+                more.state = NSVisualEffectStateFollowsWindowActiveState;
+                more.autoresizingMask = NSViewNotSizable;
+                [holder addSubview:more positioned:NSWindowBelow relativeTo:content];
+                [more release];
+            }
+            if (![more.appearance.name isEqualToString:appearance])
+                more.appearance = [NSAppearance appearanceNamed:appearance];
+            const QRectF r = moreRects.at(i).toRectF();
+            more.frame = [content convertRect:NSMakeRect(r.x(), r.y(), r.width(), r.height())
+                                       toView:holder];
+            more.hidden = r.isEmpty();
         }
     }
 }
