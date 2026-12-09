@@ -37,6 +37,15 @@ public:
         return QGuiApplication::queryKeyboardModifiers() & Qt::AltModifier;
     }
 
+    /** Returns true if Option is held with no other modifier key: the pane's
+     *  height drag (SplitPane heightGrip) is Option's alone, and Control+Option
+     *  stays the terminal's column selection. */
+    Q_INVOKABLE bool isOptionAlonePressed() {
+        return (QGuiApplication::queryKeyboardModifiers()
+                & (Qt::ShiftModifier | Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))
+               == Qt::AltModifier;
+    }
+
     /** Returns true if Cmd is held (Meta: the app keeps Ctrl and Meta
      *  apart). A link clicked with it opens in the default browser. */
     Q_INVOKABLE bool isCommandPressed() {

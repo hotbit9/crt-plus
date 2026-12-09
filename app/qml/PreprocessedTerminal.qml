@@ -1586,6 +1586,30 @@ Item{
                            (y - cc.height * (1+distortion) * distortion) * (kterminal.totalHeight))
         }
     }
+    /// A left-button press with Option alone on the lower half of the pane,
+    /// which the pane held until it knew it was no drag of its height
+    /// (SplitPane heightGrip), given now as the mouse area above would have
+    /// had it: `kind` "press", "doubleClick", "move" or "release", at `point`
+    /// in this item. A press is given as the click ends, so an Option-click
+    /// moves the shell's cursor (TerminalDisplay) on the release.
+    function takeHeldMouse(kind, point) {
+        var coord = terminalMouseArea.correctDistortion(point.x, point.y)
+        var mods = Qt.AltModifier
+        if (kind === "press") {
+            kterminal.forceActiveFocus()
+            terminalContainer.activated()
+            linkClickTimer.stop()
+            terminalMouseArea._linkClickPending = false
+            terminalMouseArea._linkPressAt = point
+            kterminal.simulateMousePress(coord.x, coord.y, Qt.LeftButton, Qt.LeftButton, mods)
+        } else if (kind === "doubleClick") {
+            kterminal.simulateMouseDoubleClick(coord.x, coord.y, Qt.LeftButton, Qt.LeftButton, mods)
+        } else if (kind === "move") {
+            kterminal.simulateMouseMove(coord.x, coord.y, Qt.NoButton, Qt.LeftButton, mods)
+        } else if (kind === "release") {
+            kterminal.simulateMouseRelease(coord.x, coord.y, Qt.LeftButton, Qt.NoButton, mods)
+        }
+    }
     // Files and links dropped on the terminal are typed as their escaped
     // paths, rather than pasted: an AI tool reads a paste of an image's path
     // as that image, attached, and shows no path.
