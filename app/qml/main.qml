@@ -2250,6 +2250,10 @@ QtObject {
             // Last window: save state and let sessions survive (DETACH via
             // destructor). On relaunch, sessions will be reattached with
             // scrollback, or start fresh if daemon timed them out.
+            // Its profile is the one stored for the next launch, also when it
+            // is not active. No other window's goes to appSettings as it
+            // closes: the active window follows appSettings, and took its look.
+            window.profileSettings.syncToAppSettings()
             saveSessionState()
         }
 
