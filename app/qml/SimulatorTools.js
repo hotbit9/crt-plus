@@ -13,7 +13,11 @@
 // and carryOut, which decides a request and answers it. Nothing here touches a
 // device: the pane does, as its own buttons do (SplitPane's simulatorComponent,
 // its agent* functions), and carryOut asks the app for the panes
-// (main.qml's _simulatorEnv).
+// (main.qml's _simulatorEnv). Android panes (SplitPane's androidComponent)
+// are simulator panes here too, with the same agent* functions, `platform`
+// "android" telling them apart: their device is an AVD, by its name, where a
+// simulated Apple device is a udid, and Simulator Sharing and the audio
+// input are not theirs.
 
 /// Whether `action` is one of `actions`, the protocol's simulator actions by
 /// name (SessionManagerBackend::simulatorActions).
@@ -24,14 +28,23 @@ function isAction(actions, action) {
 }
 
 /// A simulator pane as carryOut sees it: `item`, the pane's simulatorComponent
-/// item, in the tab with id `tabId`; `title` is what the person's hand-over
-/// dialog calls it, the pane's name or else its device's.
+/// or androidComponent item, in the tab with id `tabId`; `title` is what the
+/// person's hand-over dialog calls it, the pane's name or else its device's;
+/// `platform` is "android" for an Android pane, else "ios".
 function paneOf(item, tabId) {
     var owning = item._owningPane
     var device = item.agentDeviceName()
     return { simulator: item.simulatorId, tab: tabId, openedBy: item.openedBy, openedOrder: item.openedOrder,
              title: owning && owning.paneName ? owning.paneName : device !== "" ? device : item.shownName,
-             item: item }
+             platform: item.platform === "android" ? "android" : "ios", item: item }
+}
+
+// Which device `pane` shows, to tell whether two panes show the same one: an
+// AVD by its name, a simulated Apple device by its udid; "" for none yet.
+function _deviceKey(pane) {
+    if (pane.platform !== "android") return pane.item.udid
+    var avd = pane.item.agentDeviceName()
+    return avd !== "" ? "android:" + avd : ""
 }
 
 /// The pane as SIMULATOR_LIST lists it to `requester`: its id and tab, what
@@ -92,6 +105,34 @@ function findDevice(devices, name) {
     return { error: "no simulated device is named \"" + name + "\"; the devices there are: " + names.join(", ") }
 }
 
+/// The AVD `name` names among `devices` (AndroidEmulators.devices), by its
+/// name as written, else in any case, as { avd }; or why none, as { error }.
+function findAndroidDevice(devices, name) {
+    var lower = name.toLowerCase()
+    var matches = devices.filter(function(d) { return d.name === name })
+    if (matches.length === 0)
+        matches = devices.filter(function(d) { return d.name.toLowerCase() === lower })
+    if (matches.length === 1) return { avd: matches[0].name }
+    if (matches.length > 1) {
+        return { error: "several Android virtual devices are named \"" + name + "\" in other cases; name one as"
+                        + " written: " + matches.map(function(d) { return d.name }).join(", ") }
+    }
+    if (devices.length === 0) return { error: "no Android virtual device is named \"" + name + "\": there are none" }
+    return { error: "no Android virtual device is named \"" + name + "\"; the ones there are: "
+                    + devices.slice(0, 60).map(function(d) { return d.name }).join(", ") }
+}
+
+// Why a simulated Apple device named `name` was not found, `error`, or, when
+// it names an Android virtual device instead, that it does (env.isAndroidDevice):
+// those are opened with platform "android", and never lent (`borrow`).
+function _notAppleDevice(env, name, error, borrow) {
+    if (!env.isAndroidDevice || !env.isAndroidDevice(name)) return error
+    return borrow ? "Simulator Sharing lends and borrows simulated Apple devices only, and \"" + name + "\" is an"
+                    + " Android virtual device: open_simulator_pane with platform \"android\" opens a pane on it"
+                  : "\"" + name + "\" is an Android virtual device, not a simulated Apple device: open_simulator_pane"
+                    + " with platform \"android\" opens a pane on it"
+}
+
 /// Decide an AI tool's simulator request and answer it through env.answer,
 /// which answers once (BrowserTools.answerOnce): at once, or once the device
 /// has done it. `req`: { requester, browserId (the simulator pane's id),
@@ -107,9 +148,18 @@ function findDevice(devices, name) {
 /// lastDevice (the one the window bar's simulator button showed last),
 /// open(paneSessionId, below, udid, openedBy, done) (split that pane with a
 /// simulator pane showing that device; done(outcome, pane) once, as
-/// BrowserTools' open), close(item, done) (as BrowserTools' close),
+/// BrowserTools' open), androidDevices(done), androidLastDevice and
+/// openAndroid(paneSessionId, below, avd, openedBy, done) (the same for
+/// Android panes and AVDs), isAndroidDevice(name) (whether an AVD looked up
+/// already has that name), close(item, done) (as BrowserTools' close),
 /// nextOrder() and asks (the simulator panes' own), and sharing, the app's
-/// Simulator Sharing state (SimulatorSharing.create), or null without one.
+/// Simulator Sharing state (SimulatorSharing.create), or null without one,
+/// whose panes are the simulator panes of simulated Apple devices alone;
+/// deviceControl, the app's DeviceControl (devicecontrol.h), for
+/// SIMULATOR_SETTINGS, SIMULATOR_PERFORMANCE, SIMULATOR_APP and
+/// SIMULATOR_LOAD, noteDeviceUse(udid) (Settings > Simulator's idle
+/// shutdown counts the device as used) and idleShutdownMinutes (that
+/// setting's minutes, 0 for never).
 function carryOut(req, env) {
     var a = env.actions, s = env.statuses, answer = env.answer
     var args = req.args || {}
@@ -122,13 +172,19 @@ function carryOut(req, env) {
         _whenCurrent(env.panes(), false, function() {
             answer(s.ok, { panes: env.panes().map(function(p) {
                 var entry = entryOf(p, req.requester)
-                return env.sharing ? Sharing.annotate(env.sharing, entry, p) : entry
+                return env.sharing && p.platform !== "android" ? Sharing.annotate(env.sharing, entry, p) : entry
             }) })
         })
         return
     }
     if (action === a.borrow) {
         _borrow(req, args, env)
+        return
+    }
+    // Every pane's device, the person's too: reading how busy they are takes
+    // nothing from anyone.
+    if (action === a.load) {
+        _load(req, args, env)
         return
     }
     if (action === a.shareReply || action === a.shareStatus || action === a["return"]) {
@@ -172,14 +228,15 @@ function carryOut(req, env) {
         return
     }
     // A device lent to another AI tool is that tool's until it comes back.
-    var lent = env.sharing ? Sharing.lentFrom(env.sharing, pane, req.requester) : ""
+    var lent = env.sharing && pane.platform !== "android" ? Sharing.lentFrom(env.sharing, pane, req.requester) : ""
     if (lent !== "") {
         answer(s.failed, { error: lent, lent: true })
         return
     }
     // A borrowed device stays in the pane it was lent in: showing another
     // there would keep the lender's device from coming back.
-    if (action === a.show && _given(args.device) && env.sharing && Sharing.leaseOfPane(env.sharing, pane.item)) {
+    if (action === a.show && _given(args.device) && env.sharing && pane.platform !== "android"
+            && Sharing.leaseOfPane(env.sharing, pane.item)) {
         answer(s.refused, { error: "this simulator pane shows " + pane.item.agentDeviceName() + ", which you borrow:"
                                    + " give it back with simulator_return before you show another device" })
         return
@@ -246,6 +303,9 @@ function _act(req, args, pane, env) {
     else if (action === a.appearance) _appearance(req, args, pane, env)
     else if (action === a.show) _show(req, args, pane, env)
     else if (action === a.audioInput) _audioInput(req, args, pane, env)
+    else if (action === a.settings) _settings(req, args, pane, env)
+    else if (action === a.performance) _performance(req, args, pane, env)
+    else if (action === a.app) _app(req, args, pane, env)
     else answer(s.refused, { error: "this CRT Plus does not know that simulator action" })
 }
 
@@ -312,16 +372,25 @@ function _run(pane, start, s, answer) {
 /// SIMULATOR_OPEN: split the pane args.pane names, the requester's own when
 /// it names none, with a simulator pane showing args.device, else the device
 /// the window bar's simulator button would show, that is the requester's. The
-/// devices are looked up first, so a device made since is found.
+/// devices are looked up first, so a device made since is found. With
+/// args.platform "android", an Android pane showing an AVD (_openAndroid).
 function _open(req, args, env) {
     var s = env.statuses, answer = env.answer
-    var unknown = _unknownKey(args, ["pane", "direction", "device"], "opening a simulator pane")
+    var unknown = _unknownKey(args, ["pane", "direction", "device", "platform"], "opening a simulator pane")
     if (unknown !== "") {
         answer(s.refused, { error: unknown })
         return
     }
+    if (_given(args.platform) && args.platform !== "ios" && args.platform !== "android") {
+        answer(s.refused, { error: "platform must be \"ios\" or \"android\"" })
+        return
+    }
     var where = _where(req, args, s, answer)
     if (!where) return
+    if (args.platform === "android") {
+        _openAndroid(req, args, where, env)
+        return
+    }
     env.devices(function(devices, error) {
         var udid = _deviceOf(args, devices, error, env, s, answer)
         if (udid !== "") _openPane(req, where, udid, env)
@@ -343,7 +412,8 @@ function _where(req, args, s, answer) {
         return null
     }
     if (_given(args.device) && (typeof args.device !== "string" || args.device === "")) {
-        answer(s.refused, { error: "device must be a simulated device's name or udid" })
+        answer(s.refused, { error: args.platform === "android" ? "device must be an Android virtual device's name"
+                                                               : "device must be a simulated device's name or udid" })
         return null
     }
     return { pane: paneId, below: direction === "down" }
@@ -359,7 +429,7 @@ function _deviceOf(args, devices, error, env, s, answer) {
     }
     if (_given(args.device)) {
         var named = findDevice(devices, args.device)
-        if (!named.udid) answer(s.refused, { error: named.error })
+        if (!named.udid) answer(s.refused, { error: _notAppleDevice(env, args.device, named.error, args.borrow === true) })
         return named.udid || ""
     }
     var udid = Utils.pickSimulatorDevice(devices, env.lastDevice)
@@ -384,6 +454,60 @@ function _openPane(req, where, udid, env) {
             answer(s.failed, { error: "that pane cannot be split now; ask again shortly" })
         else
             answer(s.failed, { error: "CRT Plus could not open the simulator pane" })
+    })
+}
+
+/// How long SIMULATOR_OPEN waits, at most, for the adb serial of an emulator
+/// an Android pane has just started, to answer with it.
+var androidSerialWaitMs = 10000
+
+// SIMULATOR_OPEN with platform "android": split the pane `where` names with an
+// Android pane showing the AVD args.device names, else the one Split with
+// Android Simulator would show (Utils.pickAndroidDevice), the requester's;
+// answered once its emulator has an adb serial, or androidSerialWaitMs
+// without one, with the pane as SIMULATOR_LIST lists it then. The AVDs are
+// looked up first, so one made since is found. Never Simulator Sharing's:
+// an AVD is not lent, and panes on it are opened side by side.
+function _openAndroid(req, args, where, env) {
+    var s = env.statuses, answer = env.answer
+    env.androidDevices(function(devices, error) {
+        if (devices.length === 0 && error) {
+            answer(s.failed, { error: _said(error) })
+            return
+        }
+        var avd
+        if (_given(args.device)) {
+            var named = findAndroidDevice(devices, args.device)
+            if (!named.avd) {
+                answer(s.refused, { error: named.error })
+                return
+            }
+            avd = named.avd
+        } else {
+            avd = Utils.pickAndroidDevice(devices, env.androidLastDevice)
+            if (avd === "") {
+                answer(s.failed, { error: "no Android virtual device is available: make one in Android Studio's"
+                                          + " Device Manager" })
+                return
+            }
+        }
+        env.openAndroid(where.pane, where.below, avd, req.requester, function(outcome, pane) {
+            if (outcome === "ok") {
+                _run(pane, function(finish) {
+                    pane.item.agentAwaitSerial(androidSerialWaitMs, function() {
+                        _whenCurrent([pane], true, function(gone) {
+                            if (!gone) finish(s.ok, entryOf(pane, req.requester))
+                        })
+                    })
+                }, s, answer)
+            } else if (outcome === "no pane") {
+                answer(s.noPane, { error: "no terminal pane with that id is open in CRT Plus" })
+            } else if (outcome === "refused") {
+                answer(s.failed, { error: "that pane cannot be split now; ask again shortly" })
+            } else {
+                answer(s.failed, { error: "CRT Plus could not open the Android pane" })
+            }
+        })
     })
 }
 
@@ -612,7 +736,13 @@ function _ask(req, args, pane, env) {
     }
     var item = pane.item
     var handedOver = function() {
-        return { simulator: pane.simulator, tab: pane.tab, device: item.agentDeviceName(), udid: item.udid }
+        if (pane.platform !== "android")
+            return { simulator: pane.simulator, tab: pane.tab, device: item.agentDeviceName(), udid: item.udid }
+        // An AVD has no udid: its adb serial instead, while an emulator runs it.
+        var shown = { simulator: pane.simulator, tab: pane.tab, platform: "android", device: item.agentDeviceName() }
+        var serial = item.agentState().serial
+        if (serial) shown.serial = serial
+        return shown
     }
     if (pane.openedBy === req.requester) {
         var already = handedOver()
@@ -626,7 +756,8 @@ function _ask(req, args, pane, env) {
     // pane of the person's is neither, even when it shows the same device.
     // The pane's own opener, not carryOut's: a lease outlives its borrower's
     // session until Simulator Sharing's next look ends it.
-    var lease = env.sharing && item.openedBy !== "" ? Sharing.annotate(env.sharing, {}, pane) : {}
+    var lease = env.sharing && item.openedBy !== "" && pane.platform !== "android"
+            ? Sharing.annotate(env.sharing, {}, pane) : {}
     if (lease.borrowed_from !== undefined || lease.lent_to !== undefined) {
         answer(s.refused, { error: "the device in that simulator pane is lent from one AI tool to another now;"
                                    + " ask again once it is back" })
@@ -809,6 +940,13 @@ function _type(req, args, pane, env) {
         return
     }
     var at = text === "" ? -1 : pane.item.agentUntypableAt(text)
+    if (at >= 0 && pane.platform === "android") {
+        var typed = String.fromCodePoint(text.codePointAt(at))
+        answer(s.refused, { error: "an Android virtual device is typed on only in printable ASCII, line breaks and"
+                                   + " tabs, not " + JSON.stringify(typed) + " (character "
+                                   + (_characters(text.substring(0, at)) + 1) + " of the text), so nothing was typed" })
+        return
+    }
     if (at >= 0) {
         var c = String.fromCodePoint(text.codePointAt(at))
         answer(s.refused, { error: "no key of a U.S. keyboard types " + JSON.stringify(c) + " (character "
@@ -834,6 +972,14 @@ function _press(req, args, pane, env) {
         return
     }
     var buttons = ["home", "lock", "volume_up", "volume_down", "app_switcher"]
+    // Android's own: Back. Its lock is the power button, its app switcher
+    // Recents (androidComponent's agentPress).
+    if (pane.platform === "android") buttons = ["home", "back", "lock", "volume_up", "volume_down", "app_switcher"]
+    else if (args.button === "back") {
+        answer(s.refused, { error: "a simulated Apple device has no back button, which is an Android device's:"
+                                   + " button must be one of " + buttons.join(", ") })
+        return
+    }
     if (buttons.indexOf(args.button) === -1) {
         answer(s.refused, { error: "button must be one of " + buttons.join(", ") })
         return
@@ -864,11 +1010,17 @@ function _device(req, args, pane, env) {
         return
     }
     var item = pane.item
+    if (pane.platform === "android" && ["shake", "fold", "half_open", "open"].indexOf(action) !== -1) {
+        answer(s.refused, { error: "an Android virtual device cannot be shaken or folded here: shake, fold, half_open"
+                                   + " and open are for simulated Apple devices" })
+        return
+    }
     if (action === "shut_down") {
+        var key = _deviceKey(pane)
         var others = env.panes().filter(function(p) {
-            return p.item !== item && p.item.udid === item.udid && p.openedBy !== req.requester
+            return p.item !== item && _deviceKey(p) === key && p.openedBy !== req.requester
         })
-        if (item.udid !== "" && others.length > 0) {
+        if (key !== "" && others.length > 0) {
             answer(s.refused, { error: "another simulator pane, not yours, shows that device too, so it was not"
                                        + " shut down" })
             return
@@ -933,12 +1085,22 @@ function _show(req, args, pane, env) {
         answer(s.refused, { error: "zoom must be one of " + zooms.join(", ") })
         return
     }
+    var android = pane.platform === "android"
+    if (android && zoom !== "" && zoom !== "fit") {
+        answer(s.refused, { error: "an Android pane always fits its screen in the pane: its zoom is fit alone" })
+        return
+    }
     if (_given(args.device) && (typeof args.device !== "string" || args.device === "")) {
-        answer(s.refused, { error: "device must be a simulated device's name or udid" })
+        answer(s.refused, { error: android ? "device must be an Android virtual device's name"
+                                           : "device must be a simulated device's name or udid" })
         return
     }
     if (!_given(args.device) && zoom === "") {
         answer(s.refused, { error: "give device, zoom or both" })
+        return
+    }
+    if (android) {
+        _showAndroid(req, args, pane, env)
         return
     }
     _run(pane, function(finish, settled) {
@@ -961,9 +1123,374 @@ function _show(req, args, pane, env) {
             }
             var named = findDevice(devices, args.device)
             if (named.udid) show(named.udid)
-            else finish(s.refused, { error: named.error })
+            else finish(s.refused, { error: _notAppleDevice(env, args.device, named.error, false) })
         })
     }, s, answer)
+}
+
+// SIMULATOR_SHOW in an Android pane: the AVD args.device names, looked up
+// first as _openAndroid looks it up, shown there; its zoom is always fit.
+function _showAndroid(req, args, pane, env) {
+    var s = env.statuses, answer = env.answer
+    _run(pane, function(finish, settled) {
+        if (!_given(args.device)) {
+            finish(s.ok, entryOf(pane, req.requester))
+            return
+        }
+        env.androidDevices(function(devices, error) {
+            if (settled()) return
+            if (devices.length === 0 && error) {
+                finish(s.failed, { error: _said(error) })
+                return
+            }
+            var named = findAndroidDevice(devices, args.device)
+            if (!named.avd) {
+                finish(s.refused, { error: named.error })
+                return
+            }
+            pane.item.agentShow(named.avd)
+            finish(s.ok, entryOf(pane, req.requester))
+        })
+    }, s, answer)
+}
+
+// ---- device controls: settings, performance, apps, load (DeviceControl) ----
+
+// What the pane's device is to DeviceControl: { platform, device }, a
+// simulated Apple device by its udid, an AVD by its name; device "" for none.
+function _controlTarget(pane) {
+    if (pane.platform === "android") return { platform: "android", device: pane.item.agentDeviceName() }
+    return { platform: "ios", device: pane.item.udid || "" }
+}
+
+// The simulator panes not `req`'s own that show `pane`'s device too: a change
+// to the device reaches them as well, so while there is one it is refused,
+// as shutting the device down is (_device).
+function _othersShowing(req, pane, env) {
+    var key = _deviceKey(pane)
+    if (key === "") return []
+    return env.panes().filter(function(p) {
+        return p.item !== pane.item && _deviceKey(p) === key && p.openedBy !== req.requester
+    })
+}
+
+// Whether `pane`'s device may be changed by `req`: its device known, and shown
+// by no simulator pane not the requester's; else false, the request answered
+// with why.
+function _mayChange(req, pane, env, what) {
+    var s = env.statuses, answer = env.answer
+    if (_controlTarget(pane).device === "") {
+        answer(s.failed, { error: "the pane shows no device yet: simulator_show picks one" })
+        return false
+    }
+    if (_othersShowing(req, pane, env).length > 0) {
+        answer(s.refused, { error: "another simulator pane, not yours, shows that device too, so " + what + " was"
+                                   + " left as it is: open a pane on a device no other pane shows" })
+        return false
+    }
+    return true
+}
+
+// The state of `pane`'s device when it runs (any status but those that say it
+// does not); else null, the request answered BROWSER_FAILED with why.
+function _runningState(pane, s, answer) {
+    var state = pane.item.agentState()
+    var stopped = ["looking", "not found", "no xcode", "no android sdk", "not booted", "shutting down", "booting"]
+    if (stopped.indexOf(state.status) === -1 && _controlTarget(pane).device !== "") return state
+    answer(s.failed, { error: state.status === "booting"
+        ? "its device is still booting: list_simulator_panes says when it is live"
+        : "its device is not running: the pane says \"" + state.status + "\""
+          + (state.problem ? " (" + state.problem + ")" : "") + "; simulator_device boot boots it" })
+    return null
+}
+
+// Run DeviceControl's `call` (it starts the request and gives its number),
+// then done(ok, error, result) once with what DeviceControl::finished says of
+// it. finished comes from the event loop, never within `call`.
+function _control(env, call, done) {
+    var control = env.deviceControl
+    var request = -1
+    var onFinished = function(id, ok, error, result) {
+        if (id !== request) return
+        control.finished.disconnect(onFinished)
+        done(ok, error, result || {})
+    }
+    control.finished.connect(onFinished)
+    request = call(control)
+}
+
+// What a DeviceControl answer is to the AI tool: `result` with the pane's
+// simulator id and device first, or its error with what it read anyway.
+function _controlAnswer(pane, ok, error, result, s) {
+    var out = { simulator: pane.simulator, device: pane.item.agentDeviceName() }
+    for (var key in result) out[key] = result[key]
+    if (!ok) out.error = _said(error)
+    return { status: ok ? s.ok : s.failed, result: out }
+}
+
+// Why `value`, given as `name`, is not a number from `least` to `most`; "".
+function _numberFault(value, name, least, most) {
+    if (!_given(value)) return ""
+    if (typeof value !== "number" || !isFinite(value) || value < least || value > most)
+        return name + " must be a number from " + least + " to " + most
+    return ""
+}
+
+// Why `value`, given as `name`, is not a whole number from `least` to `most`; "".
+function _countFault(value, name, least, most) {
+    if (!_given(value)) return ""
+    if (!Number.isInteger(value) || value < least || value > most)
+        return name + " must be a whole number from " + least + " to " + most
+    return ""
+}
+
+// Why `value`, given as `name`, is not text of one line, 1 to `most` characters; "".
+function _wordFault(value, name, most) {
+    if (!_given(value)) return ""
+    if (typeof value !== "string" || value === "" || value.length > most || /[\x00-\x1f\x7f]/.test(value))
+        return name + " must be 1 to " + most + " characters on one line"
+    return ""
+}
+
+// Why `value`, given as `name`, is not true or false; "".
+function _boolFault(value, name) {
+    return _given(value) && typeof value !== "boolean" ? name + " must be true or false" : ""
+}
+
+/// SIMULATOR_SETTINGS: the settings of the pane's device that make tests run
+/// the same way each time, read, and with any given, set first
+/// (DeviceControl::settings, which checks each value for its platform).
+/// Setting is refused while a pane not the requester's shows the device.
+function _settings(req, args, pane, env) {
+    var s = env.statuses, answer = env.answer
+    var keys = ["animations", "animation_scale", "reduce_motion", "status_bar", "language", "locale", "time_zone",
+                "font_scale", "content_size"]
+    var unknown = _unknownKey(args, keys, "simulator_settings")
+    if (unknown !== "") {
+        answer(s.refused, { error: unknown })
+        return
+    }
+    var fault = ""
+    if (_given(args.animations) && args.animations !== "on" && args.animations !== "off")
+        fault = "animations must be \"on\" or \"off\""
+    fault = fault || _numberFault(args.animation_scale, "animation_scale", 0, 10)
+        || _boolFault(args.reduce_motion, "reduce_motion")
+        || _wordFault(args.language, "language", 35) || _wordFault(args.locale, "locale", 35)
+        || _wordFault(args.time_zone, "time_zone", 64) || _wordFault(args.content_size, "content_size", 64)
+        || _numberFault(args.font_scale, "font_scale", 0.5, 3.5)
+    if (fault === "" && _given(args.animations) && _given(args.animation_scale))
+        fault = "give animations or animation_scale, not both"
+    if (fault === "" && _given(args.font_scale) && _given(args.content_size))
+        fault = "give font_scale or content_size, not both"
+    if (fault === "" && _given(args.status_bar)) fault = _statusBarFault(args.status_bar)
+    if (fault !== "") {
+        answer(s.refused, { error: fault })
+        return
+    }
+    var state = _runningState(pane, s, answer)
+    if (!state) return
+    var changes = Object.keys(args).length > 0
+    if (changes && !_mayChange(req, pane, env, "its settings were")) return
+    var target = _controlTarget(pane)
+    if (changes && target.platform === "ios") env.noteDeviceUse(target.device)
+    _run(pane, function(finish) {
+        _control(env, function(control) { return control.settings(target.platform, target.device, args) },
+                 function(ok, error, result) {
+            var out = _controlAnswer(pane, ok, error, result, s)
+            finish(out.status, out.result)
+        })
+    }, s, answer)
+}
+
+// Why `bar`, SIMULATOR_SETTINGS' status_bar, is neither "clear" nor a map of
+// what to show; "". Its values' ranges are DeviceControl's to check.
+function _statusBarFault(bar) {
+    if (bar === "clear") return ""
+    if (typeof bar !== "object" || bar === null || Array.isArray(bar))
+        return "status_bar must be \"clear\" or an object of what the status bar shows"
+    var keys = ["time", "battery_level", "battery_state", "wifi_bars", "cellular_bars", "data_network", "operator"]
+    var unknown = _unknownKey(bar, keys, "status_bar")
+    if (unknown !== "") return unknown
+    if (Object.keys(bar).length === 0) return "status_bar names nothing to show: give \"clear\" to clear it"
+    if (_given(bar.battery_state) && ["charging", "charged", "discharging"].indexOf(bar.battery_state) === -1)
+        return "status_bar battery_state must be charging, charged or discharging"
+    return _wordFault(bar.time, "status_bar time", 40) || _countFault(bar.battery_level, "status_bar battery_level", 0, 100)
+        || _countFault(bar.wifi_bars, "status_bar wifi_bars", 0, 4)
+        || _countFault(bar.cellular_bars, "status_bar cellular_bars", 0, 4)
+        || _wordFault(bar.data_network, "status_bar data_network", 16)
+        || (_given(bar.operator) && (typeof bar.operator !== "string" || bar.operator.length > 32
+                                     || /[\x00-\x1f\x7f]/.test(bar.operator))
+            ? "status_bar operator must be up to 32 characters on one line" : "")
+}
+
+/// SIMULATOR_PERFORMANCE: how the pane's device runs on the Mac, read, and
+/// with any given, set first (DeviceControl::performance): its processes'
+/// priority, and an AVD's next boot. Setting is refused while a pane not the
+/// requester's shows the device.
+function _performance(req, args, pane, env) {
+    var s = env.statuses, answer = env.answer
+    var keys = ["priority", "cores", "memory_mb", "gpu", "boot", "save_snapshot", "persist"]
+    var unknown = _unknownKey(args, keys, "simulator_performance")
+    if (unknown !== "") {
+        answer(s.refused, { error: unknown })
+        return
+    }
+    var fault = ""
+    if (_given(args.priority) && ["normal", "low", "background"].indexOf(args.priority) === -1)
+        fault = "priority must be normal, low or background"
+    var gpus = ["auto", "host", "swiftshader_indirect", "angle_indirect", "guest"]
+    if (fault === "" && _given(args.gpu) && gpus.indexOf(args.gpu) === -1)
+        fault = "gpu must be one of " + gpus.join(", ")
+    if (fault === "" && _given(args.boot) && args.boot !== "quick" && args.boot !== "cold")
+        fault = "boot must be quick or cold"
+    fault = fault || _countFault(args.cores, "cores", 1, 16) || _countFault(args.memory_mb, "memory_mb", 1024, 16384)
+        || _boolFault(args.save_snapshot, "save_snapshot") || _boolFault(args.persist, "persist")
+    // The AVD's own file is the person's: written only when asked for, and
+    // only with what is to go in it.
+    if (fault === "" && args.persist === true && !_given(args.cores) && !_given(args.memory_mb) && !_given(args.gpu))
+        fault = "persist writes cores, memory_mb or gpu into the AVD's config.ini: give the ones to write"
+    if (fault !== "") {
+        answer(s.refused, { error: fault })
+        return
+    }
+    var target = _controlTarget(pane)
+    if (target.device === "") {
+        answer(s.failed, { error: "the pane shows no device yet: simulator_show picks one" })
+        return
+    }
+    var changes = Object.keys(args).filter(function(k) { return k !== "persist" || args.persist === true }).length > 0
+    if (changes && !_mayChange(req, pane, env, "how it runs was")) return
+    _run(pane, function(finish) {
+        _control(env, function(control) { return control.performance(target.platform, target.device, args) },
+                 function(ok, error, result) {
+            var out = _controlAnswer(pane, ok, error, result, s)
+            // What else keeps a simulated Apple device from loading the Mac.
+            if (ok && target.platform === "ios") out.result.idle_shutdown_minutes = env.idleShutdownMinutes
+            finish(out.status, out.result)
+        })
+    }, s, answer)
+}
+
+/// SIMULATOR_APP: an app on the pane's device installed, launched, stopped,
+/// given no data or removed, or the apps listed (DeviceControl::app). All
+/// but list are refused while a pane not the requester's shows the device.
+function _app(req, args, pane, env) {
+    var s = env.statuses, answer = env.answer
+    var keys = ["action", "app", "path", "arguments", "environment", "language", "locale", "time_zone", "relaunch",
+                "grant_permissions"]
+    var unknown = _unknownKey(args, keys, "simulator_app")
+    if (unknown !== "") {
+        answer(s.refused, { error: unknown })
+        return
+    }
+    var actions = ["install", "launch", "terminate", "clear_data", "uninstall", "list"]
+    var action = args.action
+    if (actions.indexOf(action) === -1) {
+        answer(s.refused, { error: "action must be one of " + actions.join(", ") })
+        return
+    }
+    var fault = ""
+    if (action === "install") {
+        if (typeof args.path !== "string" || args.path === "" || args.path.charAt(0) !== "/")
+            fault = "install needs path: the absolute path of the app (.app or .ipa; .apk on Android)"
+    } else if (action !== "list" && (typeof args.app !== "string" || args.app === "")) {
+        fault = action + " needs app: its bundle identifier, or its Android package"
+    }
+    var launchOnly = ["arguments", "environment", "language", "locale", "time_zone", "relaunch"]
+    for (var i = 0; fault === "" && i < launchOnly.length; i++)
+        if (_given(args[launchOnly[i]]) && action !== "launch") fault = launchOnly[i] + " goes with action launch"
+    if (fault === "" && _given(args.grant_permissions) && action !== "install")
+        fault = "grant_permissions goes with action install"
+    if (fault === "" && _given(args.path) && action !== "install") fault = "path goes with action install"
+    if (fault === "" && _given(args.app) && (action === "install" || action === "list"))
+        fault = "app goes with launch, terminate, clear_data and uninstall"
+    if (fault === "" && _given(args.arguments)) {
+        if (!Array.isArray(args.arguments) || args.arguments.length > 64
+                || args.arguments.some(function(a) { return typeof a !== "string" || a.length > 4096 }))
+            fault = "arguments must be a list of up to 64 strings"
+    }
+    if (fault === "" && _given(args.environment)) {
+        var env_ = args.environment
+        if (typeof env_ !== "object" || env_ === null || Array.isArray(env_) || Object.keys(env_).length > 64
+                || Object.keys(env_).some(function(k) { return typeof env_[k] !== "string" || env_[k].length > 4096 }))
+            fault = "environment must be an object of up to 64 names, each with a string"
+    }
+    fault = fault || _wordFault(args.language, "language", 35) || _wordFault(args.locale, "locale", 35)
+        || _wordFault(args.time_zone, "time_zone", 64) || _boolFault(args.relaunch, "relaunch")
+        || _boolFault(args.grant_permissions, "grant_permissions")
+    if (fault !== "") {
+        answer(s.refused, { error: fault })
+        return
+    }
+    if (!_runningState(pane, s, answer)) return
+    if (action !== "list" && !_mayChange(req, pane, env, "its apps were")) return
+    var target = _controlTarget(pane)
+    if (target.platform === "ios") env.noteDeviceUse(target.device)
+    var rest = {}
+    for (var key in args) if (key !== "action") rest[key] = args[key]
+    _run(pane, function(finish) {
+        _control(env, function(control) { return control.app(target.platform, target.device, action, rest) },
+                 function(ok, error, result) {
+            var out = _controlAnswer(pane, ok, error, result, s)
+            finish(out.status, out.result)
+        })
+    }, s, answer)
+}
+
+/// SIMULATOR_LOAD: how busy the Mac is, and how much CPU each simulator
+/// pane's device uses, sampled args.sample_ms apart (DeviceControl::load).
+/// Every pane, the person's and other AI tools' too: it reads, and changes
+/// nothing.
+function _load(req, args, env) {
+    var s = env.statuses, answer = env.answer
+    var unknown = _unknownKey(args, ["sample_ms"], "simulator_load")
+    if (unknown !== "") {
+        answer(s.refused, { error: unknown })
+        return
+    }
+    var fault = _countFault(args.sample_ms, "sample_ms", 100, 3000)
+    if (fault !== "") {
+        answer(s.refused, { error: fault })
+        return
+    }
+    var panes = env.panes()
+    // A device several panes show is sampled once.
+    var devices = [], seen = {}
+    panes.forEach(function(p) {
+        var key = _deviceKey(p)
+        if (key === "" || seen[key]) return
+        seen[key] = true
+        var target = _controlTarget(p)
+        devices.push({ key: key, platform: target.platform, device: target.device })
+    })
+    _control(env, function(control) { return control.load(devices, _given(args.sample_ms) ? args.sample_ms : 500) },
+             function(ok, error, result) {
+        if (!ok) {
+            answer(s.failed, { error: _said(error) })
+            return
+        }
+        var byKey = {}
+        ;(result.devices || []).forEach(function(d) { byKey[d.key] = d })
+        var out = {}
+        for (var k in result) if (k !== "devices") out[k] = result[k]
+        // Once sampled: following a device costs it CPU.
+        _whenCurrent(panes, false, function() {
+            out.panes = panes.filter(function(p) { return p.item !== null }).map(function(p) {
+                var state = p.item.agentState()
+                var entry = { simulator: p.simulator, tab: p.tab, platform: p.platform, device: state.device,
+                              status: state.status, yours: !!req.requester && p.openedBy === req.requester,
+                              cpu_percent: null, processes: 0 }
+                var sampled = byKey[_deviceKey(p)]
+                if (sampled) {
+                    entry.cpu_percent = sampled.cpu_percent === undefined ? null : sampled.cpu_percent
+                    entry.processes = sampled.processes
+                    entry.priority = sampled.priority
+                }
+                return entry
+            })
+            answer(s.ok, out)
+        })
+    })
 }
 
 /// SIMULATOR_AUDIO_INPUT: which of the Mac's audio inputs the pane's device
@@ -972,15 +1499,24 @@ function _show(req, args, pane, env) {
 /// does: one of those, by its name or uid, or "default" for the Mac's
 /// default input, whichever that is at the time. The Mac's own default input
 /// is left as it is. Booted or not. Answered with _audioInputResult.
+/// An Android virtual device hears none of them until it is given one, and
+/// then that one alone, played into its microphone by CRT Plus
+/// (AndroidMicrophones; its emulator is started with no audio of its own,
+/// AndroidEmulators::boot): "none" gives it none again, and it has no
+/// "default" to follow. Its emulator running or not. Answered with
+/// _androidAudioInputResult.
 function _audioInput(req, args, pane, env) {
     var s = env.statuses, answer = env.answer
+    var android = pane.platform === "android"
+    var result = android ? _androidAudioInputResult : _audioInputResult
     var unknown = _unknownKey(args, ["input"], "simulator_audio_input")
     if (unknown !== "") {
         answer(s.refused, { error: unknown })
         return
     }
     if (_given(args.input) && (typeof args.input !== "string" || args.input === "")) {
-        answer(s.refused, { error: "input must be one of the Mac's audio inputs, by its name or uid, or \"default\"" })
+        answer(s.refused, { error: "input must be one of the Mac's audio inputs, by its name or uid, or "
+                                   + (android ? "\"none\"" : "\"default\"") })
         return
     }
     // Reading the inputs is always allowed; choosing one is behind its own
@@ -999,16 +1535,16 @@ function _audioInput(req, args, pane, env) {
                 return
             }
             if (!_given(args.input)) {
-                finish(s.ok, _audioInputResult(state))
+                finish(s.ok, result(state))
                 return
             }
-            var named = _findAudioInput(state.inputs || [], args.input)
+            var named = _findAudioInput(state.inputs || [], args.input, android)
             if (named.error) {
                 finish(s.refused, { error: named.error })
                 return
             }
             pane.item.agentAudioInput(named.uid, function(ok, error, after) {
-                if (ok) finish(s.ok, _audioInputResult(after))
+                if (ok) finish(s.ok, result(after))
                 else finish(s.failed, { error: _said(error) })
             })
         })
@@ -1019,9 +1555,15 @@ function _audioInput(req, args, pane, env) {
 /// state.inputs), as findDevice finds a device: "default", in any case, for
 /// the Mac's default input (uid ""); else by its uid, else its name as
 /// written, else its name in any case. As { uid }, or why none, as { error }.
-function _findAudioInput(inputs, name) {
+/// For an Android virtual device (`android`), "none" for no input (uid "")
+/// instead, and "default" refused: it follows no default.
+function _findAudioInput(inputs, name, android) {
     var lower = name.toLowerCase()
-    if (lower === "default") return { uid: "" }
+    if (android && lower === "default") {
+        return { error: "an Android virtual device hears one input, not the Mac's default one as it changes: name"
+                        + " one of the Mac's audio inputs, by its name or uid, or \"none\"" }
+    }
+    if (lower === (android ? "none" : "default")) return { uid: "" }
     var byUid = inputs.filter(function(d) { return d.uid === name })
     if (byUid.length === 1) return { uid: byUid[0].uid }
     var matches = inputs.filter(function(d) { return d.name === name })
@@ -1035,7 +1577,7 @@ function _findAudioInput(inputs, name) {
     var listed = inputs.map(function(d) { return "\"" + d.name + "\" (" + d.uid + ")" })
     return { error: "the Mac has no audio input named \"" + name + "\"; "
                     + (listed.length > 0 ? "it has " + listed.join(", ") + ", and" : "it has none but")
-                    + " \"default\" for its default input" }
+                    + (android ? " \"none\" for no input" : " \"default\" for its default input") }
 }
 
 /// What SIMULATOR_AUDIO_INPUT answers, from agentAudioInput's `state`: input,
@@ -1049,4 +1591,26 @@ function _audioInputResult(state) {
         if (heard === "" ? inputs[i].macDefault : inputs[i].uid === heard) name = inputs[i].name
     return { input: heard === "" ? "default" : heard, name: name,
              inputs: inputs.map(function(d) { return { uid: d.uid, name: d.name, mac_default: !!d.macDefault } }) }
+}
+
+/// What SIMULATOR_AUDIO_INPUT answers for an Android virtual device, from its
+/// agentAudioInput's `state`: input, the uid of the Mac's input the device
+/// hears, or "none"; name, that input's name ("" for none, and for one the
+/// Mac does not have now); inputs, as _audioInputResult's; and, while it
+/// hears one: ready (what records on the device hears it now: its emulator
+/// runs and CRT Plus's helper on it has started), recordings (how many on
+/// the device hear it now) and problem (why it cannot be heard, when it
+/// cannot).
+function _androidAudioInputResult(state) {
+    var inputs = state.inputs || [], heard = state.input || "", name = ""
+    for (var i = 0; i < inputs.length; i++)
+        if (inputs[i].uid === heard) name = inputs[i].name
+    var result = { input: heard === "" ? "none" : heard, name: name,
+                   inputs: inputs.map(function(d) { return { uid: d.uid, name: d.name, mac_default: !!d.macDefault } }) }
+    if (heard !== "") {
+        result.ready = !!state.helper
+        result.recordings = state.recordings || 0
+        if (state.error) result.problem = state.error
+    }
+    return result
 }

@@ -321,6 +321,29 @@ QtObject {
     // the window bar's simulator button opens it again. Empty until one is
     // shown.
     property string simulatorLastDevice: ""
+    // The Android virtual device (AVD) an Android pane showed last, by its
+    // name: Split with Android Simulator shows it again. Empty until one is
+    // shown.
+    property string androidLastDevice: ""
+    // The Mac's audio input each Android virtual device hears, for its
+    // microphone: its uid, by the AVD's name. An AVD not in it hears none, as
+    // every AVD starts out. Given to AndroidMicrophones, which feeds the
+    // devices, whenever it changes, and so as the settings are loaded.
+    property var androidAudioInputs: ({})
+    onAndroidAudioInputsChanged: androidMicrophones.setInputs(androidAudioInputs)
+    /// Has AVD `avd` hear the Mac's audio input `uid`; "" for none again.
+    /// Given to AndroidMicrophones by itself first: an input chosen has it
+    /// ask the person to let CRT Plus use the microphone, when they were
+    /// never asked, which the settings as they are loaded do not.
+    function setAndroidAudioInput(avd, uid) {
+        if ((androidAudioInputs[avd] || "") === uid) return
+        androidMicrophones.setInput(avd, uid)
+        var inputs = {}
+        for (var name in androidAudioInputs) inputs[name] = androidAudioInputs[name]
+        if (uid === "") delete inputs[avd]
+        else inputs[avd] = uid
+        androidAudioInputs = inputs
+    }
     // A simulator pane's background and header: "dark", "light", or "auto",
     // dark or light as macOS's appearance is (SplitPane). Never the simulated
     // device's own appearance, which each pane sets (its header's button).
@@ -695,6 +718,8 @@ QtObject {
             "paneHeadersShown": paneHeadersShown,
             "browserLastPort": browserLastPort,
             "simulatorLastDevice": simulatorLastDevice,
+            "androidLastDevice": androidLastDevice,
+            "androidAudioInputs": androidAudioInputs,
             "simulatorPaneTheme": simulatorPaneTheme,
             "simulatorIdleShutdownMinutes": simulatorIdleShutdownMinutes,
             "simulatorFrameSize": simulatorFrameSize,
@@ -928,6 +953,17 @@ QtObject {
             browserLastPort = settings.browserLastPort
         if (typeof settings.simulatorLastDevice === "string")
             simulatorLastDevice = settings.simulatorLastDevice
+        if (typeof settings.androidLastDevice === "string")
+            androidLastDevice = settings.androidLastDevice
+        if (settings.androidAudioInputs && typeof settings.androidAudioInputs === "object"
+                && !Array.isArray(settings.androidAudioInputs)) {
+            var heardInputs = {}
+            for (var heardAvd in settings.androidAudioInputs) {
+                var heardUid = settings.androidAudioInputs[heardAvd]
+                if (typeof heardUid === "string" && heardUid !== "") heardInputs[heardAvd] = heardUid
+            }
+            androidAudioInputs = heardInputs
+        }
         if (["auto", "dark", "light"].indexOf(settings.simulatorPaneTheme) !== -1)
             simulatorPaneTheme = settings.simulatorPaneTheme
         if (simulatorIdleShutdownSteps.indexOf(settings.simulatorIdleShutdownMinutes) !== -1)
@@ -2213,7 +2249,7 @@ QtObject {
             "sidebarGroupBorderColor", "sidebarGroupSelectedBorderColor", "sidebarGroupSelectedBorderProfile",
             "sidebarFrameSize", "sidebarFrameTopBottom", "sidebarFrameColor", "sidebarFrameShininess",
             "sidebarFrameSolid", "sidebarFrameFlat", "sidebarFrameRadius", "translucentWhenInactive", "inactiveTerminalOpacity",
-            "browserLastPort", "simulatorLastDevice", "simulatorPaneTheme", "simulatorIdleShutdownMinutes",
+            "browserLastPort", "simulatorLastDevice", "androidLastDevice", "androidAudioInputs", "simulatorPaneTheme", "simulatorIdleShutdownMinutes",
             "simulatorFrameSize", "simulatorFrameTopBottom", "simulatorFrameColor", "simulatorFrameShininess",
             "simulatorFrameSolid", "simulatorFrameFlat", "simulatorFrameRadius",
             "browserBlockAds", "browserOpensLinks",

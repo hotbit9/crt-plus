@@ -144,6 +144,13 @@ ApplicationWindow {
         terminalTabs.splitSimulatorForAgent(paneSessionId, below, udid, openedBy, openedOrder, done)
     }
 
+    /// Split the pane running `paneSessionId` with an Android pane for an AI
+    /// tool, and call `done(outcome, android, tabId)` once (see
+    /// TerminalTabs.splitAndroidForAgent).
+    function openAndroidForAgent(paneSessionId, below, avd, openedBy, openedOrder, done) {
+        terminalTabs.splitAndroidForAgent(paneSessionId, below, avd, openedBy, openedOrder, done)
+    }
+
     /// Open a link for the pane running `paneSessionId` as a click in its
     /// terminal would, unless `deadline` has passed by then, and call
     /// `done(outcome)` once (see TerminalTabs.openLinkForAgent).
@@ -161,14 +168,19 @@ ApplicationWindow {
         return terminalTabs.simulatorPanes()
     }
 
-    /// The same with the ids of their tabs (see
-    /// TerminalTabs.simulatorPanesWithTabs).
+    /// This window's Android panes (TerminalTabs.androidPanes).
+    function androidPanes() {
+        return terminalTabs.androidPanes()
+    }
+
+    /// This window's simulator and Android panes, with the ids of their tabs
+    /// (see TerminalTabs.simulatorPanesWithTabs).
     function simulatorPanesWithTabs() {
         return terminalTabs.simulatorPanesWithTabs()
     }
 
-    /// Close the simulator pane `simulator` for an AI tool, and call
-    /// `done(outcome)` once (see TerminalTabs.closeSimulatorForAgent).
+    /// Close the simulator or Android pane `simulator` for an AI tool, and
+    /// call `done(outcome)` once (see TerminalTabs.closeSimulatorForAgent).
     function closeSimulatorForAgent(simulator, done) {
         terminalTabs.closeSimulatorForAgent(simulator, done)
     }
@@ -351,6 +363,8 @@ ApplicationWindow {
             leaf.browser.forceActiveFocus()
         else if (leaf.simulator)
             leaf.simulator.forceActiveFocus()
+        else if (leaf.android)
+            leaf.android.forceActiveFocus()
 
         if (_pendingRestoreRefresh && leaf.terminal) {
             _pendingRestoreRefresh = false
@@ -426,6 +440,13 @@ ApplicationWindow {
         if (now - _lastSplitTime < 300) return
         _lastSplitTime = now
         Qt.callLater(function() { terminalTabs.openSimulatorSplit(orientation, "") })
+    }
+    // Split with Android Simulator, guarded as _splitGuarded is.
+    function _splitWithAndroidGuarded(orientation) {
+        var now = Date.now()
+        if (now - _lastSplitTime < 300) return
+        _lastSplitTime = now
+        Qt.callLater(function() { terminalTabs.openAndroidSplit(orientation, "") })
     }
 
     // From the area below the title bar, the whole window before the content
@@ -786,6 +807,18 @@ ApplicationWindow {
         text: qsTr("Split Down with Simulator")
         onTriggered: _splitWithSimulatorGuarded(Qt.Vertical)
     }
+    // An Android emulator's screen beside the focused pane: the AVD shown
+    // last, else one picked (TerminalTabs.openAndroidSplit).
+    Action {
+        id: splitAndroidRightAction
+        text: qsTr("Split Right with Android Simulator")
+        onTriggered: _splitWithAndroidGuarded(Qt.Horizontal)
+    }
+    Action {
+        id: splitAndroidDownAction
+        text: qsTr("Split Down with Android Simulator")
+        onTriggered: _splitWithAndroidGuarded(Qt.Vertical)
+    }
     // The focused pane and its sibling trade places; its parent split turns.
     // _menuPane and _menuPaneInSplit are declared with the name items below.
     Action {
@@ -849,7 +882,7 @@ ApplicationWindow {
         shortcut: "Meta+Alt+T"
         checkable: true
         checked: _menuPaneInSplit && _menuPane.paneHeaderShown
-        enabled: _menuPaneInSplit && !_menuPane.browser && !_menuPane.simulator
+        enabled: _menuPaneInSplit && !_menuPane.browser && !_menuPane.simulator && !_menuPane.android
         // Triggering a checkable action flips `checked` first, which replaces
         // the binding: take the new value, then bind it again so it follows
         // the focused pane.
@@ -959,7 +992,8 @@ ApplicationWindow {
         // a split, so that note can be read or cleared. Only a daemon that
         // keeps tab notes has pane notes, and only a pane with a session: not
         // a browser or simulator pane.
-        enabled: sessionManager.panesSupported && !(_menuPane && (_menuPane.browser || _menuPane.simulator))
+        enabled: sessionManager.panesSupported
+                 && !(_menuPane && (_menuPane.browser || _menuPane.simulator || _menuPane.android))
                  && (_menuPaneInSplit
                      || !!(_menuPane && _menuPane.terminal && _menuPane.terminal.hasNote()))
         onTriggered: Qt.callLater(function() { terminalTabs.openPaneNoteDialog() })
@@ -970,7 +1004,7 @@ ApplicationWindow {
         // Meaningless on a single-pane tab -- that pane already IS the tab --
         // and on a browser or simulator pane, which has no session to move.
         enabled: {
-            if (_menuPane && (_menuPane.browser || _menuPane.simulator)) return false
+            if (_menuPane && (_menuPane.browser || _menuPane.simulator || _menuPane.android)) return false
             var root = terminalTabs.currentRootSplitPane()
             return root ? root.allLeaves().length > 1 : false
         }

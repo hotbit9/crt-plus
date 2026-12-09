@@ -1,0 +1,17 @@
+{
+  "name": "android_settings_display",
+  "platforms": "android",
+  "app": "com.android.settings",
+  "steps": [
+    {"step": "launch", "relaunch": true, "wait_s": 2},
+    {"step": "wait_text", "text": "Network", "timeout_s": 30},
+    {"step": "screenshot", "name": "settings_home"},
+    {"step": "compare", "name": "settings_home", "max_diff_ratio": 0.002},
+    {"step": "tap_text", "text": "Display", "scroll": 4},
+    {"step": "wait_text", "text": "Dark theme", "timeout_s": 10},
+    {"step": "assert_text", "text": "Brightness"},
+    {"step": "press", "button": "back"},
+    {"step": "tap_element", "id": "android:id/title", "optional": true},
+    {"step": "terminate"}
+  ]
+}

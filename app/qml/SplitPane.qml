@@ -36,21 +36,29 @@ Item {
 
     property TerminalContainer terminal: null
     // What a leaf shows: "terminal", "browser" for a web page in place of a
-    // terminal, or "simulator" for a simulated device's screen. A browser or
-    // simulator pane starts no shell and has no session, so no profile, badge
-    // or note of its own either.
+    // terminal, "simulator" for a simulated device's screen, or "android"
+    // for an Android emulator's. A browser, simulator or Android pane starts
+    // no shell and has no session, so no profile, badge or note of its own
+    // either.
     property string paneKind: "terminal"
     readonly property bool isBrowser: isLeaf && paneKind === "browser"
     readonly property bool isSimulator: isLeaf && paneKind === "simulator"
+    readonly property bool isAndroid: isLeaf && paneKind === "android"
     // A browser pane's page (browserComponent), as `terminal` is a terminal
     // pane's: it goes with the pane through splits, promotions and swaps.
     property Item browser: null
     // A simulator pane's screen (simulatorComponent), which goes with its
     // pane as a page does.
     property Item simulator: null
-    // Whether this pane, or one inside it, is a simulator pane: the window
-    // bar's simulator button is lit while the tab in front has one.
-    readonly property bool hasSimulatorPane: isLeaf ? !!simulator
+    // An Android pane's screen (androidComponent), which goes with its pane
+    // as a simulated device's does. Laid out and drawn as a simulator pane
+    // is, with its header, its footer and its frame (Settings > Simulator);
+    // where a simulator pane is named below, so is an Android pane, unless
+    // it says otherwise.
+    property Item android: null
+    // Whether this pane, or one inside it, is a simulator or Android pane: the
+    // window bar's simulator button is lit while the tab in front has one.
+    readonly property bool hasSimulatorPane: isLeaf ? !!simulator || !!android
         : (!!child1 && child1.hasSimulatorPane) || (!!child2 && child2.hasSimulatorPane)
     property QtObject paneProfileSettings: null
     // The profile the pane is drawn in: its own, else the window's.
@@ -119,15 +127,15 @@ Item {
     // simulator pane here, in _panelFrameSize and _panelFrameRadius, which
     // go with its page or device as paneDim does, each until its own in
     // Settings is changed. The new pane of a split starts with neither.
-    readonly property real paneFrameSize: browser || simulator ? _panelFrameSize
+    readonly property real paneFrameSize: browser || simulator || android ? _panelFrameSize
         : paneProfileSettings ? paneProfileSettings.paneFrameSize : -1
-    readonly property real paneFrameRadius: browser || simulator ? _panelFrameRadius
+    readonly property real paneFrameRadius: browser || simulator || android ? _panelFrameRadius
         : paneProfileSettings ? paneProfileSettings.paneScreenRadius : -1
     readonly property bool hasOwnFrame: paneFrameSize >= 0 || paneFrameRadius >= 0
     property real _panelFrameSize: -1
     property real _panelFrameRadius: -1
     function setPaneFrame(size, radius) {
-        if (browser || simulator) {
+        if (browser || simulator || android) {
             _panelFrameSize = size
             _panelFrameRadius = radius
         } else if (paneProfileSettings) {
@@ -151,10 +159,11 @@ Item {
     // neither has a promoted survivor's wrapper (it has no parent pane). A
     // browser pane always has one: it is the page's toolbar; so has a
     // simulator pane, for its device and its buttons.
-    readonly property bool paneHeaderVisible: isLeaf && _alive && (!!parentSplitPane || !!browser || !!simulator)
+    readonly property bool paneHeaderVisible: isLeaf && _alive
+                                              && (!!parentSplitPane || !!browser || !!simulator || !!android)
     // A browser's toolbar is taller, for its buttons and address field, and
     // a simulator pane's for its buttons.
-    readonly property int _paneHeaderBarHeight: browser || simulator ? 36
+    readonly property int _paneHeaderBarHeight: browser || simulator || android ? 36
         : Math.max(20, Math.ceil(paneHeaderLabel.implicitHeight) + 8)
     // The top border of the pane's screen frame. The header sits on it, so the
     // frame stays as thick at the top as at the bottom; only a border thinner
@@ -164,7 +173,7 @@ Item {
     readonly property real _frameSideBorder: {
         var ps = effectiveProfile
         // A page or a simulated screen has no screen frame.
-        if (browser || simulator || !ps || !(ps.frameSize > 0)) return 0
+        if (browser || simulator || android || !ps || !(ps.frameSize > 0)) return 0
         return Utils.frameSideBorder(ps.frameSize, terminalWindow.normalizedWindowScale,
                                      paneArea.width, paneArea.height)
     }
@@ -187,12 +196,13 @@ Item {
     // an expanded pane's, which holds the glyphs that put it back, until it
     // is back in its place.
     readonly property int paneHeaderHeight: paneHeaderVisible
-                                            && (paneHeaderShown || !!browser || !!simulator || _expandDrawn)
+                                            && (paneHeaderShown || !!browser || !!simulator || !!android
+                                                || _expandDrawn)
                                             && !_paneHeaderOnFrame
                                             ? Math.ceil(_paneHeaderBarHeight - _frameTopBorder) : 0
-    // The room a simulator pane's footer (simulatorFooter) takes under its
-    // screen; none for any other pane.
-    readonly property int simulatorFooterHeight: isLeaf && !!simulator ? 30 : 0
+    // The room a simulator or Android pane's footer (simulatorFooter) takes
+    // under its screen; none for any other pane.
+    readonly property int simulatorFooterHeight: isLeaf && (!!simulator || !!android) ? 30 : 0
     /// The "owner/name" of a repository from its remote's url
     /// ("git@github.com:o/n.git", "https://host/o/n"): the last two parts of
     /// its path, without ".git"; "" for none.
@@ -220,6 +230,7 @@ Item {
         if (paneName !== "") return paneName
         if (browser) return browser.startPageShown ? qsTr("Start Page") : (browser.title || browser.address)
         if (simulator) return simulator.shownName
+        if (android) return android.shownName
         if (!terminal) return ""
         return terminalTabs.paneAutoTitle(terminal.title, terminal.currentDir,
                                           terminal.foregroundProcessName, terminal.foregroundProcessLabel)
@@ -279,6 +290,19 @@ Item {
         return _rootPane()._simulatorComponent.createObject(parentItem, props)
     }
     readonly property Component _simulatorComponent: simulatorComponent
+
+    /// An Android pane's screen, made by the root as terminals are, showing
+    /// AVD `avd`; "" picks one (androidComponent). `appearance`, `openedBy`
+    /// and `openedOrder` as for _createSimulator.
+    function _createAndroid(parentItem, avd, appearance, openedBy, openedOrder) {
+        var props = { avd: avd || "", deviceAppearance: appearance || "" }
+        if (openedBy) {
+            props.openedBy = openedBy
+            props.openedOrder = openedOrder || 0
+        }
+        return _rootPane()._androidComponent.createObject(parentItem, props)
+    }
+    readonly property Component _androidComponent: androidComponent
 
     // The page is a native view drawn over the whole window: nothing QML draws
     // covers it, so it is frozen (shown as a still picture in the scene) while
@@ -1101,12 +1125,13 @@ Item {
     }
     // The AI tool it is handed over to, as the tab strip's marker takes it:
     // [{ session, ownerTitle }], empty when it is not handed over. Its header
-    // and its card in the tab sidebar show it. A browser or simulator pane's
-    // is the AI tool that opened it, was handed it or borrows its device
-    // (openedBy), while that tool's session runs in a tab (appRoot.paneHolder);
-    // its session is "", as such a pane has no Take Back from AI.
+    // and its card in the tab sidebar show it. A browser, simulator or
+    // Android pane's is the AI tool that opened it, was handed it or borrows
+    // its device (openedBy), while that tool's session runs in a tab
+    // (appRoot.paneHolder); its session is "", as such a pane has no Take
+    // Back from AI.
     readonly property var handedOver: {
-        var page = browser || simulator
+        var page = browser || simulator || android
         if (page) {
             var holder = page.openedBy !== "" ? appRoot.paneHolder(page.openedBy) : null
             return holder ? [{ session: "", ownerTitle: holder.title }] : []
@@ -1264,6 +1289,14 @@ Item {
             if (showBorder !== false && leaves.length > 1)
                 leaf.flashBorder()
         }
+        // An Android pane: its screen takes the keyboard, and types on the
+        // device (AndroidEmulatorView).
+        if (leaf && leaf.android && leaf._alive) {
+            leaf.android.forceActiveFocus()
+            _emitMainSignals(mainLeaf())
+            if (showBorder !== false && leaves.length > 1)
+                leaf.flashBorder()
+        }
     }
 
     // Push a pane's profile to the window-level profileSettings (and appSettings)
@@ -1335,6 +1368,13 @@ Item {
             focusedForegroundProcessChanged("", "")
             return
         }
+        if (leaf && leaf.android) {
+            // An Android virtual device: its name, and no folder or program.
+            focusedTitleChanged(leaf.android.shownName)
+            focusedCurrentDirChanged("")
+            focusedForegroundProcessChanged("", "")
+            return
+        }
         if (!leaf || !leaf.terminal) return
         focusedTitleChanged(leaf.terminal.title || "")
         focusedCurrentDirChanged(leaf.terminal.currentDir || "")
@@ -1352,6 +1392,8 @@ Item {
             leaf.browser.forceActiveFocus()
         else if (leaf && leaf.simulator)
             leaf.simulator.forceActiveFocus()
+        else if (leaf && leaf.android)
+            leaf.android.forceActiveFocus()
     }
 
     // While split() builds the new pane: its terminal's start runs a nested
@@ -1365,9 +1407,10 @@ Item {
     // a pane opened for an AI tool -- instead of moving it to the new pane.
     // `newTermProps.paneKind` "browser" makes the new pane a web page opening
     // `newTermProps.url` instead of a terminal; "simulator" the screen of the
-    // simulated device `newTermProps.udid` ("" picks one).
+    // simulated device `newTermProps.udid` ("" picks one); "android" the
+    // screen of the Android emulator of AVD `newTermProps.avd` ("" picks one).
     function split(orientation, newTermProps, keepFocus) {
-        if (!isLeaf || !(terminal || browser || simulator) || _splitting) return null
+        if (!isLeaf || !(terminal || browser || simulator || android) || _splitting) return null
         _splitting = true
         try {
             return _splitNow(orientation, newTermProps, keepFocus)
@@ -1391,9 +1434,10 @@ Item {
         var existingTerminal = terminal
         var existingBrowser = browser
         var existingSimulator = simulator
+        var existingAndroid = android
         // What this pane shows, which its first half keeps: its terminal, its
-        // page or its simulated screen.
-        var existingContent = existingTerminal || existingBrowser || existingSimulator
+        // page or its simulated or emulated screen.
+        var existingContent = existingTerminal || existingBrowser || existingSimulator || existingAndroid
         var existingProfile = paneProfileSettings
         var wrapper = _terminalWrapper
 
@@ -1434,10 +1478,14 @@ Item {
             c1.paneKind = "browser"
             c1.browser = existingBrowser
             _rootPane()._connectBrowserToPane(existingBrowser, c1)
-        } else {
+        } else if (existingSimulator) {
             c1.paneKind = "simulator"
             c1.simulator = existingSimulator
             _rootPane()._connectSimulatorToPane(existingSimulator, c1)
+        } else {
+            c1.paneKind = "android"
+            c1.android = existingAndroid
+            _rootPane()._connectAndroidToPane(existingAndroid, c1)
         }
 
         // Clean up wrapper from a previous removeChild. The terminal was just
@@ -1446,6 +1494,7 @@ Item {
             wrapper.terminal = null
             wrapper.browser = null
             wrapper.simulator = null
+            wrapper.android = null
             wrapper.paneProfileSettings = null
             wrapper.visible = false
             wrapper.destroy()
@@ -1485,6 +1534,18 @@ Item {
             // A device asked for is shown as one picked is: booted if it is
             // shut down, and remembered.
             if (termProps.udid) c2.simulator.showDevice(termProps.udid)
+        } else if (termProps.paneKind === "android") {
+            // An Android emulator's screen: no profile, terminal or shell
+            // either, as a simulated device's.
+            c2.paneKind = "android"
+            c2.paneName = (typeof termProps.paneName === "string") ? termProps.paneName : ""
+            c2.paneDim = paneDim
+            c2.paneHeaderShown = headerShown
+            c2.android = _createAndroid(c2, "", "", termProps.openedBy || "", termProps.openedOrder || 0)
+            _rootPane()._connectAndroidToPane(c2.android, c2)
+            // An AVD asked for is shown as one picked is: booted if no
+            // emulator runs it, and remembered.
+            if (termProps.avd) c2.android.showDevice(termProps.avd)
         } else {
             // The new pane takes this one's profile, unless it comes with one of
             // its own: a closed pane put back (TerminalTabs._reopenClosedPane).
@@ -1545,6 +1606,7 @@ Item {
         terminal = null
         browser = null
         simulator = null
+        android = null
         paneKind = "terminal"  // c1 shows what this pane showed
         _terminalWrapper = null
         paneName = ""          // moved to c1 with the terminal
@@ -1682,6 +1744,7 @@ Item {
             terminal = survivor.terminal
             browser = survivor.browser
             simulator = survivor.simulator
+            android = survivor.android
             paneKind = survivor.paneKind
             paneProfileSettings = survivor.paneProfileSettings
             // The name goes with the terminal. When this makes it its tab's
@@ -1710,6 +1773,12 @@ Item {
                 survivor.simulator = null
                 survivor.paneKind = "terminal"
                 _rootPane()._connectSimulatorToPane(simulator, splitPaneRoot)
+            }
+            if (android) {
+                // Nor an Android pane's.
+                survivor.android = null
+                survivor.paneKind = "terminal"
+                _rootPane()._connectAndroidToPane(android, splitPaneRoot)
             }
         } else {
             // Branch promotion: wrap survivor so its terminal descendants never move
@@ -1742,6 +1811,8 @@ Item {
                 leaves[i].browser.visible = true
             if (leaves[i].simulator)
                 leaves[i].simulator.visible = true
+            if (leaves[i].android)
+                leaves[i].android.visible = true
         }
         if (focused === survivor && survivorWasLeaf) focused = splitPaneRoot
         if (keepFocus && (!root.shouldHaveFocus || (focused && root._keyboardElsewhere()))) {
@@ -1822,6 +1893,12 @@ Item {
             node.simulator.visible = false
             node.simulator.destroy()
         }
+        if (node.android) {
+            if (node.android._connectionToken)
+                node.android._connectionToken.valid = false
+            node.android.visible = false
+            node.android.destroy()
+        }
         if (node.paneProfileSettings) node.paneProfileSettings.destroy()
     }
 
@@ -1837,7 +1914,8 @@ Item {
     }
 
     // Explicitly DESTROY all daemon sessions in this subtree, and let go of
-    // a device a simulator pane in it is booting (simulatorComponent _dropBoot)
+    // a device a simulator or Android pane in it is booting
+    // (simulatorComponent and androidComponent _dropBoot)
     function destroyAllSessions() {
         var leaves = allLeaves()
         for (var i = 0; i < leaves.length; i++) {
@@ -1845,6 +1923,8 @@ Item {
                 leaves[i].terminal.closeSession()
             if (leaves[i].simulator)
                 leaves[i].simulator._dropBoot()
+            if (leaves[i].android)
+                leaves[i].android._dropBoot()
         }
     }
 
@@ -1868,7 +1948,8 @@ Item {
     /// A pane of this tab that is part of a split, with a terminal, a page or
     /// a simulated screen.
     function _isSplitLeafOfThisTab(leaf) {
-        return !!(leaf && leaf.isLeaf && leaf._alive && (leaf.terminal || leaf.browser || leaf.simulator)
+        return !!(leaf && leaf.isLeaf && leaf._alive
+                  && (leaf.terminal || leaf.browser || leaf.simulator || leaf.android)
                   && leaf.parentSplitPane && leaf._rootPane() === splitPaneRoot)
     }
 
@@ -1893,7 +1974,8 @@ Item {
         var ratio = siblings ? a.parentSplitPane._splitRatio() : 0
         // What each pane shows, its terminal, its page or its simulated
         // screen, goes with it.
-        var ta = a.terminal || a.browser || a.simulator, tb = b.terminal || b.browser || b.simulator
+        var ta = a.terminal || a.browser || a.simulator || a.android
+        var tb = b.terminal || b.browser || b.simulator || b.android
         var focusedContent = a.isFocused ? ta : (b.isFocused ? tb : null)
         var badgeA = a.paneBadgeCount, badgeB = b.paneBadgeCount
         var idleA = { pending: a._aaIdlePending(), badged: a._aaIdleBadged }
@@ -1930,6 +2012,7 @@ Item {
         swap("terminal")
         swap("browser")
         swap("simulator")
+        swap("android")
         // No previous owner, so nothing is transferred; each pane publishes
         // the flag its terminal already had.
         _connectContentToPane(ta, b)
@@ -2710,6 +2793,7 @@ Item {
         wrapper.terminal = null
         wrapper.browser = null
         wrapper.simulator = null
+        wrapper.android = null
         wrapper.paneProfileSettings = null
         wrapper.visible = false
         wrapper.destroy()
@@ -2790,6 +2874,31 @@ Item {
                 device.isMainPane = true
             return device
         }
+        if (isLeaf && android) {
+            // An Android emulator's screen: which AVD, by its name, the
+            // appearance the pane gives it, and what is the pane's own; no
+            // session. An AI tool's pane also keeps whose it is
+            // (_restoreAndroidLeaf).
+            var avdNode = {
+                "type": "leaf",
+                "kind": "android",
+                "avd": android.avd,
+                "deviceAppearance": android.deviceAppearance,
+                "isFocused": isFocused
+            }
+            if (android.openedBy !== "") {
+                avdNode.openedBy = android.openedBy
+                avdNode.openedOrder = android.openedOrder
+            }
+            if (paneName !== "")
+                avdNode.paneName = paneName
+            avdNode.paneDim = paneDim
+            _saveOwnFrame(avdNode)
+            avdNode.paneHeaderShown = paneHeaderShown
+            if (isMainPane)
+                avdNode.isMainPane = true
+            return avdNode
+        }
         if (isLeaf) {
             var node = {
                 "type": "leaf",
@@ -2862,6 +2971,7 @@ Item {
         for (var i = 0; i < leaves.length; i++) {
             if (leaves[i].browser) return true   // a page open is worth keeping
             if (leaves[i].simulator) return true // so is a simulated device
+            if (leaves[i].android) return true   // and an emulated one
             var t = leaves[i].terminal
             if (!t) continue
             if (t.hasActiveProcess()) return true
@@ -3252,11 +3362,34 @@ Item {
         })
     }
 
+    /// Wire emulated screen `d` to `pane`, the leaf showing it, as a
+    /// simulated one is (_connectSimulatorToPane).
+    function _connectAndroidToPane(d, pane) {
+        d._owningPane = pane
+        var token = { valid: true }
+        if (d._connectionToken) d._connectionToken.valid = false
+        d._connectionToken = token
+        // A press on the screen focuses its pane.
+        d.pressed.connect(function() {
+            if (!token.valid) return
+            if (!pane.isFocused) pane._rootPane().focusPane(pane)
+            else d.forceActiveFocus()
+        })
+        d.shownNameChanged.connect(function() {
+            if (!token.valid) return
+            var root = pane._rootPane()
+            var leaf = root.mainLeaf()
+            if (leaf && leaf.android === d)
+                root.focusedTitleChanged(d.shownName)
+        })
+    }
+
     /// Wire `content`, what leaf `pane` shows now (its terminal, page or
-    /// simulated screen), to it.
+    /// simulated or emulated screen), to it.
     function _connectContentToPane(content, pane) {
         if (pane.terminal === content) _connectTerminalToPane(content, pane)
         else if (pane.browser === content) _connectBrowserToPane(content, pane)
+        else if (pane.android === content) _connectAndroidToPane(content, pane)
         else _connectSimulatorToPane(content, pane)
     }
 
@@ -3318,9 +3451,10 @@ Item {
         // Dark or light as the frame is. A browser's toolbar, drawn in a
         // browser's own greys, as Settings > Web > Toolbar says: Dark, Light,
         // or Automatic, as macOS's appearance is. A simulator pane's header
-        // is drawn as a browser's toolbar, as Settings > Simulator > Pane says.
-        readonly property bool _toolbar: !!splitPaneRoot.browser || !!splitPaneRoot.simulator
-        readonly property bool darkBackground: splitPaneRoot.simulator ? appRoot.simulatorPaneDark
+        // is drawn as a browser's toolbar, as Settings > Simulator > Pane says,
+        // and so is an Android pane's.
+        readonly property bool _toolbar: !!splitPaneRoot.browser || !!splitPaneRoot.simulator || !!splitPaneRoot.android
+        readonly property bool darkBackground: splitPaneRoot.simulator || splitPaneRoot.android ? appRoot.simulatorPaneDark
                                              : splitPaneRoot.browser ? appRoot.browserDark
                                              : Utils.isDark(frameColor)
         readonly property color barColor: _toolbar ? (darkBackground ? "#39393b" : "#ffffff") : frameColor
@@ -3366,10 +3500,11 @@ Item {
         color: splitPaneRoot._paneHeaderOnFrame ? "transparent" : barColor
 
         // A browser pane shows no title: its address field takes the room. A
-        // simulator pane's is its device menu (simulatorDeviceButton).
+        // simulator pane's is its device menu (simulatorDeviceButton), an
+        // Android pane's its AVD menu (androidDeviceButton).
         Text {
             id: paneHeaderLabel
-            visible: !splitPaneRoot.browser && !splitPaneRoot.simulator
+            visible: !splitPaneRoot.browser && !splitPaneRoot.simulator && !splitPaneRoot.android
             anchors.left: parent.left
             anchors.right: paneHeaderRepo.visible ? paneHeaderRepo.left : paneHeaderGlyphs.left
             anchors.leftMargin: splitPaneRoot._paneHeaderTitleInset
@@ -3929,6 +4064,217 @@ Item {
             }
         }
 
+        // An Android pane's title, at the left: its AVD's name (the pane's,
+        // once it is given one) and a chevron, which open the AVDs to show
+        // in the pane (TerminalTabs' androidMenu). Drawn as a simulator
+        // pane's device menu is (simulatorDeviceButton), above the header's
+        // MouseArea, so it gets its own clicks.
+        Item {
+            id: androidDeviceButton
+            readonly property bool hovered: androidDeviceMouse.containsMouse
+            readonly property bool pressed: androidDeviceMouse.pressed
+            readonly property real naturalWidth: androidDeviceName.implicitWidth + 16 + androidDeviceChevron.width
+            // What it keeps in a narrow header before it is cut: up to 100.
+            readonly property real keptWidth: Math.min(naturalWidth, 100)
+            visible: !!splitPaneRoot.android
+            anchors.left: parent.left
+            anchors.leftMargin: 4
+            anchors.verticalCenter: parent.verticalCenter
+            // As wide as its name, up to the device's controls beside it.
+            width: Math.max(0, Math.min(naturalWidth, androidBar.x - 8 - x - androidDeviceControls.room))
+            height: 26
+            Accessible.role: Accessible.ButtonMenu
+            Accessible.name: androidDeviceName.text
+            Rectangle {
+                anchors.fill: parent
+                radius: 6
+                color: paneHeader.darkBackground ? "#ffffff" : "#000000"
+                opacity: androidDeviceButton.pressed ? 0.16 : androidDeviceButton.hovered ? 0.09 : 0
+            }
+            Text {
+                id: androidDeviceName
+                x: 6
+                width: Math.max(0, parent.width - 16 - androidDeviceChevron.width)
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: splitPaneRoot.paneHeaderTitle
+                elide: Text.ElideRight
+                font.pixelSize: 13
+                color: paneHeader.titleColor
+                opacity: splitPaneRoot.isFocused || androidDeviceButton.hovered || paneHeaderMouse.containsMouse
+                         ? 1.0 : 0.6
+            }
+            Image {
+                id: androidDeviceChevron
+                anchors.left: androidDeviceName.right
+                anchors.leftMargin: 4
+                anchors.verticalCenter: parent.verticalCenter
+                source: androidDeviceButton.visible
+                        ? "image://sfsymbol/chevron.down?size=9&mono=1&dark=" + (paneHeader.darkBackground ? "1" : "0")
+                        : ""
+                sourceSize: Qt.size(18, 18)
+                width: 9
+                height: 9
+                fillMode: Image.PreserveAspectFit
+                opacity: androidDeviceName.opacity * 0.8
+            }
+            MouseArea {
+                id: androidDeviceMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: {
+                    splitPaneRoot._rootPane().focusPane(splitPaneRoot)
+                    terminalTabs.showAndroidMenu(androidDeviceButton, splitPaneRoot)
+                }
+            }
+            StyledToolTip {
+                visible: androidDeviceButton.hovered && !androidDeviceButton.pressed
+                delay: 700
+                text: qsTr("Choose Virtual Device")
+                dark: paneHeader.darkBackground
+            }
+        }
+
+        // Beside the AVD's name, the device's own Volume Up and Volume Down
+        // (androidComponent's control()), as a simulator pane's are
+        // (simulatorDeviceControls), and given way to as theirs are.
+        Row {
+            id: androidDeviceControls
+            // What they take of the header: themselves and the gap before them.
+            readonly property real room: visible ? width + 4 : 0
+            visible: !!splitPaneRoot.android
+                     && androidBar.x - 8 - androidDeviceButton.x - androidDeviceButton.keptWidth >= width + 4
+            anchors.left: androidDeviceButton.right
+            anchors.leftMargin: 4
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 2
+            Repeater {
+                model: [{ control: "volumeUp", symbol: "speaker.plus", label: qsTr("Volume Up"),
+                          failed: qsTr("Volume Up Failed") },
+                        { control: "volumeDown", symbol: "speaker.minus", label: qsTr("Volume Down"),
+                          failed: qsTr("Volume Down Failed") }]
+                BrowserButton {
+                    id: androidHeaderControlButton
+                    required property var modelData
+                    symbol: modelData.symbol
+                    label: modelData.label
+                    dark: paneHeader.darkBackground
+                    enabled: !!splitPaneRoot.android && splitPaneRoot.android.canControl
+                    onClicked: {
+                        splitPaneRoot._rootPane().focusPane(splitPaneRoot)
+                        if (splitPaneRoot.android)
+                            splitPaneRoot.android.control(modelData.control, modelData.failed)
+                    }
+                    StyledToolTip {
+                        visible: androidHeaderControlButton.hovered && !androidHeaderControlButton.pressed
+                        delay: 700
+                        text: androidHeaderControlButton.label
+                        dark: paneHeader.darkBackground
+                    }
+                }
+            }
+        }
+
+        // An Android pane's, at the right, as a simulator pane's
+        // (simulatorBar): what its emulator is doing, cut off first in a
+        // narrow header, after the AVD's name and the controls beside it
+        // have kept their widths; Audio Input, which opens the Mac's audio
+        // inputs for the device to hear (TerminalTabs' androidAudioMenu);
+        // the device's appearance, which each click turns to the next of
+        // Unchanged, Automatic, Dark and Light (androidComponent's
+        // deviceAppearance); and Screenshot, which saves a picture of its
+        // screen on the Desktop.
+        Row {
+            id: androidBar
+            visible: !!splitPaneRoot.android
+            anchors.right: paneHeaderGlyphs.left
+            anchors.rightMargin: 6
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 6
+            Text {
+                readonly property real room: paneHeaderGlyphs.x - 6 - 3 * androidBar.spacing
+                                             - androidAudioButton.width - androidAppearanceButton.width
+                                             - androidScreenshotButton.width - 8
+                                             - androidDeviceControls.width - 4
+                                             - androidDeviceButton.keptWidth - androidDeviceButton.x
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.max(0, Math.min(implicitWidth, 200, room))
+                textFormat: Text.PlainText
+                text: splitPaneRoot.android ? splitPaneRoot.android.shortStatus : ""
+                elide: Text.ElideRight
+                font.pixelSize: 12
+                color: paneHeader.textColor
+                opacity: 0.6
+            }
+            BrowserButton {
+                id: androidAudioButton
+                // What the AVD shown hears (androidComponent's
+                // audioInputState): crossed out while it was given none of
+                // the Mac's inputs, filled while one is open, for something
+                // that records on the device.
+                readonly property var heard: splitPaneRoot.android ? splitPaneRoot.android.audioInputState : null
+                anchors.verticalCenter: parent.verticalCenter
+                symbol: !heard ? "mic.slash" : heard.hearing ? "mic.fill" : "mic"
+                label: qsTr("Audio Input")
+                dark: paneHeader.darkBackground
+                // An AVD's input is set whether its emulator runs or not
+                // (androidComponent's setAudioInput).
+                enabled: !!splitPaneRoot.android && splitPaneRoot.android.avd !== ""
+                onClicked: {
+                    splitPaneRoot._rootPane().focusPane(splitPaneRoot)
+                    terminalTabs.showAndroidAudioMenu(androidAudioButton, splitPaneRoot)
+                }
+                StyledToolTip {
+                    visible: androidAudioButton.hovered && !androidAudioButton.pressed
+                    delay: 700
+                    text: androidAudioButton.label
+                    dark: paneHeader.darkBackground
+                }
+            }
+            BrowserButton {
+                id: androidAppearanceButton
+                readonly property string mode: splitPaneRoot.android ? splitPaneRoot.android.deviceAppearance : ""
+                anchors.verticalCenter: parent.verticalCenter
+                symbol: mode === "dark" ? "moon" : mode === "light" ? "sun.max"
+                      : mode === "auto" ? "circle.lefthalf.filled" : "circle.dashed"
+                label: mode === "dark" ? qsTr("Device Appearance: Dark")
+                     : mode === "light" ? qsTr("Device Appearance: Light")
+                     : mode === "auto" ? qsTr("Device Appearance: Automatic")
+                     : qsTr("Device Appearance: Unchanged")
+                dark: paneHeader.darkBackground
+                enabled: !!splitPaneRoot.android
+                onClicked: {
+                    splitPaneRoot._rootPane().focusPane(splitPaneRoot)
+                    if (splitPaneRoot.android) splitPaneRoot.android.nextDeviceAppearance()
+                }
+                StyledToolTip {
+                    visible: androidAppearanceButton.hovered && !androidAppearanceButton.pressed
+                    delay: 700
+                    text: androidAppearanceButton.label
+                    dark: paneHeader.darkBackground
+                }
+            }
+            BrowserButton {
+                id: androidScreenshotButton
+                anchors.verticalCenter: parent.verticalCenter
+                symbol: "camera"
+                label: qsTr("Screenshot")
+                dark: paneHeader.darkBackground
+                enabled: !!splitPaneRoot.android && splitPaneRoot.android.canScreenshot
+                onClicked: {
+                    splitPaneRoot._rootPane().focusPane(splitPaneRoot)
+                    if (splitPaneRoot.android) splitPaneRoot.android.screenshot()
+                }
+                StyledToolTip {
+                    visible: androidScreenshotButton.hovered && !androidScreenshotButton.pressed
+                    delay: 700
+                    text: androidScreenshotButton.label
+                    dark: paneHeader.darkBackground
+                }
+            }
+        }
+
         // A browser pane's toolbar, laid out as a browser's: back, forward,
         // reload (stop while the page loads), with a home page set, home,
         // then history and bookmarks, then a rounded address field, which
@@ -4291,6 +4637,7 @@ Item {
         }
         Row {
             id: simulatorZoomBar
+            visible: !!splitPaneRoot.simulator
             x: 4
             anchors.verticalCenter: parent.verticalCenter
             Row {
@@ -4349,6 +4696,7 @@ Item {
         // header.
         Item {
             id: simulatorDeviceButtons
+            visible: !!splitPaneRoot.simulator
             readonly property bool foldable: !!splitPaneRoot.simulator && splitPaneRoot.simulator.foldable
             readonly property var controls: [{ control: "home", symbol: "house", label: qsTr("Home"),
                                                failed: qsTr("Home Failed") },
@@ -4400,6 +4748,64 @@ Item {
                         visible: deviceButton.hovered && !deviceButton.pressed
                         delay: 700
                         text: deviceButton.label
+                        dark: paneHeader.darkBackground
+                    }
+                }
+            }
+        }
+        // An Android pane's: the device's own controls (androidComponent's
+        // control()), in a simulator pane's order (simulatorDeviceButtons),
+        // Back before them, as Android has it first: Back, Home and Recents
+        // drawn as Android draws them. Each in the middle of an equal share
+        // of the footer, faint while its screen is not up. One the device
+        // does not take says so in the header for a few seconds, `failed`
+        // its words. Volume Up and Volume Down are in the header.
+        Item {
+            id: androidDeviceButtons
+            visible: !!splitPaneRoot.android
+            readonly property var controls: [{ control: "back", symbol: "arrowtriangle.backward",
+                                               label: qsTr("Back"), failed: qsTr("Back Failed") },
+                                             { control: "home", symbol: "circle",
+                                               label: qsTr("Home"), failed: qsTr("Home Failed") },
+                                             { control: "lock", symbol: "lock", label: qsTr("Lock"),
+                                               failed: qsTr("Lock Failed") },
+                                             { control: "rotateLeft", symbol: "rotate.left", label: qsTr("Rotate Left"),
+                                               failed: qsTr("Rotate Failed") },
+                                             { control: "rotateRight", symbol: "rotate.right", label: qsTr("Rotate Right"),
+                                               failed: qsTr("Rotate Failed") },
+                                             { control: "recents", symbol: "square",
+                                               label: qsTr("Recents"), failed: qsTr("Recents Failed") }]
+            // Never less than a button and the gap after it.
+            readonly property real share: Math.max(26, width / controls.length)
+            anchors.left: parent.left
+            anchors.leftMargin: 4
+            anchors.right: parent.right
+            anchors.rightMargin: 4
+            anchors.verticalCenter: parent.verticalCenter
+            height: 24
+            Repeater {
+                model: androidDeviceButtons.controls
+                BrowserButton {
+                    id: androidButton
+                    required property var modelData
+                    required property int index
+                    x: Math.round((index + 0.5) * androidDeviceButtons.share - width / 2)
+                    width: 24
+                    height: 24
+                    symbol: modelData.symbol
+                    symbolSize: 14
+                    label: modelData.label
+                    dark: paneHeader.darkBackground
+                    enabled: !!splitPaneRoot.android && splitPaneRoot.android.canControl
+                    onClicked: {
+                        splitPaneRoot._rootPane().focusPane(splitPaneRoot)
+                        if (splitPaneRoot.android)
+                            splitPaneRoot.android.control(modelData.control, modelData.failed)
+                    }
+                    StyledToolTip {
+                        visible: androidButton.hovered && !androidButton.pressed
+                        delay: 700
+                        text: androidButton.label
                         dark: paneHeader.darkBackground
                     }
                 }
@@ -4574,9 +4980,13 @@ Item {
         target: appSettings
         enabled: splitPaneRoot.isLeaf && (splitPaneRoot._panelFrameSize >= 0 || splitPaneRoot._panelFrameRadius >= 0)
         function onWebFrameSizeChanged() { if (splitPaneRoot.browser) splitPaneRoot._panelFrameSize = -1 }
-        function onSimulatorFrameSizeChanged() { if (splitPaneRoot.simulator) splitPaneRoot._panelFrameSize = -1 }
+        function onSimulatorFrameSizeChanged() {
+            if (splitPaneRoot.simulator || splitPaneRoot.android) splitPaneRoot._panelFrameSize = -1
+        }
         function onWebFrameRadiusChanged() { if (splitPaneRoot.browser) splitPaneRoot._panelFrameRadius = -1 }
-        function onSimulatorFrameRadiusChanged() { if (splitPaneRoot.simulator) splitPaneRoot._panelFrameRadius = -1 }
+        function onSimulatorFrameRadiusChanged() {
+            if (splitPaneRoot.simulator || splitPaneRoot.android) splitPaneRoot._panelFrameRadius = -1
+        }
     }
 
     function _validDim(v) { return typeof v === "number" && v >= 0 && v <= 0.8 }
@@ -4637,9 +5047,9 @@ Item {
         id: paneFrame
         // The focus border's width, which a pane in a split has.
         readonly property real _inset: splitPaneRoot.parentSplitPane ? 1 : 0
-        // A simulator pane's, else a browser pane's: a pane shows one or the
-        // other.
-        readonly property bool _simulator: !!splitPaneRoot.simulator
+        // A simulator or Android pane's, else a browser pane's: a pane shows
+        // one or the other.
+        readonly property bool _simulator: !!splitPaneRoot.simulator || !!splitPaneRoot.android
         x: paneArea.x + _inset
         y: paneArea.y + splitPaneRoot.paneHeaderHeight
         width: paneArea.width - 2 * _inset
@@ -4702,9 +5112,9 @@ Item {
     // drag: a branch, one closing, or a promoted survivor's wrapper, whose
     // content the pane that took it over shows.
     readonly property var _frameEdges: {
-        var content = terminal || browser || simulator
+        var content = terminal || browser || simulator || android
         if (!isLeaf || !_alive || !content || content._owningPane !== splitPaneRoot) return null
-        if (browser || simulator) {
+        if (browser || simulator || android) {
             var fx = paneFrame.x - paneArea.x, fy = paneFrame.y - paneArea.y
             return { left: fx, top: fy, right: fx + paneFrame.width, bottom: fy + paneFrame.height,
                      side: paneFrame.frameSide, ends: paneFrame.frameTopBottom,
@@ -5944,6 +6354,690 @@ Item {
         }
     }
 
+    // An Android pane's content: the screen of the Android emulator that
+    // runs AVD `avd` (AndroidEmulatorView), between the pane's header and its
+    // footer, fitted in the room, and, while it is not shown, what is
+    // happening, in the middle. Laid out and drawn as a simulator pane's
+    // (simulatorComponent), in Settings > Simulator's colours and frame.
+    // Made with no AVD, it picks one once the AVDs are known
+    // (Utils.pickAndroidDevice); one picked, or chosen from the header's AVD menu
+    // (showDevice), is booted if no emulator runs it, and is the one Split
+    // with Android Simulator shows next time. The emulator keeps running
+    // once the pane closes, as a simulated device does, unless the pane
+    // booted it and the boot is not done (_dropBoot); the AVD menu shuts it
+    // down. Its screen takes the keys typed while the pane has the focus
+    // (a FocusScope, so the screen has it as the pane gets it).
+    Component {
+        id: androidComponent
+        FocusScope {
+            id: androidPane
+            // The pane showing this screen, as a terminal's (terminalComponent).
+            property Item _owningPane: null
+            property var _connectionToken: null
+            // The AVD shown, by its name; "" while one is picked.
+            property string avd: ""
+            // What the header shows, "Android Emulator" while none is picked.
+            readonly property string shownName: avd !== "" ? avd : qsTr("Android Emulator")
+            // Waiting for the AVDs, to pick one (avd "").
+            property bool _picking: false
+            // Booting the AVD's emulator, until AndroidEmulators is done: a
+            // boot this pane started.
+            property bool _booting: false
+            // Shutting the emulator down, until AndroidEmulators is done: a
+            // shutdown CRT Plus started (main.qml shutDownAndroid).
+            property bool _shuttingDown: false
+            // Why no AVD could be picked or booted; "" for none.
+            property string _problem: ""
+            // A screenshot asked for and not done yet.
+            property bool _shooting: false
+            // What came of a screenshot, or of an appearance, a button or a
+            // key the device did not take, for a few seconds.
+            property string _note: ""
+            readonly property bool canScreenshot: screen.status === AndroidEmulatorView.Live && !_shooting
+            // The device's controls, in the header and the footer, work
+            // while its screen is up.
+            readonly property bool canControl: screen.status === AndroidEmulatorView.Live
+            // The device's own appearance as this pane gives it, saved with
+            // the pane, as a simulator pane's (simulatorComponent): "", the
+            // default, leaves the device as it is; "auto", the Mac's, given
+            // it again whenever the Mac's changes; "dark"; or "light". Given
+            // whenever the screen comes up (Live, so booted), and when the
+            // header's button changes it.
+            property string deviceAppearance: ""
+            readonly property bool _appearanceFollowsMac: deviceAppearance === "auto"
+            // The Mac's appearance, for "auto".
+            property bool _macDark: Qt.styleHints.colorScheme === Qt.ColorScheme.Dark
+            on_MacDarkChanged: if (_appearanceFollowsMac) _giveAppearance()
+            // Appearances asked for this AVD and not answered yet.
+            property int _appearancesWaiting: 0
+            // The header's word for what the emulator is doing.
+            readonly property string shortStatus: {
+                if (_note !== "") return _note
+                if (_picking) return qsTr("Looking…")
+                if (_booting) return qsTr("Booting…")
+                if (_shuttingDown) return qsTr("Shutting Down…")
+                if (_problem !== "") return qsTr("Failed")
+                switch (screen.status) {
+                case AndroidEmulatorView.NoSdk: return qsTr("No Android SDK")
+                case AndroidEmulatorView.NotRunning: return qsTr("Not Running")
+                case AndroidEmulatorView.Connecting: return qsTr("Connecting…")
+                case AndroidEmulatorView.Live: return qsTr("Live")
+                default: return qsTr("Failed")
+                }
+            }
+            // What the middle of the pane says while the screen is not shown.
+            readonly property string _centreText: {
+                if (_picking) return qsTr("Looking for an Android virtual device…")
+                if (_problem !== "") return _problem
+                if (_booting) return qsTr("Booting %1…").arg(shownName)
+                if (_shuttingDown) return qsTr("Shutting down %1…").arg(shownName)
+                return screen.statusMessage
+            }
+            // A press on it, for its pane (SplitPane._connectAndroidToPane).
+            signal pressed()
+
+            // The pane as AI tools know it (main.qml carryOutBrowserRequest,
+            // SimulatorTools.js), as a simulator pane is known
+            // (simulatorComponent): the same tools act in both, `platform`
+            // telling them apart. Its id is minted once as it is made, and
+            // goes with it through splits, promotions and swaps.
+            readonly property string platform: "android"
+            readonly property string simulatorId: terminalTabs._mintWindowUuid()
+            // The session of the AI tool that opened it, which alone may act
+            // in it, and how many simulator panes, of either kind, AI tools
+            // had opened by then; "" and 0 for one the person opened. Saved
+            // with the layout (captureSplitTree).
+            property string openedBy: ""
+            property int openedOrder: 0
+            // The screen is always fitted in the pane: the zoom an AI tool
+            // reads.
+            readonly property string zoom: "fit"
+            // The pane is going with its tab or its pane: an AI tool's action
+            // still waiting on it is answered then.
+            signal gone()
+            Component.onDestruction: gone()
+
+            /// Show AVD `name`, booting its emulator if none runs it; Split
+            /// with Android Simulator shows it next time. The header's AVD
+            /// menu calls it (TerminalTabs' androidMenu).
+            function showDevice(name) {
+                _picking = false
+                _problem = ""
+                _note = ""
+                if (name !== avd) {
+                    // A boot, shutdown, screenshot or appearance of the AVD
+                    // shown before is no longer waited for: its result is
+                    // that AVD's. One this pane is still booting is shut
+                    // down, unless another pane shows it (_dropBoot).
+                    _dropBoot()
+                    _shuttingDown = false
+                    _shooting = false
+                    _appearancesWaiting = 0
+                }
+                avd = name
+                appSettings.androidLastDevice = name
+                // Read now, not from the AVDs looked up last: an emulator
+                // that runs is shown, not started a second time.
+                if (!androidEmulators.isRunning(name)) boot()
+            }
+            /// Boot the AVD shown; not while a shutdown of it runs, which
+            /// would end the boot.
+            function boot() {
+                if (avd === "" || _booting || _shuttingDown) return
+                _booting = true
+                _problem = ""
+                androidEmulators.boot(avd)
+            }
+            /// Let go of the AVD's boot, when this pane started one that is
+            /// not done: its emulator is shut down, unless another Android
+            /// pane shows the AVD (main.qml shutDownAndroidUnlessShown).
+            /// Showing another AVD calls it, and so does closing the pane
+            /// (SplitPane.destroyAllSessions).
+            function _dropBoot() {
+                if (!_booting) return
+                _booting = false
+                appRoot.shutDownAndroidUnlessShown(avd)
+            }
+            /// The header's screenshot: the frame shown now, saved on the
+            /// Desktop, as a simulator pane's is.
+            function screenshot() {
+                if (!canScreenshot) return
+                _shooting = true
+                _note = ""
+                var shown = avd
+                screen.saveScreenshotToDesktop(function(ok, error) {
+                    if (shown !== androidPane.avd || !androidPane._shooting) return
+                    androidPane._shooting = false
+                    androidPane._note = ok ? qsTr("Saved to the Desktop") : qsTr("Screenshot Failed")
+                    androidNoteTimer.restart()
+                })
+            }
+            /// One of the device's controls, from the header or the footer:
+            /// "back", "home", "recents", "lock" (the power button),
+            /// "volumeUp", "volumeDown", "rotateLeft" or "rotateRight", as a
+            /// simulator pane's control() names them. Should the device not
+            /// take it, the header says `failed` for a few seconds; not once
+            /// another AVD is shown.
+            function control(name, failed) {
+                if (!canControl) return
+                var shown = avd
+                var done = function(ok) {
+                    if (ok || shown !== androidPane.avd) return
+                    androidPane._note = failed
+                    androidNoteTimer.restart()
+                }
+                switch (name) {
+                case "back": screen.pressButton(AndroidEmulatorView.Back, done); break
+                case "home": screen.pressButton(AndroidEmulatorView.Home, done); break
+                case "recents": screen.pressButton(AndroidEmulatorView.Recents, done); break
+                case "lock": screen.pressButton(AndroidEmulatorView.Power, done); break
+                case "volumeUp": screen.pressButton(AndroidEmulatorView.VolumeUp, done); break
+                case "volumeDown": screen.pressButton(AndroidEmulatorView.VolumeDown, done); break
+                case "rotateLeft": screen.rotateLeft(done); break
+                case "rotateRight": screen.rotateRight(done); break
+                }
+            }
+            /// The header's appearance button: the next of Unchanged,
+            /// Automatic, Dark and Light, given to the device at once if it is
+            /// up; Unchanged leaves it as it is now.
+            function nextDeviceAppearance() {
+                deviceAppearance = deviceAppearance === "auto" ? "dark"
+                                 : deviceAppearance === "dark" ? "light"
+                                 : deviceAppearance === "light" ? "" : "auto"
+                _giveAppearance()
+            }
+            /// Give the device the appearance this pane gives it, while its
+            /// screen is up; nothing while it is left Unchanged, nor for an
+            /// AVD not running or not chosen yet. Returns the one asked for,
+            /// "dark" or "light", or "" for none.
+            function _giveAppearance() {
+                if (deviceAppearance === "" || avd === "" || screen.status !== AndroidEmulatorView.Live) return ""
+                _appearancesWaiting++
+                var asked = _appearanceFollowsMac ? (_macDark ? "dark" : "light") : deviceAppearance
+                androidEmulators.setAppearance(avd, asked)
+                return asked
+            }
+            // What the AVD shown hears, for its microphone, as
+            // AndroidMicrophones has it (its states): input, the uid of the
+            // Mac's audio input it was given, and how that goes; null while
+            // it was given none, as an AVD starts out. The AVD's, not this
+            // pane's: every pane that shows the AVD has the same.
+            readonly property var audioInputState: avd !== "" ? (androidMicrophones.states[avd] || null) : null
+            /// Has the AVD shown hear the Mac's audio input `uid`, one
+            /// AndroidMicrophones' inputs() lists; "" for none again. The
+            /// header's audio input menu calls it (TerminalTabs'
+            /// androidAudioMenu). Kept with the settings, by the AVD's name
+            /// (appSettings.androidAudioInputs): the device hears it whenever
+            /// its emulator and CRT Plus run.
+            function setAudioInput(uid) {
+                if (avd !== "") appSettings.setAndroidAudioInput(avd, uid)
+            }
+            function _pick() {
+                _picking = false
+                var chosen = Utils.pickAndroidDevice(androidEmulators.devices, appSettings.androidLastDevice)
+                if (chosen === "")
+                    _problem = androidEmulators.error !== "" ? androidEmulators.error
+                                                             : qsTr("No Android virtual device is available")
+                else
+                    showDevice(chosen)
+            }
+            Component.onCompleted: {
+                if (avd !== "") return
+                _picking = true
+                androidEmulators.refresh()
+            }
+
+            // ---- What AI tools do here (SimulatorTools.js), as in a
+            // simulator pane (simulatorComponent), each as the person's
+            // button or menu does it. A `done` is called once, with (ok,
+            // error) unless it says otherwise; not once the pane is gone.
+            // A point is a pixel of the screen as it is seen, turned with
+            // the device (AndroidEmulatorView), as adb's input command and
+            // uiautomator's bounds count them.
+
+            /// done() once what the pane says of its device is so now, or a
+            /// few seconds on when the device does not answer: a pane not
+            /// shown has stopped following it (AndroidEmulatorView::follow).
+            /// With `use`, for a tool that goes on to use the device, it is
+            /// followed for a while after. Called before any of the others
+            /// (SimulatorTools' _whenCurrent). A boot or a shutdown this pane
+            /// waits for is known without it.
+            function agentCurrent(use, done) {
+                var known = _booting || _shuttingDown
+                screen.follow(use, function() { if (!known) done() })
+                if (known) done()
+            }
+            /// The pane as SIMULATOR_LIST lists it, but for its id, its tab and
+            /// whose it is, which SimulatorTools adds; its AVD's adb serial
+            /// while an emulator runs it. "live" only while its screen is the
+            /// device's now (agentCurrent).
+            function agentState() {
+                var live = screen.status === AndroidEmulatorView.Live && screen.isCurrent()
+                // As the header says it (shortStatus), in a simulator pane's
+                // words where they mean the same: no emulator running the
+                // AVD is "not booted", as a simulated device shut down.
+                var status, problem = ""
+                if (_picking) status = "looking"
+                else if (_shuttingDown) status = "shutting down"
+                else if (live) status = "live"
+                else if (_booting) status = "booting"
+                else if (_problem !== "") { status = "failed"; problem = _problem }
+                else {
+                    switch (screen.status) {
+                    case AndroidEmulatorView.NoSdk: status = "no android sdk"; problem = screen.statusMessage; break
+                    case AndroidEmulatorView.NotRunning: status = "not booted"; break
+                    case AndroidEmulatorView.Connecting: status = "connecting"; break
+                    case AndroidEmulatorView.Live: status = "connecting"; problem = "its screen does not answer"; break
+                    default: status = "failed"; problem = screen.statusMessage
+                    }
+                }
+                var state = { platform: "android", device: avd, avd: avd, status: status,
+                              appearance: deviceAppearance === "" ? "unchanged" : deviceAppearance, zoom: zoom }
+                var serial = avd !== "" ? androidEmulators.serialOf(avd) : ""
+                if (serial !== "") state.serial = serial
+                if (problem !== "") state.problem = problem
+                if (live) {
+                    state.width = screen.screenSize.width
+                    state.height = screen.screenSize.height
+                    state.orientation = ["portrait", "landscape_left", "portrait_upside_down",
+                                         "landscape_right"][screen.orientation] || "portrait"
+                }
+                return state
+            }
+            /// The AVD's name; "" while none is picked.
+            function agentDeviceName() { return avd }
+            /// A finger down at (x, y) and lifted 50 ms later.
+            function agentTap(x, y, done) { screen.tap(x, y, done) }
+            /// A finger dragged from (x1, y1) to (x2, y2) over `ms`.
+            function agentSwipe(x1, y1, x2, y2, ms, done) { screen.swipe(x1, y1, x2, y2, ms, done) }
+            /// A finger held still at (x, y) for `ms`, then lifted: a swipe
+            /// that goes nowhere (AndroidEmulatorView::swipe).
+            function agentLongPress(x, y, ms, done) { screen.swipe(x, y, x, y, ms, done) }
+            /// `text` typed into what has the device's keyboard focus, then
+            /// `key` ("return", "tab", "escape", "backspace", "delete", "up",
+            /// "down", "left" or "right"; "" for none) pressed `times` times.
+            function agentType(text, key, times, done) {
+                var keys = { "return": AndroidEmulatorView.ReturnKey, "tab": AndroidEmulatorView.TabKey,
+                             "escape": AndroidEmulatorView.EscapeKey, "backspace": AndroidEmulatorView.BackspaceKey,
+                             "delete": AndroidEmulatorView.DeleteKey, "up": AndroidEmulatorView.UpKey,
+                             "down": AndroidEmulatorView.DownKey, "left": AndroidEmulatorView.LeftKey,
+                             "right": AndroidEmulatorView.RightKey }
+                var pressKey = function() {
+                    if (key === "") done(true, "")
+                    else if (keys[key] === undefined) done(false, "The keyboard has no such key")
+                    else screen.pressKey(keys[key], times, done)
+                }
+                if (text === "") {
+                    pressKey()
+                    return
+                }
+                screen.typeText(text, function(ok, error) {
+                    if (ok) pressKey()
+                    else done(false, error)
+                })
+            }
+            /// The index of the first character of `text` agentType cannot
+            /// type, or -1.
+            function agentUntypableAt(text) { return screen.untypableAt(text) }
+            /// The frame shown now as a PNG in the app's temp folder; `done`
+            /// is called with (ok, error, result), result { path, width,
+            /// height, pointWidth, pointHeight }
+            /// (AndroidEmulatorView::saveScreenshot). Not the header's
+            /// screenshot, which is saved on the Desktop.
+            function agentScreenshot(done) { screen.saveScreenshot(done) }
+            /// One of the device's buttons, as the header and the footer press
+            /// it, by a simulator pane's names where Android has the button:
+            /// "home", "back", "lock" (the power button), "volume_up",
+            /// "volume_down", or "app_switcher" (Recents).
+            function agentPress(button, done) {
+                switch (button) {
+                case "home": screen.pressButton(AndroidEmulatorView.Home, done); return
+                case "back": screen.pressButton(AndroidEmulatorView.Back, done); return
+                case "lock": screen.pressButton(AndroidEmulatorView.Power, done); return
+                case "volume_up": screen.pressButton(AndroidEmulatorView.VolumeUp, done); return
+                case "volume_down": screen.pressButton(AndroidEmulatorView.VolumeDown, done); return
+                case "app_switcher": screen.pressButton(AndroidEmulatorView.Recents, done); return
+                }
+                done(false, "The device has no such button")
+            }
+            /// Turn, boot or shut down the device, as the footer and the AVD
+            /// menu do: "rotate_left", "rotate_right", "boot" or "shut_down".
+            function agentDevice(action, done) {
+                switch (action) {
+                case "rotate_left": screen.rotateLeft(done); return
+                case "rotate_right": screen.rotateRight(done); return
+                case "boot": _agentBoot(done); return
+                case "shut_down": _agentShutDown(done); return
+                case "shake": case "fold": case "half_open": case "open":
+                    done(false, "An Android virtual device cannot " + action.replace("_", " ")
+                                + " here: shake, fold, half_open and open are for simulated Apple devices")
+                    return
+                }
+                done(false, "The device cannot do that")
+            }
+            /// Boot the AVD shown, as the Boot button does; done once its
+            /// emulator says Android has booted, or at once when its screen is
+            /// up. The handlers below keep their own reference to
+            /// androidEmulators: they may run once the pane is gone.
+            function _agentBoot(done) {
+                if (avd === "") {
+                    done(false, "No virtual device is shown yet")
+                    return
+                }
+                if (screen.status === AndroidEmulatorView.Live && !_shuttingDown) {
+                    done(true, "")
+                    return
+                }
+                if (_shuttingDown) {
+                    done(false, "The device is being shut down: boot it once it is")
+                    return
+                }
+                var device = avd, emulators = androidEmulators
+                var finished = function(name, ok, error) {
+                    if (name !== device) return
+                    emulators.bootFinished.disconnect(finished)
+                    done(ok, error)
+                }
+                emulators.bootFinished.connect(finished)
+                // One this pane started already is waited for as it is.
+                if (!_booting) boot()
+            }
+            /// Shut the AVD's emulator down, as the AVD menu does (main.qml
+            /// shutDownAndroid); done once its process has ended.
+            function _agentShutDown(done) {
+                if (avd === "") {
+                    done(false, "No virtual device is shown yet")
+                    return
+                }
+                var device = avd, emulators = androidEmulators
+                var finished = function(name, ok, error) {
+                    if (name !== device) return
+                    emulators.shutdownFinished.disconnect(finished)
+                    done(ok, error)
+                }
+                emulators.shutdownFinished.connect(finished)
+                appRoot.shutDownAndroid(device)
+            }
+            /// Set the appearance this pane gives its device, as the header's
+            /// button does: "unchanged", "auto", "dark" or "light". `done` is
+            /// called with (given, error), as a simulator pane's
+            /// agentAppearance calls it.
+            function agentAppearance(appearance, done) {
+                deviceAppearance = appearance === "unchanged" ? "" : appearance
+                var device = avd, emulators = androidEmulators
+                var asked = _giveAppearance()
+                if (asked === "") {
+                    done(false, "")
+                    return
+                }
+                // Answered in the order asked: the first answer for this
+                // AVD and appearance is this one's, or one just like it.
+                var finished = function(name, given, ok, error) {
+                    if (name !== device || given !== asked) return
+                    emulators.appearanceFinished.disconnect(finished)
+                    done(ok, ok ? "" : error)
+                }
+                emulators.appearanceFinished.connect(finished)
+            }
+            /// Which of the Mac's audio inputs the AVD shown hears, and the
+            /// ones it can hear: with `uid` not null, the AVD given that one
+            /// first, "" for none, as the header's audio input menu does
+            /// (setAudioInput). `done` is called with (ok, error, state):
+            /// state.input is the uid heard, "" for none; state.inputs the
+            /// Mac's audio inputs (AndroidMicrophones' inputs()); and
+            /// running, helper, recordings and error what audioInputState
+            /// says. Not ok only while no device is shown, said at once;
+            /// else answered from the event loop: a lookup on its next
+            /// turn, an input given once the device's helper has its mix,
+            /// so that what records next hears it from its start, or cannot
+            /// have it (no emulator runs the AVD, or `error` says why), or
+            /// audioInputWaitMs have passed, which a tool's call outlasts
+            /// (BROWSER_DEFAULT_TIMEOUT_MS).
+            function agentAudioInput(uid, done) {
+                if (avd === "") {
+                    done(false, "No device is shown yet", {})
+                    return
+                }
+                if (uid !== null) setAudioInput(uid)
+                var wait = uid !== null && uid !== "" ? audioInputWaitMs : 0
+                _audioWaiters = _audioWaiters.concat([{ until: Date.now() + wait, done: done }])
+                audioWaitTimer.start()
+            }
+            readonly property int audioInputWaitMs: 6000
+            // agentAudioInput's callers still waiting, { until, done } each:
+            // dropped with the pane, whose `gone` answers their requests.
+            property var _audioWaiters: []
+            Timer {
+                id: audioWaitTimer
+                interval: 100
+                repeat: true
+                onTriggered: {
+                    var heard = androidPane.audioInputState
+                    var settled = !heard || !heard.running || heard.helper || heard.error !== ""
+                    var now = Date.now()
+                    var due = [], left = []
+                    androidPane._audioWaiters.forEach(function(w) {
+                        if (settled || now >= w.until) due.push(w)
+                        else left.push(w)
+                    })
+                    androidPane._audioWaiters = left
+                    if (left.length === 0) stop()
+                    if (due.length === 0) return
+                    var state = { input: heard ? heard.input : "", inputs: androidMicrophones.inputs(),
+                                  running: !!heard && heard.running, helper: !!heard && heard.helper,
+                                  recordings: heard ? heard.recordings : 0, error: heard ? heard.error : "" }
+                    due.forEach(function(w) { w.done(true, "", state) })
+                }
+            }
+            /// Show AVD `name`, as the AVD menu does; "" leaves it as it is.
+            /// The screen is always fitted: no zoom.
+            function agentShow(name) {
+                if (name !== "" && name !== avd) showDevice(name)
+            }
+            /// done(serial) with the adb serial of the emulator running the
+            /// AVD (emulator-<port>): at once when one runs it, else once one
+            /// does, else done("") once `ms` have passed. An emulator just
+            /// started says its port a few seconds in, in the file
+            /// AndroidEmulators reads (serialOf).
+            function agentAwaitSerial(ms, done) {
+                var serial = avd !== "" ? androidEmulators.serialOf(avd) : ""
+                if (serial !== "" || ms <= 0) {
+                    done(serial)
+                    return
+                }
+                _serialWaiters = _serialWaiters.concat([{ until: Date.now() + ms, done: done }])
+                serialWaitTimer.start()
+            }
+            // agentAwaitSerial's callers still waiting, { until, done } each:
+            // dropped with the pane, whose `gone` answers their requests.
+            property var _serialWaiters: []
+            Timer {
+                id: serialWaitTimer
+                interval: 250
+                repeat: true
+                onTriggered: {
+                    var serial = androidPane.avd !== "" ? androidEmulators.serialOf(androidPane.avd) : ""
+                    var now = Date.now()
+                    var due = [], left = []
+                    androidPane._serialWaiters.forEach(function(w) {
+                        if (serial !== "" || now >= w.until) due.push(w)
+                        else left.push(w)
+                    })
+                    androidPane._serialWaiters = left
+                    if (left.length === 0) stop()
+                    due.forEach(function(w) { w.done(serial) })
+                }
+            }
+            Connections {
+                target: androidEmulators
+                function onDevicesChanged() {
+                    if (androidPane._picking) androidPane._pick()
+                }
+                // Answered in the order asked (AndroidEmulators::setAppearance):
+                // only the last answer counts, the ones before it were set over.
+                function onAppearanceFinished(name, appearance, ok, error) {
+                    if (name !== androidPane.avd || androidPane._appearancesWaiting === 0) return
+                    androidPane._appearancesWaiting--
+                    if (ok || androidPane._appearancesWaiting > 0) return
+                    androidPane._note = qsTr("Appearance Failed")
+                    androidNoteTimer.restart()
+                }
+                function onBootFinished(name, ok, error) {
+                    if (!androidPane._booting || name !== androidPane.avd) return
+                    androidPane._booting = false
+                    if (!ok) androidPane._problem = error
+                }
+                function onShutdownFinished(name, ok, error) {
+                    if (!androidPane._shuttingDown || name !== androidPane.avd) return
+                    androidPane._shuttingDown = false
+                    if (ok) return
+                    androidPane._problem = error
+                }
+            }
+            // The AVD shown is being shut down, from this pane's menu or
+            // another's: a boot this pane started is over, as the shutdown
+            // ends it.
+            Connections {
+                target: appRoot
+                function onAndroidShuttingDown(name) {
+                    if (name !== androidPane.avd) return
+                    androidPane._booting = false
+                    androidPane._problem = ""
+                    androidPane._shuttingDown = true
+                }
+            }
+            Timer {
+                id: androidNoteTimer
+                interval: 3000
+                onTriggered: androidPane._note = ""
+            }
+
+            // Inside the focus border, which a pane in a split has, between
+            // the header and the footer, which cover the border, as a
+            // simulator pane's screen is; never expanded either.
+            readonly property real _inset: _owningPane && _owningPane.parentSplitPane ? 1 : 0
+            anchors.fill: parent
+            anchors.topMargin: _owningPane ? _owningPane.paneHeaderHeight - _owningPane._expandUp : 0
+            anchors.leftMargin: _inset - (_owningPane ? _owningPane._expandLeft : 0)
+            anchors.rightMargin: _inset - (_owningPane ? _owningPane._expandRight : 0)
+            anchors.bottomMargin: _owningPane ? _owningPane.simulatorFooterHeight - _owningPane._expandDown : _inset
+            // The pane's Simulator Frame's borders, drawn over the edges of
+            // this item (SplitPane's paneFrame): the room for the screen is
+            // inside them.
+            readonly property real _frameSide: _owningPane ? _owningPane._paneFrameSide : 0
+            readonly property real _frameTopBottom: _owningPane ? _owningPane._paneFrameTopBottom : 0
+            // Room for the body round the screen.
+            readonly property real _bodyRoom: 22
+
+            // Settings > Simulator > Pane.
+            Rectangle {
+                anchors.fill: parent
+                color: appRoot.simulatorPaneDark ? "#1c1c1d" : "#ececef"
+            }
+            // A press beside the screen, also on the frame.
+            TapHandler {
+                onPressedChanged: if (pressed) androidPane.pressed()
+            }
+            Item {
+                id: androidScreenArea
+                anchors.fill: parent
+                anchors.leftMargin: androidPane._frameSide
+                anchors.rightMargin: androidPane._frameSide
+                anchors.topMargin: androidPane._frameTopBottom
+                anchors.bottomMargin: androidPane._frameTopBottom
+                clip: true
+
+                // A plain body round the screen, as a simulator pane draws
+                // one, so the screen reads as a device whatever the pane's
+                // colours. The screen is fitted in `screen` as
+                // AndroidEmulatorView fits it, turned as the device is held;
+                // its corners are rounded by the view (cornerRadius), and
+                // the body's by as much more as the bezel is wide.
+                Rectangle {
+                    readonly property real _scale: screen.screenSize.width > 0 && screen.screenSize.height > 0
+                            ? Math.min(screen.width / screen.screenSize.width, screen.height / screen.screenSize.height) : 0
+                    readonly property real _w: screen.screenSize.width * _scale
+                    readonly property real _h: screen.screenSize.height * _scale
+                    readonly property real _bezel: 10
+                    visible: screen.status === AndroidEmulatorView.Live && _scale > 0
+                    x: screen.x + (screen.width - _w) / 2 - _bezel
+                    y: screen.y + (screen.height - _h) / 2 - _bezel
+                    width: _w + 2 * _bezel
+                    height: _h + 2 * _bezel
+                    radius: screen.cornerRadius + _bezel
+                    color: "#0b0b0c"
+                    border.width: 1
+                    border.color: appRoot.simulatorPaneDark ? "#48484a" : "#2c2c2e"
+                }
+                AndroidEmulatorView {
+                    id: screen
+                    x: androidPane._bodyRoom
+                    y: androidPane._bodyRoom
+                    width: Math.max(0, androidScreenArea.width - 2 * androidPane._bodyRoom)
+                    height: Math.max(0, androidScreenArea.height - 2 * androidPane._bodyRoom)
+                    // Its keys while the pane has the focus (FocusScope).
+                    focus: true
+                    avd: androidPane.avd
+                    // A phone's rounded screen, as near as a plain rounding
+                    // goes: the emulator's frames have square corners.
+                    readonly property real _shownWidth: screenSize.width > 0 && screenSize.height > 0
+                            ? Math.min(width, height * screenSize.width / screenSize.height) : 0
+                    readonly property real _shownHeight: screenSize.width > 0 && screenSize.height > 0
+                            ? Math.min(height, width * screenSize.height / screenSize.width) : 0
+                    cornerRadius: Math.min(_shownWidth, _shownHeight) * 0.07
+                    // Its screen is followed while it shows: not while its tab is
+                    // not in front (hidden), nor while its window is minimised,
+                    // but for an AI tool that uses it (agentCurrent).
+                    active: terminalWindow.visibility !== Window.Minimized
+                            && terminalWindow.visibility !== Window.Hidden
+                    // A press on the screen; the view takes it too, as a touch.
+                    TapHandler {
+                        onPressedChanged: if (pressed) androidPane.pressed()
+                    }
+                    onNoKeyboard: {
+                        androidPane._note = qsTr("No Keyboard in This AVD")
+                        androidNoteTimer.restart()
+                    }
+                    // A key or a touch of the person's not taken: the
+                    // buttons say their own (control()).
+                    onControlFailed: function(error) {
+                        androidPane._note = qsTr("Failed")
+                        androidNoteTimer.restart()
+                    }
+                    // The screen come up: the device given the pane's
+                    // appearance, as a simulator pane's is.
+                    onStatusChanged: if (status === AndroidEmulatorView.Live) androidPane._giveAppearance()
+                }
+            }
+            // In the room for the screen, inside the frame.
+            Column {
+                anchors.centerIn: androidScreenArea
+                width: Math.min(androidScreenArea.width - 32, 360)
+                spacing: 12
+                visible: screen.status !== AndroidEmulatorView.Live
+                Text {
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
+                    text: androidPane._centreText
+                    font.pixelSize: 13
+                    color: appRoot.simulatorPaneDark ? "#e8e8ea" : "#1c1c1e"
+                    opacity: 0.7
+                }
+                Button {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    visible: screen.status === AndroidEmulatorView.NotRunning && !androidPane._booting
+                             && !androidPane._shuttingDown && androidPane._problem === ""
+                             && androidPane.avd !== ""
+                    text: qsTr("Boot")
+                    focusPolicy: Qt.NoFocus
+                    onClicked: androidPane.boot()
+                }
+            }
+        }
+    }
+
     // Restore a split tree from saved state (session persistence).
     // tabMeta is forwarded to every leaf — see _restoreLeaf().
     function restoreFromTree(tree, tabMeta) {
@@ -6015,6 +7109,10 @@ Item {
         }
         if (leafData.kind === "simulator") {
             _restoreSimulatorLeaf(leafData)
+            return
+        }
+        if (leafData.kind === "android") {
+            _restoreAndroidLeaf(leafData)
             return
         }
         var ps
@@ -6156,6 +7254,40 @@ Item {
         simulator = d
         _restoreOwnFrame(leafData)
         _rootPane()._connectSimulatorToPane(d, splitPaneRoot)
+        isFocused = leafData.isFocused || false
+    }
+
+    /// A saved Android pane: it shows its AVD again, by its name, and its
+    /// emulator's screen if one runs it, else the Boot button: nothing is
+    /// started as the layout comes back. No profile, session or shell. A
+    /// name missing or not one an AVD can have picks an AVD, as a new pane
+    /// does.
+    function _restoreAndroidLeaf(leafData) {
+        paneKind = "android"
+        paneName = (typeof leafData.paneName === "string") ? leafData.paneName : ""
+        paneDim = _validDim(leafData.paneDim) ? leafData.paneDim : appSettings.unfocusedPaneDim
+        paneHeaderShown = typeof leafData.paneHeaderShown === "boolean"
+                ? leafData.paneHeaderShown : appSettings.paneHeadersShown
+        isMainPane = leafData.isMainPane === true
+        // As AndroidEmulators takes a name (validAvdName).
+        var avd = typeof leafData.avd === "string" && /^[A-Za-z0-9._][A-Za-z0-9._-]{0,199}$/.test(leafData.avd)
+                ? leafData.avd : ""
+        var appearance = ["auto", "dark", "light"].indexOf(leafData.deviceAppearance) !== -1
+                ? leafData.deviceAppearance : ""
+        // As a simulator pane's (_restoreSimulatorLeaf): AI tools count both
+        // kinds of pane they open alike.
+        var openedBy = _validSessionId(leafData.openedBy) ? leafData.openedBy : ""
+        var openedOrder = 0
+        if (openedBy !== "" && Number.isInteger(leafData.openedOrder) && leafData.openedOrder > 0
+                && leafData.openedOrder <= 2147483647) {
+            openedOrder = leafData.openedOrder
+            if (openedOrder > appRoot._simulatorPanesOpened)
+                appRoot._simulatorPanesOpened = openedOrder
+        }
+        var d = _createAndroid(splitPaneRoot, avd, appearance, openedBy, openedOrder)
+        android = d
+        _restoreOwnFrame(leafData)
+        _rootPane()._connectAndroidToPane(d, splitPaneRoot)
         isFocused = leafData.isFocused || false
     }
 

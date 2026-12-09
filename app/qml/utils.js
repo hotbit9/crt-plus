@@ -405,3 +405,19 @@ function pickSimulatorDevice(devices, lastUdid) {
         if (list[i].handheld && list[i].os === newest) return list[i].udid;
     return "";
 }
+
+/* The Android virtual device a pane made with none shows, from `devices`
+ * (AndroidEmulators.devices): `last`, the one shown last, while it is there;
+ * else the first one an emulator runs; else the first; else none, "".
+ */
+function pickAndroidDevice(devices, last) {
+    var list = devices || [];
+    var i;
+    if (last) {
+        for (i = 0; i < list.length; i++)
+            if (list[i].name === last) return last;
+    }
+    for (i = 0; i < list.length; i++)
+        if (list[i].running) return list[i].name;
+    return list.length > 0 ? list[0].name : "";
+}

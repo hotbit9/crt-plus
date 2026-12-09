@@ -1,0 +1,11 @@
+{
+  "name": "ios_voice_dictation",
+  "platforms": "ios",
+  "app": "com.apple.mobilenotes",
+  "steps": [
+    {"step": "launch", "relaunch": true, "wait_s": 3},
+    {"step": "screenshot", "name": "before"},
+    {"step": "play_audio", "clip": "clips/hello.aiff", "wait_after_s": 2},
+    {"step": "screenshot", "name": "after"}
+  ]
+}

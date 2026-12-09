@@ -289,13 +289,16 @@ Rectangle {
     /// header's word ("Not Booted"). Named: the name, and what it would
     /// have had for its title. The place is never the title again.
     function cardTextOf(leaf, name) {
-        if (!leaf || !(leaf.browser || leaf.simulator)) return null
+        if (!leaf || !(leaf.browser || leaf.simulator || leaf.android)) return null
         var lines
         if (leaf.browser) {
             var b = leaf.browser
             var shown = b.bookmarksShown ? qsTr("Bookmarks") : Utils.shownUrl(b.address)
             var host = b.bookmarksShown ? "" : Utils.urlHost(b.address)
             lines = b.title ? [b.title, host || shown] : [shown]
+        } else if (leaf.android) {
+            // An Android emulator's: its AVD, and what it is doing.
+            lines = [leaf.android.shownName, leaf.android.shortStatus]
         } else {
             var sim = leaf.simulator
             lines = sim.frontApp !== "" ? [sim.frontApp, sim.shownName]
@@ -2658,7 +2661,8 @@ Rectangle {
                     noteActionText: qsTr("Tab Note…")
                     iconGlyph: row.leaves.length === 1 && row.leaves[0] && row.leaves[0].isBrowser
                                ? sidebar.globeGlyph
-                               : row.leaves.length === 1 && row.leaves[0] && row.leaves[0].isSimulator
+                               : row.leaves.length === 1 && row.leaves[0]
+                                 && (row.leaves[0].isSimulator || row.leaves[0].isAndroid)
                                ? sidebar.deviceGlyph : row.glyph
                     moveItem: row
 
@@ -2740,8 +2744,8 @@ Rectangle {
                                 repoUrl: sidebar.repoUrlOf(leaf)
                                 // Only a daemon that keeps tab notes has pane
                                 // notes, as Pane Note… has it, and only a pane
-                                // with a session: a browser or simulator pane
-                                // has none, and the button,
+                                // with a session: a browser, simulator or
+                                // Android pane has none, and the button,
                                 // shown on every card that has one, would do
                                 // nothing (TerminalTabs.openPaneNoteDialog).
                                 noteActionText: sessionManager.panesSupported && !!leaf && !!leaf.terminal
@@ -2749,7 +2753,7 @@ Rectangle {
                                 // Its tab's division with its own part tinted.
                                 readonly property var region: sidebar.paneRegion(row.places[index], row.glyph)
                                 readonly property bool _browser: !!leaf && leaf.isBrowser
-                                readonly property bool _simulator: !!leaf && leaf.isSimulator
+                                readonly property bool _simulator: !!leaf && (leaf.isSimulator || leaf.isAndroid)
                                 iconGlyph: _browser ? sidebar.globeGlyph
                                          : _simulator ? sidebar.deviceGlyph
                                          : region ? row.glyph : sidebar.promptGlyph

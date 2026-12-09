@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/androidmic">
+        <file>crtplus-mic.jar</file>
+    </qresource>
+</RCC>

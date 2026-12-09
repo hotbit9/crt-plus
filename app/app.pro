@@ -45,6 +45,37 @@ HEADERS += macutils.h badgehelper.h sfsymbolprovider.h nativealert.h windowchrom
 OBJECTIVE_SOURCES += macutils.mm sfsymbolprovider.mm nativealert.mm windowchrome.mm nativewebview.mm drophelper.mm simulatorview.mm sharehelper.mm
 LIBS += -framework AppKit -framework Security -framework WebKit -framework IOSurface -framework Metal -framework IOKit
 
+# Android emulator panes: the emulator's gRPC API (EmulatorController), through
+# Qt's own GRPC and Protobuf modules. The sources Qt's generators made from the
+# trimmed proto are kept in the tree (androidgrpc/regenerate.sh makes them
+# again); the .qpb.cpp files include their own moc output, so their headers
+# are listed for moc as well.
+QT += grpc protobuf
+HEADERS += androidemulator.h androidemulatorview.h \
+    androidgrpc/generated/emulator_controller.qpb.h \
+    androidgrpc/generated/emulator_controller_client.grpc.qpb.h
+SOURCES += androidemulator.cpp \
+    androidgrpc/generated/emulator_controller.qpb.cpp \
+    androidgrpc/generated/emulator_controller_client.grpc.qpb.cpp \
+    androidgrpc/generated/emulator_controller_qtprotoreg.cpp
+OBJECTIVE_SOURCES += androidemulatorview.mm
+
+# An Android pane's audio input: one of the Mac's audio inputs, played into the
+# device's microphone by a helper run on it over adb (AndroidMicFeed), for the
+# AVDs given one (AndroidMicrophones). The helper's jar is kept in the tree as
+# built (androidmic/rebuild.sh makes it again from CrtMic.java) and embedded:
+# it is sent to the device each time the helper is started.
+HEADERS += androidmicfeed.h androidmicrophones.h
+SOURCES += androidmicfeed.cpp
+OBJECTIVE_SOURCES += androidmicrophones.mm
+RESOURCES += androidmic/androidmic.qrc
+LIBS += -framework AudioToolbox -framework CoreAudio -framework AVFoundation
+
+# What AI tools set on a simulator or Android pane's device beyond its
+# screen: settings, host priority, boot options, apps, load (simctl, adb).
+HEADERS += devicecontrol.h
+SOURCES += devicecontrol.cpp
+
 # Swift: the system translation popover. swiftc compiles each file to one
 # object for the app's architecture, SDK and minimum macOS, linked with the rest.
 HEADERS += translationpopover.h

@@ -53,6 +53,10 @@
 #include "aisessionlookup.h"
 #include "nativewebview.h"
 #include "simulatorview.h"
+#include "androidemulator.h"
+#include "androidmicrophones.h"
+#include "devicecontrol.h"
+#include "androidemulatorview.h"
 
 #include <QSocketNotifier>
 #include <QTimer>
@@ -276,6 +280,7 @@ int main(int argc, char *argv[])
     qmlRegisterType<FontManager>("CoolRetroTerm", 1, 0, "FontManager");
     qmlRegisterType<NativeWebView>("CoolRetroTerm", 1, 0, "NativeWebView");
     qmlRegisterType<SimulatorView>("CoolRetroTerm", 1, 0, "SimulatorView");
+    qmlRegisterType<AndroidEmulatorView>("CoolRetroTerm", 1, 0, "AndroidEmulatorView");
     qmlRegisterUncreatableType<FontListModel>("CoolRetroTerm", 1, 0, "FontListModel", "FontListModel is created by FontManager");
 
     app.setWindowIcon(QIcon(":../icons/32x32/crt-plus.png"));
@@ -325,6 +330,15 @@ int main(int argc, char *argv[])
 
     SimulatorDevices simulatorDevices;
     engine.rootContext()->setContextProperty("simulatorDevices", &simulatorDevices);
+
+    AndroidEmulators androidEmulators;
+    engine.rootContext()->setContextProperty("androidEmulators", &androidEmulators);
+
+    AndroidMicrophones androidMicrophones;
+    engine.rootContext()->setContextProperty("androidMicrophones", &androidMicrophones);
+
+    DeviceControl deviceControl(&androidEmulators);
+    engine.rootContext()->setContextProperty("deviceControl", &deviceControl);
 
     TranslationPopover translationPopover;
     engine.rootContext()->setContextProperty("translationPopover", &translationPopover);

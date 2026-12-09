@@ -1,0 +1,568 @@
+// Copyright (C) 2018 The Android Open Source Project
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// CRT Plus: a trimmed copy of the Android emulator's gRPC API, as shipped in
+// the Android SDK at emulator/lib/emulator_controller.proto (emulator
+// 37.3.10). It keeps only the RPCs the Android pane uses and the messages
+// they need, each kept message and enum copied whole, field numbers and
+// types unchanged, so the wire format is the original's. Removed: every
+// other RPC and message, and EmulatorStatus.guestConfig (see there). Changed: google.protobuf.Empty is replaced by the
+// local message Empty below, which has no fields either and so is the same
+// on the wire (a method's path names its service and method, never its
+// message types); this spares linking QtProtobufWellKnownTypes. See
+// regenerate.sh in this folder to rebuild the generated sources.
+syntax = "proto3";
+
+option java_multiple_files = true;
+option java_package = "com.android.emulator.control";
+option objc_class_prefix = "AEC";
+
+package android.emulation.control;
+
+// Stands in for google.protobuf.Empty (see above).
+message Empty {
+}
+
+service EmulatorController {
+    // The emulator's version, uptime, whether the guest has booted, and its
+    // hardware configuration (hardwareConfig: hw.lcd.width, hw.lcd.height,
+    // hw.keyboard, ...).
+    rpc getStatus(Empty) returns (EmulatorStatus) {}
+
+    // Streams the display's frames. With ImageTransport channel MMAP each
+    // Image carries no pixels: they are written to the client's file, and
+    // the Image only says one arrived, with its format (size, rotation).
+    rpc streamScreenshot(ImageFormat) returns (stream Image) {}
+
+    // Touches, in pixels of the display panel's natural (unrotated)
+    // coordinate frame; pressure 0 lifts a finger.
+    rpc sendTouch(TouchEvent) returns (Empty) {}
+
+    // A key, by W3C key name ("GoHome", "GoBack", "AppSwitch",
+    // "Backspace", ...), or ASCII text. An AVD with hw.keyboard = no drops
+    // every one, its system keys too (measured, API 35).
+    rpc sendKey(KeyboardEvent) returns (Empty) {}
+
+    // Sets a value of the device's physical model, as its sensors read it:
+    // ROTATION, (0, 0, z) in degrees, turns the device as the emulator's own
+    // rotate buttons do, and the frames streamed turn with it
+    // (ImageFormat.rotation): z 0 upright, 90 a quarter to the left, -180
+    // half round, -90 a quarter to the right (measured, emulator 37.3).
+    // Scheduled on the emulator's main looper: answered once scheduled.
+    rpc setPhysicalModel(PhysicalModelValue) returns (Empty) {}
+
+    // SHUTDOWN shuts the emulator down gracefully, as closing its window
+    // does. The call may not return.
+    rpc setVmState(VmRunState) returns (Empty) {}
+}
+
+message VmRunState {
+    enum RunState {
+        // Purely observable state. The virtual machine is in an unmapped or transient state.
+        // Cannot be set directly.
+        UNKNOWN = 0;
+
+        // Active execution state. Setting this state resumes the virtual machine.
+        RUNNING = 1;
+
+        // Purely observable state. The virtual machine is paused while restoring its state
+        // (e.g., loading a snapshot). Cannot be set directly.
+        RESTORE_VM = 2;
+
+        // Suspended execution state. Setting this state pauses the virtual machine and halts
+        // CPU cycles.
+        PAUSED = 3;
+
+        // Purely observable state. The virtual machine is paused while saving its state
+        // (e.g., taking a snapshot). Cannot be set directly.
+        SAVE_VM = 4;
+
+        // Graceful shutdown state. Setting this state initiates a clean shutdown of the
+        // virtual machine.
+        SHUTDOWN = 5;
+
+        // Write-only command. Immediately terminates the emulator process without cleanup.
+        // Can cause data corruption and must be used with caution.
+        TERMINATE = 7;
+
+        // Write-only command. Triggers a warm reset of the virtual machine.
+        RESET = 9;
+
+        // Purely observable state. The virtual machine has stopped execution due to a guest
+        // panic, internal error, or I/O failure. Cannot be set directly.
+        INTERNAL_ERROR = 10;
+
+        // Write-only command. Triggers a warm reset of the virtual machine (equivalent to `RESET`).
+        RESTART = 11;
+
+        // Write-only command. Starts or resumes execution of the virtual machine (equivalent
+        // to `RUNNING`).
+        START = 12;
+
+        // Write-only command. Stops execution of the virtual machine (equivalent to `PAUSED`).
+        STOP = 13;
+    }
+
+    RunState state = 1;
+}
+
+enum DisplayModeValue {
+    PHONE = 0;
+    FOLDABLE = 1;
+    TABLET = 2;
+    DESKTOP = 3;
+}
+
+message VmConfiguration {
+    enum VmHypervisorType {
+        // An unknown hypervisor
+        UNKNOWN = 0;
+
+        // No hypervisor is in use. This usually means that the guest is
+        // running on a different CPU than the host, or you are using a
+        // platform where no hypervisor is available.
+        NONE = 1;
+
+        // The Kernel based Virtual Machine
+        // (https://www.linux-kvm.org/page/Main_Page)
+        KVM = 2;
+
+        // Intel® Hardware Accelerated Execution Manager (Intel® HAXM)
+        HAXM = 3 [deprecated = true];
+
+        // Hypervisor Framework.
+        // https://developer.apple.com/documentation/hypervisor
+        HVF = 4;
+
+        // Window Hypervisor Platform
+        // https://docs.microsoft.com/en-us/virtualization/api/
+        WHPX = 5;
+
+        AEHD = 6;
+    }
+
+    VmHypervisorType hypervisorType = 1;
+    int32 numberOfCpuCores = 2;
+    int64 ramSizeBytes = 3;
+}
+
+// The Touch interface represents a single contact point on a
+// touch-sensitive device. The contact point is commonly a finger or stylus
+// and the device may be a touchscreen or trackpad.
+message Touch {
+    // Horizontal coordinate in pixels in the display panel's natural (unrotated)
+    // coordinate frame, clamped to `[0, display_width]` (0 is leftmost).
+    int32 x = 1;
+
+    // Vertical coordinate in pixels in the display panel's natural (unrotated)
+    // coordinate frame, clamped to `[0, display_height]` (0 is topmost).
+    int32 y = 2;
+
+    // Non-negative tracking identifier for this finger across a gesture.
+    // Mapped into a single global 10-slot pool (`0..9`) shared across all
+    // callers (`sendTouch` and all `streamInputEvent` streams) and across all
+    // displays: reusing the same `identifier` across concurrent streams or
+    // displays shares the same slot until lifted with `pressure = 0`.
+    int32 identifier = 3;
+
+    // Nominal contact pressure in `[0, 1024]`:
+    // - `pressure > 0` presses or updates the contact (values above `1024` are
+    //   forwarded unclamped, producing `MotionEvent.getPressure() > 1.0` in
+    //   Android `InputReader`).
+    // - `pressure <= 0` lifts and unregisters `identifier`.
+    // Always deliver `pressure = 0` when a touch completes so its slot is freed.
+    int32 pressure = 4;
+
+    // Touch contact major axis diameter in `[0, 32767]` (`ABS_MT_TOUCH_MAJOR` is
+    // emitted only when non-zero).
+    int32 touch_major = 5;
+
+    // Touch contact minor axis diameter in `[0, 32767]` (`ABS_MT_TOUCH_MINOR` is
+    // emitted only when non-zero; ignored by Android `InputReader` unless
+    // `touch_major > 0`).
+    int32 touch_minor = 6;
+
+    enum EventExpiration {
+        // Lazily expires the slot after 120 seconds without updates: no
+        // background timer runs while idle, so the contact stays held until the
+        // next `TouchEvent` arrives, which then emits a normal finger lift
+        // (`ABS_MT_TRACKING_ID = -1` / `MotionEvent.ACTION_UP`, NOT
+        // `ACTION_CANCEL`).
+        EVENT_EXPIRATION_UNSPECIFIED = 0;
+
+        // Disables the 120-second lazy slot expiration so the contact stays held
+        // until an explicit `pressure = 0` arrives.
+        NEVER_EXPIRE = 1;
+    }
+
+    // Slot expiration policy for the global 120-second lazy timeout.
+    EventExpiration expiration = 7;
+
+    // Contact orientation angle in integer degrees advertised in `[0, 90]`
+    // relative to vertical (`0` is aligned with the panel's vertical axis; `90`
+    // is horizontal).
+    int32 orientation = 8;
+}
+
+message TouchEvent {
+    // The list of Touch objects, note that these do not need to be unique
+    repeated Touch touches = 1;
+
+    // The display device where the touch event occurred.
+    // Omitting or using the value 0 indicates the main display (`display > 0`
+    // requires `API 29+`; `API <= 28` falls back to `display = 0`).
+    int32 display = 2;
+}
+
+message KeyboardEvent {
+    // Code types that the emulator can receive. Note that the emulator
+    // will do its best to translate the code to an evdev value that
+    // will be send to the emulator. This translation is based on
+    // the chromium translation tables. See
+    // (this)[https://android.googlesource.com/platform/external/qemu/+/refs/heads/emu-master-dev/android/android-grpc/android/emulation/control/keyboard/keycode_converter_data.inc]
+    // for details on the translation.
+    enum KeyCodeType {
+        Usb = 0;
+        Evdev = 1;
+        XKB = 2;
+        Win = 3;
+        Mac = 4;
+    }
+
+    enum KeyEventType {
+        // Sends a key-down transition (`EV_KEY` value 1) to the guest keyboard
+        // device. Keys pressed with `keydown` are NOT automatically released
+        // when a stream closes; callers must send a matching `keyup`.
+        keydown = 0;
+
+        // Sends a key-up transition (`EV_KEY` value 0) to the guest keyboard
+        // device.
+        keyup = 1;
+
+        // Sends an atomic key-down immediately followed by key-up.
+        keypress = 2;
+    }
+
+    // Type of keycode contained in the keyCode field.
+    KeyCodeType codeType = 1;
+
+    // The type of keyboard event that should be sent to the emulator
+    KeyEventType eventType = 2;
+
+    // Physical key code interpreted according to `codeType` and translated to a
+    // Linux evdev scancode (`keyCode <= 0` is ignored). Evaluated after `key`
+    // and `text` if multiple fields are populated; callers should leave `key`
+    // and `text` empty when using `keyCode`. When `key` is empty and
+    // `codeType == Evdev`, a precautionary key-up (`EV_KEY` value 0) is emitted
+    // immediately before the requested event.
+    int32 keyCode = 3;
+
+    // The value of the key pressed by the user, taking into consideration
+    // the state of modifier keys such as Shift as well as the keyboard
+    // locale and layout. This follows the w3c standard used in browsers.
+    // You can find an accurate description of valid values
+    // [here](https://developer.mozilla.org/en-US/docs/Web/API/KeyboardEvent/key/Key_Values)
+    //
+    // Note that some keys can result in multiple evdev events that are
+    // delivered to the emulator. for example the Key "A" will result in a
+    // sequence:
+    // ["Shift", "a"] -> [0x2a, 0x1e] whereas "a" results in ["a"] -> [0x1e].
+    //
+    // Not all documented keys are understood by Android. Single-character
+    // values are supported for printable ASCII only (`[0x20, 0x7f)`, translated
+    // assuming a US `qwerty2` guest keyboard layout); a single non-ASCII
+    // character is dropped.
+    //
+    // Keep in mind that there are a set of key values that result in android
+    // specific behavior
+    // [see](https://developer.mozilla.org/en-US/docs/Web/API/KeyboardEvent/key/Key_Values#Phone_keys):
+    //
+    // - "AppSwitch": Behaves as the "Overview" button in android.
+    // - "GoBack": The Back button.
+    // - "GoHome": The Home button, which takes the user to the phone's main
+    //             screen (usually an application launcher).
+    // - "Power":  The Power button.
+    string key = 4;
+
+    // ASCII-only text typed as synthesized US `qwerty2` press-and-release key
+    // events (`eventType` is ignored for `text`). Only printable ASCII
+    // characters (`[0x20, 0x7f)`), `\n`, and `\t` are typed; all other
+    // characters (non-ASCII UTF-8 code points and other control characters) are
+    // dropped. Evaluated after `key` and before `keyCode` if multiple fields are
+    // populated; callers should leave `key` and `keyCode` unset when using
+    // `text`.
+    //
+    // Note that it is possible to overrun the keyboard buffer (especially the
+    // 16,384-`uint32` `goldfish_events` FIFO on `API <= 28`) by slamming this
+    // endpoint with large quantities of text (>1kb). The clipboard api is
+    // better suited for transferring large quantities of text.
+    string text = 5;
+}
+
+message ImageTransport {
+    enum TransportChannel {
+        // Return full frames over the gRPC transport
+        TRANSPORT_CHANNEL_UNSPECIFIED = 0;
+
+        // Write images to the a file/shared memory handle.
+        MMAP = 1;
+    }
+
+    // The desired transport channel used for delivering image frames. Only
+    // relevant when streaming screenshots.
+    TransportChannel channel = 1;
+
+    // Handle used for writing image frames if transport is mmap. The client
+    // sets and owns this handle. It can be either a shm region, or a mmap. A
+    // mmap should be a url that starts with `file:///` Note: the mmap can
+    // result in tearing.
+    string handle = 2;
+}
+
+// The aspect ratio (width/height) will be different from the one
+// where the device is unfolded.
+message FoldedDisplay {
+    uint32 width = 1;
+    uint32 height = 2;
+    // It is possible for the screen to be folded in different ways depending
+    // on which surface is shown to the user. So xOffset and yOffset indicate
+    // the top left corner of the folded screen within the original unfolded
+    // screen.
+    uint32 xOffset = 3;
+    uint32 yOffset = 4;
+}
+
+message ImageFormat {
+    enum ImgFormat {
+        // Portable Network Graphics format
+        // (https://en.wikipedia.org/wiki/Portable_Network_Graphics)
+        PNG = 0;
+
+        // Three-channel RGB color model supplemented with a fourth alpha
+        // channel. https://en.wikipedia.org/wiki/RGBA_color_model
+        // Each pixel consists of 4 bytes.
+        RGBA8888 = 1;
+
+        // Three-channel RGB color model, each pixel consists of 3 bytes
+        RGB888 = 2;
+    }
+
+    // The (desired) format of the resulting bytes.
+    ImgFormat format = 1;
+
+    // [Output Only] The rotation of the image. The image will be rotated
+    // based upon the coarse grained orientation of the device.
+    Rotation rotation = 2;
+
+    // The (desired) width of the image. When passed as input
+    // the image will be scaled to match the given
+    // width, while maintaining the aspect ratio of the device.
+    // The returned image will never exceed the given width, but can be less.
+    // Omitting this value (or passing in 0) will result in no scaling,
+    // and the width of the actual device will be used.
+    uint32 width = 3;
+
+    // The (desired) height of the image.  When passed as input
+    // the image will be scaled to match the given
+    // height, while maintaining the aspect ratio of the device.
+    // The returned image will never exceed the given height, but can be less.
+    // Omitting this value (or passing in 0) will result in no scaling,
+    // and the height of the actual device will be used.
+    uint32 height = 4;
+
+    // The (desired) display id of the device. Setting this to 0 (or omitting)
+    // indicates the main display.
+    uint32 display = 5;
+
+    // Set this if you wish to use a different transport channel to deliver
+    // image frames.
+    ImageTransport transport = 6;
+
+    // [Output Only] Display configuration when screen is folded. The value is
+    // the original configuration before scaling.
+    FoldedDisplay foldedDisplay = 7;
+
+    // [Output Only] Display mode when AVD is resizable.
+    DisplayModeValue displayMode = 8;
+}
+
+message Image {
+    ImageFormat format = 1;
+
+    uint32 width = 2 [deprecated = true];   // width is contained in format.
+    uint32 height = 3 [deprecated = true];  // height is contained in format.
+
+    // The organization of the pixels in the image buffer is from left to
+    // right and bottom up. This will be empty if an alternative image transport
+    // is requested in the image format. In that case the side channel should
+    // be used to obtain the image data.
+    bytes image = 4;
+
+    // [Output Only] Monotonically increasing sequence number in a stream of
+    // screenshots. The first screenshot will have a sequence of 0. A single
+    // screenshot will always have a sequence number of 0. The sequence is not
+    // necessarily contiguous, and can be used to detect how many frames were
+    // dropped. An example sequence could be: [0, 3, 5, 7, 9, 11].
+    uint32 seq = 5;
+
+    // [Output Only] Unix timestamp in microseconds when the emulator estimates
+    // the frame was generated. The timestamp is before the actual frame is
+    // copied and transformed. This can be used to calculate variance between
+    // frame production time, and frame depiction time.
+    uint64 timestampUs = 6;
+}
+
+message Rotation {
+    enum SkinRotation {
+        PORTRAIT = 0;           // 0 degrees
+        LANDSCAPE = 1;          // 90 degrees
+        REVERSE_PORTRAIT = 2;   // -180 degrees
+        REVERSE_LANDSCAPE = 3;  // -90 degrees
+    }
+
+    // The rotation of the device, derived from the sensor state
+    // of the emulator. The derivation reflects how android observes
+    // the rotation state.
+    SkinRotation rotation = 1;
+
+    // Specifies the angle of rotation, in degrees [-180, 180]
+    double xAxis = 2;
+    double yAxis = 3;
+    double zAxis = 4;
+}
+
+message Entry {
+    string key = 1;
+    string value = 2;
+}
+
+message EntryList {
+    repeated Entry entry = 1;
+}
+
+message EmulatorStatus {
+    // The emulator version string.
+    string version = 1;
+
+    // The time the emulator has been active in .ms
+    uint64 uptime = 2;
+
+    // True if the device has completed booting.
+    // For P and later this information will accurate,
+    // for older images we rely on adb.
+    bool booted = 3;
+
+    // The current vm configuration
+    VmConfiguration vmConfig = 4;
+
+    // Use platformConfig instead
+    EntryList hardwareConfig = 5 [deprecated = true];
+
+    // Some guests will produce a heart beat, that can be used to
+    // detect if the guest is active.
+    // This is a monotonically increasing number that gets incremented
+    // around once a second.
+    uint64 heartbeat = 6;
+
+    // CRT Plus: guestConfig = 7, a map<string, string>, removed: Qt
+    // Protobuf registers the map type once for each map field, and the
+    // second registration of the same one logs a warning at every start.
+    // The field is skipped when read, as any field a message does not have.
+
+    // Configuration of the emulator hardware
+    map<string, string> platformConfig = 8;
+}
+
+message ParameterValue {
+    repeated float data = 1 [packed = true];
+}
+
+message PhysicalModelValue {
+    enum State {
+        OK = 0;
+        NO_SERVICE = -3;  // qemud service is not available/initiated.
+        DISABLED = -2;    // Sensor is disabled.
+        UNKNOWN = -1;     // Unknown sensor (should not happen)
+    }
+
+    // Details on the sensors documentation can be found here:
+    // https://developer.android.com/reference/android/hardware/Sensor.html#TYPE_
+    // The types must follow the order defined in
+    // "external/qemu/android/hw-sensors.h"
+    enum PhysicalType {
+        POSITION = 0;
+
+        // All values are angles in degrees.
+        // values = [x,y,z]
+        ROTATION = 1;
+
+        MAGNETIC_FIELD = 2;
+
+        // Temperature in °C
+        TEMPERATURE = 3;
+
+        // Proximity sensor distance measured in centimeters
+        PROXIMITY = 4;
+
+        // Ambient light level in SI lux units
+        LIGHT = 5;
+
+        // Atmospheric pressure in hPa (millibar)
+        PRESSURE = 6;
+
+        // Relative ambient air humidity in percent
+        HUMIDITY = 7;
+
+        VELOCITY = 8;
+        AMBIENT_MOTION = 9;
+
+        // Describing a hinge angle sensor in degrees.
+        HINGE_ANGLE0 = 10;
+        HINGE_ANGLE1 = 11;
+        HINGE_ANGLE2 = 12;
+
+        ROLLABLE0 = 13;
+        ROLLABLE1 = 14;
+        ROLLABLE2 = 15;
+
+        // Describing the device posture; the value should be an enum defined
+        // in Posture::PostureValue.
+        POSTURE = 16;
+
+        // Heart rate in bpm
+        HEART_RATE = 17;
+
+        // Ambient RGBC light intensity. Values are in order (Red, Green, Blue,
+        // Clear).
+        RGBC_LIGHT = 18;
+
+        // Wrist tilt gesture (1 = gaze, 0 = ungaze)
+        WRIST_TILT = 19;
+    }
+    PhysicalType target = 1;
+
+    // [Output Only]
+    State status = 2;
+
+    // Value interpretation depends on sensor.
+    ParameterValue value = 3;
+
+    enum Interpolation {
+        SMOOTH = 0;
+        STEP = 1;
+    }
+
+    // [Input Only] How to transition to the target value.
+    Interpolation interpolation = 4;
+}

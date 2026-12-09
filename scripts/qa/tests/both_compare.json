@@ -1,0 +1,18 @@
+{
+  "name": "both_settings_home",
+  "platforms": "both",
+  "app": {"ios": "com.apple.Preferences", "android": "com.android.settings"},
+  "settings": {"appearance": "light"},
+  "steps": [
+    {"step": "launch", "relaunch": true, "wait_s": 3},
+    {"step": "wait_text", "text": {"ios": "General", "android": "Network"}, "timeout_s": 30},
+    {"step": "screenshot", "name": "home"},
+    {"step": "swipe", "direction": "up"},
+    {"step": "wait", "seconds": 1},
+    {"step": "screenshot", "name": "scrolled"},
+    {"step": "terminate"}
+  ],
+  "compare_platforms": [
+    {"name": "home", "texts": ["Settings"]}
+  ]
+}

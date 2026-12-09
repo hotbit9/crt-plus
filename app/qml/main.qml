@@ -568,6 +568,45 @@ QtObject {
         simulatorDevices.shutdown(udid)
     }
 
+    // AVDs an Android pane let go of while booting their emulators, to shut
+    // down (shutDownAndroidUnlessShown).
+    property var _androidsLeft: []
+
+    /// Shut AVD `avd`'s emulator down, whose boot an Android pane started
+    /// and let go of before it was done, unless an Android pane of any
+    /// window shows the AVD; looked at once the pane has moved on, as
+    /// shutDownSimulatorUnlessShown does.
+    function shutDownAndroidUnlessShown(avd) {
+        if (avd === "" || _androidsLeft.indexOf(avd) !== -1) return
+        _androidsLeft = _androidsLeft.concat([avd])
+        Qt.callLater(_shutDownAndroidsLeft)
+    }
+    function _shutDownAndroidsLeft() {
+        var left = _androidsLeft
+        _androidsLeft = []
+        var shown = {}
+        for (var w = 0; w < windows.length; w++) {
+            var panes = windows[w].androidPanes()
+            for (var i = 0; i < panes.length; i++)
+                shown[panes[i].avd] = true
+        }
+        for (var j = 0; j < left.length; j++)
+            if (!shown[left[j]]) androidEmulators.shutdown(left[j])
+    }
+
+    /// AVD `avd`'s emulator is being shut down, by shutDownAndroid: the
+    /// Android panes showing it say so until it has ended.
+    signal androidShuttingDown(string avd)
+
+    /// Shut AVD `avd`'s emulator down, from an Android pane's AVD menu.
+    /// Every Android pane showing it then shows it not running, with its
+    /// Boot button.
+    function shutDownAndroid(avd) {
+        if (avd === "") return
+        androidShuttingDown(avd)
+        androidEmulators.shutdown(avd)
+    }
+
     /// The devices simulator panes used, shut down once left idle for
     /// Settings > Simulator's time. A pane tells it of each use
     /// (simulatorComponent's _noteUse).
@@ -1416,8 +1455,9 @@ QtObject {
     // The person's hand-over asks for simulator panes (SimulatorTools' env.asks).
     property var _simulatorAsks: ({ waiting: {}, denials: [], count: 0 })
 
-    /// Every window's simulator panes, in window, tab and pane order, as
-    /// [{ simulator, tabId, window }] (TerminalTabs.simulatorPanesWithTabs).
+    /// Every window's simulator panes, Android panes among them, in window,
+    /// tab and pane order, as [{ simulator, tabId, window }]
+    /// (TerminalTabs.simulatorPanesWithTabs).
     function _simulatorPanes() {
         var out = []
         for (var w = 0; w < windows.length; w++) {
@@ -1432,7 +1472,7 @@ QtObject {
     /// there): the browser panes' rules for asking and closing, with the
     /// switches that allow them (_browserEnv), and the simulator panes', the
     /// devices there are, a split with a new simulator pane and a close of
-    /// one.
+    /// one; the same for Android panes and AVDs.
     function _simulatorEnv(answer) {
         var env = _browserEnv(answer)
         env.actions = sessionManager.simulatorActions()
@@ -1440,6 +1480,10 @@ QtObject {
         env.panes = _simulatorPaneList
         env.devices = _lookUpSimulatorDevices
         env.lastDevice = appSettings.simulatorLastDevice
+        env.androidDevices = _lookUpAndroidDevices
+        env.androidLastDevice = appSettings.androidLastDevice
+        env.openAndroid = _openAndroidPane
+        env.isAndroidDevice = _isAndroidDevice
         env.open = _openSimulatorPane
         env.close = _closeSimulatorPane
         env.nextOrder = function() { return ++_simulatorPanesOpened }
@@ -1447,12 +1491,58 @@ QtObject {
         env.sharing = _simulatorSharing()
         env.maySetAudioInput = appSettings.aiMaySetAudioInput
         env.audioInputLabel = appSettings.aiSwitchLabel("aiMaySetAudioInput")
+        env.deviceControl = deviceControl
+        // A device an AI tool sets or runs apps on is in use, as one it
+        // touches is (simulatorComponent's _noteUse).
+        env.noteDeviceUse = function(udid) { if (udid !== "") simulatorIdle.noteUse(udid) }
+        env.idleShutdownMinutes = appSettings.simulatorIdleShutdownMinutes
         return env
     }
 
-    /// Every simulator pane, as SimulatorTools.paneOf gives it.
+    /// Every simulator pane, Android panes among them, as
+    /// SimulatorTools.paneOf gives it.
     function _simulatorPaneList() {
         return _simulatorPanes().map(function(p) { return SimulatorTools.paneOf(p.simulator, p.tabId) })
+    }
+
+    /// The simulator panes of simulated Apple devices alone, as
+    /// _simulatorPaneList gives them: Simulator Sharing lends and borrows
+    /// only those.
+    function _appleSimulatorPaneList() {
+        return _simulatorPaneList().filter(function(p) { return p.platform !== "android" })
+    }
+
+    /// Look the Android virtual devices up again, then done(devices, error)
+    /// once with AndroidEmulators' devices and error.
+    function _lookUpAndroidDevices(done) {
+        var finished = function() {
+            androidEmulators.devicesChanged.disconnect(finished)
+            done(androidEmulators.devices, androidEmulators.error)
+        }
+        androidEmulators.devicesChanged.connect(finished)
+        androidEmulators.refresh()
+    }
+
+    /// Whether an AVD looked up already (AndroidEmulators.devices) is named
+    /// `name`, in any case: not looked up again, as it only words a refusal.
+    function _isAndroidDevice(name) {
+        var lower = String(name).toLowerCase()
+        return androidEmulators.devices.some(function(d) { return d.name.toLowerCase() === lower })
+    }
+
+    /// Split the pane running `paneSessionId` with an Android pane showing
+    /// AVD `avd`, opened by `openedBy`, as _openSimulatorPane splits it with
+    /// a simulator pane, counted with those (_simulatorPanesOpened).
+    function _openAndroidPane(paneSessionId, below, avd, openedBy, done) {
+        var target = findWindowBySessionId(paneSessionId)
+        if (!target) {
+            done("no pane", null)
+            return
+        }
+        target.openAndroidForAgent(paneSessionId, below, avd, openedBy, ++_simulatorPanesOpened,
+                                   function(outcome, android, tabId) {
+            done(outcome, android ? SimulatorTools.paneOf(android, tabId) : null)
+        })
     }
 
     /// Look the simulated devices up again, then done(devices, error) once
@@ -1502,7 +1592,7 @@ QtObject {
             now: function() { return Date.now() },
             supported: function() { return sessionManager.noticesSupported },
             notice: function(sessionId, text) { return sessionManager.sendCrtPlusNotice(sessionId, text) },
-            panes: _simulatorPaneList,
+            panes: _appleSimulatorPaneList,
             devices: _lookUpSimulatorDevices,
             open: _openSimulatorPane,
             close: _closeSimulatorPane,

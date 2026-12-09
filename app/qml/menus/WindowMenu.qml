@@ -74,6 +74,8 @@ MenuBar {
         MenuItem { action: splitBrowserDownAction }
         MenuItem { action: splitSimulatorRightAction }
         MenuItem { action: splitSimulatorDownAction }
+        MenuItem { action: splitAndroidRightAction }
+        MenuItem { action: splitAndroidDownAction }
         MenuItem { action: swapPanesAction }
         MenuItem { action: rotateSplitAction }
         MenuItem { action: dimPanesAction }

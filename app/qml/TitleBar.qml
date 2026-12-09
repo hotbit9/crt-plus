@@ -242,8 +242,10 @@ Rectangle {
     // The buttons at the bar's right end: the bell, with the window's unread
     // count, which selects the next tab that shows a badge; the browser,
     // as Pane > Split Right with Browser, whose menu, held down, turns
-    // Block Ads and Trackers on and off; the simulator, as Pane > Split Right
-    // with Simulator, lit while the tab in front has a simulator pane; the
+    // Block Ads and Trackers on and off; the simulator, whose menu splits right
+    // with an iOS simulator or an Android emulator (Pane > Split Right with
+    // Simulator or with Android Simulator), lit while the tab in front has
+    // either pane; the
     // expand lock; the split buttons; and the +, as Shell > New Tab. The tab
     // sidebar's top bar has them too, in full screen. `tabs` is the window's
     // TerminalTabs.
@@ -270,12 +272,27 @@ Rectangle {
             onPressAndHold: trailing.tabs.showBrowserMenu(this)
         }
         BarButton {
+            id: simulatorButton
             symbol: "ipodtouch"
             dark: trailing.dark
             lit: !!trailing.tabs && trailing.tabs.simulatorPaneShown
-            text: splitSimulatorRightAction.text
-            enabled: splitSimulatorRightAction.enabled
-            onClicked: splitSimulatorRightAction.trigger()
+            text: qsTr("Split Right with Simulator")
+            enabled: splitSimulatorRightAction.enabled || splitAndroidRightAction.enabled
+            onClicked: simulatorKindMenu.popup(simulatorButton, 0, simulatorButton.height)
+            // Which kind of device to split right with, under the button.
+            Menu {
+                id: simulatorKindMenu
+                MenuItem {
+                    text: qsTr("iOS Simulator")
+                    enabled: splitSimulatorRightAction.enabled
+                    onTriggered: splitSimulatorRightAction.trigger()
+                }
+                MenuItem {
+                    text: qsTr("Android Simulator")
+                    enabled: splitAndroidRightAction.enabled
+                    onTriggered: splitAndroidRightAction.trigger()
+                }
+            }
         }
         ExpandLockButton {
             tabs: trailing.tabs

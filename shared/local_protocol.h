@@ -742,6 +742,10 @@ enum BrowserAction : uint8_t {
     SIMULATOR_SHARE_STATUS = 0x23,
     SIMULATOR_RETURN       = 0x24,
     SIMULATOR_AUDIO_INPUT  = 0x25,
+    SIMULATOR_SETTINGS     = 0x26,
+    SIMULATOR_PERFORMANCE  = 0x27,
+    SIMULATOR_APP          = 0x28,
+    SIMULATOR_LOAD         = 0x29,
 };
 
 // How long a holder may ask a borrower to wait, in minutes.

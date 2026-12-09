@@ -772,9 +772,9 @@ Item {
 
     /// The panes of the tab at `index` handed over to an AI tool, as
     /// [{ session, ownerTitle }] in pane order: each terminal that `handovers`,
-    /// the daemon's list (sessionManager.handovers), names, and each browser
-    /// or simulator pane its header marks (SplitPane.handedOver), whose
-    /// session is "". `paneCount` is the tab repeater's count, passed so that
+    /// the daemon's list (sessionManager.handovers), names, and each browser,
+    /// simulator or Android pane its header marks (SplitPane.handedOver),
+    /// whose session is "". `paneCount` is the tab repeater's count, passed so that
     /// a binding calling this is read again once the tab's panes exist; the
     /// panes, their terminals and session ids are read here, so the binding
     /// follows those as well.
@@ -785,7 +785,7 @@ Item {
         if (!rootPane) return out
         var leaves = rootPane.allLeaves()
         for (var j = 0; j < leaves.length; j++) {
-            if (leaves[j].browser || leaves[j].simulator) {
+            if (leaves[j].browser || leaves[j].simulator || leaves[j].android) {
                 out = out.concat(leaves[j].handedOver)
                 continue
             }
@@ -999,6 +999,37 @@ Item {
         done("ok", made.simulator, tabIdOfSession(paneSessionId) || "")
     }
 
+    /// Split the pane running `paneSessionId` for an AI tool with an Android
+    /// pane showing AVD `avd`, its emulator booted if none runs it, below it
+    /// or to its right, as splitSimulatorForAgent splits it with a simulator
+    /// pane: the same simulator tools act in both. Calls `done(outcome,
+    /// android, tabId)` once, `android` the new pane's androidComponent item.
+    function splitAndroidForAgent(paneSessionId, below, avd, openedBy, openedOrder, done) {
+        if (_appending) {
+            _afterAppend = _afterAppend.concat([function() {
+                splitAndroidForAgent(paneSessionId, below, avd, openedBy, openedOrder, done)
+            }])
+            return
+        }
+        var leaf = _leafOfTerminal(_terminalForSession(paneSessionId))
+        if (!leaf) {
+            done("no pane", null, "")
+            return
+        }
+        if (terminalWindow._restoreMode || !leaf.isLeaf || leaf._splitting) {
+            done("refused", null, "")
+            return
+        }
+        var made = leaf.split(below ? Qt.Vertical : Qt.Horizontal,
+                              { paneKind: "android", avd: avd, openedBy: openedBy, openedOrder: openedOrder }, true)
+        if (!made || !made.android) {
+            done("failed", null, "")
+            return
+        }
+        broadcastAllTabMetadata()
+        done("ok", made.android, tabIdOfSession(paneSessionId) || "")
+    }
+
     /// Open `url` for the pane running `paneSessionId` as a click on a link
     /// in its terminal does (SplitPane._openWebLink): a sign-in page an AI
     /// tool running there opened. The page is the person's. Calls
@@ -1071,11 +1102,48 @@ Item {
         return _simulatorLeaves().map(function(found) { return found.leaf.simulator })
     }
 
-    /// The same as [{ simulator, tabId }], with the id of each one's tab: for
-    /// AI tools (main.qml _simulatorPanes).
+    /// The Android panes' androidComponent items (SplitPane) of this
+    /// window's tabs, for main.qml shutDownAndroidUnlessShown; none of a
+    /// tab or a pane being closed.
+    function androidPanes() {
+        var out = []
+        for (var i = 0; i < tabsModel.count; i++) {
+            var rootPane = tabRepeater.itemAt(i)
+            if (!rootPane || !rootPane._alive) continue
+            var leaves = rootPane.allLeaves()
+            for (var j = 0; j < leaves.length; j++)
+                if (leaves[j].isAndroid && leaves[j].android && leaves[j]._alive)
+                    out.push(leaves[j].android)
+        }
+        return out
+    }
+
+    /// Every simulator and Android pane of this window's tabs, in tab and
+    /// pane order, as _simulatorLeaves gives the simulator panes, each with
+    /// `item`, its simulatorComponent or androidComponent item: the panes AI
+    /// tools' simulator tools act in (SimulatorTools.js).
+    function _agentDeviceLeaves() {
+        var out = []
+        for (var i = 0; i < tabsModel.count; i++) {
+            var rootPane = tabRepeater.itemAt(i)
+            if (!rootPane || !rootPane._alive) continue
+            var leaves = rootPane.allLeaves()
+            for (var j = 0; j < leaves.length; j++) {
+                var leaf = leaves[j]
+                var item = leaf.isSimulator ? leaf.simulator : leaf.isAndroid ? leaf.android : null
+                if (item && leaf._alive)
+                    out.push({ leaf: leaf, tabIndex: i, leafCount: leaves.length, item: item })
+            }
+        }
+        return out
+    }
+
+    /// Those panes as [{ simulator, tabId }], `simulator` each one's
+    /// simulatorComponent or androidComponent item, with the id of its tab:
+    /// for AI tools (main.qml _simulatorPanes).
     function simulatorPanesWithTabs() {
-        return _simulatorLeaves().map(function(found) {
-            return { simulator: found.leaf.simulator, tabId: tabsModel.get(found.tabIndex).tabUuid || "" }
+        return _agentDeviceLeaves().map(function(found) {
+            return { simulator: found.item, tabId: tabsModel.get(found.tabIndex).tabUuid || "" }
         })
     }
 
@@ -1114,15 +1182,15 @@ Item {
         }
     }
 
-    /// Close the simulator pane `simulator` (its simulatorComponent item) for
-    /// an AI tool, as closeBrowserForAgent closes a browser pane, with the
-    /// same outcomes.
+    /// Close the simulator or Android pane `simulator` (its
+    /// simulatorComponent or androidComponent item) for an AI tool, as
+    /// closeBrowserForAgent closes a browser pane, with the same outcomes.
     function closeSimulatorForAgent(simulator, done) {
         if (_appending) {
             _afterAppend = _afterAppend.concat([function() { closeSimulatorForAgent(simulator, done) }])
             return
         }
-        var found = simulator ? _simulatorLeaves().filter(function(d) { return d.leaf.simulator === simulator })[0]
+        var found = simulator ? _agentDeviceLeaves().filter(function(d) { return d.item === simulator })[0]
                               : null
         if (!found) {
             done("gone")
@@ -1664,9 +1732,9 @@ Item {
     /// Closed Tab (_closedPaneRecord). Before its note is deleted.
     function rememberClosedPane(leaf) {
         // A browser pane is not kept: it has no session, and its page is
-        // opened again in a moment. Nor is a simulator pane, for the same
-        // reason.
-        if (leaf && (leaf.isBrowser || leaf.isSimulator)) return
+        // opened again in a moment. Nor is a simulator or Android pane, for
+        // the same reason.
+        if (leaf && (leaf.isBrowser || leaf.isSimulator || leaf.isAndroid)) return
         var record = _closedPaneRecord(leaf)
         if (record) appRoot.rememberClosedTab(record)
     }
@@ -1749,7 +1817,8 @@ Item {
         if (!rootPane) return reopenClosedTab(_paneTabRecord(record), inFront)
         var target = _leafOfTerminal(_terminalForSession(record.sibling))
         if (!target || target._rootPane() !== rootPane) target = paneMenuLeaf(row)
-        if (!target || !(target.terminal || target.browser || target.simulator) || target._splitting) {
+        if (!target || !(target.terminal || target.browser || target.simulator || target.android)
+                || target._splitting) {
             // Not now: kept for the next try.
             appRoot.rememberClosedTab(record)
             return ""
@@ -2289,6 +2358,8 @@ Item {
                     leaves[i].browser._connectionToken.valid = false
                 if (leaves[i].simulator && leaves[i].simulator._connectionToken)
                     leaves[i].simulator._connectionToken.valid = false
+                if (leaves[i].android && leaves[i].android._connectionToken)
+                    leaves[i].android._connectionToken.valid = false
             }
             rootPane._alive = false
         }
@@ -2629,13 +2700,16 @@ Item {
             if (!rootPane) continue
             var entry = tabsModel.get(i)
             // The daemon and the AI tools know the panes with a session only:
-            // browser and simulator panes are left out of the count, the
-            // indexes and the places, and such a main pane hands its part to
-            // the first other.
-            var leaves = rootPane.allLeaves().filter(function(l) { return !l.isBrowser && !l.isSimulator })
+            // browser, simulator and Android panes are left out of the count,
+            // the indexes and the places, and such a main pane hands its part
+            // to the first other.
+            var leaves = rootPane.allLeaves().filter(function(l) {
+                return !l.isBrowser && !l.isSimulator && !l.isAndroid
+            })
             var places = panePlaceWords(_withoutBrowserPanes(rootPane))
             var mainLeaf = rootPane.mainLeaf()
-            if (mainLeaf && (mainLeaf.isBrowser || mainLeaf.isSimulator)) mainLeaf = leaves.length > 0 ? leaves[0] : null
+            if (mainLeaf && (mainLeaf.isBrowser || mainLeaf.isSimulator || mainLeaf.isAndroid))
+                mainLeaf = leaves.length > 0 ? leaves[0] : null
             for (var j = 0; j < leaves.length; j++) {
                 var term = leaves[j].terminal
                 if (term) {
@@ -2715,7 +2789,7 @@ Item {
     /// is its other side alone. Null when only such panes are left.
     function _withoutBrowserPanes(node) {
         if (!node) return null
-        if (node.isLeaf) return node.isBrowser || node.isSimulator ? null : node
+        if (node.isLeaf) return node.isBrowser || node.isSimulator || node.isAndroid ? null : node
         var a = _withoutBrowserPanes(node.child1), b = _withoutBrowserPanes(node.child2)
         if (!a || !b) return a || b
         return { isLeaf: false, splitOrientation: node.splitOrientation, child1: a, child2: b }
@@ -2843,7 +2917,8 @@ Item {
             if (!rootPane) continue
             var leaves = rootPane.allLeaves()
             for (var j = 0; j < leaves.length; j++)
-                if (leaves[j].terminal === t || leaves[j].browser === t || leaves[j].simulator === t)
+                if (leaves[j].terminal === t || leaves[j].browser === t || leaves[j].simulator === t
+                        || leaves[j].android === t)
                     return leaves[j]
         }
         return null
@@ -2853,8 +2928,9 @@ Item {
     /// nothing and means the current tab's focused pane.
     function openRenamePaneDialog(leaf) {
         if (!leaf) leaf = paneMenuLeaf(currentIndex)
-        if (!leaf || !leaf.parentSplitPane || !(leaf.terminal || leaf.browser || leaf.simulator)) return
-        var t = leaf.terminal || leaf.browser || leaf.simulator
+        if (!leaf || !leaf.parentSplitPane || !(leaf.terminal || leaf.browser || leaf.simulator || leaf.android))
+            return
+        var t = leaf.terminal || leaf.browser || leaf.simulator || leaf.android
         var current = leaf.paneName !== "" ? leaf.paneName : leaf.paneHeaderTitle
         var name = nativeAlert.prompt(qsTr("Rename selected Pane"), qsTr("Enter new name:"), current)
         if (name === "") return
@@ -2950,7 +3026,8 @@ Item {
     readonly property bool browsersFrozen: tabContextMenu.visible || paneDimPopup.visible || _askingForPage
                                            || browserMenu.visible || simulatorMenu.visible || siteMenu.visible
                                            || addressMenu.visible
-                                           || simulatorAudioMenu.visible
+                                           || simulatorAudioMenu.visible || androidMenu.visible
+                                           || androidAudioMenu.visible
                                            || historyMenu.visible || bookmarksMenu.visible || bookmarkItemMenu.visible
                                            || !!_paneMenuShown
                                            || (!!sidebarLoader.item && !!sidebarLoader.item.paneMenuShown)
@@ -2992,8 +3069,19 @@ Item {
             broadcastAllTabMetadata()
     }
 
-    /// Whether the tab in front has a simulator pane: the window bar's
-    /// simulator button is lit then (TitleBar).
+    /// Split with Android Simulator: split the current tab's focused pane
+    /// `orientation` with an Android pane showing AVD `avd`; without one,
+    /// the AVD the pane picks (SplitPane's androidComponent).
+    function openAndroidSplit(orientation, avd) {
+        var leaf = paneMenuLeaf(currentIndex)
+        if (!leaf || leaf._splitting) return
+        if (!leaf._alive || !leaf.isLeaf || _indexOfRootPane(leaf._rootPane()) < 0) return
+        if (leaf.split(orientation, { paneKind: "android", avd: avd || "" }))
+            broadcastAllTabMetadata()
+    }
+
+    /// Whether the tab in front has a simulator or Android pane: the window
+    /// bar's simulator button is lit then (TitleBar).
     readonly property bool simulatorPaneShown: {
         var shown = tabRepeater.count > 0 ? tabRepeater.itemAt(tabBar.currentIndex) : null
         return !!shown && shown.hasSimulatorPane
@@ -4617,6 +4705,133 @@ Item {
         simulatorMenu.popup(button, 0, button.height + 4)
     }
 
+    // An Android pane's AVD menu, from the AVD's name in its header
+    // (SplitPane): the Android SDK's virtual devices, by name, those whose
+    // emulator runs or is starting marked and the one the pane shows in
+    // bold. One chosen is shown in the pane, booted if no emulator runs it
+    // (androidComponent's showDevice). A running or starting AVD's row ends
+    // with an X, which shuts its emulator down instead, shown in a pane or
+    // not (main.qml shutDownAndroid). Laid out as simulatorMenu is.
+    Menu {
+        id: androidMenu
+        // The screen of the pane whose header opened it, which keeps it
+        // should the pane be split or swapped meanwhile.
+        property Item screen: null
+        readonly property string shownAvd: screen ? screen.avd : ""
+        // As simulatorMenu's: a press on its own pane's AVD name closes it
+        // before that name's click arrives, which must not open it again.
+        property Item _hiddenScreen: null
+        property real _hiddenAt: 0
+        property bool _chosen: false
+        onAboutToHide: {
+            _hiddenScreen = _chosen ? null : screen
+            _hiddenAt = Date.now()
+            _chosen = false
+        }
+        MenuItem {
+            enabled: false
+            visible: !androidEmulators.loaded || androidEmulators.devices.length === 0
+            height: visible ? implicitHeight : 0
+            text: !androidEmulators.loaded ? qsTr("Looking for Virtual Devices…")
+                : tabsRoot._menuText(androidEmulators.error || qsTr("No Virtual Devices"))
+        }
+        // Put in place by index, as simulatorMenu's rows are.
+        Instantiator {
+            model: androidEmulators.devices
+            MenuItem {
+                id: avdItem
+                required property var modelData
+                readonly property bool shown: modelData.name === androidMenu.shownAvd
+                readonly property bool canShutDown: modelData.running || modelData.starting
+                text: tabsRoot._menuText(modelData.starting ? qsTr("%1 · Starting").arg(modelData.name)
+                                         : modelData.running ? qsTr("%1 · Running").arg(modelData.name)
+                                         : modelData.name)
+                // The one the pane shows, in bold: no check boxes.
+                font.bold: shown
+                // Room for the X after the text.
+                rightPadding: padding + (canShutDown ? avdShutDownMark.width + spacing : 0)
+                onTriggered: {
+                    if (androidMenu.screen) androidMenu.screen.showDevice(modelData.name)
+                    androidMenu._chosen = true
+                }
+                // Shuts this AVD's emulator down without showing it. Its
+                // MouseArea takes the press, so the row is not chosen.
+                Item {
+                    id: avdShutDownMark
+                    visible: avdItem.canShutDown
+                    x: avdItem.width - width - avdItem.padding
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 18
+                    height: 18
+                    Accessible.role: Accessible.Button
+                    Accessible.name: qsTr("Shut Down %1").arg(avdItem.modelData.name)
+                    Accessible.onPressAction: shutDown()
+                    function shutDown() {
+                        appRoot.shutDownAndroid(avdItem.modelData.name)
+                        androidMenu._chosen = true
+                        androidMenu.close()
+                    }
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: width / 2
+                        color: tabsRoot.isDark || avdItem.highlighted ? "#ffffff" : "#000000"
+                        opacity: avdShutDownMouse.pressed ? 0.2 : avdShutDownMouse.containsMouse ? 0.12 : 0
+                    }
+                    Image {
+                        anchors.centerIn: parent
+                        source: avdShutDownMark.visible
+                                ? "image://sfsymbol/xmark?size=9&mono=1"
+                                  + (avdItem.highlighted ? "&color=ffffff" : "&dark=" + (tabsRoot.isDark ? "1" : "0"))
+                                : ""
+                        sourceSize: Qt.size(18, 18)
+                        width: 9
+                        height: 9
+                        fillMode: Image.PreserveAspectFit
+                    }
+                    MouseArea {
+                        id: avdShutDownMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        onClicked: avdShutDownMark.shutDown()
+                    }
+                    StyledToolTip {
+                        visible: avdShutDownMouse.containsMouse && !avdShutDownMouse.pressed
+                        delay: 700
+                        text: avdShutDownMark.Accessible.name
+                        dark: tabsRoot.isDark
+                    }
+                }
+            }
+            onObjectAdded: function(index, object) { androidMenu.insertItem(index + 1, object) }
+            onObjectRemoved: function(index, object) { androidMenu.removeItem(object) }
+        }
+        onAboutToShow: tabsRoot._fitMenuWidth(androidMenu, 480)
+    }
+    Connections {
+        target: androidEmulators
+        function onDevicesChanged() {
+            if (androidMenu.visible) Qt.callLater(tabsRoot._fitMenuWidth, androidMenu, 480)
+        }
+    }
+    /// The AVD menu of Android pane `pane`, under `button`, the AVD's name
+    /// in its header (SplitPane), with the AVDs looked up again; closed
+    /// instead when it is open, or was closed by the press of this same
+    /// click.
+    function showAndroidMenu(button, pane) {
+        var screen = pane ? pane.android : null
+        if (androidMenu.visible) {
+            androidMenu.close()
+            return
+        }
+        if (screen && androidMenu._hiddenScreen === screen && Date.now() - androidMenu._hiddenAt < 500) {
+            androidMenu._hiddenScreen = null
+            return
+        }
+        androidMenu.screen = screen
+        androidEmulators.refresh()
+        androidMenu.popup(button, 0, button.height + 4)
+    }
+
     // A simulator pane's Audio Input button's, in its header (SplitPane):
     // which of the Mac's audio inputs the device hears, for its microphone,
     // checked: the Mac's default input, whichever that is at the time, then
@@ -4749,6 +4964,105 @@ Item {
         simulatorAudioMenu.screen = screen
         simulatorAudioMenu._load()
         simulatorAudioMenu.popup(button, 0, button.height + 4)
+    }
+
+    // An Android pane's Audio Input button's, in its header (SplitPane):
+    // which of the Mac's audio inputs the AVD shown hears, for its
+    // microphone, checked: none, as an AVD starts out, then each of the
+    // Mac's inputs. One chosen is the AVD's from then on, in every pane that
+    // shows it and whether its emulator runs or not (androidComponent's
+    // setAudioInput), heard by what records on the device while CRT Plus
+    // runs; the Mac's own default input is left as it is, and no input is
+    // open but the one chosen, and that only while something records. The
+    // Mac's inputs are read each time it opens. When the one chosen cannot
+    // be heard, the first row says why.
+    Menu {
+        id: androidAudioMenu
+        // The screen of the pane whose header opened it, as androidMenu's.
+        property Item screen: null
+        // What the AVD shown hears (androidComponent's audioInputState);
+        // null for none.
+        readonly property var _heard: screen ? screen.audioInputState : null
+        readonly property string _input: _heard ? _heard.input : ""
+        // The Mac's audio inputs, as they were when it opened.
+        property var _inputs: []
+        // The AVD hears an input the Mac does not have now.
+        readonly property bool _heardGone: _input !== ""
+                                           && !_inputs.some(function(d) { return d.uid === androidAudioMenu._input })
+        // As androidMenu's: a second click on the button closes it.
+        property Item _hiddenScreen: null
+        property real _hiddenAt: 0
+        property bool _chosen: false
+        onAboutToHide: {
+            _hiddenScreen = _chosen ? null : screen
+            _hiddenAt = Date.now()
+            _chosen = false
+        }
+        function _choose(uid) {
+            if (screen) screen.setAudioInput(uid)
+            _chosen = true
+        }
+        MenuItem {
+            enabled: false
+            visible: androidAudioMenu._heardGone || (!!androidAudioMenu._heard && androidAudioMenu._heard.error !== "")
+            height: visible ? implicitHeight : 0
+            text: androidAudioMenu._heardGone ? qsTr("Hears an Input the Mac No Longer Has")
+                : androidAudioMenu._heard ? tabsRoot._menuText(androidAudioMenu._heard.error) : ""
+        }
+        MenuItem {
+            text: qsTr("No Audio Input")
+            checkable: true
+            // A click toggles it, which ends a plain binding: given again at
+            // once, so the input the AVD hears stays the one checked.
+            checked: androidAudioMenu._input === ""
+            onTriggered: {
+                checked = Qt.binding(function() { return androidAudioMenu._input === "" })
+                androidAudioMenu._choose("")
+            }
+        }
+        MenuSeparator {
+            visible: androidAudioMenu._inputs.length > 0
+            height: visible ? implicitHeight : 0
+        }
+        // Put in place by index, after the items above, as androidMenu's.
+        Instantiator {
+            model: androidAudioMenu._inputs
+            MenuItem {
+                id: androidAudioInputItem
+                required property var modelData
+                text: tabsRoot._menuText(modelData.name)
+                checkable: true
+                // Given again once clicked, as No Audio Input's.
+                checked: androidAudioMenu._input === modelData.uid
+                onTriggered: {
+                    checked = Qt.binding(function() {
+                        return androidAudioMenu._input === androidAudioInputItem.modelData.uid
+                    })
+                    androidAudioMenu._choose(modelData.uid)
+                }
+            }
+            onObjectAdded: function(index, object) { androidAudioMenu.insertItem(index + 3, object) }
+            onObjectRemoved: function(index, object) { androidAudioMenu.removeItem(object) }
+        }
+        onAboutToShow: tabsRoot._fitMenuWidth(androidAudioMenu, 480)
+    }
+    /// The audio input menu of Android pane `pane`, under `button`, the
+    /// Audio Input button in its header (SplitPane), with the Mac's inputs
+    /// read again; closed instead when it is open, or was closed by the
+    /// press of this same click, as showAndroidMenu.
+    function showAndroidAudioMenu(button, pane) {
+        var screen = pane ? pane.android : null
+        if (androidAudioMenu.visible) {
+            androidAudioMenu.close()
+            return
+        }
+        if (screen && androidAudioMenu._hiddenScreen === screen && Date.now() - androidAudioMenu._hiddenAt < 500) {
+            androidAudioMenu._hiddenScreen = null
+            return
+        }
+        androidAudioMenu.screen = screen
+        androidAudioMenu._inputs = androidMicrophones.inputs()
+        androidAudioMenu.popup(button, 0, button.height + 4)
     }
 
     // A browser pane's site button's, at the start of its address field: the
