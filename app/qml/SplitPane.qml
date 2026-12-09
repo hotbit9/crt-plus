@@ -1274,15 +1274,24 @@ Item {
         // current tab's row and its focused pane, and _syncingPaneProfile only
         // holds that off when it is set on the current tab's root. Pushed from a
         // tab not shown, a pane closed there by a remote client or an AI tool
-        // gave the tab in front the hidden tab's look. That tab's own profile
-        // is loaded when it is selected (loadTabProfile).
-        if (terminalTabs.currentRootSplitPane() !== _rootPane()) return
+        // gave the tab in front the hidden tab's look. That tab's row takes it
+        // instead: when the tab is selected, loadTabProfile gives the focused
+        // pane the row's profile, which was that of the pane focused before.
+        if (terminalTabs.currentRootSplitPane() !== _rootPane()) {
+            terminalTabs.saveCurrentTabProfile(terminalTabs._indexOfRootPane(_rootPane()),
+                                               leaf.paneProfileSettings)
+            return
+        }
         _syncingPaneProfile = true
-        terminalWindow.profileSettings.loadFromString(
-            leaf.paneProfileSettings.composeProfileString())
+        // The index first: loading the profile saves both into the tab's row.
         terminalWindow.profileSettings.currentProfileIndex =
             leaf.paneProfileSettings.currentProfileIndex
-        terminalWindow.profileSettings.syncToAppSettings()
+        terminalWindow.profileSettings.loadFromString(
+            leaf.paneProfileSettings.composeProfileString())
+        // appSettings is the active window's, which would take this look. This
+        // window's goes there when it is activated (loadTabProfile).
+        if (appRoot.activeTerminalWindow === terminalWindow)
+            terminalWindow.profileSettings.syncToAppSettings()
         _syncingPaneProfile = false
     }
 

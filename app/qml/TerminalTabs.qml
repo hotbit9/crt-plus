@@ -2552,12 +2552,13 @@ Item {
         }
     }
 
-    function saveCurrentTabProfile(index) {
+    /// Saves the window's profile into tab `index`'s row, or `paneProfile`, for
+    /// a tab not shown: the window's is not its own (SplitPane._syncPaneToWindow).
+    function saveCurrentTabProfile(index, paneProfile) {
+        var ps = paneProfile || terminalWindow.profileSettings
         if (index >= 0 && index < tabsModel.count) {
-            tabsModel.setProperty(index, "profileString",
-                                  terminalWindow.profileSettings.composeProfileString())
-            tabsModel.setProperty(index, "profileIndex",
-                                  terminalWindow.profileSettings.currentProfileIndex)
+            tabsModel.setProperty(index, "profileString", ps.composeProfileString())
+            tabsModel.setProperty(index, "profileIndex", ps.currentProfileIndex)
         }
     }
 
