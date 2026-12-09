@@ -293,8 +293,12 @@ Item {
     // with nothing to show is under its start page (BrowserStartPage), drawn
     // in the scene over it; a new pane's page while the pane slides in
     // (_slideRole "enter"), which moves it without moving its native view.
+    // Every page of a tab while a pane of it is being moved (_moveOn): Move
+    // to's marks are drawn over them, and the pointer must reach the window
+    // over them, for the pane under it and for the click that picks it.
     readonly property bool _browserFrozen: terminalTabs.browsersFrozen || _coveredByExpandedPane || _frozenHeld
                                            || (!!browser && browser.startPageShown) || _slideRole === "enter"
+                                           || _moveOn
     property bool _frozenHeld: false
     // The dim overlay does not reach the page either: the page is drawn as
     // see-through as the overlay is dark, over the black behind it.
@@ -2069,13 +2073,16 @@ Item {
     /// every split keeps its ratio. Each pane's shell goes with what is its own: terminal,
     /// profile, name, unsaved-note mark, badge and focus. Returns false,
     /// changing nothing, unless they are two different panes of this split tab
-    /// and no pane of it is being split.
+    /// and no pane of it is being split. `heightsStay` (Move to): a shortened
+    /// pane's top and bottom (paneTopShare, paneHeightShare) stay with its
+    /// place, and the pane moved there is drawn so; else they go with the
+    /// pane, as its profile does.
     ///
     /// The leaves stay in their SplitViews and swap what they show. Moving a
     /// leaf to another SplitView would take it off the window on the way
     /// (Container.takeItem clears its parent), and a terminal's rendering chain
     /// does not survive that; its terminal is moved the way split() moves one.
-    function swapLeaves(a, b) {
+    function swapLeaves(a, b, heightsStay) {
         if (a === b || !_isSplitLeafOfThisTab(a) || !_isSplitLeafOfThisTab(b) || _rearrangeBlocked())
             return false
         _settleSlides()
@@ -2113,8 +2120,10 @@ Item {
         swap("paneDim")
         swap("_panelFrameSize")
         swap("_panelFrameRadius")
-        swap("paneHeightShare")
-        swap("paneTopShare")
+        if (heightsStay !== true) {
+            swap("paneHeightShare")
+            swap("paneTopShare")
+        }
         swap("paneHeaderShown")
         swap("isMainPane")
         swap("paneNoteUnsaved")
@@ -3749,6 +3758,25 @@ Item {
             }
         }
 
+        // A right click on the header, its address field but (addressMenu):
+        // the pane's menu (paneHeaderMenu). Under the header's MouseArea and
+        // its buttons, which take the left button alone. A page or a
+        // simulated screen has a right click of its own, or none: this is
+        // where Move to is for a browser or simulator pane.
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.RightButton
+            onPressed: function(mouse) {
+                // On a tab's only pane, nothing it holds applies.
+                if (!splitPaneRoot.parentSplitPane) return
+                // The menu's items act on the focused pane, as the Pane
+                // menu's do.
+                splitPaneRoot._rootPane().focusPane(splitPaneRoot)
+                paneHeaderMenu.active = true
+                paneHeaderMenu.item.popup(this, mouse.x, mouse.y)
+            }
+        }
+
         MouseArea {
             id: paneHeaderMouse
             anchors.fill: parent
@@ -4865,6 +4893,32 @@ Item {
         backingColor: _simulator ? "black" : "transparent"
     }
 
+    // Move to (TerminalTabs.startPaneMove): this pane while a pane of its tab
+    // is being moved (_moveOn), and "from", the pane being moved, or "to",
+    // the pane under the pointer that a click moves it to; else "".
+    readonly property bool _moveOn: isLeaf && !!terminalTabs.movingPane
+                                    && terminalTabs._paneMoveRoot === _rootPane()
+    readonly property string _moveMark: !_moveOn ? ""
+                                      : terminalTabs.movingPane === splitPaneRoot ? "from"
+                                      : terminalTabs.movingOver === splitPaneRoot ? "to" : ""
+    // Their marks, over all of the pane, its header and frame, and every
+    // other thing drawn over it: the pane being moved filled and edged in the
+    // system's blue, as lit buttons are (paneHeader); the one it would go to
+    // in the same blue, lighter and thinner. The pages are frozen meanwhile
+    // (_browserFrozen), their pictures in the scene under the marks.
+    Rectangle {
+        id: moveMark
+        objectName: "moveMark"
+        anchors.fill: paneArea
+        z: 104
+        visible: splitPaneRoot._moveMark !== ""
+        readonly property bool _from: splitPaneRoot._moveMark === "from"
+        readonly property color _blue: paneHeader._litBlue
+        color: Qt.rgba(_blue.r, _blue.g, _blue.b, _from ? 0.4 : 0.2)
+        border.width: _from ? 4 : 2
+        border.color: Qt.rgba(_blue.r, _blue.g, _blue.b, _from ? 1 : 0.8)
+    }
+
     // Focus border — flashes on focus then fades out
     Rectangle {
         id: focusBorder
@@ -5316,6 +5370,19 @@ Item {
             }
         }
     }
+    // The pane header's, right clicked. Made once it is first asked for.
+    Loader {
+        id: paneHeaderMenu
+        active: false
+        sourceComponent: Menu {
+            id: headerMenu
+            // A page is drawn over the whole window: frozen while the menu is
+            // open (TerminalTabs.browsersFrozen), or it would hide it.
+            onVisibleChanged: terminalTabs.paneMenuShown(headerMenu, visible)
+            MenuItem { action: movePaneAction }
+        }
+    }
+
     // Made once it is first asked for: most panes are never shortened.
     Loader {
         id: heightRoomMenu

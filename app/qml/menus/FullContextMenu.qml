@@ -234,7 +234,14 @@ Menu {
     readonly property bool _expandItemsShown: expandPaneWideAction.enabled || expandPaneTallAction.enabled
                                               || expandPaneWholeAction.enabled
     MenuSeparator {
-        visible: contextmenu._expandItemsShown
+        visible: contextmenu._expandItemsShown || movePaneAction.enabled
+        height: visible ? implicitHeight : 0
+    }
+    // The pane to another place of its tab (TerminalTabs.startPaneMove):
+    // only in a split tab.
+    MenuItem {
+        action: movePaneAction
+        visible: movePaneAction.enabled
         height: visible ? implicitHeight : 0
     }
     // One of them, shown with the others (`shown`).

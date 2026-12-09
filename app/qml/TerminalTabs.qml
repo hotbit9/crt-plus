@@ -3102,6 +3102,124 @@ Item {
         return !!(rootPane && _canRearrange() && rootPane.swapWithSibling(paneMenuLeaf(currentIndex)))
     }
 
+    // --- Move to ---------------------------------------------------------------
+    //
+    // Move to (movePaneAction), from a pane's menu: the pane is marked, and
+    // the next click on another pane of its tab moves it there, the two
+    // trading places (SplitPane.swapLeaves), each pane's own size as a swap
+    // keeps it but a shortened place's top and bottom, which stay with the
+    // place. The pane under the pointer meanwhile is marked too, lighter
+    // (SplitPane's moveMark). A click on the pane itself, or anywhere else in
+    // the window, Escape, another tab in front, or any change to the tab's
+    // panes ends it, nothing moved. The click is the window's alone: none
+    // reaches a pane, nor what it shows.
+
+    /// The pane being moved, or null.
+    property Item movingPane: null
+    // Ended, or its pane gone: the keyboard goes back to the tab's focused
+    // pane, unless it went to one meanwhile.
+    onMovingPaneChanged: {
+        if (movingPane) return
+        movingOver = null
+        _paneMoveRoot = null
+        if (paneMoveKeys.activeFocus) terminalWindow.focusActivePaneLater()
+    }
+    /// The pane of its tab under the pointer meanwhile, or null.
+    property Item movingOver: null
+    // Its tab's root pane, as it began: a pane's own root can change on the
+    // way (a pane closed beside it takes it out of its split).
+    property Item _paneMoveRoot: null
+
+    /// Move to on pane `leaf`, a pane of a split in the tab in front: false,
+    /// nothing begun, for any other, or while panes may not be rearranged.
+    function startPaneMove(leaf) {
+        if (movingPane || !leaf || !_canRearrange()) return false
+        var rootPane = leaf._rootPane()
+        if (rootPane !== currentRootSplitPane() || !rootPane._isSplitLeafOfThisTab(leaf)
+            || rootPane._rearrangeBlocked())
+            return false
+        // Every place shows: an expanded pane goes back to its own.
+        rootPane._retractPane(true)
+        movingOver = null
+        _paneMoveRoot = rootPane
+        movingPane = leaf
+        // For Escape: the terminal takes it before any shortcut. Again once
+        // the menu it was chosen in has closed, which can give the keyboard
+        // back to the pane.
+        paneMoveKeys.forceActiveFocus()
+        Qt.callLater(function() { if (movingPane === leaf) paneMoveKeys.forceActiveFocus() })
+        return true
+    }
+
+    /// Ends Move to: the pane goes to `target`'s place, another pane of its
+    /// tab, which takes its place; for null or any other, it stays. The
+    /// keyboard goes to the pane moved, else back to the focused pane
+    /// (onMovingPaneChanged). True when it moved.
+    function endPaneMove(target) {
+        // Read first: with no pane being moved, there is no root either.
+        var leaf = movingPane, rootPane = _paneMoveRoot
+        if (!leaf) return false
+        movingPane = null
+        if (!target || target === leaf || !rootPane || !_canRearrange()) return false
+        if (!rootPane.swapLeaves(leaf, target, true)) return false
+        // `target` shows the pane moved now. The keyboard goes with it, as a
+        // swap takes it with the focused pane.
+        if (!target.isFocused) rootPane.focusPane(target)
+        return true
+    }
+
+    /// The pane of the tab being moved in whose place point (x, y) of `item`
+    /// is, room under or above a shortened pane included, or null.
+    function _paneMoveLeafAt(item, x, y) {
+        if (!movingPane || !_paneMoveRoot) return null
+        var leaves = _paneMoveRoot.allLeaves()
+        for (var i = 0; i < leaves.length; i++) {
+            var p = leaves[i].mapFromItem(item, x, y)
+            if (p.x >= 0 && p.y >= 0 && p.x < leaves[i].width && p.y < leaves[i].height) return leaves[i]
+        }
+        return null
+    }
+
+    // Ended by another tab in front, and by a pane of its tab split, closed,
+    // swapped or turned. Its pane gone with its tab, it is over
+    // (onMovingPaneChanged).
+    onCurrentIndexChanged: if (movingPane && _paneMoveRoot !== currentRootSplitPane()) endPaneMove(null)
+    Connections {
+        target: tabsRoot._paneMoveRoot
+        function onPaneLayoutChanged() { tabsRoot.endPaneMove(null) }
+    }
+    // The keyboard, meanwhile, for Escape. Any other key does nothing.
+    Item {
+        id: paneMoveKeys
+        Keys.onEscapePressed: tabsRoot.endPaneMove(null)
+    }
+    // Every click in the window meanwhile, over the title bar too: on a pane
+    // of the tab (its place), it moves the pane there; anywhere else, it ends
+    // Move to. Over the whole window, so nothing under it gets the click, nor
+    // the pointer's hover. The pages are frozen meanwhile
+    // (SplitPane._browserFrozen): the window gets the pointer over them.
+    MouseArea {
+        id: paneMovePointer
+        parent: terminalWindow.contentItem.parent
+        anchors.fill: parent
+        // Over everything in the window, under the popups' layer.
+        z: 1000
+        visible: !!tabsRoot.movingPane
+        hoverEnabled: true
+        acceptedButtons: Qt.AllButtons
+        cursorShape: tabsRoot.movingOver && tabsRoot.movingOver !== tabsRoot.movingPane
+                     ? Qt.PointingHandCursor : Qt.ArrowCursor
+        onPositionChanged: function(mouse) {
+            tabsRoot.movingOver = tabsRoot._paneMoveLeafAt(paneMovePointer, mouse.x, mouse.y)
+        }
+        onExited: tabsRoot.movingOver = null
+        // Another button than the left one ends it, wherever it is.
+        onClicked: function(mouse) {
+            tabsRoot.endPaneMove(mouse.button === Qt.LeftButton
+                                 ? tabsRoot._paneMoveLeafAt(paneMovePointer, mouse.x, mouse.y) : null)
+        }
+    }
+
     /// Pane > Expand Across Tab, Expand Top to Bottom or Expand Over Whole Tab
     /// (`mode` "wide", "tall" or "whole"), from the menu or its shortcut: the
     /// current tab's focused pane, as a click on its header's expand glyph
@@ -4870,10 +4988,15 @@ Item {
         // The Pane menu's, which act on the current tab's focused pane: the
         // right click that opens this menu focuses the field's pane first.
         // Reset Frame only while the pane has a frame Size or Radius of its
-        // own.
+        // own; Move to only in a split tab.
         MenuItem {
             action: resetFrameAction
             visible: resetFrameAction.enabled
+            height: visible ? implicitHeight : 0
+        }
+        MenuItem {
+            action: movePaneAction
+            visible: movePaneAction.enabled
             height: visible ? implicitHeight : 0
         }
         MenuItem { action: expandPaneWideAction }

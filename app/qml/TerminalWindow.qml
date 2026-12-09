@@ -818,6 +818,15 @@ ApplicationWindow {
         enabled: _menuPaneInSplit
         onTriggered: terminalTabs.rotateFocusedSplit()
     }
+    // The focused pane goes to the place of the pane of its tab clicked next
+    // (TerminalTabs.startPaneMove). In a pane's own menus: the terminal's,
+    // the pane header's and the address field's, which focus it first.
+    Action {
+        id: movePaneAction
+        text: qsTr("Move to…")
+        enabled: _menuPaneInSplit
+        onTriggered: terminalTabs.startPaneMove(_menuPane)
+    }
     Action {
         id: nextPaneAction
         text: qsTr("Next Pane")
