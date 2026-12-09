@@ -353,11 +353,12 @@ Item {
     readonly property string _browserError: browser ? browser._loadError : ""
 
     // ---- A pane shortened from its bottom edge ----
-    // Option-dragging the bottom edge of a pane of a split (heightGrip) moves
-    // that edge alone: the pane keeps its top, and the room under it is left
-    // empty, the window's background showing there. Its place in the split
-    // is unchanged, so no other pane moves or is resized; its terminal takes
-    // the rows it is drawn with, as from a divider. Dragged back to within
+    // Option-dragging the lower half of a pane of a split (heightGrip) moves
+    // its bottom edge alone: the pane keeps its top, and the room under it is
+    // left empty, the window's background showing there; a right click in
+    // that room fills it again or puts a new pane in it (heightRoom). Its
+    // place in the split is unchanged, so no other pane moves or is resized;
+    // its terminal takes the rows it is drawn with, as from a divider. Dragged back to within
     // _dividerSnapDistance of its place's bottom, it fills its place again.
     // Only a pane whose bottom is its tab's: one above a divider has the
     // divider to drag. Drawn by the expand offsets (_expandDown), as
@@ -400,6 +401,23 @@ Item {
     function _restoreOwnHeight(leafData) {
         var v = leafData.paneHeightShare
         paneHeightShare = typeof v === "number" && v > 0 && v < 1 ? v : 1
+    }
+    /// The room menu's Create a Pane: the pane split down, as Split Down
+    /// splits it (a terminal, its profile and folder, the keyboard to it),
+    /// with the divider where the pane's bottom is drawn now: the pane keeps
+    /// its height and the new one takes the room. Both are drawn whole then
+    /// (_splitNow), the divider giving the height. Neither is left shorter
+    /// than _paneMinimumSize, as a divider leaves them: a smaller room takes
+    /// the rest from the pane.
+    function _paneInRoom() {
+        if (!(_heightCut > 0)) return
+        var place = height
+        var shown = place - _heightCut
+        if (!split(Qt.Vertical)) return
+        var room = place - _splitHandleSize
+        var least = Math.min(_paneMinimumSize, room / 2)
+        _applySplitRatio(Math.max(least, Math.min(shown, room - least)) / place)
+        terminalTabs.broadcastAllTabMetadata()
     }
 
     // ---- A pane expanded over the other panes of its tab ----
@@ -5321,28 +5339,40 @@ Item {
         }
     }
 
-    // The bottom edge of a pane whose bottom is its tab's (_atTabBottom), with
-    // Option held: dragging it shortens the pane, or lengthens it again
-    // (paneHeightShare). A strip along the edge as it is drawn, inside it, and
-    // outside it too where the pane leaves room under it; never the outermost
-    // pixels of its place, where the window's own resize edge may be. Without
-    // Option the strip takes nothing: the terminal keeps every press, move
-    // and cursor. Option is read while the pointer is over the strip
+    // The lower half of a pane whose bottom is its tab's (_atTabBottom), as
+    // it is drawn, with Option alone held: dragging it moves the pane's
+    // bottom edge (paneHeightShare), up or down, as far as the pointer moves.
+    // Not a strip along that edge: at the window's bottom the window's own
+    // resize edge takes the press before the app sees it. Without Option
+    // nothing changes: the pane's content keeps every press, move and
+    // cursor. Option is read while the pointer is over the half
     // (heightGripOption), so the cursor shows as it is pressed, the pointer
-    // still. Not while the pane is drawn past its place (expanded), nor for a
-    // wrapper, which has no parent pane; the focus stays where it is, as a
-    // divider's drag leaves it.
+    // still. Not while the pane is drawn past its place (expanded), nor for
+    // a wrapper, which has no parent pane. A page's native view takes the
+    // presses over it before Qt Quick does (NativeWebView): in a browser
+    // pane, only the frame round the page has this.
+    //
+    // A press there is held until it is known what it is. One that moves
+    // past the system's drag distance is the drag, and nothing of it reaches
+    // the content: no cursor moved, no selection, no touch on a device. One
+    // let go before is a click, given to a terminal then as the press and
+    // release it was (TerminalContainer.takeHeldMouse): Option-click moves
+    // the shell's cursor as before, a double click selects a word. A
+    // device's screen has no Option-click of its own (SimulatorView): there
+    // the click focuses the pane, as a click does, and touches nothing. The
+    // drag leaves the focus where it is, as a divider's does. Another
+    // modifier with Option (Control+Option, the terminal's column selection)
+    // is let through at once.
     Item {
         id: heightGrip
         readonly property bool on: splitPaneRoot._atTabBottom && !splitPaneRoot._expandDrawn
                                    && !!(splitPaneRoot.terminal || splitPaneRoot.browser || splitPaneRoot.simulator)
-        readonly property real edge: paneArea.y + paneArea.height
-        // Option held, as last read.
+        // Option alone held, as last read.
         property bool option: false
         x: paneArea.x
         width: paneArea.width
-        y: edge - 8
-        height: Math.max(0, Math.min(edge + 8, splitPaneRoot.height - 2) - y)
+        y: paneArea.y + Math.round(paneArea.height / 2)
+        height: Math.max(0, paneArea.y + paneArea.height - y)
         z: 103
         visible: on || heightGripDrag.pressed
         HoverHandler {
@@ -5350,39 +5380,63 @@ Item {
         }
         Timer {
             id: heightGripOption
-            interval: 100
+            interval: Utils.modifierPollInterval
             repeat: true
             triggeredOnStart: true
             running: heightGrip.on && heightGripHover.hovered
-            onTriggered: heightGrip.option = fileIO.isOptionPressed()
+            onTriggered: heightGrip.option = fileIO.isOptionAlonePressed()
             onRunningChanged: if (!running) heightGrip.option = false
         }
         MouseArea {
             id: heightGripDrag
             anchors.fill: parent
             preventStealing: true
-            // The cursor alone: hover events go on to the terminal.
+            // The cursor alone: hover events go on to the content.
             hoverEnabled: false
             cursorShape: heightGrip.option || pressed ? Qt.SizeVerCursor : undefined
-            // Option read again as the strip is pressed.
+            // Option read again as the half is pressed.
             containmentMask: QtObject {
                 function contains(point: point) : bool {
                     return point.x >= 0 && point.y >= 0
                         && point.x < heightGripDrag.width && point.y < heightGripDrag.height
                         && (heightGripDrag.pressed
-                            || (heightGrip.on && (heightGrip.option || fileIO.isOptionPressed())))
+                            || (heightGrip.on && (heightGrip.option || fileIO.isOptionAlonePressed())))
                 }
             }
-            // Where it was pressed and how tall the pane was drawn then, in the
-            // pane, which the strip moves in.
+            // Where it was pressed, in the pane, which the half moves in, and
+            // in the half; how tall the pane was drawn then.
             property real _pressedAt: 0
+            property point _pressedPoint
             property real _pressedHeight: 0
+            // Moved past the drag distance: the drag. Given: a double click
+            // given to the terminal, which has the rest of it.
+            property bool _dragging: false
+            property bool _given: false
             onPressed: function(mouse) {
+                var mods = mouse.modifiers & (Qt.ShiftModifier | Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)
+                if (mods !== Qt.AltModifier) {
+                    mouse.accepted = false
+                    return
+                }
+                _dragging = false
+                _given = false
+                _pressedPoint = Qt.point(mouse.x, mouse.y)
                 _pressedAt = mapToItem(splitPaneRoot, mouse.x, mouse.y).y
                 _pressedHeight = splitPaneRoot.height - splitPaneRoot._heightCut
             }
             onPositionChanged: function(mouse) {
-                if (!pressed || !splitPaneRoot._atTabBottom) return
+                if (!pressed) return
+                if (_given) {
+                    _giveToContent("move", mouse)
+                    return
+                }
+                if (!_dragging) {
+                    if (Math.abs(mouse.x - _pressedPoint.x) <= Qt.styleHints.startDragDistance
+                            && Math.abs(mouse.y - _pressedPoint.y) <= Qt.styleHints.startDragDistance)
+                        return
+                    _dragging = true
+                }
+                if (!splitPaneRoot._atTabBottom) return
                 var place = splitPaneRoot.height
                 if (!(place > 0)) return
                 // Never below _paneMinimumSize, nor below a height it had
@@ -5392,6 +5446,82 @@ Item {
                     _pressedHeight + mapToItem(splitPaneRoot, mouse.x, mouse.y).y - _pressedAt))
                 splitPaneRoot.paneHeightShare = place - shown <= splitPaneRoot._dividerSnapDistance
                         ? 1 : shown / place
+            }
+            onDoubleClicked: function(mouse) {
+                if (_dragging || _given || !splitPaneRoot.terminal) return
+                _given = true
+                _giveToContent("press", mouse)
+                _giveToContent("doubleClick", mouse)
+            }
+            onReleased: function(mouse) {
+                if (_given) {
+                    _giveToContent("release", mouse)
+                } else if (!_dragging) {
+                    _giveToContent("press", _pressedPoint)
+                    _giveToContent("release", mouse)
+                }
+                _dragging = false
+                _given = false
+            }
+            onCanceled: {
+                _dragging = false
+                _given = false
+            }
+            // `kind` of the held press at `at` (x, y in the half) to what the
+            // pane shows: a terminal has all of it; a device's screen or a
+            // page, the focus a press gives.
+            function _giveToContent(kind, at) {
+                var t = splitPaneRoot.terminal
+                if (t) {
+                    t.takeHeldMouse(kind, mapToItem(t, at.x, at.y))
+                } else if (kind === "press") {
+                    var content = splitPaneRoot.browser || splitPaneRoot.simulator
+                    if (!content) return
+                    if (!splitPaneRoot.isFocused) splitPaneRoot._rootPane().focusPane(splitPaneRoot)
+                    else content.forceActiveFocus()
+                }
+            }
+        }
+    }
+
+    // The room a shortened pane leaves under it (_heightCut). Nothing is
+    // drawn there; a right click opens its menu (heightRoomMenu), and a left
+    // click is kept from the window under it.
+    Item {
+        id: heightRoom
+        x: paneArea.x
+        width: paneArea.width
+        y: paneArea.y + paneArea.height
+        height: Math.max(0, splitPaneRoot.height - y)
+        visible: splitPaneRoot._heightCut > 0 && !splitPaneRoot._expandDrawn
+        MouseArea {
+            id: heightRoomMouse
+            anchors.fill: parent
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
+            onPressed: function(mouse) {
+                if (mouse.button !== Qt.RightButton) return
+                heightRoomMenu.active = true
+                heightRoomMenu.item.popup(heightRoomMouse, mouse.x, mouse.y)
+            }
+        }
+        // Made once it is first asked for: most panes are never shortened.
+        Loader {
+            id: heightRoomMenu
+            active: false
+            sourceComponent: Menu {
+                id: roomMenu
+                // A page is drawn over the whole window: frozen while the
+                // menu is open (TerminalTabs.browsersFrozen), or it would hide
+                // it.
+                onVisibleChanged: terminalTabs.paneMenuShown(roomMenu, visible)
+                MenuItem {
+                    text: qsTr("Restore Size")
+                    onTriggered: splitPaneRoot.paneHeightShare = 1
+                }
+                MenuItem {
+                    text: qsTr("Create a Pane")
+                    onTriggered: splitPaneRoot._paneInRoom()
+                }
             }
         }
     }

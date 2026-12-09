@@ -187,6 +187,9 @@ ShaderTerminal {
     }
 
     function getDaemonSessionId() { return terminal.getDaemonSessionId() }
+    // A press its pane held, given (PreprocessedTerminal.takeHeldMouse);
+    // `point` in this item, which the terminal fills.
+    function takeHeldMouse(kind, point) { terminal.takeHeldMouse(kind, point) }
     function liveCurrentDir() { return terminal.liveCurrentDir() }
     // The AI session of this pane, for its note window (PreprocessedTerminal.aiSession).
     function aiSessionForNote() { return terminal.aiSessionForNote() }
