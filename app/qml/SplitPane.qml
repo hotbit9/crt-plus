@@ -1627,9 +1627,10 @@ Item {
     /// ShaderEffect chain corrupts rendering, and a detach must not become a
     /// second way to get that wrong.
     ///
-    /// `keepFocus` -- a pane closed for an AI tool -- leaves the focus with the
-    /// pane that has it, as split()'s does, and typing in its address field
-    /// goes on. Otherwise the tab's first pane takes it.
+    /// `keepFocus` -- a pane closed for an AI tool or a remote client -- leaves
+    /// the focus with the pane that has it, as split()'s does, and typing in
+    /// its address field goes on; and the keyboard with the sidebar or a menu
+    /// that has it. Otherwise the tab's first pane takes it.
     function removeChild(deadChild, keepSessions, keepFocus) {
         var focused = keepFocus
             ? _rootPane().allLeaves().filter(function(l) { return l.isFocused && !_isWithinPane(l, deadChild) })[0]
@@ -1743,11 +1744,14 @@ Item {
                 leaves[i].simulator.visible = true
         }
         if (focused === survivor && survivorWasLeaf) focused = splitPaneRoot
-        if (keepFocus && !root.shouldHaveFocus) {
+        if (keepFocus && (!root.shouldHaveFocus || (focused && root._keyboardElsewhere()))) {
             // Nothing is activated in a tab or window that is not the
             // person's: it would take the keyboard from the one that is.
             var next = focused || leaves[0]
             for (var j = 0; j < leaves.length; j++) leaves[j].isFocused = (leaves[j] === next)
+            // As focusPane does: the closed pane's profile, left in the window,
+            // would go to `next` once the window is active (loadTabProfile).
+            if (!focused && next.terminal) root._syncPaneToWindow(next)
         } else if (focused) {
             root.focusPane(focused, false, false)
             if (typed) focused._typeAddressOn(typed)
@@ -1764,6 +1768,17 @@ Item {
         root.badgeCountChanged()
         root.noteStateChanged()
         root.paneLayoutChanged(false)
+    }
+
+    /// Whether the keyboard is in this window but outside this tab's panes
+    /// (called on root): with the sidebar or a menu. An item around the panes
+    /// has it when nothing does.
+    function _keyboardElsewhere() {
+        var keys = Window.activeFocusItem
+        if (!keys) return false
+        for (var i = splitPaneRoot; i; i = i.parent) if (i === keys) return false
+        for (var k = keys; k; k = k.parent) if (k === splitPaneRoot) return false
+        return true
     }
 
     // Recursively destroy an entire subtree (used when a branch is the dead child)

@@ -571,7 +571,7 @@ Item {
                     // The session is destroyed, so its note goes with it --
                     // BEFORE removeChild, while the daemon can still resolve it.
                     leaves[j].deleteLeafNotes()
-                    leaves[j].parentSplitPane.removeChild(leaves[j])
+                    leaves[j].parentSplitPane.removeChild(leaves[j], false, /*keepFocus=*/true)
                     broadcastAllTabMetadata()
                 }
                 return
