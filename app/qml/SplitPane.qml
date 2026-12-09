@@ -352,6 +352,56 @@ Item {
     // failed. The page shown before stays on screen, so the toolbar says so.
     readonly property string _browserError: browser ? browser._loadError : ""
 
+    // ---- A pane shortened from its bottom edge ----
+    // Option-dragging the bottom edge of a pane of a split (heightGrip) moves
+    // that edge alone: the pane keeps its top, and the room under it is left
+    // empty, the window's background showing there. Its place in the split
+    // is unchanged, so no other pane moves or is resized; its terminal takes
+    // the rows it is drawn with, as from a divider. Dragged back to within
+    // _dividerSnapDistance of its place's bottom, it fills its place again.
+    // Only a pane whose bottom is its tab's: one above a divider has the
+    // divider to drag. Drawn by the expand offsets (_expandDown), as
+    // everything the pane draws is. The pane's own, as its frame is: it goes
+    // with its terminal, page or simulated screen (swapLeaves, removeChild),
+    // both halves of a pane split side by side keep it, and it is saved in
+    // the split tree (_saveOwnHeight).
+    //
+    // The share of its place's height the pane is drawn with: 1 for all of
+    // it. A share, so it follows the window as the dividers' ratios do.
+    property real paneHeightShare: 1
+    // This pane's bottom is its tab's: in each stacked split above it, it is
+    // in the lower half. Read from the tree, not from sizes, which a tab
+    // being shown or restored passes through. A share kept while it is not
+    // (a split turned, panes swapped) is drawn again once it is.
+    readonly property bool _atTabBottom: {
+        if (!isLeaf || !_alive || !parentSplitPane) return false
+        for (var p = splitPaneRoot; p; p = p.parentSplitPane) {
+            var up = p.parentSplitPane
+            if (up && up.splitOrientation === Qt.Vertical && up.child1 === p) return false
+        }
+        return true
+    }
+    // The pixels at the bottom of its place the pane leaves empty: never so
+    // many that it is drawn shorter than _paneMinimumSize, as a divider
+    // leaves a pane, nor any in a place that small already.
+    readonly property real _heightCut: {
+        if (!(paneHeightShare < 1) || !_atTabBottom) return 0
+        var shown = Math.max(Math.round(height * paneHeightShare), Math.min(_paneMinimumSize, height))
+        return Math.max(0, height - shown)
+    }
+    // Where it is drawn at rest in its tab: its place, less that room.
+    readonly property rect _restInRoot: Qt.rect(_rectInRoot.x, _rectInRoot.y, _rectInRoot.width,
+                                                _rectInRoot.height - _heightCut)
+    // Saved with the pane in a split, and taken back: a share out of range is
+    // none (all of its place).
+    function _saveOwnHeight(node) {
+        if (parentSplitPane && paneHeightShare < 1) node.paneHeightShare = paneHeightShare
+    }
+    function _restoreOwnHeight(leafData) {
+        var v = leafData.paneHeightShare
+        paneHeightShare = typeof v === "number" && v > 0 && v < 1 ? v : 1
+    }
+
     // ---- A pane expanded over the other panes of its tab ----
     // The three expand glyphs of a terminal or browser pane's header
     // (toggleExpanded) draw the pane over others: "wide" over the panes
@@ -424,15 +474,16 @@ Item {
     readonly property rect _expandTarget: {
         var p = _drawnPane
         if (!p) return Qt.rect(0, 0, 0, 0)
-        if (_expandedPane !== p) return p._rectInRoot
+        if (_expandedPane !== p) return p._restInRoot
         if (_expandMode === "whole") return Qt.rect(0, 0, width, height)
         var r = p._rectInRoot
         if (_expandMode === "tall") {
             var top = _expandReach(p, false, false)
             return Qt.rect(r.x, top, r.width, _expandReach(p, false, true) - top)
         }
+        // Its own bottom, a shortened pane's too.
         var left = _expandReach(p, true, false)
-        return Qt.rect(left, r.y, _expandReach(p, true, true) - left, r.height)
+        return Qt.rect(left, r.y, _expandReach(p, true, true) - left, r.height - p._heightCut)
     }
     readonly property rect _expandShown: {
         var to = _expandTarget, t = _expandProgress
@@ -492,11 +543,13 @@ Item {
     }
     readonly property real _expandUp: (_expandDrawn
         ? Math.max(0, _rectInRoot.y - _rootPane()._expandShown.y) : 0) + _slideUp
+    // A shortened pane is drawn inside its place (_heightCut), and goes back
+    // there.
     readonly property real _expandDown: {
         var slide = _slideDown
-        if (!_expandDrawn) return slide
+        if (!_expandDrawn) return slide - _heightCut
         var s = _rootPane()._expandShown, r = _rectInRoot
-        return Math.max(0, s.y + s.height - r.y - r.height) + slide
+        return Math.max(-_heightCut, s.y + s.height - r.y - r.height) + slide
     }
     // Which expand glyphs apply: "whole" to a terminal or browser pane of a
     // split, "wide" to one with a pane beside it, "tall" to one with a pane
@@ -981,7 +1034,7 @@ Item {
         _movingPane = leaf
         // Set before what it goes to: drawn at progress 0, it stays where it
         // is until the motion starts.
-        var from = _drawnPane ? _expandShown : leaf._rectInRoot
+        var from = _drawnPane ? _expandShown : leaf._restInRoot
         expandMotion.stop()
         _expandFrom = from
         _expandProgress = 0
@@ -1449,6 +1502,10 @@ Item {
         var existingContent = existingTerminal || existingBrowser || existingSimulator || existingAndroid
         var existingProfile = paneProfileSettings
         var wrapper = _terminalWrapper
+        // Side by side, both halves keep a shortened pane's height; stacked,
+        // the first half's bottom is the divider, and the second's is drawn
+        // whole. A tab's only pane has none to keep.
+        var heightShare = orientation === Qt.Horizontal && parentSplitPane ? paneHeightShare : 1
 
         // Create SplitView
         var sv = splitViewComponent.createObject(splitPaneRoot, {
@@ -1475,6 +1532,7 @@ Item {
         c1.paneDim = paneDim
         c1._panelFrameSize = _panelFrameSize
         c1._panelFrameRadius = _panelFrameRadius
+        c1.paneHeightShare = heightShare
         c1.paneHeaderShown = headerShown
         c1.isMainPane = isMainPane || !parentSplitPane
         existingContent.anchors.fill = undefined
@@ -1515,6 +1573,7 @@ Item {
             "isFocused": false,
             "_skipAutoCreate": true
         })
+        c2.paneHeightShare = heightShare
         // It slides in, set before what it shows is made: a page made frozen
         // never shows its native view over the panes, and the frames drawn
         // while a terminal starts (a nested event loop) show this pane as it
@@ -1762,6 +1821,7 @@ Item {
             paneDim = survivor.paneDim
             _panelFrameSize = survivor._panelFrameSize
             _panelFrameRadius = survivor._panelFrameRadius
+            paneHeightShare = survivor.paneHeightShare
             paneHeaderShown = survivor.paneHeaderShown
             isMainPane = survivor.isMainPane
             _terminalWrapper = survivor
@@ -2013,6 +2073,7 @@ Item {
         swap("paneDim")
         swap("_panelFrameSize")
         swap("_panelFrameRadius")
+        swap("paneHeightShare")
         swap("paneHeaderShown")
         swap("isMainPane")
         swap("paneNoteUnsaved")
@@ -2851,6 +2912,7 @@ Item {
                 page.paneName = paneName
             page.paneDim = paneDim
             _saveOwnFrame(page)
+            _saveOwnHeight(page)
             page.paneHeaderShown = paneHeaderShown
             if (isMainPane)
                 page.isMainPane = true
@@ -2878,6 +2940,7 @@ Item {
                 device.paneName = paneName
             device.paneDim = paneDim
             _saveOwnFrame(device)
+            _saveOwnHeight(device)
             device.paneHeaderShown = paneHeaderShown
             if (isMainPane)
                 device.isMainPane = true
@@ -2922,6 +2985,7 @@ Item {
                 node.paneName = paneName
             node.paneDim = paneDim
             _saveOwnFrame(node)
+            _saveOwnHeight(node)
             node.paneHeaderShown = paneHeaderShown
             if (isMainPane)
                 node.isMainPane = true
@@ -5257,6 +5321,81 @@ Item {
         }
     }
 
+    // The bottom edge of a pane whose bottom is its tab's (_atTabBottom), with
+    // Option held: dragging it shortens the pane, or lengthens it again
+    // (paneHeightShare). A strip along the edge as it is drawn, inside it, and
+    // outside it too where the pane leaves room under it; never the outermost
+    // pixels of its place, where the window's own resize edge may be. Without
+    // Option the strip takes nothing: the terminal keeps every press, move
+    // and cursor. Option is read while the pointer is over the strip
+    // (heightGripOption), so the cursor shows as it is pressed, the pointer
+    // still. Not while the pane is drawn past its place (expanded), nor for a
+    // wrapper, which has no parent pane; the focus stays where it is, as a
+    // divider's drag leaves it.
+    Item {
+        id: heightGrip
+        readonly property bool on: splitPaneRoot._atTabBottom && !splitPaneRoot._expandDrawn
+                                   && !!(splitPaneRoot.terminal || splitPaneRoot.browser || splitPaneRoot.simulator)
+        readonly property real edge: paneArea.y + paneArea.height
+        // Option held, as last read.
+        property bool option: false
+        x: paneArea.x
+        width: paneArea.width
+        y: edge - 8
+        height: Math.max(0, Math.min(edge + 8, splitPaneRoot.height - 2) - y)
+        z: 103
+        visible: on || heightGripDrag.pressed
+        HoverHandler {
+            id: heightGripHover
+        }
+        Timer {
+            id: heightGripOption
+            interval: 100
+            repeat: true
+            triggeredOnStart: true
+            running: heightGrip.on && heightGripHover.hovered
+            onTriggered: heightGrip.option = fileIO.isOptionPressed()
+            onRunningChanged: if (!running) heightGrip.option = false
+        }
+        MouseArea {
+            id: heightGripDrag
+            anchors.fill: parent
+            preventStealing: true
+            // The cursor alone: hover events go on to the terminal.
+            hoverEnabled: false
+            cursorShape: heightGrip.option || pressed ? Qt.SizeVerCursor : undefined
+            // Option read again as the strip is pressed.
+            containmentMask: QtObject {
+                function contains(point: point) : bool {
+                    return point.x >= 0 && point.y >= 0
+                        && point.x < heightGripDrag.width && point.y < heightGripDrag.height
+                        && (heightGripDrag.pressed
+                            || (heightGrip.on && (heightGrip.option || fileIO.isOptionPressed())))
+                }
+            }
+            // Where it was pressed and how tall the pane was drawn then, in the
+            // pane, which the strip moves in.
+            property real _pressedAt: 0
+            property real _pressedHeight: 0
+            onPressed: function(mouse) {
+                _pressedAt = mapToItem(splitPaneRoot, mouse.x, mouse.y).y
+                _pressedHeight = splitPaneRoot.height - splitPaneRoot._heightCut
+            }
+            onPositionChanged: function(mouse) {
+                if (!pressed || !splitPaneRoot._atTabBottom) return
+                var place = splitPaneRoot.height
+                if (!(place > 0)) return
+                // Never below _paneMinimumSize, nor below a height it had
+                // under it already.
+                var least = Math.min(splitPaneRoot._paneMinimumSize, _pressedHeight)
+                var shown = Math.max(least, Math.min(place,
+                    _pressedHeight + mapToItem(splitPaneRoot, mouse.x, mouse.y).y - _pressedAt))
+                splitPaneRoot.paneHeightShare = place - shown <= splitPaneRoot._dividerSnapDistance
+                        ? 1 : shown / place
+            }
+        }
+    }
+
     // While the pane is drawn past its place, the panes under it get none of
     // the pointer. Qt Quick hands what the pane's items let through (the
     // frame round a page, the room between them) to whatever is under the
@@ -7135,6 +7274,7 @@ Item {
         }
         paneProfileSettings = ps
         _restoreOwnFrame(leafData)
+        _restoreOwnHeight(leafData)
         paneName = (typeof leafData.paneName === "string") ? leafData.paneName : ""
         paneDim = _validDim(leafData.paneDim) ? leafData.paneDim : appSettings.unfocusedPaneDim
         paneHeaderShown = typeof leafData.paneHeaderShown === "boolean"
@@ -7222,6 +7362,7 @@ Item {
             b.fixedViewport = Qt.size(v.width, v.height)
         browser = b
         _restoreOwnFrame(leafData)
+        _restoreOwnHeight(leafData)
         _rootPane()._connectBrowserToPane(b, splitPaneRoot)
         isFocused = leafData.isFocused || false
     }
@@ -7262,6 +7403,7 @@ Item {
         var d = _createSimulator(splitPaneRoot, udid, name, appearance, zoom, openedBy, openedOrder)
         simulator = d
         _restoreOwnFrame(leafData)
+        _restoreOwnHeight(leafData)
         _rootPane()._connectSimulatorToPane(d, splitPaneRoot)
         isFocused = leafData.isFocused || false
     }
