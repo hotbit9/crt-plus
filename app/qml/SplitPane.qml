@@ -439,7 +439,8 @@ Item {
     /// leaves them: a smaller room takes the rest from the pane. The pane is
     /// drawn where it was through the split (_beginSplitSlide). `props`:
     /// the new pane's, as split() takes them, for Open iOS Simulator's
-    /// simulator pane; none for a terminal.
+    /// simulator pane or Open Android Simulator's Android pane; none for a
+    /// terminal.
     function _paneInRoom(above, props) {
         var top = _topCut, cut = _heightCut
         if (!((above ? top : cut) > 0)) return
@@ -5752,6 +5753,12 @@ Item {
             MenuItem {
                 text: qsTr("Open iOS Simulator")
                 onTriggered: splitPaneRoot._paneInRoom(roomMenu.above, { paneKind: "simulator", udid: "" })
+            }
+            // An Android pane, showing the AVD Split Right with Android
+            // Simulator's avd "" picks.
+            MenuItem {
+                text: qsTr("Open Android Simulator")
+                onTriggered: splitPaneRoot._paneInRoom(roomMenu.above, { paneKind: "android", avd: "" })
             }
         }
     }
