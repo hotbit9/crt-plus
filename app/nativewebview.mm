@@ -273,16 +273,33 @@ static NSString *userAgentApplicationName()
 {
     const BOOL became = [super becomeFirstResponder];
     if (became && owner)
-        owner->nativeBecameFirstResponder();
+        owner->nativeFirstResponder(true);
     return became;
 }
 
-// The person's own clicks and keys, which an AI tool's actions never are.
+- (BOOL)resignFirstResponder
+{
+    const BOOL resigned = [super resignFirstResponder];
+    if (resigned && owner)
+        owner->nativeFirstResponder(false);
+    return resigned;
+}
+
+// The person's own clicks and keys, which an AI tool's actions never are. A
+// click's end too: the page acts on it then, and an action may have begun since
+// the button went down.
 - (void)mouseDown:(NSEvent *)event
 {
     if (owner)
         owner->nativePersonInput();
     [super mouseDown:event];
+}
+
+- (void)mouseUp:(NSEvent *)event
+{
+    if (owner)
+        owner->nativePersonInput();
+    [super mouseUp:event];
 }
 
 - (void)keyDown:(NSEvent *)event
@@ -2592,8 +2609,17 @@ void NativeWebView::nativeLoadFailed(const QUrl &url, const QString &error)
     emit loadFailed(url, error);
 }
 
+void NativeWebView::nativeFirstResponder(bool is)
+{
+    if (m_tearingDown)
+        return;
+    guardKeyboard(is);
+    if (is)
+        nativeBecameFirstResponder();
+}
+
 // The page took the keyboard, or a window it opened did, its page or its
-// address (CRTPopupWebView, CRTPopupAddressField).
+// address (nativeFirstResponder, CRTPopupAddressField).
 void NativeWebView::nativeBecameFirstResponder()
 {
     if (m_tearingDown)
@@ -2624,6 +2650,22 @@ bool NativeWebView::pageHasKeyboard() const
     return false;
 }
 
+// The page's view, or that of a window it opened: not such a window's address.
+bool NativeWebView::viewHasKeyboard() const
+{
+    const auto has = [](NSView *view) {
+        NSResponder *r = view.window.firstResponder;
+        return [r isKindOfClass:[NSView class]] && [(NSView *)r isDescendantOf:view];
+    };
+    if (has(m_webView))
+        return true;
+    for (CRTWebPopup *popup in m_popups) {
+        if (has(popup.webView))
+            return true;
+    }
+    return false;
+}
+
 void NativeWebView::releaseKeyboard()
 {
     @autoreleasepool {
@@ -2647,11 +2689,12 @@ void NativeWebView::releaseKeyboard()
 - (void)_setShouldSuppressFirstResponderChanges:(BOOL)suppress;
 @end
 
-// While the page is out of view, or an AI tool uses it: its script, the tool's
-// actions, or the script of a window it opened would take the keyboard from
-// what the person is at as they focus a field (measured). The field is still
-// the page's focused one, and gets the typing once the page is given the
-// keyboard, as by the person's click. A page that has the keyboard keeps it.
+// While the page is out of view, or an AI tool uses it (guardKeyboard): its
+// script, the tool's actions, or the script of a window it opened would take
+// the keyboard from what the person is at as they focus a field (measured).
+// The field is still the page's focused one, and gets the typing once the page
+// is given the keyboard, as by the person's click. A page that has the
+// keyboard keeps it.
 void NativeWebView::keepFromKeyboard(bool on)
 {
     if (![m_webView respondsToSelector:@selector(_setShouldSuppressFirstResponderChanges:)])
@@ -2659,6 +2702,19 @@ void NativeWebView::keepFromKeyboard(bool on)
     [m_webView _setShouldSuppressFirstResponderChanges:on];
     for (CRTWebPopup *popup in m_popups)
         [popup.webView _setShouldSuppressFirstResponderChanges:on];
+}
+
+// An AI tool's use does not count while the person is at the page: they have
+// clicked or typed in it, or in a window it opened, since the tool's last
+// action began, and the view of one of them has the keyboard (`held`). Their
+// scripts may then hand it from one to the other, as a window does whose button
+// focuses a field of the page. Decided as that view gives it up, not once it
+// has: a page that takes the focus back as it loses it would take it from the
+// terminal the person goes to.
+void NativeWebView::guardKeyboard(bool held)
+{
+    const bool away = m_webView.hidden || m_webView->offWindow;
+    keepFromKeyboard(away || (m_inUse && !(m_personActed && held)));
 }
 
 // Coalesced and run from the event loop: QML often moves focus in steps within
@@ -3625,7 +3681,7 @@ void NativeWebView::finishAction(quint64 id, int status, const QJsonObject &resu
     updateActionTimer();
     if (m_discardTimer && m_discardTimer->isActive())
         m_discardTimer->start();   // as runAction
-    noteUse();
+    m_useTimer->start();   // in use as long again (noteUse)
     updateLimit();
 
     QJsonObject answer = result;
@@ -4554,6 +4610,8 @@ void NativeWebView::captureScreenshot(quint64 id, const QRectF &rect, bool page)
 void NativeWebView::nativePersonInput()
 {
     m_lastPersonInputMs = monotonicMs();
+    m_personActed = true;
+    guardKeyboard(viewHasKeyboard());
 }
 
 // One dialog at a time: WebKit waits for its answer before the page goes on.
@@ -4922,8 +4980,16 @@ static NSAttributedString *popupAddress(NSURL *url)
 {
     const BOOL became = [super becomeFirstResponder];
     if (became && popup && popup->owner)
-        popup->owner->nativeBecameFirstResponder();
+        popup->owner->nativeFirstResponder(true);
     return became;
+}
+
+- (BOOL)resignFirstResponder
+{
+    const BOOL resigned = [super resignFirstResponder];
+    if (resigned && popup && popup->owner)
+        popup->owner->nativeFirstResponder(false);
+    return resigned;
 }
 
 - (void)mouseDown:(NSEvent *)event
@@ -4931,6 +4997,13 @@ static NSAttributedString *popupAddress(NSURL *url)
     if (popup && popup->owner)
         popup->owner->nativePersonInput();
     [super mouseDown:event];
+}
+
+- (void)mouseUp:(NSEvent *)event
+{
+    if (popup && popup->owner)
+        popup->owner->nativePersonInput();
+    [super mouseUp:event];
 }
 
 - (void)keyDown:(NSEvent *)event
@@ -5471,8 +5544,9 @@ WKWebView *NativeWebView::nativeOpenPopup(WKWebViewConfiguration *configuration,
         return nil;
     // The page, or a window it opened, had the keyboard as it opened this
     // one: the person is at it, and the keyboard goes on to the new window,
-    // but for one an AI tool's action opened.
-    const bool takesKeyboard = pageHasKeyboard() && !aiGesture();
+    // but for one an AI tool's action opened. One that opens after the person
+    // clicked or typed while an action ran is taken as theirs.
+    const bool takesKeyboard = pageHasKeyboard() && (m_personActed || !aiGesture());
     CRTWebPopup *popup = [[CRTWebPopup alloc] initWithOwner:this configuration:configuration features:features
                                                 inspectable:m_webView.inspectable];
     if (!m_popups)
@@ -5783,10 +5857,12 @@ void NativeWebView::updateActivity()
     updateLimit();
 }
 
-// An AI tool's action begins, or has ended, or the page is opened for one: it
-// is in use until FreeAfterActionMs after the last.
+// An AI tool's action begins, or the page is opened for one: it is in use until
+// FreeAfterActionMs after the last has ended (finishAction), and the person is
+// not at it until they click or type in it again (guardKeyboard).
 void NativeWebView::noteUse()
 {
+    m_personActed = false;
     if (!m_useTimer) {
         m_useTimer = new QTimer(this);
         m_useTimer->setSingleShot(true);
@@ -5798,6 +5874,7 @@ void NativeWebView::noteUse()
     }
     m_useTimer->start();
     setInUse(true);
+    guardKeyboard(false);
 }
 
 // WebKit's own and private: whether a page in a covered window is out of view
@@ -6482,9 +6559,9 @@ void NativeWebView::syncNativeFrame()
                 [popup placeIn:popupRoom hidden:away];
         }
         m_webView->offWindow = offWindow;
-        keepFromKeyboard(away || m_inUse);
         if (bool(m_webView.hidden) != hide)
             m_webView.hidden = hide;
+        guardKeyboard(viewHasKeyboard());
         if (!away && wasAway)
             scheduleKeyboardSync();
     }

@@ -71,8 +71,8 @@ Q_FORWARD_DECLARE_OBJC_CLASS(WKUserContentController);
 /// gives it the keyboard at once and emits `pageFocused`; the pane should
 /// answer with forceActiveFocus() on this item. fillPasswords() gives this
 /// item active focus itself. Out of view, or while an AI tool uses it
-/// (noteUse), the page cannot take the keyboard by script, nor can a window it
-/// opened.
+/// (noteUse) and the person does not, the page cannot take the keyboard by
+/// script, nor can a window it opened.
 ///
 /// A window the page opens (a script's window.open, or a form or link aimed at
 /// a new window by script, as a sign-in does) shows over the pane, within it,
@@ -307,8 +307,10 @@ public:
     Q_INVOKABLE void releaseKeyboard();
 
     /// An AI tool uses the page: until 30 seconds after, it runs on though out
-    /// of view, and its script does not take the keyboard. runAction calls it
-    /// as an action begins and ends; the pane does as it opens a page for one.
+    /// of view, and its script does not take the keyboard unless the person
+    /// clicks or types in it. runAction calls it as an action begins, whose end
+    /// starts the 30 seconds again; the pane calls it as it opens a page for an
+    /// AI tool.
     Q_INVOKABLE void noteUse();
 
     /// Does one of the page actions an AI tool asks for: `action` is a
@@ -371,6 +373,9 @@ public:
     void nativeNavigationStarted(WKNavigation *navigation);
     void nativeNavigationEnded(WKNavigation *navigation, NavigationEnd end, const QString &error);
     void nativeBecameFirstResponder();
+    // The page's view, or that of a window it opened, became the window's
+    // first responder, or is about to be it no more.
+    void nativeFirstResponder(bool is);
     // A JavaScript dialog the page opened, and a file chooser it asked for,
     // each holding WebKit's completion handler (defined in the .mm). These
     // take it over: it is called exactly once, at the latest as the item goes.
@@ -494,7 +499,9 @@ private:
     void startParkedActions();
     bool pageCovered() const { return m_discardedState || m_restoreCover; }
     bool pageHasKeyboard() const;
+    bool viewHasKeyboard() const;
     void keepFromKeyboard(bool on);
+    void guardKeyboard(bool held);
     void scheduleKeyboardSync();
     void syncKeyboard();
     void fillPasswordsWhenReady(quint64 serial, qint64 deadlineMs);
@@ -570,6 +577,8 @@ private:
     // the page, or such a window, asks for is.
     qint64 m_lastAiGestureMs = -1;
     qint64 m_lastPersonInputMs = -1;
+    // Whether the person has since an AI tool's last action began (noteUse).
+    bool m_personActed = false;
 
     // The page's dialog and file chooser waiting for an answer, or null; owned.
     PageDialog *m_dialog = nullptr;
