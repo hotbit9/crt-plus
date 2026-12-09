@@ -294,6 +294,11 @@ QtObject {
         return setting
     }
     property int scrollSpeed: 3
+    // The fewest columns a terminal has, in a pane of any width: a narrower
+    // pane shows part of them and pans (TerminalDisplay.minimumColumns). 0
+    // gives a pane only the columns that fit.
+    property int minimumColumns: 80
+    readonly property int maximumMinimumColumns: 500
     // How dark a split tab's unfocused panes are drawn, 0 to 0.8, for a new
     // tab; each pane then keeps its own (SplitPane.paneDim). A pane still on
     // the default follows it when it changes.
@@ -685,6 +690,7 @@ QtObject {
             "aiMaySetAudioInput": aiMaySetAudioInput,
             "aiAnswerRulesOffered": _aiAnswerRuleIdsOffered(),
             "scrollSpeed": scrollSpeed,
+            "minimumColumns": minimumColumns,
             "unfocusedPaneDim": unfocusedPaneDim,
             "paneHeadersShown": paneHeadersShown,
             "browserLastPort": browserLastPort,
@@ -914,6 +920,8 @@ QtObject {
         aiMaySetAudioInput = settings.aiMaySetAudioInput !== undefined ? settings.aiMaySetAudioInput : aiMaySetAudioInput
 
         scrollSpeed = settings.scrollSpeed !== undefined ? settings.scrollSpeed : scrollSpeed
+        if (settings.minimumColumns >= 0 && settings.minimumColumns <= maximumMinimumColumns)
+            minimumColumns = settings.minimumColumns
         unfocusedPaneDim = settings.unfocusedPaneDim !== undefined ? settings.unfocusedPaneDim : unfocusedPaneDim
         paneHeadersShown = settings.paneHeadersShown !== undefined ? settings.paneHeadersShown : paneHeadersShown
         if (settings.browserLastPort > 0 && settings.browserLastPort <= 65535)
@@ -2197,7 +2205,7 @@ QtObject {
             "bloomQuality", "burnInQuality", "autoRestoreSessions", "attentionChars",
             "confirmNoteDeletion", "lockRemotePanes", "aiMayAnswerPrompts", "aiNudges", "aiQuietNotice", "aiQuietNoticeSeconds", "aiToolsSetupOffered", "aiClaudeToolsAllowed", "aiAnswerRules",
             "aiAnswerAutomatically", "aiMaySendToTabs", "aiMayCloseTabs", "aiMayCloseAnyTab", "aiAllowOutsideTools",
-            "aiMayChangeProfiles", "aiMayRenameAny", "aiMaySetAudioInput", "autoAnswerPermissions", "autoAnswerMcp", "autoAnswerClaudeTrust", "scrollSpeed", "unfocusedPaneDim", "paneHeadersShown",
+            "aiMayChangeProfiles", "aiMayRenameAny", "aiMaySetAudioInput", "autoAnswerPermissions", "autoAnswerMcp", "autoAnswerClaudeTrust", "scrollSpeed", "minimumColumns", "unfocusedPaneDim", "paneHeadersShown",
             "sidebarShown", "sidebarWidth", "tabBarWithSidebar", "sidebarColor", "sidebarOpacity",
             "sidebarUseProfileColors", "sidebarCardColor", "sidebarCardBorderColor",
             "sidebarCardSelectedBorderColor", "sidebarCardTitleColor", "sidebarCardTextColor", "sidebarSelectionStrength", "sidebarUnselectedTextOpacity", "sidebarSelectedBorderWidth", "sidebarShowSessionIcons",

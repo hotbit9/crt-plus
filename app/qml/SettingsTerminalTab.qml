@@ -212,6 +212,28 @@ Flickable {
                     text: Math.round(scrollSpeedChanger.value) + (Math.round(scrollSpeedChanger.value) === 1 ? " line" : " lines")
                 }
             }
+            Label {
+                text: qsTr("Minimum columns")
+            }
+            TextField {
+                id: minimumColumns
+                Layout.preferredWidth: 100
+                text: appSettings.minimumColumns
+                validator: IntValidator { bottom: 0; top: appSettings.maximumMinimumColumns }
+                onEditingFinished: saveSetting()
+                function saveSetting() {
+                    if (acceptableInput)
+                        appSettings.minimumColumns = parseInt(text)
+                }
+                Component.onCompleted: settings_window.closing.connect(saveSetting)
+            }
+            Item { width: 1; height: 1 }
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                opacity: 0.7
+                text: qsTr("A pane too narrow for them shows part of the text: swipe sideways with two fingers, or hold Shift and turn the wheel, to see the rest. 0 uses only the columns that fit.")
+            }
         }
 
         // TRANSLUCENCY /////////////////////////////////////////////////////////

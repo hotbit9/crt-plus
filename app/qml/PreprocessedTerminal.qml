@@ -729,6 +729,8 @@ Item{
             return Math.round(size / factor) * factor;
         }
 
+        minimumColumns: appSettings.minimumColumns
+
         fullCursorHeight: true
         blinkingCursor: profileSettings.blinkingCursor
         keyboardCursorShape: profileSettings.cursorShape
@@ -1018,66 +1020,105 @@ Item{
             }
         }
 
-        // The device's name at the right end of a prompt a paired device typed to
-        // Claude Code (TerminalDisplay::promptTags, which also says where). Drawn
-        // inside kterminal in the colours of its plain text, so the CRT effects
-        // take it as they take the text. The name is plain text, never markup.
-        Repeater {
-            // A count, not the list: the list is a new one each time a tag
-            // moves, so on every scroll, and a Repeater makes all its items
-            // anew for a new list but keeps them while the count stays.
-            model: kterminal.promptTags.length
+        // Where the view is in a terminal wider than the pane, shown while the
+        // person pans, as the scroll bar is while they scroll.
+        Rectangle {
+            id: panBar
+            readonly property real textWidth: kterminal.columns * kterminal.fontMetrics.width
+            visible: kterminal.panRange > 0 && opacity > 0
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: height * 0.5
+            height: Math.max(2, kterminal.fontMetrics.width * 0.4)
+            width: textWidth > 0 ? parent.width * (textWidth - kterminal.panRange) / textWidth : 0
+            x: kterminal.panRange > 0 ? (parent.width - width) * kterminal.panOffset / kterminal.panRange : 0
+            color: "white"
+            opacity: 0
 
-            delegate: Rectangle {
-                id: promptTag
-
-                required property int index
-                // Undefined for a moment when the list gets shorter, until the
-                // Repeater drops this item.
-                readonly property var tag: kterminal.promptTags[index]
-                readonly property color ink: kterminal.plainForegroundColor
-                // The first of the prompt's rows with room for the tag at its
-                // right end, a cell clear of its text; else the line under the
-                // prompt, the tag never covering the prompt's words. Only with
-                // no room there either, its last row.
-                readonly property var row: {
-                    if (!tag)
-                        return null
-                    var rows = tag.rows
-                    var room = tag.right - width - kterminal.fontMetrics.width
-                    for (var i = 0; i < rows.length; ++i) {
-                        if (rows[i].free <= room)
-                            return rows[i]
-                    }
-                    if (tag.below && tag.below.free <= room)
-                        return tag.below
-                    return rows.length > 0 ? rows[rows.length - 1] : null
+            Behavior on opacity {
+                NumberAnimation { duration: 300; easing.type: Easing.OutCubic }
+            }
+            Connections {
+                target: kterminal
+                function onPannedByPerson() {
+                    panBar.opacity = 0.7
+                    panBarHideTimer.restart()
                 }
+            }
+            Timer {
+                id: panBarHideTimer
+                onTriggered: panBar.opacity = 0
+            }
+        }
 
-                visible: row !== null && row.shown
-                height: tag ? Math.max(6, Math.round(tag.height * 0.8)) : 0
-                width: label.width + height
-                radius: height / 2
-                x: tag ? tag.right - width : 0
-                y: row !== null ? row.y + Math.round((tag.height - height) / 2) : 0
-                // Opaque, so text under it (a prompt with no row to spare) does
-                // not show through.
-                color: Qt.tint(kterminal.plainBackgroundColor, Qt.rgba(ink.r, ink.g, ink.b, 0.16))
-                border.width: 1
-                border.color: Qt.rgba(ink.r, ink.g, ink.b, 0.6)
+        // In an item of their own to be cut at the sides of a panned terminal, as
+        // its text is (TerminalDisplay::updateGpuClip): a tag is at the right end
+        // of the columns, which is then past the item's side, and kterminalSource
+        // takes in the margin around the item.
+        Item {
+            anchors.fill: parent
+            clip: kterminal.panRange > 0
 
-                Text {
-                    id: label
-                    anchors.centerIn: parent
-                    width: Math.min(implicitWidth, Math.max(promptTag.height, kterminal.width * 0.4))
-                    text: !promptTag.tag ? ""
-                          : promptTag.tag.name !== "" ? promptTag.tag.name
-                          : qsTr("Device")
-                    textFormat: Text.PlainText
-                    elide: Text.ElideRight
-                    color: promptTag.ink
-                    font.family: kterminal.font.family
-                    font.pixelSize: Math.max(5, Math.round(promptTag.height * 0.7))
+            // The device's name at the right end of a prompt a paired device typed to
+            // Claude Code (TerminalDisplay::promptTags, which also says where). Drawn
+            // inside kterminal in the colours of its plain text, so the CRT effects
+            // take it as they take the text. The name is plain text, never markup.
+            Repeater {
+                // A count, not the list: the list is a new one each time a tag
+                // moves, so on every scroll, and a Repeater makes all its items
+                // anew for a new list but keeps them while the count stays.
+                model: kterminal.promptTags.length
+
+                delegate: Rectangle {
+                    id: promptTag
+
+                    required property int index
+                    // Undefined for a moment when the list gets shorter, until the
+                    // Repeater drops this item.
+                    readonly property var tag: kterminal.promptTags[index]
+                    readonly property color ink: kterminal.plainForegroundColor
+                    // The first of the prompt's rows with room for the tag at its
+                    // right end, a cell clear of its text; else the line under the
+                    // prompt, the tag never covering the prompt's words. Only with
+                    // no room there either, its last row.
+                    readonly property var row: {
+                        if (!tag)
+                            return null
+                        var rows = tag.rows
+                        var room = tag.right - width - kterminal.fontMetrics.width
+                        for (var i = 0; i < rows.length; ++i) {
+                            if (rows[i].free <= room)
+                                return rows[i]
+                        }
+                        if (tag.below && tag.below.free <= room)
+                            return tag.below
+                        return rows.length > 0 ? rows[rows.length - 1] : null
+                    }
+
+                    visible: row !== null && row.shown
+                    height: tag ? Math.max(6, Math.round(tag.height * 0.8)) : 0
+                    width: label.width + height
+                    radius: height / 2
+                    x: tag ? tag.right - width : 0
+                    y: row !== null ? row.y + Math.round((tag.height - height) / 2) : 0
+                    // Opaque, so text under it (a prompt with no row to spare) does
+                    // not show through.
+                    color: Qt.tint(kterminal.plainBackgroundColor, Qt.rgba(ink.r, ink.g, ink.b, 0.16))
+                    border.width: 1
+                    border.color: Qt.rgba(ink.r, ink.g, ink.b, 0.6)
+
+                    Text {
+                        id: label
+                        anchors.centerIn: parent
+                        width: Math.min(implicitWidth, Math.max(promptTag.height, kterminal.width * 0.4))
+                        text: !promptTag.tag ? ""
+                              : promptTag.tag.name !== "" ? promptTag.tag.name
+                              : qsTr("Device")
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        color: promptTag.ink
+                        font.family: kterminal.font.family
+                        font.pixelSize: Math.max(5, Math.round(promptTag.height * 0.7))
+                    }
                 }
             }
         }
@@ -1352,8 +1393,15 @@ Item{
             if (wheel.modifiers & Qt.ControlModifier) {
                wheel.angleDelta.y > 0 ? zoomIn.trigger() : zoomOut.trigger();
             } else {
+                var angle = wheel.angleDelta
+                if (kterminal.panRange > 0) {
+                    angle = kterminal.panWithWheel(wheel.pixelDelta, wheel.angleDelta, wheel.modifiers, wheel.phase,
+                                                   kterminal.totalWidth * (1 + frameSize.width * 2) / width)
+                    if (angle.y === 0)
+                        return
+                }
                 var coord = correctDistortion(wheel.x, wheel.y);
-                var delta = Qt.point(wheel.angleDelta.x, wheel.angleDelta.y * appSettings.scrollSpeed);
+                var delta = Qt.point(angle.x, angle.y * appSettings.scrollSpeed);
                 kterminal.simulateWheel(coord.x, coord.y, wheel.buttons, wheel.modifiers, delta);
             }
         }
@@ -1584,7 +1632,9 @@ Item{
             for (var i = 0; i < paths.length; i++)
                 escaped.push(escapeShellPath(paths[i]))
             terminalContainer.typedInto = true
-            ksession.sendText(escaped.join(" ") + " ")
+            var text = escaped.join(" ") + " "
+            kterminal.followTyping(text)
+            ksession.sendText(text)
         }
 
         // The pane a drop would go to, outlined while the drag is over it.
