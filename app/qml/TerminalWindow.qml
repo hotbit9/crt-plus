@@ -1192,7 +1192,6 @@ ApplicationWindow {
             }
         }
 
-        profileSettings.syncToAppSettings()
         appRoot.closeWindow(terminalWindow)
     }
 }
