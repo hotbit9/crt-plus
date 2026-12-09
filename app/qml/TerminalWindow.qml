@@ -497,8 +497,7 @@ ApplicationWindow {
     onActiveChanged: {
         if (!terminalTabs._initialized) return
         if (active) {
-            appRoot.activeTerminalWindow = terminalWindow
-            terminalTabs.loadTabProfile(terminalTabs.currentIndex)
+            followAppSettings()
             focusActivePaneLater()
             // Clear badge on the focused pane when window becomes active
             var root = terminalTabs.currentRootSplitPane()
@@ -515,6 +514,15 @@ ApplicationWindow {
         } else {
             terminalTabs.saveCurrentTabProfile(terminalTabs.currentIndex)
         }
+    }
+
+    /// Makes this the window appSettings follows (appRoot.activeTerminalWindow),
+    /// with its current tab's profile: as it is activated, and as the window
+    /// that was closes (appRoot.closeWindow), which can activate none.
+    function followAppSettings() {
+        appRoot.activeTerminalWindow = terminalWindow
+        if (terminalTabs._initialized)
+            terminalTabs.loadTabProfile(terminalTabs.currentIndex)
     }
 
     Timer {
