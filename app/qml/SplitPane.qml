@@ -449,8 +449,8 @@ Item {
     }
 
     // ---- Panes expanded over the other panes of their tab ----
-    // The three expand glyphs of a terminal or browser pane's header
-    // (toggleExpanded) draw the pane over others: "wide" over the panes
+    // The three expand glyphs of a terminal, browser or simulator pane's
+    // header (toggleExpanded) draw the pane over others: "wide" over the panes
     // beside it, from the tab's left edge to its right, keeping its own top
     // and bottom; "tall" over the panes above and below it, from the tab's
     // top edge to its bottom, keeping its own left and right; "whole" over
@@ -564,18 +564,19 @@ Item {
     // "whole", or "" while it is not (or is going back).
     readonly property string expandedMode: _expandDrawn ? _expandMode : ""
     // This leaf is drawn past its place: expanded, or going back.
-    readonly property bool _expandDrawn: isLeaf && _alive && !!parentSplitPane && (!!terminal || !!browser)
+    readonly property bool _expandDrawn: isLeaf && _alive && !!parentSplitPane && (!!terminal || !!browser || !!simulator)
                                          && _rootPane()._drawnPanes.indexOf(splitPaneRoot) >= 0
     // This leaf's place in its tab's root pane, worked out where it is
-    // needed: for a terminal or browser pane of a split (its expand glyphs),
-    // for every pane while one is drawn past its place
+    // needed: for a terminal, browser or simulator pane of a split (its
+    // expand glyphs), for every pane while one is drawn past its place
     // (_coveredByExpandedPane), and for a shortened one (the root's
     // _roomRects). Each item above it is read, so it follows the dividers
     // and the window.
     readonly property rect _rectInRoot: {
         var root = _rootPane()
         if (!isLeaf || !parentSplitPane
-                || !(terminal || browser || root._drawnPanes.length > 0 || paneHeightShare < 1 || paneTopShare > 0))
+                || !(terminal || browser || simulator || root._drawnPanes.length > 0
+                     || paneHeightShare < 1 || paneTopShare > 0))
             return Qt.rect(0, 0, width, height)
         var x = 0, y = 0
         for (var p = splitPaneRoot; p && p !== root; p = p.parent) {
@@ -605,14 +606,16 @@ Item {
         var s = _expandShown, r = _rectInRoot
         return Math.max(-_heightCut, s.y + s.height - r.y - r.height) + slide
     }
-    // Which expand glyphs apply: "whole" to a terminal or browser pane of a
-    // split, "wide" to one with a pane beside it, "tall" to one with a pane
-    // above or below it. A pane as high as the tab has no "wide", and one as
-    // wide as the tab no "tall": either would cover the tab all the same, as
-    // "whole" does; unless it has more than one pane that way, which "wide"
-    // or "tall" also covers one at a time (_expandStepTo), and "whole" does
-    // not. Two panes side by side, or stacked, show "whole" alone.
-    readonly property bool _canExpandWhole: isLeaf && _alive && !!parentSplitPane && (!!terminal || !!browser)
+    // Which expand glyphs apply: "whole" to a terminal, browser or simulator
+    // pane of a split, "wide" to one with a pane beside it, "tall" to one
+    // with a pane above or below it. A pane as high as the tab has no
+    // "wide", and one as wide as the tab no "tall": either would cover the
+    // tab all the same, as "whole" does; unless it has more than one pane
+    // that way, which "wide" or "tall" also covers one at a time
+    // (_expandStepTo), and "whole" does not. Two panes side by side, or
+    // stacked, show "whole" alone.
+    readonly property bool _canExpandWhole: isLeaf && _alive && !!parentSplitPane
+                                            && (!!terminal || !!browser || !!simulator)
     readonly property bool _canExpandWide: _canExpandAlong(true)
     readonly property bool _canExpandTall: _canExpandAlong(false)
     /// Whether "wide" (`horizontal`) or "tall" applies to this pane
@@ -3740,7 +3743,7 @@ Item {
     // tool, binoculars while a remote client is attached to a pane left
     // unlocked (appSettings.lockRemotePanes off), a red dot while it asks
     // for attention, a badge while it holds a note,
-    // the expand glyphs of a terminal or browser pane (wide, tall and whole,
+    // the expand glyphs of a terminal, browser or simulator pane (wide, tall and whole,
     // each shown where it applies: toggleExpanded), and a close glyph. It is drawn
     // as part of the pane's frame, in the colour of
     // the frame's top edge, with the title in the profile's pane header title
@@ -6673,8 +6676,7 @@ Item {
 
             // Inside the focus border, which a pane in a split has, between
             // the header and the footer, which cover the border. Where its
-            // pane is drawn while it slides or grows (paneArea); a simulator
-            // pane is never expanded.
+            // pane is drawn while it slides, grows or is expanded (paneArea).
             readonly property real _inset: _owningPane && _owningPane.parentSplitPane ? 1 : 0
             anchors.fill: parent
             anchors.topMargin: _owningPane ? _owningPane.paneHeaderHeight - _owningPane._expandUp : 0
