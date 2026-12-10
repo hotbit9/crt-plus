@@ -286,10 +286,11 @@ Item {
     // dialog, the sidebar sliding. Not while a divider is dragged: the page
     // follows its pane's size as it changes, and lays itself out again live.
     // Nor can one page's view be drawn over another's in a given order: a page
-    // under the expanded pane (_coveredByExpandedPane) is frozen too, and its
-    // picture is drawn under that pane. While another pane of the tab takes
-    // the expanded one's place, a page frozen as it starts stays frozen
-    // (_frozenHeld, _expandPane): between the two, none is expanded. A page
+    // under an expanded pane (_coveredByExpandedPane) is frozen too, and its
+    // picture is drawn under that pane. While a pane of the tab is expanded,
+    // a page frozen as it starts stays frozen until it has set out
+    // (_frozenHeld, _expandPane): an expanded pane put back at once on the
+    // way leaves none over it for a moment. A page
     // with nothing to show is under its start page (BrowserStartPage), drawn
     // in the scene over it; a new pane's page while the pane slides in
     // (_slideRole "enter"), which moves it without moving its native view.
@@ -445,7 +446,7 @@ Item {
         terminalTabs.broadcastAllTabMetadata()
     }
 
-    // ---- A pane expanded over the other panes of its tab ----
+    // ---- Panes expanded over the other panes of their tab ----
     // The three expand glyphs of a terminal or browser pane's header
     // (toggleExpanded) draw the pane over others: "wide" over the panes
     // beside it, from the tab's left edge to its right, keeping its own top
@@ -461,38 +462,50 @@ Item {
     // view of the tab, not its layout: not saved, and gone before the layout
     // changes (a split, a close, a swap, a rotation).
     //
-    // The pane moves there and back (expandMotion), and from one way to the
-    // other, from wherever it is drawn then. Before a layout change it goes
-    // back at once: the change moves the panes itself.
+    // Panes of a tab are expanded each on its own: one expanded keeps its
+    // expansion as another is expanded, until it is put back itself (its
+    // glyph, its menu item or key), or the layout changes. Where two cross,
+    // the one expanded last is drawn over the other; and an expanded pane
+    // that gets the focus is drawn over the others (_uncoverPane). Items'
+    // z orders the two halves of a split, not single panes: an expanded pane
+    // that could only be drawn under a newer one with a pane it covers
+    // drawn over it, as one in the top row expanded tall while one in the
+    // bottom row of the other column is, goes back at once (_restack).
     //
-    // On the root: the leaf expanded, null for none, and how: "wide", "tall"
-    // or "whole". What the glyphs show; set as the pane sets out.
-    property Item _expandedPane: null
+    // A pane moves there and back (its expandMotion), and from one way to
+    // the other, from wherever it is drawn then. Before a layout change every
+    // one goes back at once: the change moves the panes itself.
+    //
+    // On the root: the leaves drawn past their place, expanded or going
+    // back, in the order they were expanded or got the focus: the last is
+    // drawn over the others where they cross (_restack).
+    property var _drawnPanes: []
+    // On a leaf drawn past its place: how it is expanded, "wide", "tall" or
+    // "whole"; "" on its way back. What its glyphs show; set as it sets out.
     property string _expandMode: ""
-    // On the root, for "wide" and "tall": how many panes the expanded pane
-    // covers that way before it (left, above) and after it (right, below),
-    // each one step (_expandRun); -1 for all of them, to the tab's edge, as
-    // the glyph clicked with no key held, its menu item, its key and the
-    // expand lock expand it. Set with _expandMode.
+    // On it, for "wide" and "tall": how many panes it covers that way before
+    // it (left, above) and after it (right, below), each one step
+    // (_expandRun); -1 for all of them, to the tab's edge, as the glyph
+    // clicked with no key held, its menu item, its key and the expand lock
+    // expand it. Set with _expandMode.
     property int _expandBefore: -1
     property int _expandAfter: -1
-    // On the root: the leaf drawn past its place, raised: the expanded pane,
-    // and one going back, until it is in its place.
-    property Item _drawnPane: null
-    // On the root: the items _expandPane raised over their siblings, the leaf
-    // and each item above it up to the root, with the z each had.
+    // On the root: the items _restack raised over their siblings, each leaf
+    // drawn past its place and each item above it up to the root, with the
+    // z each had.
     property var _expandRaised: []
-    // Over every item of a pane (the focus border is at 101).
+    // Over every item of a pane (the focus border is at 101); one more for
+    // each leaf drawn over another (_restack).
     readonly property real _expandRaisedZ: 200
-    // On the root: the leaf on its way to being expanded, or back, until it
-    // has got there. Its terminal keeps its session's size meanwhile
-    // (_expandMoving). Set before the pane moves at all, and cleared once it
-    // has its last size (its header, kept while it is drawn past its place,
-    // included), for the session to get that one size.
-    property Item _movingPane: null
-    // On the root: how far the drawn pane has come, 0 to 1, from where it was
-    // drawn as it set out (_expandFrom, in the root's coordinates) to where
-    // it goes (_expandTarget). 1 at rest.
+    // On a leaf on its way to being expanded, or back, until it has got
+    // there. Its terminal keeps its session's size meanwhile
+    // (terminalComponent): the session gets the new one once, at the end.
+    // Set before the pane moves at all, and cleared once it has its last
+    // size (its header, kept while it is drawn past its place, included).
+    property bool _expandMoving: false
+    // On it: how far it has come, 0 to 1, from where it was drawn as it set
+    // out (_expandFrom, in its root's coordinates) to where it goes
+    // (_expandTarget). 1 at rest.
     property real _expandProgress: 1
     property rect _expandFrom: Qt.rect(0, 0, 0, 0)
     NumberAnimation {
@@ -505,42 +518,41 @@ Item {
         easing.type: Easing.OutCubic
         // Not when stopped part way: a new move took over, or the pane went
         // back at once.
-        onFinished: {
-            // Back in its place: it is drawn there, so it can go down among
-            // the others.
-            if (!splitPaneRoot._expandedPane && splitPaneRoot._drawnPane) splitPaneRoot._putBack()
-            splitPaneRoot._movingPane = null
-        }
+        onFinished: splitPaneRoot._rootPane()._expandMotionDone(splitPaneRoot)
     }
-    // On the root: where the drawn pane goes, and where it is drawn now; at
-    // rest, where it is. Both follow the dividers and the window.
+    // Its motion, from the root, which moves it (_expandPane, _retractPane).
+    function _startExpandMotion() { expandMotion.start() }
+    function _stopExpandMotion() { expandMotion.stop() }
+    // On a leaf drawn past its place: where it goes, and where it is drawn
+    // now, in its root's coordinates; at rest, where it is. Both follow the
+    // dividers and the window.
     readonly property rect _expandTarget: {
-        var p = _drawnPane
-        if (!p) return Qt.rect(0, 0, 0, 0)
-        if (_expandedPane !== p) return p._restInRoot
-        if (_expandMode === "whole") return Qt.rect(0, 0, width, height)
-        var r = p._rectInRoot
+        if (!_expandDrawn) return Qt.rect(0, 0, 0, 0)
+        if (_expandMode === "") return _restInRoot
+        var root = _rootPane()
+        if (_expandMode === "whole") return Qt.rect(0, 0, root.width, root.height)
+        var r = _rectInRoot
         if (_expandMode === "tall") {
-            var top = _expandReach(p, false, false)
-            return Qt.rect(r.x, top, r.width, _expandReach(p, false, true) - top)
+            var top = root._expandReach(splitPaneRoot, false, false)
+            return Qt.rect(r.x, top, r.width, root._expandReach(splitPaneRoot, false, true) - top)
         }
         // Its own top and bottom, a shortened pane's too.
-        var left = _expandReach(p, true, false)
-        return Qt.rect(left, r.y + p._topCut, _expandReach(p, true, true) - left,
-                       r.height - p._topCut - p._heightCut)
+        var left = root._expandReach(splitPaneRoot, true, false)
+        return Qt.rect(left, r.y + _topCut, root._expandReach(splitPaneRoot, true, true) - left,
+                       r.height - _topCut - _heightCut)
     }
     readonly property rect _expandShown: {
         var to = _expandTarget, t = _expandProgress
         // At rest, the target itself: no rounding left over from the move.
-        if (!_drawnPane || t >= 1) return to
+        if (!_expandDrawn || t >= 1) return to
         var f = _expandFrom
         return Qt.rect(f.x + (to.x - f.x) * t, f.y + (to.y - f.y) * t,
                        f.width + (to.width - f.width) * t, f.height + (to.height - f.height) * t)
     }
-    // On the root: where the panes under the drawn pane get none of the
-    // pointer: where it is drawn, and while it grows, where it goes too.
+    // On it: where the panes under it get none of the pointer: where it is
+    // drawn, and while it grows, where it goes too.
     readonly property rect _expandBlocked: {
-        if (!_drawnPane) return Qt.rect(0, 0, 0, 0)
+        if (!_expandDrawn) return Qt.rect(0, 0, 0, 0)
         var a = _expandShown, b = _expandTarget
         var x = Math.min(a.x, b.x), y = Math.min(a.y, b.y)
         return Qt.rect(x, y, Math.max(a.x + a.width, b.x + b.width) - x,
@@ -548,15 +560,10 @@ Item {
     }
     // How this leaf is expanded, as its glyphs show it: "wide", "tall",
     // "whole", or "" while it is not (or is going back).
-    readonly property string expandedMode: _expandDrawn && _rootPane()._expandedPane === splitPaneRoot
-                                           ? _rootPane()._expandMode : ""
+    readonly property string expandedMode: _expandDrawn ? _expandMode : ""
     // This leaf is drawn past its place: expanded, or going back.
     readonly property bool _expandDrawn: isLeaf && _alive && !!parentSplitPane && (!!terminal || !!browser)
-                                         && _rootPane()._drawnPane === splitPaneRoot
-    // This leaf is on its way to being expanded, or back (the root's
-    // _movingPane). Its terminal keeps its session's size meanwhile
-    // (terminalComponent): the session gets the new one once, at the end.
-    readonly property bool _expandMoving: isLeaf && _alive && _rootPane()._movingPane === splitPaneRoot
+                                         && _rootPane()._drawnPanes.indexOf(splitPaneRoot) >= 0
     // This leaf's place in its tab's root pane, worked out where it is
     // needed: for a terminal or browser pane of a split (its expand glyphs),
     // for every pane while one is drawn past its place
@@ -566,7 +573,7 @@ Item {
     readonly property rect _rectInRoot: {
         var root = _rootPane()
         if (!isLeaf || !parentSplitPane
-                || !(terminal || browser || root._drawnPane || paneHeightShare < 1 || paneTopShare > 0))
+                || !(terminal || browser || root._drawnPanes.length > 0 || paneHeightShare < 1 || paneTopShare > 0))
             return Qt.rect(0, 0, width, height)
         var x = 0, y = 0
         for (var p = splitPaneRoot; p && p !== root; p = p.parent) {
@@ -576,25 +583,24 @@ Item {
         return Qt.rect(x, y, width, height)
     }
     // How far the drawn pane reaches past its place on each side, to where
-    // it is drawn now (the root's _expandShown). None while it is in its
-    // place. A pane sliding or growing (_slideRole) is drawn by them too:
+    // it is drawn now (_expandShown). None while it is in its place. A pane sliding or growing (_slideRole) is drawn by them too:
     // past its place, or, below 0, inside it.
     readonly property real _expandLeft: (_expandDrawn
-        ? Math.max(0, _rectInRoot.x - _rootPane()._expandShown.x) : 0) + _slideLeft
+        ? Math.max(0, _rectInRoot.x - _expandShown.x) : 0) + _slideLeft
     readonly property real _expandRight: {
         var slide = _slideRight
         if (!_expandDrawn) return slide
-        var s = _rootPane()._expandShown, r = _rectInRoot
+        var s = _expandShown, r = _rectInRoot
         return Math.max(0, s.x + s.width - r.x - r.width) + slide
     }
     // A shortened pane is drawn inside its place (_topCut, _heightCut), and
     // goes back there.
     readonly property real _expandUp: (_expandDrawn
-        ? Math.max(-_topCut, _rectInRoot.y - _rootPane()._expandShown.y) : -_topCut) + _slideUp
+        ? Math.max(-_topCut, _rectInRoot.y - _expandShown.y) : -_topCut) + _slideUp
     readonly property real _expandDown: {
         var slide = _slideDown
         if (!_expandDrawn) return slide - _heightCut
-        var s = _rootPane()._expandShown, r = _rectInRoot
+        var s = _expandShown, r = _rectInRoot
         return Math.max(-_heightCut, s.y + s.height - r.y - r.height) + slide
     }
     // Which expand glyphs apply: "whole" to a terminal or browser pane of a
@@ -637,16 +643,24 @@ Item {
     readonly property bool _canExpandRight: !!_expandStepRight
     readonly property bool _canExpandUp: !!_expandStepUp
     readonly property bool _canExpandDown: !!_expandStepDown
-    // This pane is under the drawn pane, all of it or a part of it, or will
-    // be once it has grown (the root's _expandBlocked): from the moment it
-    // sets out, so that a page under it is frozen before it is drawn over.
+    // This pane is under a pane drawn past its place, all of it or a part
+    // of it, or will be once that one has grown (its _expandBlocked): from
+    // the moment it sets out, so that a page under it is frozen before it is
+    // drawn over. Drawn past its place itself, it is under those expanded
+    // after it, where they cross (the root's _drawnPanes, _restack).
     readonly property bool _coveredByExpandedPane: {
         if (!isLeaf || !_alive || !parentSplitPane) return false
-        var root = _rootPane()
-        if (!root._drawnPane || root._drawnPane === splitPaneRoot) return false
-        var r = _rectInRoot, e = root._expandBlocked
-        return r.x < e.x + e.width - 0.5 && r.x + r.width > e.x + 0.5
-            && r.y < e.y + e.height - 0.5 && r.y + r.height > e.y + 0.5
+        var drawn = _rootPane()._drawnPanes
+        if (drawn.length === 0) return false
+        var mine = drawn.indexOf(splitPaneRoot)
+        var r = mine >= 0 ? _expandBlocked : _rectInRoot
+        for (var i = mine + 1; i < drawn.length; i++) {
+            var e = drawn[i] ? drawn[i]._expandBlocked : null
+            if (e && r.x < e.x + e.width - 0.5 && r.x + r.width > e.x + 0.5
+                    && r.y < e.y + e.height - 0.5 && r.y + r.height > e.y + 0.5)
+                return true
+        }
+        return false
     }
 
     // ---- A new pane sliding in, and a pane growing over a closed one's room ----
@@ -969,9 +983,10 @@ Item {
 
     /// The expand glyph `mode` ("wide", "tall" or "whole") of pane `leaf`
     /// (called on root): the pane is expanded so, or goes back to its place
-    /// when it is already. Another glyph's way switches to this one.
+    /// when it is already. Another glyph's way switches to this one. Another
+    /// pane expanded stays so (_expandPane).
     function toggleExpanded(leaf, mode) {
-        if (_expandedPane && _expandedPane === leaf && _expandMode === mode) _retractPane(true)
+        if (leaf && leaf.expandedMode !== "" && leaf.expandedMode === mode) _retractPane(leaf, true)
         else _expandPane(leaf, mode)
     }
 
@@ -1017,7 +1032,7 @@ Item {
     /// above that pane is read, as for _rectInRoot, so it follows the
     /// dividers and the window.
     function _expandReach(leaf, horizontal, atEnd) {
-        var count = atEnd ? _expandAfter : _expandBefore
+        var count = atEnd ? leaf._expandAfter : leaf._expandBefore
         var size = horizontal ? width : height
         if (count < 0) return atEnd ? size : 0
         var run = _expandRun(leaf, horizontal)
@@ -1042,8 +1057,8 @@ Item {
         if (!leaf || !leaf._canExpandWhole) return null
         var run = _expandRun(leaf, horizontal)
         var b = 0, a = 0
-        if (_expandedPane === leaf && _expandMode === (horizontal ? "wide" : "tall")) {
-            var now = _expandCounts(run, _expandBefore, _expandAfter)
+        if (leaf.expandedMode === (horizontal ? "wide" : "tall")) {
+            var now = _expandCounts(run, leaf._expandBefore, leaf._expandAfter)
             b = now.before
             a = now.after
         }
@@ -1061,14 +1076,14 @@ Item {
     }
 
     /// Pane `leaf` expanded `mode` over `before` and `after` panes each side
-    /// (_expandPane), or, for mode "" or where it cannot be, the pane
-    /// expanded back in its place (called on root): at once with `instant`,
-    /// else moving there. How TerminalTabs ends a step (stepPaneExpanded), a
-    /// restore (restorePaneExpanded) and the expand lock let go
-    /// (_releaseExpandLock).
+    /// (_expandPane), or, for mode "" or where it cannot be, back in its
+    /// place (called on root): at once with `instant`, else moving there.
+    /// How TerminalTabs ends a step (stepPaneExpanded), a restore
+    /// (restorePaneExpanded) and the expand lock let go
+    /// (_releaseExpandLock). Any other pane stays as it is.
     function _showExpanded(leaf, mode, before, after, instant) {
         if (mode !== "" && _expandPane(leaf, mode, instant === true, before, after)) return
-        _retractPane(instant !== true)
+        _retractPane(leaf, instant !== true)
     }
 
     /// Whether pane `leaf`, expanded "wide" (`horizontal`) or "tall" over
@@ -1082,16 +1097,16 @@ Item {
     /// Move pane `leaf` over others, as `mode` says (called on root), from
     /// where it is drawn now. Its items reach past its place; for them to be
     /// drawn over the other panes, the leaf and each item above it up to the
-    /// root are raised over their siblings: the panes beside each, and a
-    /// split's dividers, which SplitView draws over its contentItem, where its
-    /// panes are. Nothing is moved. Not while a pane of the tab is being
-    /// split. Another pane drawn past its place goes back at once. With
-    /// `instant`, it is drawn where it goes from the start (the expand lock's:
-    /// TerminalTabs._expandLockTab, and _releaseExpandLock in the tabs not
-    /// shown). "wide" and "tall" over `before` and `after` panes each side
-    /// (_expandBefore, _expandAfter), all of them when not given: a step
-    /// (_expandStepTo) is taken wherever the pane has panes that way, whether
-    /// its glyph shows or not, as long as it covers one.
+    /// root are raised over their siblings (_restack). Nothing is moved. Not
+    /// while a pane of the tab is being split. Another pane expanded stays
+    /// so, under this one where they cross, unless it cannot be drawn so: it
+    /// goes back at once then (_restack). With `instant`, it is drawn where
+    /// it goes from the start (the expand lock's: TerminalTabs._expandLockTab,
+    /// and _releaseExpandLock in the tabs not shown). "wide" and "tall" over
+    /// `before` and `after` panes each side (_expandBefore, _expandAfter),
+    /// all of them when not given: a step (_expandStepTo) is taken wherever
+    /// the pane has panes that way, whether its glyph shows or not, as long
+    /// as it covers one.
     function _expandPane(leaf, mode, instant, before, after) {
         if (!leaf || leaf._rootPane() !== splitPaneRoot || _rearrangeBlocked()) return false
         var b = mode === "whole" || before === undefined ? -1 : before
@@ -1102,63 +1117,54 @@ Item {
               : mode === "wide" ? leaf._canExpandWide : leaf._canExpandTall)) return false
         // A pane sliding in or growing is drawn where it goes first.
         _settleSlides()
-        // Between the other pane going back and this one being drawn, none
-        // is, and a page under them both would be uncovered: thawed, a
-        // native view shows at once (NativeWebView.frozen), over everything,
-        // and frozen again under this one, it stays over it until its new
-        // picture comes. So a page frozen now stays so until this one is
-        // drawn where it goes, then follows what covers it; this pane's own
-        // page then shows at once where it is drawn, not first in its place.
+        // A pane expanded that this one crosses, put back at once (_restack),
+        // leaves none over a page under them both until this one is drawn
+        // where it goes: thawed, a native view shows at once
+        // (NativeWebView.frozen), over everything, and frozen again under
+        // this one, it stays over it until its new picture comes. So a page
+        // frozen now stays so until this one is drawn where it goes, then
+        // follows what covers it; this pane's own page then shows at once
+        // where it is drawn, not first in its place.
         var held = []
-        if (_drawnPane && _drawnPane !== leaf) {
-            var leaves = allLeaves()
-            for (var i = 0; i < leaves.length; i++) {
-                if (leaves[i].browser && leaves[i]._browserFrozen) {
-                    leaves[i]._frozenHeld = true
-                    held.push(leaves[i])
-                }
+        var leaves = allLeaves()
+        for (var i = 0; i < leaves.length; i++) {
+            if (leaves[i].browser && leaves[i]._browserFrozen) {
+                leaves[i]._frozenHeld = true
+                held.push(leaves[i])
             }
-            _retractPane(false)
         }
         // Its terminal stops passing its size on before the pane moves at all
         // (a hidden header is shown as it is drawn past its place).
-        _movingPane = leaf
+        leaf._expandMoving = true
         // Set before what it goes to: drawn at progress 0, it stays where it
         // is until the motion starts.
-        var from = _drawnPane ? _expandShown : leaf._restInRoot
-        expandMotion.stop()
-        _expandFrom = from
-        _expandProgress = 0
-        if (!_drawnPane) {
-            var raised = []
-            for (var p = leaf; p && p !== splitPaneRoot; p = p.parent) {
-                raised.push({ item: p, z: p.z })
-                p.z = _expandRaisedZ
-            }
-            _expandRaised = raised
-            _drawnPane = leaf
-        }
-        _expandMode = mode
-        _expandBefore = b
-        _expandAfter = a
-        _expandedPane = leaf
+        var from = leaf._expandDrawn ? leaf._expandShown : leaf._restInRoot
+        leaf._stopExpandMotion()
+        leaf._expandFrom = from
+        leaf._expandProgress = 0
+        leaf._expandMode = mode
+        leaf._expandBefore = b
+        leaf._expandAfter = a
+        // Over every other one, where they cross.
+        _drawnPanes = _drawnPanes.filter(function(p) { return p !== leaf }).concat([leaf])
         // At once, it still takes a move's time to get there, in name: its
-        // session gets its size at the end, as after a move (_movingPane),
+        // session gets its size at the end, as after a move (_expandMoving),
         // and not before the tab's panes are laid out again, which SplitView
         // and StackLayout do on the next frame, as after a layout change.
-        if (instant === true) _expandFrom = _expandTarget
-        expandMotion.start()
+        if (instant === true) leaf._expandFrom = leaf._expandTarget
+        _restack()
+        leaf._startExpandMotion()
         for (var j = 0; j < held.length; j++) held[j]._frozenHeld = false
         // Drawn where it goes at once, it covers all of each page within its
         // target from the next frame on, so such a page needs no picture
         // under it meanwhile and is hidden now (NativeWebView.hideUnderCover),
-        // rather than shown over it until its picture comes. The page of the
-        // pane that was expanded is one: put back under this one, it froze
+        // rather than shown over it until its picture comes. The page of a
+        // pane expanded before, put back under this one, is one: it froze
         // only now.
         if (instant === true) {
-            var t = _expandTarget, all = allLeaves()
+            var t = leaf._expandTarget, all = allLeaves()
             for (var k = 0; k < all.length; k++) {
-                var under = all[k], r = under._rectInRoot
+                var under = all[k], r = under._expandDrawn ? under._expandShown : under._rectInRoot
                 if (under !== leaf && under.browser && under._browserFrozen
                         && r.x >= t.x - 0.5 && r.y >= t.y - 0.5
                         && r.x + r.width <= t.x + t.width + 0.5 && r.y + r.height <= t.y + t.height + 0.5)
@@ -1168,59 +1174,287 @@ Item {
         return true
     }
 
-    /// Put the expanded pane back in its place (called on root): moving there
-    /// when `animated`, from where it is drawn now; else at once, as before a
-    /// layout change, which moves the panes itself.
-    function _retractPane(animated) {
-        if (!_drawnPane) return
+    /// Put expanded pane `leaf` back in its place (called on root): moving
+    /// there when `animated`, from where it is drawn now; else at once, as
+    /// before a layout change, which moves the panes itself. Any other pane
+    /// expanded stays so.
+    function _retractPane(leaf, animated) {
+        if (!leaf || _drawnPanes.indexOf(leaf) < 0) return
         if (!animated) {
-            expandMotion.stop()
-            _expandedPane = null
-            _expandMode = ""
-            _expandBefore = -1
-            _expandAfter = -1
-            _expandProgress = 1
-            _putBack()
-            _movingPane = null
+            _dropExpanded(leaf)
+            _restack()
             return
         }
         // On its way back already.
-        if (!_expandedPane) return
-        _movingPane = _drawnPane
-        var from = _expandShown
-        expandMotion.stop()
-        _expandFrom = from
-        _expandProgress = 0
-        _expandedPane = null
-        _expandMode = ""
-        _expandBefore = -1
-        _expandAfter = -1
-        expandMotion.start()
+        if (leaf._expandMode === "") return
+        leaf._expandMoving = true
+        var from = leaf._expandShown
+        leaf._stopExpandMotion()
+        leaf._expandFrom = from
+        leaf._expandProgress = 0
+        leaf._expandMode = ""
+        leaf._expandBefore = -1
+        leaf._expandAfter = -1
+        _restack()
+        leaf._startExpandMotion()
     }
 
-    /// The drawn pane is in its place (called on root): it goes down among
-    /// the others again. An item raised that has gone since reads as null
-    /// and is left.
-    function _putBack() {
-        var raised = _expandRaised
-        _expandRaised = []
-        _drawnPane = null
-        for (var i = 0; i < raised.length; i++)
-            if (raised[i].item) raised[i].item.z = raised[i].z
+    /// Every pane of the tab drawn past its place back in its place (called
+    /// on root), as _retractPane puts one back: before a layout change, at
+    /// once, and as Move to begins. But `except`, when given: the expand
+    /// lock's pane (TerminalTabs._expandLockTab).
+    function _retractAll(animated, except) {
+        var drawn = _drawnPanes.slice()
+        if (animated) {
+            for (var i = 0; i < drawn.length; i++)
+                if (drawn[i] && drawn[i] !== except) _retractPane(drawn[i], true)
+            return
+        }
+        for (var j = 0; j < drawn.length; j++)
+            if (drawn[j] && drawn[j] !== except) _dropExpanded(drawn[j])
+        _restack()
     }
 
-    /// Whether `point`, in `item`'s coordinates, is where the panes under the
-    /// drawn pane of `item`'s tab get no pointer (_expandBlocked). That tab's
-    /// root is the topmost pane above `item`: a promoted survivor's wrapper
-    /// has no parentSplitPane, so the _rootPane() of a pane inside one stops
-    /// at it.
+    /// Pane `leaf` in its place at once (called on root), no longer drawn
+    /// past it, its motion stopped; the items it raised are left to _restack.
+    function _dropExpanded(leaf) {
+        leaf._stopExpandMotion()
+        leaf._expandMode = ""
+        leaf._expandBefore = -1
+        leaf._expandAfter = -1
+        leaf._expandProgress = 1
+        _drawnPanes = _drawnPanes.filter(function(p) { return p !== leaf })
+        leaf._expandMoving = false
+    }
+
+    /// Pane `leaf`'s motion has come to its end (its expandMotion, called on
+    /// root): back in its place, it is drawn there, so it can go down among
+    /// the others; expanded, it reaches only where it went now.
+    function _expandMotionDone(leaf) {
+        if (_drawnPanes.indexOf(leaf) >= 0) {
+            if (leaf._expandMode === "") _dropExpanded(leaf)
+            _restack()
+        }
+        leaf._expandMoving = false
+    }
+
+    /// Pane `leaf`, drawn past its place, drawn over every other one where
+    /// they cross (called on root): as it gets the focus (_uncoverPane).
+    function _raiseExpanded(leaf) {
+        if (_drawnPanes.indexOf(leaf) < 0) return
+        _drawnPanes = _drawnPanes.filter(function(p) { return p !== leaf }).concat([leaf])
+        _restack()
+    }
+
+    /// Pane `leaf`, about to get the focus (focusPane, called on root), is
+    /// not left under an expanded pane, out of sight: drawn past its place
+    /// itself, it is drawn over the others (_raiseExpanded); else each pane
+    /// drawn over it goes back to its place. Under the expand lock, the lock
+    /// puts it over the tab instead.
+    function _uncoverPane(leaf) {
+        if (!leaf || !leaf._coveredByExpandedPane) return
+        if (_drawnPanes.indexOf(leaf) >= 0) {
+            _raiseExpanded(leaf)
+            return
+        }
+        var r = leaf._rectInRoot, drawn = _drawnPanes.slice()
+        for (var i = 0; i < drawn.length; i++) {
+            var e = drawn[i] ? drawn[i]._expandBlocked : null
+            if (e && r.x < e.x + e.width - 0.5 && r.x + r.width > e.x + 0.5
+                    && r.y < e.y + e.height - 0.5 && r.y + r.height > e.y + 0.5)
+                _retractPane(drawn[i], true)
+        }
+    }
+
+    /// The panes drawn past their place stacked as they are to be drawn
+    /// (called on root), whenever one sets out, comes to rest or is raised:
+    /// each leaf and each item above it up to the root raised over its
+    /// siblings (the panes beside each, and a split's dividers, which
+    /// SplitView draws over its contentItem, where its panes are), each
+    /// higher than those drawn under it (_expandOrder). One that cannot be
+    /// drawn so goes back at once, and the others are stacked again. An item
+    /// no longer raised gets its own z back; one that has gone since reads as
+    /// null and is left.
+    function _restack() {
+        var order = []
+        for (;;) {
+            var drawn = _drawnPanes.filter(function(p) { return !!p && p._alive && p._rootPane() === splitPaneRoot })
+            if (drawn.length !== _drawnPanes.length) _drawnPanes = drawn
+            var plan = _expandOrder(drawn)
+            if (plan.back.length === 0) {
+                order = plan.order
+                break
+            }
+            for (var b = 0; b < plan.back.length; b++) _dropExpanded(plan.back[b])
+        }
+        var items = [], zs = []
+        for (var i = 0; i < order.length; i++) {
+            for (var p = order[i]; p && p !== splitPaneRoot; p = p.parent) {
+                var k = items.indexOf(p)
+                if (k < 0) {
+                    items.push(p)
+                    zs.push(_expandRaisedZ + i)
+                } else zs[k] = Math.max(zs[k], _expandRaisedZ + i)
+            }
+        }
+        var was = _expandRaised, raised = []
+        for (var j = 0; j < was.length; j++)
+            if (was[j].item && items.indexOf(was[j].item) < 0) was[j].item.z = was[j].z
+        for (var m = 0; m < items.length; m++) {
+            var own = items[m].z
+            for (var w = 0; w < was.length; w++)
+                if (was[w].item === items[m]) own = was[w].z
+            raised.push({ item: items[m], z: own })
+            items[m].z = zs[m]
+        }
+        _expandRaised = raised
+    }
+
+    /// The order the panes `drawn` past their place (_drawnPanes: the last
+    /// over the others) are drawn in, bottom first (called on root), and
+    /// those that cannot be drawn so: { order, back }. Items' z orders the
+    /// two halves of each split above them: one half over the other, with
+    /// all its panes. Where a pane drawn past its place is drawn over
+    /// something of the other half, a pane or a divider, and nothing drawn
+    /// over them both covers that, its half is to be over the other; a half
+    /// none has to be over goes over the other if it has the pane on top.
+    /// Where both halves have to be over the other, the half with the pane
+    /// on top of the two is, and each pane of the other half that had to be
+    /// over it goes back (`back`), the others to be stacked again.
+    function _expandOrder(drawn) {
+        // Where each is drawn, through its motion: from where it set out to
+        // where it goes.
+        var reach = drawn.map(function(p) {
+            if (p._expandProgress >= 1) return p._expandTarget
+            var f = p._expandFrom, t = p._expandTarget
+            var x = Math.min(f.x, t.x), y = Math.min(f.y, t.y)
+            return Qt.rect(x, y, Math.max(f.x + f.width, t.x + t.width) - x,
+                           Math.max(f.y + f.height, t.y + t.height) - y)
+        })
+        // The splits above them, each once.
+        var splits = []
+        for (var i = 0; i < drawn.length; i++)
+            for (var n = drawn[i].parentSplitPane; n; n = n.parentSplitPane)
+                if (splits.indexOf(n) < 0) splits.push(n)
+        var over = []
+        for (var s = 0; s < splits.length; s++) {
+            var one = _expandParts(splits[s].child1, drawn, reach)
+            var two = _expandParts(splits[s].child2, drawn, reach)
+            // The highest that has its half over the other, for each half
+            // (0 for none, a pane drawn past its place being 1 + its index),
+            // and the panes that have it so.
+            var need1 = 0, need2 = 0, by1 = [], by2 = []
+            for (var u = 0; u < one.length; u++) {
+                for (var v = 0; v < two.length; v++) {
+                    var top = one[u].level > two[v].level ? one[u] : two[v]
+                    if (top.level === 0) continue
+                    var cross = _rectCross(one[u].rect, two[v].rect)
+                    if (!cross || _rectCovered(cross, reach.slice(top.level))) continue
+                    if (top === one[u]) {
+                        need1 = Math.max(need1, top.level)
+                        if (by1.indexOf(top.pane) < 0) by1.push(top.pane)
+                    } else {
+                        need2 = Math.max(need2, top.level)
+                        if (by2.indexOf(top.pane) < 0) by2.push(top.pane)
+                    }
+                }
+            }
+            if (need1 > 0 && need2 > 0) return { order: [], back: need1 > need2 ? by2 : by1 }
+            var first = need1 > need2 ? true : need2 > need1 ? false
+                      : _expandTopIn(one) >= _expandTopIn(two)
+            over.push(first ? splits[s].child1 : splits[s].child2)
+        }
+        function stack(node) {
+            if (!node) return []
+            if (node.isLeaf) return drawn.indexOf(node) >= 0 ? [node] : []
+            var at = splits.indexOf(node)
+            if (at < 0) return []
+            var up = over[at]
+            return stack(up === node.child1 ? node.child2 : node.child1).concat(stack(up))
+        }
+        return { order: stack(splitPaneRoot), back: [] }
+    }
+
+    /// What `node` draws (_expandOrder), in its root's coordinates: each
+    /// pane, where it is drawn past its place (`reach`, by its index in
+    /// `drawn`) at level 1 + that index, else its place at 0; and each
+    /// divider, at 0.
+    function _expandParts(node, drawn, reach) {
+        if (!node) return []
+        if (node.isLeaf) {
+            var k = drawn.indexOf(node)
+            return [k >= 0 ? { rect: reach[k], level: k + 1, pane: node }
+                           : { rect: node._rectInRoot, level: 0, pane: node }]
+        }
+        var out = _expandParts(node.child1, drawn, reach).concat(_expandParts(node.child2, drawn, reach))
+        if (node.child1 && node.child2) {
+            var horizontal = node.splitOrientation === Qt.Horizontal
+            var x = _offsetAlong(node.child1, splitPaneRoot, true)
+            var y = _offsetAlong(node.child1, splitPaneRoot, false)
+            out.push({ rect: horizontal ? Qt.rect(x + node.child1.width, y, _splitHandleSize, node.child1.height)
+                                        : Qt.rect(x, y + node.child1.height, node.child1.width, _splitHandleSize),
+                       level: 0, pane: null })
+        }
+        return out
+    }
+
+    /// The highest level of `parts` (_expandParts).
+    function _expandTopIn(parts) {
+        var top = 0
+        for (var i = 0; i < parts.length; i++) top = Math.max(top, parts[i].level)
+        return top
+    }
+
+    /// Where rects `a` and `b` cross, or null where they do not, by more
+    /// than a pixel each way: a divider and a pane a pixel off its edge, as
+    /// a window's size can leave them, do not.
+    function _rectCross(a, b) {
+        var x = Math.max(a.x, b.x), y = Math.max(a.y, b.y)
+        var w = Math.min(a.x + a.width, b.x + b.width) - x, h = Math.min(a.y + a.height, b.y + b.height) - y
+        return w > 1 && h > 1 ? Qt.rect(x, y, w, h) : null
+    }
+
+    /// Whether `rects` cover all of `r`, but strips of a pixel (_rectCross).
+    function _rectCovered(r, rects) {
+        var left = [r]
+        for (var i = 0; i < rects.length && left.length > 0; i++) {
+            var c = rects[i], next = []
+            for (var j = 0; j < left.length; j++) {
+                var p = left[j]
+                if (!_rectCross(p, c)) {
+                    next.push(p)
+                    continue
+                }
+                // What of p is outside c: above, under, then left and right of it.
+                var top = Math.max(p.y, c.y), bottom = Math.min(p.y + p.height, c.y + c.height)
+                var pieces = [Qt.rect(p.x, p.y, p.width, top - p.y),
+                              Qt.rect(p.x, bottom, p.width, p.y + p.height - bottom),
+                              Qt.rect(p.x, top, c.x - p.x, bottom - top),
+                              Qt.rect(c.x + c.width, top, p.x + p.width - c.x - c.width, bottom - top)]
+                for (var k = 0; k < pieces.length; k++)
+                    if (pieces[k].width > 1 && pieces[k].height > 1) next.push(pieces[k])
+            }
+            left = next
+        }
+        return left.length === 0
+    }
+
+    /// Whether `point`, in `item`'s coordinates, is where the panes under a
+    /// pane drawn past its place in `item`'s tab get no pointer (its
+    /// _expandBlocked). That tab's root is the topmost pane above `item`: a
+    /// promoted survivor's wrapper has no parentSplitPane, so the
+    /// _rootPane() of a pane inside one stops at it.
     function _underExpandedPane(item, point) {
         var root = null
         for (var p = item; p; p = p.parent)
-            if (p._expandedPane !== undefined) root = p
-        if (!root || !root._drawnPane) return false
-        var q = item.mapToItem(root, point.x, point.y), e = root._expandBlocked
-        return q.x >= e.x && q.y >= e.y && q.x < e.x + e.width && q.y < e.y + e.height
+            if (p._drawnPanes !== undefined) root = p
+        if (!root || root._drawnPanes.length === 0) return false
+        var q = item.mapToItem(root, point.x, point.y), drawn = root._drawnPanes
+        for (var i = 0; i < drawn.length; i++) {
+            var e = drawn[i] ? drawn[i]._expandBlocked : null
+            if (e && q.x >= e.x && q.y >= e.y && q.x < e.x + e.width && q.y < e.y + e.height) return true
+        }
+        return false
     }
 
     /// A web link opened in this pane's terminal: in its tab's browser pane,
@@ -1383,12 +1617,13 @@ Item {
     // `fade` (the sidebar's pane cards) eases the dim of unfocused panes off
     // the pane focused and onto the one that had the focus.
     function focusPane(leaf, showBorder, acknowledge, fade) {
-        // A pane under the expanded pane is not focused out of sight: a click
+        // A pane under an expanded pane is not focused out of sight: a click
         // on its card in the sidebar, or any other way to it, puts the
-        // expanded pane back first. Under the window's expand lock, the lock
+        // expanded panes over it back first, or, expanded itself, draws it
+        // over them (_uncoverPane). Under the window's expand lock, the lock
         // puts this one over the tab instead, once it has the focus.
         var expandLocked = terminalTabs.expandLocked
-        if (leaf && leaf._coveredByExpandedPane && !expandLocked) leaf._rootPane()._retractPane(true)
+        if (leaf && !expandLocked) leaf._rootPane()._uncoverPane(leaf)
         var leaves = allLeaves()
         for (var i = 0; i < leaves.length; i++) {
             // The Behavior on _dimShown reads _easeDim only when _dimShown is
@@ -1559,10 +1794,10 @@ Item {
     }
 
     function _splitNow(orientation, newTermProps, keepFocus, before) {
-        // An expanded pane goes back to its place, at once, before the layout
-        // changes, and a pane sliding or growing is drawn where it goes.
+        // Every expanded pane goes back to its place, at once, before the
+        // layout changes, and a pane sliding or growing is drawn where it goes.
         _rootPane()._settleSlides()
-        _rootPane()._retractPane(false)
+        _rootPane()._retractAll(false)
         var wasFocused = isFocused
         // A tab's only pane has no header to take the choice from (a browser's
         // toolbar always shows, whatever the choice).
@@ -1829,11 +2064,11 @@ Item {
             ? _rootPane().allLeaves().filter(function(l) { return l.isFocused && !_isWithinPane(l, deadChild) })[0]
             : undefined
         var typed = focused ? focused._addressTyped() : null
-        // An expanded pane goes back to its place first, at once: it may be
-        // the one closing, and the items it raised may become a wrapper. A
+        // Every expanded pane goes back to its place first, at once: one may
+        // be the one closing, and the items it raised may become a wrapper. A
         // slide ends first too: its panes may be these.
         _rootPane()._settleSlides()
-        _rootPane()._retractPane(false)
+        _rootPane()._retractAll(false)
         // A divider of this split, or of one inside it, held down: its
         // SplitView is destroyed below, or the panes under it laid out
         // anew, and no release will end the drag (_endDividerDrag).
@@ -2086,7 +2321,7 @@ Item {
         if (a === b || !_isSplitLeafOfThisTab(a) || !_isSplitLeafOfThisTab(b) || _rearrangeBlocked())
             return false
         _settleSlides()
-        _retractPane(false)
+        _retractAll(false)
         var siblings = a.parentSplitPane === b.parentSplitPane
         var ratio = siblings ? a.parentSplitPane._splitRatio() : 0
         // What each pane shows, its terminal, its page or its simulated
@@ -2164,7 +2399,7 @@ Item {
         if (!sv || sv.count !== 2 || sv.itemAt(0) !== p.child1 || sv.itemAt(1) !== p.child2)
             return false
         _settleSlides()
-        _retractPane(false)
+        _retractAll(false)
         var ratio = p._splitRatio()
         // Reorders the two within their SplitView: nothing is reparented.
         sv.moveItem(1, 0)
@@ -2183,7 +2418,7 @@ Item {
         var p = leaf.parentSplitPane
         if (!p.splitView) return false
         _settleSlides()
-        _retractPane(false)
+        _retractAll(false)
         var ratio = p._splitRatio()
         var turned = (p.splitOrientation === Qt.Horizontal) ? Qt.Vertical : Qt.Horizontal
         p.splitView.orientation = turned
@@ -5416,14 +5651,15 @@ Item {
     // the pointer. Qt Quick hands what the pane's items let through (the
     // frame round a page, the room between them) to whatever is under the
     // point: these take it first, and while the pane grows, where it is
-    // going too (the root's _expandBlocked). Under every item of the pane,
-    // which keep what is over them; the raised pane is over the panes under
-    // it. A click focuses the pane, the wheel stops here, and a drag let go
+    // going too (its _expandBlocked). Under every item of the pane, which
+    // keep what is over them; the raised pane is over the panes under it,
+    // and under a pane drawn over it (_restack), whose own take the pointer
+    // there. A click focuses the pane, the wheel stops here, and a drag let go
     // here goes nowhere.
     Item {
         id: expandShield
         readonly property rect _blocked: splitPaneRoot._expandDrawn
-                                         ? splitPaneRoot._rootPane()._expandBlocked : Qt.rect(0, 0, 0, 0)
+                                         ? splitPaneRoot._expandBlocked : Qt.rect(0, 0, 0, 0)
         x: _blocked.x - splitPaneRoot._rectInRoot.x
         y: _blocked.y - splitPaneRoot._rectInRoot.y
         width: _blocked.width
@@ -5456,7 +5692,8 @@ Item {
     // never sees its divider pressed, SplitView takes the press first
     // (childMouseEventFilter, which
     // QQuickDeliveryAgentPrivate::deliverPressOrReleaseEvent calls before
-    // any handler), and over the panes an expansion raises (_expandRaisedZ).
+    // any handler), and over the panes expansions raise (_expandRaisedZ, one
+    // more for each pane drawn over another: _restack).
     // Passive: the press and every move still go where they did; it hears
     // each move after SplitView laid the split out for it. Only a press on a
     // divider reaches it, so a drag anywhere else in the tab, such as a
@@ -5466,7 +5703,7 @@ Item {
     Item {
         id: dividerPointer
         anchors.fill: parent
-        z: splitPaneRoot._expandRaisedZ + 1
+        z: splitPaneRoot._expandRaisedZ + Math.max(1, splitPaneRoot._drawnPanes.length)
         visible: !splitPaneRoot.parentSplitPane && !splitPaneRoot.isLeaf && !!splitPaneRoot.child1
                  && splitPaneRoot.child1.parentSplitPane === splitPaneRoot
         containmentMask: QtObject {

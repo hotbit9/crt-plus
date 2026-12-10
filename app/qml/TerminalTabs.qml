@@ -3138,8 +3138,8 @@ Item {
         if (rootPane !== currentRootSplitPane() || !rootPane._isSplitLeafOfThisTab(leaf)
             || rootPane._rearrangeBlocked())
             return false
-        // Every place shows: an expanded pane goes back to its own.
-        rootPane._retractPane(true)
+        // Every place shows: each expanded pane goes back to its own.
+        rootPane._retractAll(true)
         movingOver = null
         _paneMoveRoot = rootPane
         movingPane = leaf
@@ -3291,12 +3291,12 @@ Item {
     /// The wide or tall expand glyph of pane `leaf` clicked with Option and
     /// Command held: the pane back in its place, however far and whichever
     /// way it is expanded, moving there; nothing when it is not expanded.
-    /// Under the expand lock, the lock is let go, this pane in its place.
+    /// Another pane expanded stays so. Under the expand lock, the lock is
+    /// let go, this pane in its place.
     function restorePaneExpanded(leaf) {
         if (!leaf || !leaf.parentSplitPane) return
         if (!expandLocked) {
-            var root = leaf._rootPane()
-            if (root._expandedPane === leaf) root._showExpanded(leaf, "", 0, 0, false)
+            if (leaf.expandedMode !== "") leaf._rootPane()._showExpanded(leaf, "", 0, 0, false)
             return
         }
         _releaseExpandLock({ leaf: leaf, mode: "" })
@@ -3307,10 +3307,11 @@ Item {
     // window, the focused pane is expanded over it ("whole": SplitPane
     // toggleExpanded), as the lock is turned on, as a pane gets the focus,
     // whether from its card in the sidebar, the keyboard or a click, and
-    // again once a layout change has put it back in its place. A tab is so
-    // already when it is selected. The sidebar is shown for it, to pick
-    // panes from. A pane that cannot be expanded, a simulator pane or a
-    // tab's only pane, is shown in its place, nothing over it.
+    // again once a layout change has put it back in its place; any other
+    // pane expanded goes back to its place at once. A tab is so already when
+    // it is selected. The sidebar is shown for it, to pick panes from. A
+    // pane that cannot be expanded, a simulator pane or a tab's only pane, is
+    // shown in its place, nothing over it.
     //
     // Only the tab in front, as the lock is turned on, grows to it: every
     // other expansion is at once (SplitPane._expandPane `instant`), not to
@@ -3319,18 +3320,21 @@ Item {
     // tab picked in the sidebar is shown, under its fade, from the moment it
     // is selected (_fadeSwitch).
     //
-    // Let go, every tab of the window goes back to the pane it had expanded
-    // as the lock was turned on, the same way, if that still can be, else
-    // to none; and the sidebar goes back to how it was, unless the person
+    // Let go, every tab of the window goes back to the panes it had expanded
+    // as the lock was turned on, each the same way, if that still can be,
+    // and drawn over one another as they were; and the sidebar goes back to
+    // how it was, unless the person
     // showed or hid it meanwhile. A pane's expand glyph, or its Pane menu
     // item or key, lets it go too (togglePaneExpanded, stepPaneExpanded,
     // restorePaneExpanded). The window's own, and not saved: a window comes
     // back unlocked, with the sidebar as it was before the lock.
     property bool expandLocked: false
-    // What each tab had expanded as the lock was turned on: the content of
-    // the pane (its terminal or page), found again by _leafOfTerminal, as a
-    // swap moves it to another pane; and how ("wide", "tall" or "whole"),
-    // over how many panes each side (SplitPane._expandBefore, _expandAfter).
+    // What each tab had expanded as the lock was turned on, its panes in
+    // the order they are drawn over one another (SplitPane._drawnPanes): the
+    // content of each pane (its terminal or page), found again by
+    // _leafOfTerminal, as a swap moves it to another pane; and how ("wide",
+    // "tall" or "whole"), over how many panes each side
+    // (SplitPane._expandBefore, _expandAfter).
     property var _expandLockBefore: []
     // The lock showed the sidebar, and hides it again when let go. Cleared
     // once the person shows or hides it (TerminalWindow.toggleSidebar): their
@@ -3352,10 +3356,13 @@ Item {
         var before = []
         for (var i = 0; i < tabRepeater.count; i++) {
             var root = tabRepeater.itemAt(i)
-            var p = root ? root._expandedPane : null
-            var content = p ? (p.terminal || p.browser) : null
-            if (content) before.push({ content: content, mode: root._expandMode,
-                                       before: root._expandBefore, after: root._expandAfter })
+            var drawn = root ? root._drawnPanes : []
+            for (var d = 0; d < drawn.length; d++) {
+                var p = drawn[d]
+                var content = p && p.expandedMode !== "" ? (p.terminal || p.browser) : null
+                if (content) before.push({ content: content, mode: p._expandMode,
+                                           before: p._expandBefore, after: p._expandAfter })
+            }
         }
         _expandLockBefore = before
         _expandLockShowedSidebar = !terminalWindow.sidebarShown
@@ -3368,12 +3375,13 @@ Item {
     /// glyph, menu item or key of pane `asked.leaf` (togglePaneExpanded,
     /// stepPaneExpanded, restorePaneExpanded), which ends up as that asked:
     /// expanded `asked.mode`, over `asked.before` and `asked.after` panes
-    /// when given (all of them when not), or, for "", in its place.
+    /// when given (all of them when not), drawn over the others, or, for "",
+    /// in its place.
     function _releaseExpandLock(asked) {
         expandLocked = false
         expandLockRetry.stop()
         // Each pane expanded before, where it is now. One gone, or no longer
-        // in this window, reads as null: its tab goes back to none.
+        // in this window, reads as null: its tab goes back without it.
         var back = []
         for (var j = 0; j < _expandLockBefore.length; j++) {
             var leaf = _leafOfTerminal(_expandLockBefore[j].content)
@@ -3386,17 +3394,29 @@ Item {
         for (var k = 0; k < tabRepeater.count; k++) {
             var r = tabRepeater.itemAt(k)
             if (!r) continue
-            // The last for the tab: the pane asked for, over the one before;
-            // none, its place.
-            var want = { leaf: null, mode: "" }
-            for (var b = 0; b < back.length; b++)
-                if (back[b].leaf._rootPane() === r) want = back[b]
-            if (want.mode !== "" && r._expandedPane === want.leaf && r._expandMode === want.mode
-                    && r._expandBefore === (want.before === undefined ? -1 : want.before)
-                    && r._expandAfter === (want.after === undefined ? -1 : want.after))
-                continue
-            // Moving, in the tab shown; at once in the others.
-            r._showExpanded(want.leaf, want.mode, want.before, want.after, r !== shown)
+            // The tab's, in their order; the pane asked for last, over them,
+            // or, for "", none of them.
+            var want = []
+            for (var b = 0; b < back.length; b++) {
+                var w = back[b]
+                if (w.leaf._rootPane() !== r) continue
+                want = want.filter(function(x) { return x.leaf !== w.leaf })
+                if (w.mode !== "") want.push(w)
+            }
+            // Moving, in the tab shown; at once in the others. Any other pane
+            // goes back first, the lock's among them.
+            var instant = r !== shown
+            var drawn = r._drawnPanes.slice()
+            for (var d = 0; d < drawn.length; d++)
+                if (!want.some(function(x) { return x.leaf === drawn[d] })) r._retractPane(drawn[d], !instant)
+            for (var n = 0; n < want.length; n++) {
+                var to = want[n]
+                if (to.leaf.expandedMode === to.mode
+                        && to.leaf._expandBefore === (to.before === undefined || to.mode === "whole" ? -1 : to.before)
+                        && to.leaf._expandAfter === (to.after === undefined || to.mode === "whole" ? -1 : to.after))
+                    r._raiseExpanded(to.leaf)
+                else r._showExpanded(to.leaf, to.mode, to.before, to.after, instant)
+            }
         }
         if (_expandLockShowedSidebar && terminalWindow.sidebarShown) terminalWindow.slideSidebar(false)
         _expandLockShowedSidebar = false
@@ -3443,17 +3463,21 @@ Item {
         }
     }
 
-    /// Tab `index`'s focused pane over the whole tab, or nothing over it when
-    /// it cannot be: `instant` or moving. False while the tab's panes cannot
-    /// change.
+    /// Tab `index`'s focused pane over the whole tab, any other pane in its
+    /// place at once, or nothing over it when it cannot be: `instant` or
+    /// moving. False while the tab's panes cannot change.
     function _expandLockTab(index, instant) {
         var root = tabRepeater.itemAt(index)
         var leaf = paneMenuLeaf(index)
         if (!root || !leaf || !leaf._alive || leaf._rootPane() !== root) return true
         if (root._rearrangeBlocked()) return false
-        if (root._expandedPane === leaf && root._expandMode === "whole") return true
-        if (leaf._canExpandWhole) root._expandPane(leaf, "whole", instant)
-        else root._retractPane(!instant)
+        if (!leaf._canExpandWhole) {
+            root._retractAll(!instant)
+            return true
+        }
+        if (leaf.expandedMode === "whole" && root._drawnPanes.length === 1) return true
+        root._retractAll(false, leaf)
+        if (leaf.expandedMode !== "whole") root._expandPane(leaf, "whole", instant)
         return true
     }
     Timer {
