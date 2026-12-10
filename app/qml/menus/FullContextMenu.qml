@@ -119,6 +119,21 @@ Menu {
         terminalContainer.setAutoAnswerPhraseArmed(phraseId, next)
     }
 
+    // -- Open Browser (a right click on no path, link or selection) --
+    // Split Right with Browser under a shorter name: the action's guard and
+    // its Home Page or start page. It splits the focused pane, which the
+    // right click opening this menu made this one.
+    MenuItem {
+        text: qsTr("Open Browser")
+        visible: !contextmenu.hasOpenTarget && !contextmenu.hasSelection
+        height: visible ? implicitHeight : 0
+        onTriggered: splitBrowserRightAction.trigger()
+    }
+    MenuSeparator {
+        visible: !contextmenu.hasOpenTarget && !contextmenu.hasSelection
+        height: visible ? implicitHeight : 0
+    }
+
     // -- Open file/folder/link items (contextual) --
     MenuItem {
         text: qsTr("Open File")

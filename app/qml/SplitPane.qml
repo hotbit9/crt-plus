@@ -446,8 +446,8 @@ Item {
     /// leaves them: a smaller room takes the rest from the pane. The pane is
     /// drawn where it was through the split (_beginSplitSlide). `props`:
     /// the new pane's, as split() takes them, for Open iOS Simulator's
-    /// simulator pane or Open Android Simulator's Android pane; none for a
-    /// terminal.
+    /// simulator pane, Open Android Simulator's Android pane or Open
+    /// Browser's browser pane; none for a terminal.
     function _paneInRoom(above, props) {
         var top = _topCut, cut = _heightCut
         if (!((above ? top : cut) > 0)) return
@@ -6241,6 +6241,17 @@ Item {
             MenuItem {
                 text: qsTr("Create a Pane")
                 onTriggered: splitPaneRoot._paneInRoom(roomMenu.above)
+            }
+            // A browser pane there instead, opening what Split with Browser
+            // does (TerminalTabs.openBrowserSplit): Settings > Web > Home
+            // Page, else the start page.
+            MenuItem {
+                text: qsTr("Open Browser")
+                onTriggered: {
+                    var url = appSettings.webHomePage
+                    if (url !== "") terminalTabs.rememberBrowserPort(url)
+                    splitPaneRoot._paneInRoom(roomMenu.above, { paneKind: "browser", url: url })
+                }
             }
             // A simulator pane there instead, showing the device the window
             // bar's simulator button would (Split Right with Simulator's
