@@ -3038,17 +3038,17 @@ Item {
     // panes (SplitPane._browserFrozen).
 
     /// Whether something is drawn over this window's panes now: the tab
-    /// strip's menu, the browser button's menu, a simulator pane's device or
-    /// audio input menu, a page's site, address, history or bookmarks menu, a
-    /// terminal's menu, the sidebar's pane menu, the dim popup, Clear
-    /// Browsing Data's question or New Folder's (_askingForPage), or the
-    /// sidebar sliding in or out (it moves the panes without moving the
-    /// page).
+    /// strip's menu, the browser button's menu, a simulator pane's device,
+    /// audio input or overflow menu, a page's site, address, history or
+    /// bookmarks menu, a terminal's menu, the sidebar's pane menu, the dim
+    /// popup, Clear Browsing Data's question or New Folder's
+    /// (_askingForPage), or the sidebar sliding in or out (it moves the
+    /// panes without moving the page).
     readonly property bool browsersFrozen: tabContextMenu.visible || paneDimPopup.visible || _askingForPage
                                            || browserMenu.visible || simulatorMenu.visible || siteMenu.visible
                                            || addressMenu.visible
                                            || simulatorAudioMenu.visible || androidMenu.visible
-                                           || androidAudioMenu.visible
+                                           || androidAudioMenu.visible || paneHeaderMoreMenu.visible
                                            || historyMenu.visible || bookmarksMenu.visible || bookmarkItemMenu.visible
                                            || !!_paneMenuShown
                                            || (!!sidebarLoader.item && !!sidebarLoader.item.paneMenuShown)
@@ -5002,9 +5002,10 @@ Item {
     // booted or not (simulatorComponent's setAudioInput); the Mac's own
     // default input is left as it is. Looked up again each time it opens;
     // while it is looked up, or when it cannot be, the first row says so
-    // and nothing can be chosen.
-    Menu {
-        id: simulatorAudioMenu
+    // and nothing can be chosen. The header's overflow menu has the same as
+    // a submenu while the button is left out (paneHeaderMoreMenu).
+    component SimulatorAudioMenu: Menu {
+        id: audioMenu
         // The screen of the pane whose header opened it, as simulatorMenu's.
         property Item screen: null
         // The lookup waited for (SimulatorDevices::lookUpAudioInput), 0 for
@@ -5024,11 +5025,13 @@ Item {
         }
         // The device hears an input the Mac does not have now.
         readonly property bool _heardGone: _choosable && _input !== ""
-                                           && !_inputs.some(function(d) { return d.uid === simulatorAudioMenu._input })
+                                           && !_inputs.some(function(d) { return d.uid === audioMenu._input })
         // As simulatorMenu's: a second click on the button closes it.
         property Item _hiddenScreen: null
         property real _hiddenAt: 0
         property bool _chosen: false
+        // An input was chosen: for a menu it is a submenu of.
+        signal chosen()
         onAboutToHide: {
             _hiddenScreen = _chosen ? null : screen
             _hiddenAt = Date.now()
@@ -5050,66 +5053,68 @@ Item {
         function _choose(uid) {
             if (screen) screen.setAudioInput(uid)
             _chosen = true
+            chosen()
         }
         MenuItem {
             enabled: false
-            visible: !simulatorAudioMenu._choosable || simulatorAudioMenu._heardGone
+            visible: !audioMenu._choosable || audioMenu._heardGone
             height: visible ? implicitHeight : 0
-            text: !simulatorAudioMenu._loaded ? qsTr("Looking for Audio Inputs…")
-                : simulatorAudioMenu._error !== "" ? tabsRoot._menuText(simulatorAudioMenu._error)
+            text: !audioMenu._loaded ? qsTr("Looking for Audio Inputs…")
+                : audioMenu._error !== "" ? tabsRoot._menuText(audioMenu._error)
                 : qsTr("Hears an Input the Mac No Longer Has")
         }
         MenuItem {
-            visible: simulatorAudioMenu._choosable
+            visible: audioMenu._choosable
             height: visible ? implicitHeight : 0
-            text: simulatorAudioMenu._macDefaultName !== ""
-                  ? tabsRoot._menuText(qsTr("Mac's Default Input (%1)").arg(simulatorAudioMenu._macDefaultName))
+            text: audioMenu._macDefaultName !== ""
+                  ? tabsRoot._menuText(qsTr("Mac's Default Input (%1)").arg(audioMenu._macDefaultName))
                   : qsTr("Mac's Default Input")
             checkable: true
             // A click toggles it, which ends a plain binding: given again at
             // once, so the input the device hears stays the one checked.
-            checked: simulatorAudioMenu._input === ""
+            checked: audioMenu._input === ""
             onTriggered: {
-                checked = Qt.binding(function() { return simulatorAudioMenu._input === "" })
-                simulatorAudioMenu._choose("")
+                checked = Qt.binding(function() { return audioMenu._input === "" })
+                audioMenu._choose("")
             }
         }
         MenuSeparator {
-            visible: simulatorAudioMenu._choosable && simulatorAudioMenu._inputs.length > 0
+            visible: audioMenu._choosable && audioMenu._inputs.length > 0
             height: visible ? implicitHeight : 0
         }
         // Put in place by index, after the items above, as simulatorMenu's.
         Instantiator {
-            model: simulatorAudioMenu._inputs
+            model: audioMenu._inputs
             MenuItem {
                 id: audioInputItem
                 required property var modelData
                 text: tabsRoot._menuText(modelData.name)
                 checkable: true
                 // Given again once clicked, as the Mac's default's.
-                checked: simulatorAudioMenu._input === modelData.uid
+                checked: audioMenu._input === modelData.uid
                 onTriggered: {
-                    checked = Qt.binding(function() { return simulatorAudioMenu._input === audioInputItem.modelData.uid })
-                    simulatorAudioMenu._choose(modelData.uid)
+                    checked = Qt.binding(function() { return audioMenu._input === audioInputItem.modelData.uid })
+                    audioMenu._choose(modelData.uid)
                 }
             }
-            onObjectAdded: function(index, object) { simulatorAudioMenu.insertItem(index + 3, object) }
-            onObjectRemoved: function(index, object) { simulatorAudioMenu.removeItem(object) }
+            onObjectAdded: function(index, object) { audioMenu.insertItem(index + 3, object) }
+            onObjectRemoved: function(index, object) { audioMenu.removeItem(object) }
         }
-        onAboutToShow: tabsRoot._fitMenuWidth(simulatorAudioMenu, 480)
-    }
-    Connections {
-        target: simulatorDevices
-        function onAudioInputFinished(request, udid, ok, error, state) {
-            if (request !== simulatorAudioMenu._request) return
-            simulatorAudioMenu._request = 0
-            simulatorAudioMenu._error = ok ? "" : error
-            simulatorAudioMenu._input = state.input || ""
-            simulatorAudioMenu._inputs = state.inputs || []
-            simulatorAudioMenu._loaded = true
-            if (simulatorAudioMenu.visible) Qt.callLater(tabsRoot._fitMenuWidth, simulatorAudioMenu, 480)
+        onAboutToShow: tabsRoot._fitMenuWidth(audioMenu, 480)
+        Connections {
+            target: simulatorDevices
+            function onAudioInputFinished(request, udid, ok, error, state) {
+                if (request !== audioMenu._request) return
+                audioMenu._request = 0
+                audioMenu._error = ok ? "" : error
+                audioMenu._input = state.input || ""
+                audioMenu._inputs = state.inputs || []
+                audioMenu._loaded = true
+                if (audioMenu.visible) Qt.callLater(tabsRoot._fitMenuWidth, audioMenu, 480)
+            }
         }
     }
+    SimulatorAudioMenu { id: simulatorAudioMenu }
     /// The audio input menu of simulator pane `pane`, under `button`, the
     /// Audio Input button in its header (SplitPane), with the inputs looked
     /// up again; closed instead when it is open, or was closed by the press
@@ -5129,6 +5134,124 @@ Item {
         simulatorAudioMenu.popup(button, 0, button.height + 4)
     }
 
+    // The overflow button's, in a pane header too narrow for all its
+    // buttons (SplitPane's simulatorMoreButton, androidMoreButton): the
+    // buttons left out, in the header's order, each with its symbol and
+    // label (the appearance's telling the one set), faint as it is, and
+    // doing what a click on it does; Audio Input as a submenu, the menu its
+    // button opens.
+    Menu {
+        id: paneHeaderMoreMenu
+        // The screen of the pane whose header opened it, as simulatorMenu's
+        // or androidMenu's, and the buttons left out there (SplitPane's
+        // simulatorFit.leftOut() or androidFit.leftOut()): the device's
+        // controls, Audio Input (null while it is shown) and the bar's
+        // others; and the Audio Input submenu of the pane's kind.
+        property Item screen: null
+        property var _controls: []
+        property Item _audio: null
+        property var _bar: []
+        property Menu _audioMenu: null
+        // As simulatorMenu's: a second click on the button closes it.
+        property Item _hiddenScreen: null
+        property real _hiddenAt: 0
+        property bool _chosen: false
+        onAboutToHide: {
+            _hiddenScreen = _chosen ? null : screen
+            _hiddenAt = Date.now()
+            _chosen = false
+        }
+        // The item of each of its submenus, Audio Input for a simulator
+        // pane and for an Android pane: the pane's kind's there while the
+        // button is left out, with its symbol, and faint as it is. Given
+        // before the submenus, which take their items when they are added.
+        delegate: MenuItem {
+            visible: !!paneHeaderMoreMenu._audio && subMenu === paneHeaderMoreMenu._audioMenu
+            height: visible ? implicitHeight : 0
+            enabled: !!paneHeaderMoreMenu._audio && paneHeaderMoreMenu._audio.enabled
+            icon.source: paneHeaderMoreMenu._audio
+                         ? tabsRoot._menuIcon(paneHeaderMoreMenu._audio.symbol, enabled, highlighted) : ""
+        }
+        // Put in place by index, as simulatorMenu's: the controls before the
+        // line and the Audio Input items, the bar's others after them.
+        Instantiator {
+            model: paneHeaderMoreMenu._controls
+            HeaderButtonMenuItem { }
+            onObjectAdded: function(index, object) { paneHeaderMoreMenu.insertItem(index, object) }
+            onObjectRemoved: function(index, object) { paneHeaderMoreMenu.removeItem(object) }
+        }
+        MenuSeparator {
+            visible: paneHeaderMoreMenu._controls.length > 0
+                     && (!!paneHeaderMoreMenu._audio || paneHeaderMoreMenu._bar.length > 0)
+            height: visible ? implicitHeight : 0
+        }
+        // Each given the screen only while it is the pane's kind's
+        // (_audioMenu): the Android one reads its screen's audioInputState,
+        // which only an Android pane's has.
+        SimulatorAudioMenu {
+            id: paneHeaderMoreAudioMenu
+            title: qsTr("Audio Input")
+            screen: paneHeaderMoreMenu._audioMenu === paneHeaderMoreAudioMenu ? paneHeaderMoreMenu.screen : null
+            onChosen: paneHeaderMoreMenu._chosen = true
+        }
+        AndroidAudioMenu {
+            id: paneHeaderMoreAndroidAudioMenu
+            title: qsTr("Audio Input")
+            screen: paneHeaderMoreMenu._audioMenu === paneHeaderMoreAndroidAudioMenu ? paneHeaderMoreMenu.screen : null
+            onChosen: paneHeaderMoreMenu._chosen = true
+        }
+        Instantiator {
+            model: paneHeaderMoreMenu._bar
+            HeaderButtonMenuItem { }
+            onObjectAdded: function(index, object) {
+                paneHeaderMoreMenu.insertItem(paneHeaderMoreMenu._controls.length + 3 + index, object)
+            }
+            onObjectRemoved: function(index, object) { paneHeaderMoreMenu.removeItem(object) }
+        }
+        onAboutToShow: tabsRoot._fitMenuWidth(paneHeaderMoreMenu, 480)
+    }
+    // An item of paneHeaderMoreMenu, for a header button left out
+    // (SplitPane's BrowserButton, `modelData`): its symbol and label, faint
+    // as it is, and a click on it once chosen.
+    component HeaderButtonMenuItem: MenuItem {
+        required property var modelData
+        text: modelData ? modelData.label : ""
+        icon.source: modelData ? tabsRoot._menuIcon(modelData.symbol, enabled, highlighted) : ""
+        enabled: !!modelData && modelData.enabled
+        onTriggered: {
+            paneHeaderMoreMenu._chosen = true
+            if (modelData) modelData.clicked()
+        }
+    }
+    /// The overflow menu of pane `pane`, under `button`, the overflow
+    /// button in its header (SplitPane), for the buttons `leftOut` there
+    /// (SplitPane's simulatorFit.leftOut() or androidFit.leftOut()); closed
+    /// instead when it is open, or was closed by the press of this same
+    /// click, as showSimulatorMenu.
+    function showPaneHeaderMoreMenu(button, pane, leftOut) {
+        var android = !!pane && !!pane.android
+        var screen = pane ? (android ? pane.android : pane.simulator) : null
+        if (paneHeaderMoreMenu.visible) {
+            paneHeaderMoreMenu.close()
+            return
+        }
+        if (screen && paneHeaderMoreMenu._hiddenScreen === screen && Date.now() - paneHeaderMoreMenu._hiddenAt < 500) {
+            paneHeaderMoreMenu._hiddenScreen = null
+            return
+        }
+        paneHeaderMoreMenu.screen = screen
+        // The controls first: the bar's others are put in place after them.
+        paneHeaderMoreMenu._controls = leftOut.controls
+        paneHeaderMoreMenu._audio = leftOut.audio
+        paneHeaderMoreMenu._bar = leftOut.bar
+        paneHeaderMoreMenu._audioMenu = android ? paneHeaderMoreAndroidAudioMenu : paneHeaderMoreAudioMenu
+        // Its inputs looked up or read as they are for the button's menu,
+        // as it opens.
+        if (leftOut.audio && android) paneHeaderMoreAndroidAudioMenu._inputs = androidMicrophones.inputs()
+        else if (leftOut.audio) paneHeaderMoreAudioMenu._load()
+        paneHeaderMoreMenu.popup(button, 0, button.height + 4)
+    }
+
     // An Android pane's Audio Input button's, in its header (SplitPane):
     // which of the Mac's audio inputs the AVD shown hears, for its
     // microphone, checked: none, as an AVD starts out, then each of the
@@ -5138,9 +5261,10 @@ Item {
     // runs; the Mac's own default input is left as it is, and no input is
     // open but the one chosen, and that only while something records. The
     // Mac's inputs are read each time it opens. When the one chosen cannot
-    // be heard, the first row says why.
-    Menu {
-        id: androidAudioMenu
+    // be heard, the first row says why. The header's overflow menu has the
+    // same as a submenu while the button is left out (paneHeaderMoreMenu).
+    component AndroidAudioMenu: Menu {
+        id: audioMenu
         // The screen of the pane whose header opened it, as androidMenu's.
         property Item screen: null
         // What the AVD shown hears (androidComponent's audioInputState);
@@ -5151,11 +5275,13 @@ Item {
         property var _inputs: []
         // The AVD hears an input the Mac does not have now.
         readonly property bool _heardGone: _input !== ""
-                                           && !_inputs.some(function(d) { return d.uid === androidAudioMenu._input })
+                                           && !_inputs.some(function(d) { return d.uid === audioMenu._input })
         // As androidMenu's: a second click on the button closes it.
         property Item _hiddenScreen: null
         property real _hiddenAt: 0
         property bool _chosen: false
+        // An input was chosen: for a menu it is a submenu of.
+        signal chosen()
         onAboutToHide: {
             _hiddenScreen = _chosen ? null : screen
             _hiddenAt = Date.now()
@@ -5164,51 +5290,53 @@ Item {
         function _choose(uid) {
             if (screen) screen.setAudioInput(uid)
             _chosen = true
+            chosen()
         }
         MenuItem {
             enabled: false
-            visible: androidAudioMenu._heardGone || (!!androidAudioMenu._heard && androidAudioMenu._heard.error !== "")
+            visible: audioMenu._heardGone || (!!audioMenu._heard && audioMenu._heard.error !== "")
             height: visible ? implicitHeight : 0
-            text: androidAudioMenu._heardGone ? qsTr("Hears an Input the Mac No Longer Has")
-                : androidAudioMenu._heard ? tabsRoot._menuText(androidAudioMenu._heard.error) : ""
+            text: audioMenu._heardGone ? qsTr("Hears an Input the Mac No Longer Has")
+                : audioMenu._heard ? tabsRoot._menuText(audioMenu._heard.error) : ""
         }
         MenuItem {
             text: qsTr("No Audio Input")
             checkable: true
             // A click toggles it, which ends a plain binding: given again at
             // once, so the input the AVD hears stays the one checked.
-            checked: androidAudioMenu._input === ""
+            checked: audioMenu._input === ""
             onTriggered: {
-                checked = Qt.binding(function() { return androidAudioMenu._input === "" })
-                androidAudioMenu._choose("")
+                checked = Qt.binding(function() { return audioMenu._input === "" })
+                audioMenu._choose("")
             }
         }
         MenuSeparator {
-            visible: androidAudioMenu._inputs.length > 0
+            visible: audioMenu._inputs.length > 0
             height: visible ? implicitHeight : 0
         }
         // Put in place by index, after the items above, as androidMenu's.
         Instantiator {
-            model: androidAudioMenu._inputs
+            model: audioMenu._inputs
             MenuItem {
                 id: androidAudioInputItem
                 required property var modelData
                 text: tabsRoot._menuText(modelData.name)
                 checkable: true
                 // Given again once clicked, as No Audio Input's.
-                checked: androidAudioMenu._input === modelData.uid
+                checked: audioMenu._input === modelData.uid
                 onTriggered: {
                     checked = Qt.binding(function() {
-                        return androidAudioMenu._input === androidAudioInputItem.modelData.uid
+                        return audioMenu._input === androidAudioInputItem.modelData.uid
                     })
-                    androidAudioMenu._choose(modelData.uid)
+                    audioMenu._choose(modelData.uid)
                 }
             }
-            onObjectAdded: function(index, object) { androidAudioMenu.insertItem(index + 3, object) }
-            onObjectRemoved: function(index, object) { androidAudioMenu.removeItem(object) }
+            onObjectAdded: function(index, object) { audioMenu.insertItem(index + 3, object) }
+            onObjectRemoved: function(index, object) { audioMenu.removeItem(object) }
         }
-        onAboutToShow: tabsRoot._fitMenuWidth(androidAudioMenu, 480)
+        onAboutToShow: tabsRoot._fitMenuWidth(audioMenu, 480)
     }
+    AndroidAudioMenu { id: androidAudioMenu }
     /// The audio input menu of Android pane `pane`, under `button`, the
     /// Audio Input button in its header (SplitPane), with the Mac's inputs
     /// read again; closed instead when it is open, or was closed by the
@@ -5634,6 +5762,20 @@ Item {
             if (item.subMenu) menu.removeMenu(item.subMenu)
             else menu.removeItem(item)
         }
+    }
+
+    /// SF Symbol `symbol` as a menu item's icon, as the header's buttons
+    /// draw it: in the menu's grey, white while the item is `highlighted`,
+    /// as simulatorMenu's X is, and faint while it is not `enabled`, as a
+    /// button that can do nothing is (Utils.disabledOpacity): the menu
+    /// greys an item's text, not its icon.
+    function _menuIcon(symbol, enabled, highlighted) {
+        // The grey `dark` picks (SFSymbolProvider), with an alpha.
+        var faint = ("0" + Math.round(Utils.disabledOpacity * 255).toString(16)).slice(-2)
+                    + (isDark ? "bfbfbf" : "595959")
+        return "image://sfsymbol/" + symbol + "?size=14&mono=1"
+               + (!enabled ? "&color=" + faint
+                  : highlighted ? "&color=ffffff" : "&dark=" + (isDark ? "1" : "0"))
     }
 
     /// `s` as a browser menu item shows it: on one line, at most 300

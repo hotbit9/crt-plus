@@ -4389,24 +4389,85 @@ Item {
             }
         }
 
+        // Which of a simulator pane's header buttons it shows: all of them
+        // while they fit beside the device name's kept width
+        // (simulatorDeviceButton.keptWidth); else as many as fit beside the
+        // overflow button (simulatorMoreButton), whose menu has the others
+        // (TerminalTabs' paneHeaderMoreMenu). They are left out from the gap
+        // between the device's controls and the bar outward: Shake, Volume
+        // Up and Volume Down first, as the controls gave way first before;
+        // then Audio Input, the appearance, and Screenshot last. What the
+        // device is doing gives way before any is left out; the name is cut
+        // once the overflow button is all that is left.
+        QtObject {
+            id: simulatorFit
+            // Beside the name, the device's controls; in the bar, Audio
+            // Input, the appearance and Screenshot.
+            readonly property int besideCount: simulatorControlsRepeater.count
+            readonly property int barCount: 3
+            // From the name's kept width to the bar's right end.
+            readonly property real room: paneHeaderGlyphs.x - simulatorBar.anchors.rightMargin
+                                         - simulatorDeviceButton.x - simulatorDeviceButton.keptWidth
+            // What `n` buttons beside the name take, the gap before them
+            // too; what `n` of the bar's take, the gaps between them. What
+            // the device is doing takes its gap only when it has a width: a
+            // Row leaves out what has none.
+            function _beside(n) {
+                return n > 0 ? 4 + n * screenshotButton.width + (n - 1) * simulatorDeviceControls.spacing : 0
+            }
+            function _bar(n) { return n > 0 ? n * screenshotButton.width + (n - 1) * simulatorBar.spacing : 0 }
+            /// What the `shown` buttons kept take, with the overflow button
+            /// beside the name when `more`, and the gap of 8 before the bar.
+            function need(shown, more) {
+                return _beside(Math.max(0, shown - barCount) + (more ? 1 : 0)) + 8
+                       + _bar(Math.min(shown, barCount))
+            }
+            readonly property bool more: room < need(besideCount + barCount, false)
+            // How many are shown, kept in the order above: the bar's from
+            // its right, then those beside the name from their left.
+            readonly property int shown: {
+                if (!more) return besideCount + barCount
+                var n = besideCount + barCount - 1
+                while (n > 0 && need(n, true) > room) n--
+                return n
+            }
+            readonly property int besideShown: Math.max(0, shown - barCount)
+            readonly property int barShown: Math.min(shown, barCount)
+            // What those beside the name take, the overflow button among them.
+            readonly property real besideRoom: _beside(besideShown + (more ? 1 : 0))
+            // What is left for what the device is doing, after its gap:
+            // none once a button is left out.
+            readonly property real spare: more ? 0 : room - need(shown, false) - simulatorBar.spacing
+            /// The buttons left out, for the overflow button's menu, each in
+            /// the header's order: the device's controls, Audio Input (null
+            /// while it is shown), and the bar's others.
+            function leftOut() {
+                var controls = []
+                for (var i = besideShown; i < besideCount; i++)
+                    controls.push(simulatorControlsRepeater.itemAt(i))
+                return { controls: controls,
+                         audio: barShown < barCount ? audioInputButton : null,
+                         bar: [deviceAppearanceButton, screenshotButton].slice(0, Math.max(0, barCount - 1 - barShown)) }
+            }
+        }
+
         // Beside the device's name, the device's own Volume Down, Volume Up
         // (down at the left, as on a slider) and Shake (simulatorComponent's control()), faint while its screen
         // is not up; one the device does not take says so at the right for a
-        // few seconds, `failed` its words. Left out of a header too narrow
-        // for them and the name's kept width, after what the device is doing
-        // gave way and before the name is cut. Above the header's MouseArea,
-        // so they get their own clicks.
+        // few seconds, `failed` its words. Those a narrow header leaves out
+        // (simulatorFit) are in the overflow button after the others. Above
+        // the header's MouseArea, so they get their own clicks.
         Row {
             id: simulatorDeviceControls
             // What they take of the header: themselves and the gap before them.
-            readonly property real room: visible ? width + 4 : 0
+            readonly property real room: visible ? simulatorFit.besideRoom : 0
             visible: !!splitPaneRoot.simulator
-                     && simulatorBar.x - 8 - simulatorDeviceButton.x - simulatorDeviceButton.keptWidth >= width + 4
             anchors.left: simulatorDeviceButton.right
             anchors.leftMargin: 4
             anchors.verticalCenter: parent.verticalCenter
             spacing: 2
             Repeater {
+                id: simulatorControlsRepeater
                 model: [{ control: "volumeDown", symbol: "speaker.minus", label: qsTr("Volume Down"),
                           failed: qsTr("Volume Down Failed") },
                         { control: "volumeUp", symbol: "speaker.plus", label: qsTr("Volume Up"),
@@ -4416,6 +4477,8 @@ Item {
                 BrowserButton {
                     id: headerControlButton
                     required property var modelData
+                    required property int index
+                    visible: index < simulatorFit.besideShown
                     symbol: modelData.symbol
                     label: modelData.label
                     dark: paneHeader.darkBackground
@@ -4433,6 +4496,26 @@ Item {
                     }
                 }
             }
+            // The buttons left out (simulatorFit.leftOut()), in a menu of
+            // their own (TerminalTabs' paneHeaderMoreMenu). After the
+            // Repeater, which puts its buttons before it.
+            BrowserButton {
+                id: simulatorMoreButton
+                visible: simulatorFit.more
+                symbol: "ellipsis"
+                label: qsTr("More")
+                dark: paneHeader.darkBackground
+                onClicked: {
+                    splitPaneRoot._rootPane().focusPane(splitPaneRoot)
+                    terminalTabs.showPaneHeaderMoreMenu(simulatorMoreButton, splitPaneRoot, simulatorFit.leftOut())
+                }
+                StyledToolTip {
+                    visible: simulatorMoreButton.hovered && !simulatorMoreButton.pressed
+                    delay: 700
+                    text: simulatorMoreButton.label
+                    dark: paneHeader.darkBackground
+                }
+            }
         }
 
         // A simulator pane's, at the right: what its device is doing; Audio
@@ -4441,7 +4524,9 @@ Item {
         // each click turns to the next of Unchanged, Automatic, Dark and
         // Light (simulatorComponent's deviceAppearance);
         // and Screenshot, which saves a picture of its screen on the Desktop.
-        // Above the header's MouseArea, so it gets its own clicks.
+        // Those a narrow header leaves out (simulatorFit) are in the
+        // overflow button. Above the header's MouseArea, so it gets its own
+        // clicks.
         Row {
             id: simulatorBar
             visible: !!splitPaneRoot.simulator
@@ -4450,16 +4535,11 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             spacing: 6
             // What the device is doing, cut off first in a narrow header:
-            // the device's name keeps its kept width, and the controls
-            // beside it theirs, before this gives any up.
+            // the device's name keeps its kept width, and every button its
+            // place, before this gives any up.
             Text {
-                readonly property real room: paneHeaderGlyphs.x - 6 - 3 * simulatorBar.spacing
-                                             - audioInputButton.width - deviceAppearanceButton.width
-                                             - screenshotButton.width - 8
-                                             - simulatorDeviceControls.width - 4
-                                             - simulatorDeviceButton.keptWidth - simulatorDeviceButton.x
                 anchors.verticalCenter: parent.verticalCenter
-                width: Math.max(0, Math.min(implicitWidth, 200, room))
+                width: Math.max(0, Math.min(implicitWidth, 200, simulatorFit.spare))
                 textFormat: Text.PlainText
                 text: splitPaneRoot.simulator ? splitPaneRoot.simulator.shortStatus : ""
                 elide: Text.ElideRight
@@ -4469,6 +4549,7 @@ Item {
             }
             BrowserButton {
                 id: audioInputButton
+                visible: simulatorFit.barShown > 2
                 anchors.verticalCenter: parent.verticalCenter
                 symbol: "mic"
                 label: qsTr("Audio Input")
@@ -4490,6 +4571,7 @@ Item {
             BrowserButton {
                 id: deviceAppearanceButton
                 readonly property string mode: splitPaneRoot.simulator ? splitPaneRoot.simulator.deviceAppearance : ""
+                visible: simulatorFit.barShown > 1
                 anchors.verticalCenter: parent.verticalCenter
                 symbol: mode === "dark" ? "moon" : mode === "light" ? "sun.max"
                       : mode === "auto" ? "circle.lefthalf.filled" : "circle.dashed"
@@ -4512,6 +4594,7 @@ Item {
             }
             BrowserButton {
                 id: screenshotButton
+                visible: simulatorFit.barShown > 0
                 anchors.verticalCenter: parent.verticalCenter
                 symbol: "camera"
                 label: qsTr("Screenshot")
@@ -4602,20 +4685,60 @@ Item {
             }
         }
 
+        // Which of an Android pane's header buttons it shows, as a simulator
+        // pane's (simulatorFit): those left out are in the overflow button
+        // (androidMoreButton), Volume Down first, then Volume Up, Audio
+        // Input, the appearance, and Screenshot last.
+        QtObject {
+            id: androidFit
+            readonly property int besideCount: androidControlsRepeater.count
+            readonly property int barCount: 3
+            readonly property real room: paneHeaderGlyphs.x - androidBar.anchors.rightMargin
+                                         - androidDeviceButton.x - androidDeviceButton.keptWidth
+            function _beside(n) {
+                return n > 0 ? 4 + n * androidScreenshotButton.width + (n - 1) * androidDeviceControls.spacing : 0
+            }
+            function _bar(n) { return n > 0 ? n * androidScreenshotButton.width + (n - 1) * androidBar.spacing : 0 }
+            function need(shown, more) {
+                return _beside(Math.max(0, shown - barCount) + (more ? 1 : 0)) + 8
+                       + _bar(Math.min(shown, barCount))
+            }
+            readonly property bool more: room < need(besideCount + barCount, false)
+            readonly property int shown: {
+                if (!more) return besideCount + barCount
+                var n = besideCount + barCount - 1
+                while (n > 0 && need(n, true) > room) n--
+                return n
+            }
+            readonly property int besideShown: Math.max(0, shown - barCount)
+            readonly property int barShown: Math.min(shown, barCount)
+            readonly property real besideRoom: _beside(besideShown + (more ? 1 : 0))
+            readonly property real spare: more ? 0 : room - need(shown, false) - androidBar.spacing
+            function leftOut() {
+                var controls = []
+                for (var i = besideShown; i < besideCount; i++)
+                    controls.push(androidControlsRepeater.itemAt(i))
+                return { controls: controls,
+                         audio: barShown < barCount ? androidAudioButton : null,
+                         bar: [androidAppearanceButton, androidScreenshotButton].slice(0, Math.max(0, barCount - 1 - barShown)) }
+            }
+        }
+
         // Beside the AVD's name, the device's own Volume Up and Volume Down
         // (androidComponent's control()), as a simulator pane's are
-        // (simulatorDeviceControls), and given way to as theirs are.
+        // (simulatorDeviceControls), and left out as theirs are
+        // (androidFit).
         Row {
             id: androidDeviceControls
             // What they take of the header: themselves and the gap before them.
-            readonly property real room: visible ? width + 4 : 0
+            readonly property real room: visible ? androidFit.besideRoom : 0
             visible: !!splitPaneRoot.android
-                     && androidBar.x - 8 - androidDeviceButton.x - androidDeviceButton.keptWidth >= width + 4
             anchors.left: androidDeviceButton.right
             anchors.leftMargin: 4
             anchors.verticalCenter: parent.verticalCenter
             spacing: 2
             Repeater {
+                id: androidControlsRepeater
                 model: [{ control: "volumeUp", symbol: "speaker.plus", label: qsTr("Volume Up"),
                           failed: qsTr("Volume Up Failed") },
                         { control: "volumeDown", symbol: "speaker.minus", label: qsTr("Volume Down"),
@@ -4623,6 +4746,8 @@ Item {
                 BrowserButton {
                     id: androidHeaderControlButton
                     required property var modelData
+                    required property int index
+                    visible: index < androidFit.besideShown
                     symbol: modelData.symbol
                     label: modelData.label
                     dark: paneHeader.darkBackground
@@ -4640,17 +4765,37 @@ Item {
                     }
                 }
             }
+            // As simulatorMoreButton: the buttons left out
+            // (androidFit.leftOut()), in TerminalTabs' paneHeaderMoreMenu.
+            BrowserButton {
+                id: androidMoreButton
+                visible: androidFit.more
+                symbol: "ellipsis"
+                label: qsTr("More")
+                dark: paneHeader.darkBackground
+                onClicked: {
+                    splitPaneRoot._rootPane().focusPane(splitPaneRoot)
+                    terminalTabs.showPaneHeaderMoreMenu(androidMoreButton, splitPaneRoot, androidFit.leftOut())
+                }
+                StyledToolTip {
+                    visible: androidMoreButton.hovered && !androidMoreButton.pressed
+                    delay: 700
+                    text: androidMoreButton.label
+                    dark: paneHeader.darkBackground
+                }
+            }
         }
 
         // An Android pane's, at the right, as a simulator pane's
         // (simulatorBar): what its emulator is doing, cut off first in a
-        // narrow header, after the AVD's name and the controls beside it
-        // have kept their widths; Audio Input, which opens the Mac's audio
+        // narrow header, after the AVD's name has kept its width and every
+        // button its place; Audio Input, which opens the Mac's audio
         // inputs for the device to hear (TerminalTabs' androidAudioMenu);
         // the device's appearance, which each click turns to the next of
         // Unchanged, Automatic, Dark and Light (androidComponent's
         // deviceAppearance); and Screenshot, which saves a picture of its
-        // screen on the Desktop.
+        // screen on the Desktop. Those a narrow header leaves out
+        // (androidFit) are in the overflow button.
         Row {
             id: androidBar
             visible: !!splitPaneRoot.android
@@ -4659,13 +4804,8 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             spacing: 6
             Text {
-                readonly property real room: paneHeaderGlyphs.x - 6 - 3 * androidBar.spacing
-                                             - androidAudioButton.width - androidAppearanceButton.width
-                                             - androidScreenshotButton.width - 8
-                                             - androidDeviceControls.width - 4
-                                             - androidDeviceButton.keptWidth - androidDeviceButton.x
                 anchors.verticalCenter: parent.verticalCenter
-                width: Math.max(0, Math.min(implicitWidth, 200, room))
+                width: Math.max(0, Math.min(implicitWidth, 200, androidFit.spare))
                 textFormat: Text.PlainText
                 text: splitPaneRoot.android ? splitPaneRoot.android.shortStatus : ""
                 elide: Text.ElideRight
@@ -4680,6 +4820,7 @@ Item {
                 // the Mac's inputs, filled while one is open, for something
                 // that records on the device.
                 readonly property var heard: splitPaneRoot.android ? splitPaneRoot.android.audioInputState : null
+                visible: androidFit.barShown > 2
                 anchors.verticalCenter: parent.verticalCenter
                 symbol: !heard ? "mic.slash" : heard.hearing ? "mic.fill" : "mic"
                 label: qsTr("Audio Input")
@@ -4701,6 +4842,7 @@ Item {
             BrowserButton {
                 id: androidAppearanceButton
                 readonly property string mode: splitPaneRoot.android ? splitPaneRoot.android.deviceAppearance : ""
+                visible: androidFit.barShown > 1
                 anchors.verticalCenter: parent.verticalCenter
                 symbol: mode === "dark" ? "moon" : mode === "light" ? "sun.max"
                       : mode === "auto" ? "circle.lefthalf.filled" : "circle.dashed"
@@ -4723,6 +4865,7 @@ Item {
             }
             BrowserButton {
                 id: androidScreenshotButton
+                visible: androidFit.barShown > 0
                 anchors.verticalCenter: parent.verticalCenter
                 symbol: "camera"
                 label: qsTr("Screenshot")
