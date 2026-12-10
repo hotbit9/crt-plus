@@ -43,6 +43,10 @@ Menu {
     property bool isFolder: false
     property bool isLink: false
     property bool hasOpenTarget: isFile || isFolder || isLink
+    // The file or folder on this Mac the path under the pointer names, as an
+    // absolute path, for Show in Finder; "" when it names none here (a link,
+    // a remote session's path, a path to nothing).
+    property string finderPath: ""
     property bool optionHeld: false
     property bool hasClipboardText: false
 
@@ -145,6 +149,15 @@ Menu {
         enabled: contextmenu.isFolder
         onTriggered: terminalContainer.actionOpenFolderInSplit(contextmenu.openFilePath,
             contextmenu.optionHeld ? Qt.Horizontal : Qt.Vertical)
+    }
+    // A folder is selected in the one it is in, as Finder's own item does;
+    // Open Folder opens it.
+    MenuItem {
+        text: qsTr("Show in Finder")
+        visible: contextmenu.hasOpenTarget
+        height: visible ? implicitHeight : 0
+        enabled: contextmenu.finderPath !== ""
+        onTriggered: shareHelper.showInFinder(contextmenu.finderPath)
     }
     MenuItem {
         text: qsTr("Open Link")

@@ -4,6 +4,8 @@
 
 #include "sharehelper.h"
 
+#include <QDir>
+#include <QFileInfo>
 #include <QPointF>
 #include <QQuickItem>
 #include <QQuickWindow>
@@ -16,6 +18,17 @@ namespace {
 // The picker shown last, kept until the next one replaces it: it must outlive
 // its menu, which AppKit may leave up after showRelativeToRect: returns.
 NSSharingServicePicker *s_picker = nil;
+
+// `path` in the one form both the look on disk and Finder are given: with no
+// "." or ".." (a relative path made absolute reads "/cwd/../src/a.c" for a
+// compiler's "../src/a.c") and no trailing '/', so the folder itself is the
+// item selected. Empty when `path` is not absolute.
+QString finderPath(const QString &path)
+{
+    if (!QDir::isAbsolutePath(path))
+        return QString();
+    return QDir::cleanPath(path);
+}
 
 } // namespace
 
@@ -65,4 +78,24 @@ QString ShareHelper::defaultBrowserName() const
     if ([name.pathExtension caseInsensitiveCompare:@"app"] == NSOrderedSame)
         name = name.stringByDeletingPathExtension;
     return QString::fromNSString(name);
+}
+
+bool ShareHelper::canShowInFinder(const QString &path) const
+{
+    const QString shown = finderPath(path);
+    return !shown.isEmpty() && QFileInfo::exists(shown);
+}
+
+bool ShareHelper::showInFinder(const QString &path)
+{
+    if (!canShowInFinder(path))
+        return false;
+    NSURL *url = [NSURL fileURLWithPath:finderPath(path).toNSString()];
+    if (!url)
+        return false;
+    // Brings Finder to the front by itself. Called on the main thread, as
+    // everything QML calls is: macOS 26.4 is reported to crash in it when it
+    // is called from another, which its documentation allows.
+    [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[url]];
+    return true;
 }
