@@ -3447,7 +3447,7 @@ Item {
             var drawn = root ? root._drawnPanes : []
             for (var d = 0; d < drawn.length; d++) {
                 var p = drawn[d]
-                var content = p && p.expandedMode !== "" ? (p.terminal || p.browser || p.simulator) : null
+                var content = p && p.expandedMode !== "" ? (p.terminal || p.browser || p.simulator || p.android) : null
                 if (content) before.push({ content: content, mode: p._expandMode,
                                            before: p._expandBefore, after: p._expandAfter })
             }
