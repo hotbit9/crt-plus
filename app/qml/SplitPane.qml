@@ -365,8 +365,10 @@ Item {
     // A right click in a room fills
     // it again or puts a new pane in it. Its place in the split is unchanged,
     // so no other pane moves or is resized; its terminal takes the rows it is
-    // drawn with, as from a divider. Let go within _dividerSnapDistance of
-    // its place's edge, that edge glides back to it (_glideEdges). Only an
+    // drawn with, as from a divider. Dragged within _dividerSnapDistance of
+    // the same edge of another pane of the tab, or of its place's, the edge
+    // is held there, as a divider is at another divider, until the pointer
+    // is _dividerSnapRelease from it (_heightSnapTargets). Only an
     // edge that is its tab's: one at a divider has the divider to drag.
     // Drawn by the expand offsets (_expandUp, _expandDown), as everything the
     // pane draws is. The pane's own, as its frame is: it goes with its
@@ -472,8 +474,8 @@ Item {
     }
 
     // ---- Panes expanded over the other panes of their tab ----
-    // The three expand glyphs of a terminal or browser pane's header
-    // (toggleExpanded) draw the pane over others: "wide" over the panes
+    // The three expand glyphs of a terminal, browser or simulator pane's
+    // header (toggleExpanded) draw the pane over others: "wide" over the panes
     // beside it, from the tab's left edge to its right, keeping its own top
     // and bottom; "tall" over the panes above and below it, from the tab's
     // top edge to its bottom, keeping its own left and right; "whole" over
@@ -587,18 +589,19 @@ Item {
     // "whole", or "" while it is not (or is going back).
     readonly property string expandedMode: _expandDrawn ? _expandMode : ""
     // This leaf is drawn past its place: expanded, or going back.
-    readonly property bool _expandDrawn: isLeaf && _alive && !!parentSplitPane && (!!terminal || !!browser)
+    readonly property bool _expandDrawn: isLeaf && _alive && !!parentSplitPane && (!!terminal || !!browser || !!simulator)
                                          && _rootPane()._drawnPanes.indexOf(splitPaneRoot) >= 0
     // This leaf's place in its tab's root pane, worked out where it is
-    // needed: for a terminal or browser pane of a split (its expand glyphs),
-    // for every pane while one is drawn past its place
+    // needed: for a terminal, browser or simulator pane of a split (its
+    // expand glyphs), for every pane while one is drawn past its place
     // (_coveredByExpandedPane), and for a shortened one (the root's
     // _roomRects). Each item above it is read, so it follows the dividers
     // and the window.
     readonly property rect _rectInRoot: {
         var root = _rootPane()
         if (!isLeaf || !parentSplitPane
-                || !(terminal || browser || root._drawnPanes.length > 0 || paneHeightShare < 1 || paneTopShare > 0))
+                || !(terminal || browser || simulator || root._drawnPanes.length > 0
+                     || paneHeightShare < 1 || paneTopShare > 0))
             return Qt.rect(0, 0, width, height)
         var x = 0, y = 0
         for (var p = splitPaneRoot; p && p !== root; p = p.parent) {
@@ -628,14 +631,16 @@ Item {
         var s = _expandShown, r = _rectInRoot
         return Math.max(-_heightCut, s.y + s.height - r.y - r.height) + slide
     }
-    // Which expand glyphs apply: "whole" to a terminal or browser pane of a
-    // split, "wide" to one with a pane beside it, "tall" to one with a pane
-    // above or below it. A pane as high as the tab has no "wide", and one as
-    // wide as the tab no "tall": either would cover the tab all the same, as
-    // "whole" does; unless it has more than one pane that way, which "wide"
-    // or "tall" also covers one at a time (_expandStepTo), and "whole" does
-    // not. Two panes side by side, or stacked, show "whole" alone.
-    readonly property bool _canExpandWhole: isLeaf && _alive && !!parentSplitPane && (!!terminal || !!browser)
+    // Which expand glyphs apply: "whole" to a terminal, browser or simulator
+    // pane of a split, "wide" to one with a pane beside it, "tall" to one
+    // with a pane above or below it. A pane as high as the tab has no
+    // "wide", and one as wide as the tab no "tall": either would cover the
+    // tab all the same, as "whole" does; unless it has more than one pane
+    // that way, which "wide" or "tall" also covers one at a time
+    // (_expandStepTo), and "whole" does not. Two panes side by side, or
+    // stacked, show "whole" alone.
+    readonly property bool _canExpandWhole: isLeaf && _alive && !!parentSplitPane
+                                            && (!!terminal || !!browser || !!simulator)
     readonly property bool _canExpandWide: _canExpandAlong(true)
     readonly property bool _canExpandTall: _canExpandAlong(false)
     /// Whether "wide" (`horizontal`) or "tall" applies to this pane
@@ -3872,7 +3877,7 @@ Item {
     // tool, binoculars while a remote client is attached to a pane left
     // unlocked (appSettings.lockRemotePanes off), a red dot while it asks
     // for attention, a badge while it holds a note,
-    // the expand glyphs of a terminal or browser pane (wide, tall and whole,
+    // the expand glyphs of a terminal, browser or simulator pane (wide, tall and whole,
     // each shown where it applies: toggleExpanded), and a close glyph. It is drawn
     // as part of the pane's frame, in the colour of
     // the frame's top edge, with the title in the profile's pane header title
@@ -5734,6 +5739,28 @@ Item {
         }
     }
 
+    /// Where this pane's top edge (`upper`) or bottom edge, Option-dragged
+    /// (heightGrip), is held on its way, in this pane: the same edge of each
+    /// other pane of its tab as it is drawn at rest, a shortened one's where
+    /// it is cut (_topCut, _heightCut), whether a divider is there or not;
+    /// and its own place's, where it is let go to be whole again. A top
+    /// meets tops and a bottom bottoms, so that the panes' edges, and
+    /// simulators' footers, line up. Found as the drag starts: nothing else
+    /// moves meanwhile.
+    function _heightSnapTargets(upper) {
+        var root = _rootPane()
+        var mine = _offsetAlong(splitPaneRoot, root, false)
+        var out = [upper ? 0 : height]
+        var leaves = root.allLeaves()
+        for (var i = 0; i < leaves.length; i++) {
+            var l = leaves[i]
+            if (l === splitPaneRoot || !l._alive) continue
+            var y = _offsetAlong(l, root, false) - mine
+            out.push(upper ? y + l._topCut : y + l.height - l._heightCut)
+        }
+        return out
+    }
+
     // The lower half of a pane whose bottom is its tab's (_atTabBottom), as
     // it is drawn, with Option alone held: dragging it moves the pane's
     // bottom edge (paneHeightShare), up or down, as far as the pointer moves.
@@ -5822,6 +5849,10 @@ Item {
                 // click given to the terminal, which has the rest of it.
                 property bool _dragging: false
                 property bool _given: false
+                // Where the edge dragged is held on its way, in the pane
+                // (_heightSnapTargets); and where it is held now, or null.
+                property var _snapTargets: []
+                property var _snapped: null
                 onPressed: function(mouse) {
                     var mods = mouse.modifiers & (Qt.ShiftModifier | Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)
                     if (mods !== Qt.AltModifier) {
@@ -5830,6 +5861,7 @@ Item {
                     }
                     _dragging = false
                     _given = false
+                    _snapped = null
                     _pressedPoint = Qt.point(mouse.x, mouse.y)
                     _pressedAt = mapToItem(splitPaneRoot, mouse.x, mouse.y).y
                     // An edge on its way back stops where it is, taken.
@@ -5848,6 +5880,7 @@ Item {
                                 && Math.abs(mouse.y - _pressedPoint.y) <= Qt.styleHints.startDragDistance)
                             return
                         _dragging = true
+                        _snapTargets = splitPaneRoot._heightSnapTargets(heightGrip.upper)
                     }
                     if (!heightGrip.on) return
                     var place = splitPaneRoot.height
@@ -5855,11 +5888,30 @@ Item {
                     // Never shorter than _paneMinimumSize, nor than it was
                     // drawn already.
                     var least = Math.min(splitPaneRoot._paneMinimumSize, _pressedBottom - _pressedTop)
-                    var moved = mapToItem(splitPaneRoot, mouse.x, mouse.y).y - _pressedAt
-                    if (heightGrip.upper)
-                        splitPaneRoot.paneTopShare = Math.max(0, Math.min(_pressedBottom - least, _pressedTop + moved)) / place
-                    else
-                        splitPaneRoot.paneHeightShare = Math.max(_pressedTop + least, Math.min(place, _pressedBottom + moved)) / place
+                    var lo = heightGrip.upper ? 0 : _pressedTop + least
+                    var hi = heightGrip.upper ? _pressedBottom - least : place
+                    var at = (heightGrip.upper ? _pressedTop : _pressedBottom)
+                        + mapToItem(splitPaneRoot, mouse.x, mouse.y).y - _pressedAt
+                    // As _snapDividerDrag holds a divider: where it is held
+                    // until the pointer is further than _dividerSnapRelease
+                    // from there, else at the nearest edge within
+                    // _dividerSnapDistance; never past where it can go.
+                    var to = null
+                    if (_snapped !== null && _snapped >= lo && _snapped <= hi
+                            && Math.abs(at - _snapped) <= splitPaneRoot._dividerSnapRelease) {
+                        to = _snapped
+                    } else {
+                        for (var i = 0; i < _snapTargets.length; i++) {
+                            var t = _snapTargets[i]
+                            if (t >= lo && t <= hi && Math.abs(at - t) <= splitPaneRoot._dividerSnapDistance
+                                    && (to === null || Math.abs(at - t) < Math.abs(at - to)))
+                                to = t
+                        }
+                    }
+                    _snapped = to
+                    var edge = to !== null ? to : Math.max(lo, Math.min(hi, at))
+                    if (heightGrip.upper) splitPaneRoot.paneTopShare = edge / place
+                    else splitPaneRoot.paneHeightShare = edge / place
                 }
                 onDoubleClicked: function(mouse) {
                     if (_dragging || _given || !splitPaneRoot.terminal) return
@@ -5873,21 +5925,19 @@ Item {
                     } else if (!_dragging) {
                         _giveToContent("press", _pressedPoint)
                         _giveToContent("release", mouse)
-                    } else {
-                        // Let go within _dividerSnapDistance of its place's
-                        // edge, the edge glides back to it.
-                        var snap = splitPaneRoot._dividerSnapDistance
-                        if (heightGrip.upper && splitPaneRoot._topCut > 0 && splitPaneRoot._topCut <= snap)
-                            splitPaneRoot._glideEdges(0, splitPaneRoot.paneHeightShare)
-                        else if (!heightGrip.upper && splitPaneRoot._heightCut > 0 && splitPaneRoot._heightCut <= snap)
-                            splitPaneRoot._glideEdges(splitPaneRoot.paneTopShare, 1)
                     }
+                    // A drag leaves the edge where it is drawn: one let go
+                    // within _dividerSnapDistance of its place's edge is at
+                    // it already, held there. Gliding it there instead would
+                    // pull it off another pane's edge held near its place.
                     _dragging = false
                     _given = false
+                    _snapped = null
                 }
                 onCanceled: {
                     _dragging = false
                     _given = false
+                    _snapped = null
                 }
                 // `kind` of the held press at `at` (x, y in the half) to what
                 // the pane shows: a terminal has all of it; a device's screen
@@ -5908,8 +5958,7 @@ Item {
     }
 
     // The pane's edges gliding to their shares `top` and `bottom`
-    // (_glideEdges): Restore Size, and an edge let go within
-    // _dividerSnapDistance of its place's, over a split's slide's time. Its
+    // (_glideEdges): Restore Size, over a split's slide's time. Its
     // terminal keeps its session's size meanwhile (_slideHold), and gets the
     // last one once. A layout change first puts them where they go
     // (_settleSlides).
@@ -7045,8 +7094,7 @@ Item {
 
             // Inside the focus border, which a pane in a split has, between
             // the header and the footer, which cover the border. Where its
-            // pane is drawn while it slides or grows (paneArea); a simulator
-            // pane is never expanded.
+            // pane is drawn while it slides, grows or is expanded (paneArea).
             readonly property real _inset: _owningPane && _owningPane.parentSplitPane ? 1 : 0
             anchors.fill: parent
             anchors.topMargin: _owningPane ? _owningPane.paneHeaderHeight - _owningPane._expandUp : 0

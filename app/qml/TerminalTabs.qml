@@ -3398,8 +3398,8 @@ Item {
     // again once a layout change has put it back in its place; any other
     // pane expanded goes back to its place at once. A tab is so already when
     // it is selected. The sidebar is shown for it, to pick panes from. A
-    // pane that cannot be expanded, a simulator pane or a tab's only pane, is
-    // shown in its place, nothing over it.
+    // pane that cannot be expanded, a tab's only pane, is shown in its
+    // place, nothing over it.
     //
     // Only the tab in front, as the lock is turned on, grows to it: every
     // other expansion is at once (SplitPane._expandPane `instant`), not to
@@ -3419,9 +3419,9 @@ Item {
     property bool expandLocked: false
     // What each tab had expanded as the lock was turned on, its panes in
     // the order they are drawn over one another (SplitPane._drawnPanes): the
-    // content of each pane (its terminal or page), found again by
-    // _leafOfTerminal, as a swap moves it to another pane; and how ("wide",
-    // "tall" or "whole"), over how many panes each side
+    // content of each pane (its terminal, page or device's screen), found
+    // again by _leafOfTerminal, as a swap moves it to another pane; and how
+    // ("wide", "tall" or "whole"), over how many panes each side
     // (SplitPane._expandBefore, _expandAfter).
     property var _expandLockBefore: []
     // The lock showed the sidebar, and hides it again when let go. Cleared
@@ -3447,7 +3447,7 @@ Item {
             var drawn = root ? root._drawnPanes : []
             for (var d = 0; d < drawn.length; d++) {
                 var p = drawn[d]
-                var content = p && p.expandedMode !== "" ? (p.terminal || p.browser) : null
+                var content = p && p.expandedMode !== "" ? (p.terminal || p.browser || p.simulator) : null
                 if (content) before.push({ content: content, mode: p._expandMode,
                                            before: p._expandBefore, after: p._expandAfter })
             }
