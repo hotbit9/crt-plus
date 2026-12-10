@@ -4148,8 +4148,8 @@ Item {
             }
         }
 
-        // Beside the device's name, the device's own Volume Up, Volume Down
-        // and Shake (simulatorComponent's control()), faint while its screen
+        // Beside the device's name, the device's own Volume Down, Volume Up
+        // (down at the left, as on a slider) and Shake (simulatorComponent's control()), faint while its screen
         // is not up; one the device does not take says so at the right for a
         // few seconds, `failed` its words. Left out of a header too narrow
         // for them and the name's kept width, after what the device is doing
@@ -4166,10 +4166,10 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             spacing: 2
             Repeater {
-                model: [{ control: "volumeUp", symbol: "speaker.plus", label: qsTr("Volume Up"),
-                          failed: qsTr("Volume Up Failed") },
-                        { control: "volumeDown", symbol: "speaker.minus", label: qsTr("Volume Down"),
+                model: [{ control: "volumeDown", symbol: "speaker.minus", label: qsTr("Volume Down"),
                           failed: qsTr("Volume Down Failed") },
+                        { control: "volumeUp", symbol: "speaker.plus", label: qsTr("Volume Up"),
+                          failed: qsTr("Volume Up Failed") },
                         { control: "shake", symbol: "rectangle.portrait.on.rectangle.portrait.angled",
                           label: qsTr("Shake"), failed: qsTr("Shake Failed") }]
                 BrowserButton {
