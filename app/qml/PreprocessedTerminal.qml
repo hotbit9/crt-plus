@@ -1425,6 +1425,9 @@ Item{
                 var hasSelection = kterminal.hasSelection()
                 var openTarget = ""
                 var isFile = false, isFolder = false, isLink = false
+                // For Show in Finder: the target as a file or folder on this
+                // Mac, absolute; never a remote session's, whose files are not here
+                var finderPath = ""
                 if (!hasSelection) {
                     if (!isRemote) {
                         // The longest text under the pointer that names an existing
@@ -1433,6 +1436,7 @@ Item{
                         var rinfo = kterminal.resolveFilePathInfoAt(rcoord.x, rcoord.y)
                         if (rinfo.path) {
                             openTarget = rinfo.text
+                            finderPath = rinfo.path
                             if (rinfo.isDir)
                                 isFolder = true
                             else
@@ -1458,6 +1462,14 @@ Item{
                                         isFile = true
                                         openTarget = fileText
                                     }
+                                    // Matched by its look, not found on disk: shown
+                                    // only if it is there. The path is the one Open
+                                    // Folder opens (actionOpenFolder), or Open File's
+                                    // hotspot (FilePathFilter::HotSpot::activate),
+                                    // less the :line:col hotSpotFilePathAt() adds.
+                                    if (!isRemote)
+                                        finderPath = _finderPathOf(isFolder ? _cleanPathText(openTarget)
+                                            : kterminal.hotSpotFilePathAt(rcoord.x, rcoord.y).replace(/:\d+:\d+$/, ""))
                                 }
                             }
                         }
@@ -1482,6 +1494,7 @@ Item{
                 contextmenu.isFile = isFile
                 contextmenu.isFolder = isFolder
                 contextmenu.isLink = isLink
+                contextmenu.finderPath = finderPath
                 if (openTarget !== "")
                     kterminal.updateHoverHotSpot(rcoord.x, rcoord.y, true, isRemote)
                 contextmenu.popup();
@@ -2009,6 +2022,19 @@ Item{
     function _localAbsPath(path) {
         path = _expandHome(path)
         return path.startsWith("/") ? path : terminalContainer.currentDir + "/" + path
+    }
+
+    // A path on this Mac made absolute as _localAbsPath() does, for Show in
+    // Finder; "" when nothing is there. Also "" for an empty path, which
+    // _localAbsPath() would make this tab's folder, and for a relative one
+    // while the tab's folder is not known, which it would put at the top of
+    // the disk
+    function _finderPathOf(path) {
+        path = _expandHome(path)
+        if (path === "" || (!path.startsWith("/") && !terminalContainer.currentDir))
+            return ""
+        path = _localAbsPath(path)
+        return shareHelper.canShowInFinder(path) ? path : ""
     }
 
     function _looksLikeDirectory(path) {
