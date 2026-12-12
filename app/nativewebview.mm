@@ -250,6 +250,24 @@ static NSString *userAgentApplicationName()
     return name;
 }
 
+// Whether `flags` hold Option and none of Shift, Control and Command, as
+// FileIO::isOptionAlonePressed reads Qt's.
+static bool optionAlone(NSEventModifierFlags flags)
+{
+    return (flags & (NSEventModifierFlagShift | NSEventModifierFlagControl | NSEventModifierFlagOption
+                     | NSEventModifierFlagCommand)) == NSEventModifierFlagOption;
+}
+
+// Qt's Qt::SizeVerCursor (QCocoaCursor::convertCursor), which the pane's edge
+// shows over Qt's view.
+static NSCursor *sizeVerCursor()
+{
+    if (@available(macOS 15, *))
+        return [NSCursor frameResizeCursorFromPosition:NSCursorFrameResizePositionTop
+                                          inDirections:NSCursorFrameResizeDirectionsAll];
+    return [NSCursor resizeUpDownCursor];
+}
+
 // The page's view. A click in the page is handled by AppKit and never reaches
 // Qt, so the view says itself when it takes the keyboard.
 @interface CRTWebView : WKWebView
@@ -258,15 +276,212 @@ static NSString *userAgentApplicationName()
     NativeWebView *owner;   // assign; cleared before the item releases the view
     // Not hidden, only out of the window (NativeWebView::syncNativeFrame).
     BOOL offWindow;
+    // A press handed on to Qt's view (isScenePress:): its drags and release
+    // follow it there.
+    BOOL handingOn;
+    // The resize cursor is the view's (updateGripCursor).
+    BOOL showingGrip;
+    id gripMonitor;         // retained
 }
+- (void)gripCursorSoon;
 @end
 
 @implementation CRTWebView
+- (void)dealloc
+{
+    if (gripMonitor) {
+        [NSEvent removeMonitor:gripMonitor];
+        [gripMonitor release];
+    }
+    [super dealloc];
+}
+
+// Whether `point`, in Qt's view (the superview), is where Option is the
+// scene's (NativeWebView::optionGripArea). Qt's view's coordinates are the
+// scene's, as hostRect places the page.
+- (BOOL)inOptionGrip:(NSPoint)point
+{
+    NSView *host = self.superview;
+    if (!owner || !host || owner->optionGripArea().isEmpty())
+        return NO;
+    const QPointF inScene(point.x, host.isFlipped ? point.y : NSHeight(host.bounds) - point.y);
+    return owner->optionGripArea().contains(owner->mapFromScene(inScene));
+}
+
+// Whether `event` is a left press with Option alone held where Option is the
+// scene's (inOptionGrip:), which the scene takes.
+- (BOOL)isScenePress:(NSEvent *)event
+{
+    return event.type == NSEventTypeLeftMouseDown && event.window && event.window == self.window
+        && optionAlone(event.modifierFlags)
+        && [self inOptionGrip:[self.superview convertPoint:event.locationInWindow fromView:nil]];
+}
+
+// Whether the pointer, at `point` in Qt's view, is over the page and not over
+// a view above it, such as a window the page opened (CRTWebPopup). AppKit's
+// own test, which gives Qt's view where this one gives none (hitTest:).
+- (BOOL)pointerOverPage:(NSPoint)point
+{
+    NSView *host = self.superview;
+    if (!host || !NSPointInRect([self convertPoint:point fromView:host], self.bounds))
+        return NO;
+    NSView *hit = [host hitTest:[host convertPoint:point toView:host.superview]];
+    return hit == host || [hit isDescendantOf:self];
+}
+
+// Whether Option is the scene's with the pointer at `point`, in Qt's view:
+// Option alone held and no button, over the page in the key window, where
+// the scene has it (inOptionGrip:).
+- (BOOL)optionIsScenesAt:(NSPoint)point
+{
+    return owner && self.window.isKeyWindow && !self.hidden && !offWindow && optionAlone(NSEvent.modifierFlags)
+        && NSEvent.pressedMouseButtons == 0 && [self pointerOverPage:point] && [self inOptionGrip:point];
+}
+
+// A move to keep from everyone (the grip monitor, viewDidMoveToWindow): one
+// where Option is the scene's. The page answers each move it is told of with
+// its own cursor, over the view's, whatever view the pointer is over: WebKit
+// on macOS 26 checks no hit view (measured). It is told by WebKit's own
+// object, the owner of the view's tracking areas, not through the view, so
+// no hitTest: or mouseMoved: of the view's can stop it (measured); the
+// monitor, which has the move before AppKit hands it to that owner, can.
+// Qt's view, told of the same move, has no use for it there.
+- (BOOL)keepsMove:(NSEvent *)event
+{
+    if (event.type != NSEventTypeMouseMoved || !event.window || event.window != self.window || !self.superview)
+        return NO;
+    return [self optionIsScenesAt:[self.superview convertPoint:event.locationInWindow fromView:nil]];
+}
+
+// The resize cursor while a press is handed on, and where Option is the
+// scene's (optionIsScenesAt:); the page's again once it is not, the pointer
+// over the page: the page is told where the pointer is, as AppKit tells it
+// of a move, and WebKit answers with the page's cursor there.
+- (void)updateGripCursor
+{
+    NSWindow *window = self.window;
+    NSView *host = self.superview;
+    BOOL over = NO, want = NO;
+    if (owner && window && host && !self.hidden && !offWindow) {
+        const NSPoint inHost = [host convertPoint:window.mouseLocationOutsideOfEventStream fromView:nil];
+        over = [self pointerOverPage:inHost];
+        // The button too: a release that never came leaves handingOn set
+        // until the next press (mouseDown:). Only read here, not cleared: the
+        // button may be up already with its mouseUp: still to come, which
+        // is the scene's.
+        want = (handingOn && (NSEvent.pressedMouseButtons & 1)) || [self optionIsScenesAt:inHost];
+    }
+    if (want) {
+        showingGrip = YES;
+        [sizeVerCursor() set];
+        return;
+    }
+    if (!showingGrip)
+        return;
+    showingGrip = NO;
+    if (!over)
+        return;
+    NSEvent *moved = [NSEvent mouseEventWithType:NSEventTypeMouseMoved
+                                        location:window.mouseLocationOutsideOfEventStream
+                                   modifierFlags:NSEvent.modifierFlags
+                                       timestamp:NSProcessInfo.processInfo.systemUptime
+                                    windowNumber:window.windowNumber context:nil eventNumber:0
+                                      clickCount:0 pressure:0];
+    if (!moved)
+        return;
+    // To the owner of the page's tracking area for moves, WebKit's own
+    // object, as AppKit tells it: the view has no mouseMoved: of its own
+    // (measured), and one sent to it goes on up to Qt's view.
+    for (NSTrackingArea *area in self.trackingAreas) {
+        if ((area.options & NSTrackingMouseMoved) && [area.owner respondsToSelector:@selector(mouseMoved:)])
+            [area.owner mouseMoved:moved];
+    }
+}
+
+// The cursor once AppKit, Qt and the page are done with the event at hand,
+// which may set theirs: only while it may be the view's.
+- (void)gripCursorSoon
+{
+    if (showingGrip || handingOn || optionAlone(NSEvent.modifierFlags))
+        [self performSelector:@selector(updateGripCursor) withObject:nil afterDelay:0
+                      inModes:@[NSRunLoopCommonModes]];
+}
+
+// Option going down or up and the pointer's moves, wherever the keyboard is
+// (flagsChanged: reaches only the first responder), the pointer still or not,
+// and AppKit's cursor updates, after which the view's cursor may be due again
+// (gripCursorSoon); a move where Option is the scene's goes no further
+// (keepsMove:). As Option goes down, the page's answer to the move just
+// before may still come, over the view's cursor: that is shown again 50 ms
+// on, the answer in by then: it came within 24 ms of its move, 7 ms
+// typically (measured, 896 moves). One later still is gone at the next move.
+// The handler does not retain the view, which removes it as it goes
+// (dealloc).
+- (void)viewDidMoveToWindow
+{
+    [super viewDidMoveToWindow];
+    if (!self.window || gripMonitor)
+        return;
+    __block CRTWebView *view = self;
+    gripMonitor = [[NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskFlagsChanged | NSEventMaskMouseMoved
+                                                                 | NSEventMaskCursorUpdate
+                                                         handler:^NSEvent *(NSEvent *event) {
+        if (!view->owner)
+            return event;
+        [view gripCursorSoon];
+        if (event.type == NSEventTypeFlagsChanged && optionAlone(event.modifierFlags))
+            [view performSelector:@selector(updateGripCursor) withObject:nil afterDelay:0.05
+                          inModes:@[NSRunLoopCommonModes]];
+        return [view keepsMove:event] ? nil : event;
+    }] retain];
+}
+
 // Not while it is out of the window: AppKit gives the keyboard of a view being
-// hidden to the next one that accepts it.
+// hidden to the next one that accepts it. Nor as a press the scene takes goes
+// to it: the window gives the keyboard to the view pressed before it hands the
+// press on, and the scene's press moves no keyboard.
 - (BOOL)acceptsFirstResponder
 {
-    return !offWindow && [super acceptsFirstResponder];
+    return !offWindow && ![self isScenePress:NSApp.currentEvent] && [super acceptsFirstResponder];
+}
+
+// Where Option is the scene's (inOptionGrip:), while Option alone is held and
+// no button is: none of the page's, so that a WebKit that checks the view
+// under the pointer before showing the page's cursor (its source today; not
+// the one on macOS 26, measured: keepsMove:) leaves the view's
+// (updateGripCursor). A press the scene takes comes here (mouseDown:), and
+// not to a view of WebKit's inside, to be handed on. The events the page has
+// whatever is held stay its own: other presses, scrolls, gestures.
+- (NSView *)hitTest:(NSPoint)point
+{
+    NSView *hit = [super hitTest:point];
+    if (!hit || ![self inOptionGrip:point])
+        return hit;
+    NSEvent *event = NSApp.currentEvent;
+    if ([self isScenePress:event])
+        return self;
+    switch (event.type) {
+    case NSEventTypeLeftMouseDown:
+    case NSEventTypeRightMouseDown:
+    case NSEventTypeRightMouseUp:
+    case NSEventTypeRightMouseDragged:
+    case NSEventTypeOtherMouseDown:
+    case NSEventTypeOtherMouseUp:
+    case NSEventTypeOtherMouseDragged:
+    case NSEventTypeScrollWheel:
+    case NSEventTypeMagnify:
+    case NSEventTypeSmartMagnify:
+    case NSEventTypeRotate:
+    case NSEventTypeSwipe:
+    case NSEventTypeBeginGesture:
+    case NSEventTypeEndGesture:
+    case NSEventTypePressure:
+    case NSEventTypeQuickLook:
+        return hit;
+    default:
+        break;
+    }
+    return optionAlone(NSEvent.modifierFlags) && NSEvent.pressedMouseButtons == 0 ? nil : hit;
 }
 
 - (BOOL)becomeFirstResponder
@@ -287,16 +502,42 @@ static NSString *userAgentApplicationName()
 
 // The person's own clicks and keys, which an AI tool's actions never are. A
 // click's end too: the page acts on it then, and an action may have begun since
-// the button went down.
+// the button went down. A press the scene takes (isScenePress:) is handed on
+// to Qt's view, the page's superview, as AppKit would have given it to that
+// view, and is not the page's. Set again by each press: one whose release
+// never came, the view taken out of the window meanwhile, hands on nothing
+// of the next.
 - (void)mouseDown:(NSEvent *)event
 {
+    handingOn = [self isScenePress:event];
+    if (handingOn) {
+        [self.superview mouseDown:event];
+        [self gripCursorSoon];
+        return;
+    }
     if (owner)
         owner->nativePersonInput();
     [super mouseDown:event];
 }
 
+- (void)mouseDragged:(NSEvent *)event
+{
+    if (handingOn) {
+        [self.superview mouseDragged:event];
+        [self gripCursorSoon];
+        return;
+    }
+    [super mouseDragged:event];
+}
+
 - (void)mouseUp:(NSEvent *)event
 {
+    if (handingOn) {
+        handingOn = NO;
+        [self.superview mouseUp:event];
+        [self gripCursorSoon];
+        return;
+    }
     if (owner)
         owner->nativePersonInput();
     [super mouseUp:event];
@@ -2486,6 +2727,19 @@ void NativeWebView::setCornerRadius(qreal radius)
             [popup matchOpacity:CGFloat(m_nativeOpacity) cornerRadius:CGFloat(radius)];
     }
     emit cornerRadiusChanged();
+}
+
+// Read as AppKit hit-tests the page and hands it a press (CRTWebView). The
+// cursor follows a change of layout under a pointer that is still.
+void NativeWebView::setOptionGripArea(const QRectF &area)
+{
+    if (area == m_optionGripArea)
+        return;
+    m_optionGripArea = area;
+    @autoreleasepool {
+        [m_webView gripCursorSoon];
+    }
+    emit optionGripAreaChanged();
 }
 
 void NativeWebView::nativeStateChanged()

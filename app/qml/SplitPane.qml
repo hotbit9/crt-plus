@@ -5916,10 +5916,13 @@ Item {
     // keeps every press, move and cursor. Option is read while the pointer
     // is over the half (heightGripOption), so the cursor shows as it is
     // pressed, the pointer still. Not while the pane is drawn past its place
-    // (expanded), nor for a wrapper, which has no parent pane. A page's
-    // native view takes the presses over it before Qt Quick does
-    // (NativeWebView): in a browser pane, only the frame round the page has
-    // this.
+    // (expanded), nor for a wrapper, which has no parent pane. A page is a
+    // native view over the window, which AppKit gives the presses over it
+    // before Qt Quick sees them, and whose moves Qt's hover need not follow:
+    // the page is told where the halves are (the pane's _heightGripArea,
+    // NativeWebView.optionGripArea), and there, while Option alone is held,
+    // shows the cursor itself and hands the left press to the scene, which
+    // reaches the half as it would over a terminal.
     //
     // A press there is held until it is known what it is. One that moves
     // past the system's drag distance is the drag, and nothing of it reaches
@@ -5933,6 +5936,7 @@ Item {
     // a divider's does. Another modifier with Option (Control+Option, the
     // terminal's column selection) is let through at once.
     Repeater {
+        id: heightGrips
         model: 2
         Item {
             id: heightGrip
@@ -6099,6 +6103,20 @@ Item {
                 }
             }
         }
+    }
+    // Where the halves that have it are (heightGrip), in the pane: one rect,
+    // as they meet at its middle; none without them. A page there hands
+    // Option alone's on to them (NativeWebView.optionGripArea).
+    readonly property rect _heightGripArea: {
+        var top = Infinity, bottom = -Infinity
+        for (var i = 0; i < heightGrips.count; i++) {
+            var g = heightGrips.itemAt(i)
+            if (g && g.on && g.height > 0) {
+                top = Math.min(top, g.y)
+                bottom = Math.max(bottom, g.y + g.height)
+            }
+        }
+        return top < bottom ? Qt.rect(paneArea.x, top, paneArea.width, bottom - top) : Qt.rect(0, 0, 0, 0)
     }
 
     // The pane's edges gliding to their shares `top` and `bottom`
@@ -6676,6 +6694,14 @@ Item {
             anchors.rightMargin: _inset + _frameSide - (_owningPane ? _owningPane._expandRight : 0)
             anchors.bottomMargin: _inset + _frameTopBottom - (_owningPane ? _owningPane._expandDown : 0)
             cornerRadius: _owningPane ? _owningPane._paneFrameRadius : 0
+            // Option-dragging the pane's edge from the page (heightGrip): the
+            // pane's halves that have it, in the page. Its parent is the pane,
+            // or a wrapper filling it (_reparentAsWrapper): the pane's place,
+            // less the page's.
+            optionGripArea: {
+                var a = _owningPane ? _owningPane._heightGripArea : Qt.rect(0, 0, 0, 0)
+                return Qt.rect(a.x - x, a.y - y, a.width, a.height)
+            }
             frozen: !!_owningPane && _owningPane._browserFrozen
             nativeOpacity: _owningPane ? _owningPane._browserOpacity : 1
             contentBlocking: appSettings.browserBlockAds
