@@ -8,13 +8,14 @@
 #include <QJSValue>
 #include <QObject>
 #include <QPointF>
-#include <QQuickItem>
 #include <QSize>
 #include <QSizeF>
 #include <QString>
 #include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
+
+#include "touchscreenitem.h"
 
 #include <array>
 #include <map>
@@ -57,9 +58,8 @@ Q_FORWARD_DECLARE_MUTABLE_CF_TYPE(IOSurface);
 /// upright as its cover screen runs is held on its side as the inner screen
 /// runs.
 ///
-/// A press inside the picture puts a finger on the screen there; dragging
-/// moves it and releasing lifts it. A press outside the picture, on the bars
-/// that fitting leaves, is not accepted, so it reaches the items below.
+/// A press inside the picture is a finger on the screen there, and with
+/// Option held a pinch (TouchScreenItem).
 /// tap() and swipe() touch the screen at points of the picture as it is
 /// seen (`pointSize`, from its top left corner), for AI tools.
 ///
@@ -77,7 +77,7 @@ Q_FORWARD_DECLARE_MUTABLE_CF_TYPE(IOSurface);
 /// The screen and the touches go through Apple's private CoreSimulator and
 /// SimulatorKit frameworks, found at run time. A new Xcode can change them:
 /// what is then missing shows as status Failed, `statusMessage` naming it.
-class SimulatorView : public QQuickItem
+class SimulatorView : public TouchScreenItem
 {
     Q_OBJECT
     Q_PROPERTY(QString udid READ udid WRITE setUdid NOTIFY udidChanged)
@@ -176,7 +176,7 @@ public:
     QString deviceName() const { return m_deviceName; }
     /// The main display as it is seen (`orientation`), in pixels, while
     /// Live; empty otherwise.
-    QSize screenSize() const { return m_screenSize; }
+    QSize screenSize() const override { return m_screenSize; }
     /// The main display as it is seen, in the device's points, while Live;
     /// empty otherwise.
     QSizeF pointSize() const { return m_pointSize; }
@@ -306,10 +306,10 @@ signals:
 protected:
     QSGNode *updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *) override;
     void itemChange(ItemChange change, const ItemChangeData &value) override;
-    void mousePressEvent(QMouseEvent *event) override;
-    void mouseMoveEvent(QMouseEvent *event) override;
-    void mouseReleaseEvent(QMouseEvent *event) override;
-    void mouseUngrabEvent() override;
+    bool takesTouches() const override { return m_status == Live; }
+    QPointF onDevice(QPointF seen) const override;
+    void sendTouch(TouchPhase phase, QPointF finger, SecondFinger second) override;
+    void expectTouch() override;
 
 private:
     struct Session;
@@ -331,10 +331,6 @@ private:
                    const QSizeF &pointSize, const std::array<qreal, 4> &cornerRadii, Orientation orientation,
                    int displayId, bool foldable, Posture posture, IOSurfaceRef surface, bool masked,
                    const QString &frontApp, bool homeScreen);
-    QRectF screenRect() const;
-    QPointF onDevice(QPointF seen) const;
-    void moveTouch(QPointF position);
-    void endTouch();
     quint64 addRequest(const QJSValue &callback);
     void failRequest(quint64 id, const QString &error);
     void startGesture(QPointF from, QPointF to, int durationMs, bool isTap, const QJSValue &callback);
@@ -370,8 +366,6 @@ private:
         QJSValue callback;
     };
     std::map<quint64, Follow> m_follows;   // follow()'s callbacks not called yet, by request
-    bool m_touching = false;              // a press put a finger on the screen, not lifted yet
-    QPointF m_touchRatio;                 // where that finger is, as 0-1 of the device's own screen
     quint64 m_nextRequest = 0;
     std::map<quint64, QJSValue> m_requests;   // tap(), swipe(), the controls' and the others' callbacks waiting for their result
 };

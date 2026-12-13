@@ -13,6 +13,7 @@
 
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QDeadlineTimer>
 #include <QDir>
 #include <QFileInfo>
 #include <QImage>
@@ -280,12 +281,6 @@ private:
     qreal m_radius = -1;
 };
 
-QPointF ratioIn(const QRectF &rect, const QPointF &position)
-{
-    return QPointF(std::clamp((position.x() - rect.left()) / rect.width(), 0.0, 1.0),
-                   std::clamp((position.y() - rect.top()) / rect.height(), 0.0, 1.0));
-}
-
 // The point at ratio `seen` of the frame as it is seen as a ratio of the
 // panel upright, which touches are given in. Measured on API 35, each by a
 // touch on what the frame showed there: a quarter to the left (1) and to the
@@ -437,11 +432,10 @@ bool writePng(const QImage &frame, const QString &path, QString &error)
 // ---- the item -------------------------------------------------------------------
 
 AndroidEmulatorView::AndroidEmulatorView(QQuickItem *parent)
-    : QQuickItem(parent),
+    : TouchScreenItem(Qt::AltModifier | Qt::MetaModifier, parent),
       m_statusMessage(tr("No virtual device is set"))
 {
     setFlag(ItemHasContents, true);
-    setAcceptedMouseButtons(Qt::LeftButton);
     m_look.setInterval(1000);
     connect(&m_look, &QTimer::timeout, this, [this] {
         look();
@@ -452,6 +446,15 @@ AndroidEmulatorView::AndroidEmulatorView(QQuickItem *parent)
     // A swipe's finger moves at the display's rate, as a hand's is followed.
     m_gestureTimer.setInterval(16);
     connect(&m_gestureTimer, &QTimer::timeout, this, &AndroidEmulatorView::stepGesture);
+    // The app quits, as with Command+Q in a pinch: a finger's lift is sent by
+    // the event loop, which is over by the time the item goes.
+    connect(qApp, &QCoreApplication::aboutToQuit, this, [this] {
+        liftFingers();
+        const QPointer<AndroidEmulatorConnection> link(m_link.get());
+        const QDeadlineTimer limit(500);
+        while (link && link->sending() && !limit.hasExpired())
+            QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 20);
+    });
 }
 
 AndroidEmulatorView::~AndroidEmulatorView()
@@ -496,7 +499,7 @@ void AndroidEmulatorView::setActive(bool active)
 
 void AndroidEmulatorView::itemChange(ItemChange change, const ItemChangeData &value)
 {
-    QQuickItem::itemChange(change, value);
+    TouchScreenItem::itemChange(change, value);
     if (change == ItemVisibleHasChanged) {
         followIfChanged();
         redraw();
@@ -655,24 +658,32 @@ void AndroidEmulatorView::connectTo(const RunningEmulator &emulator)
 
 // Let go of the link, from the event loop: it may be the one calling. What
 // was asked of the device and not answered fails: its answers would never
-// come through a link let go of.
+// come through a link let go of. Every finger down is lifted first.
 void AndroidEmulatorView::dropConnection()
 {
+    liftFingers();
     m_asking = false;
     m_booted = false;
     m_current = false;
-    m_touching = false;
     m_emulator = RunningEmulator();
-    m_gestureTimer.stop();
-    m_gesture.reset();
     m_turns.clear();
     failAllRequests(tr("The device's screen is no longer live"));
     if (!m_link)
         return;
     AndroidEmulatorConnection *link = m_link.release();
     link->disconnect(this);
-    link->stopFrames();
-    link->deleteLater();
+    link->finish();
+}
+
+// The person's, one or a pinch's two, and an AI tool's, whose gesture ends.
+void AndroidEmulatorView::liftFingers()
+{
+    endTouch();
+    endPinch();
+    m_gestureTimer.stop();
+    if (m_gesture && m_link)
+        m_link->touch(AndroidEmulatorConnection::TouchPhase::Up, m_gesture->to);
+    m_gesture.reset();
 }
 
 void AndroidEmulatorView::takeStatus(bool ok, const AndroidEmulatorConnection::Status &status, const QString &error)
@@ -717,6 +728,9 @@ void AndroidEmulatorView::takeFrame()
     if (frame.size != m_screenSize || orientation != m_orientation) {
         m_screenSize = frame.size;
         m_orientation = orientation;
+        // Turned or folded under a pinch: its fingers are where the screen
+        // was then.
+        endPinch();
         emit screenSizeChanged();
     }
     m_failures = 0;
@@ -762,16 +776,6 @@ void AndroidEmulatorView::setState(Status status, const QString &message)
     emit statusChanged();
 }
 
-// Where the screen is drawn, as it is seen: fitted in the item, centred,
-// keeping its proportions.
-QRectF AndroidEmulatorView::screenRect() const
-{
-    if (m_screenSize.isEmpty() || width() <= 0 || height() <= 0)
-        return {};
-    const QSizeF fitted = QSizeF(m_screenSize).scaled(size(), Qt::KeepAspectRatio);
-    return QRectF(QPointF((width() - fitted.width()) / 2, (height() - fitted.height()) / 2), fitted);
-}
-
 QSGNode *AndroidEmulatorView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
 {
     // Render thread, the GUI thread blocked. The frame is turned already as
@@ -792,62 +796,28 @@ QSGNode *AndroidEmulatorView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeD
     return node;
 }
 
-// Where `position` in the item is on the panel upright, in its pixels, held
-// to its edges; where the finger was when the screen is not drawn.
-QPointF AndroidEmulatorView::onPanel(QPointF position) const
+// On the panel upright, in its pixels.
+QPointF AndroidEmulatorView::onDevice(QPointF seen) const
 {
-    const QRectF rect = screenRect();
-    if (rect.isEmpty() || m_panel.isEmpty())
-        return m_touchPoint;
-    const QPointF ratio = toPanel(m_orientation, ratioIn(rect, position));
+    const QPointF ratio = toPanel(m_orientation, seen);
     return QPointF(ratio.x() * (m_panel.width() - 1), ratio.y() * (m_panel.height() - 1));
+}
+
+void AndroidEmulatorView::sendTouch(TouchPhase phase, QPointF finger, SecondFinger second)
+{
+    using Phase = AndroidEmulatorConnection::TouchPhase;
+    m_link->touch(phase == TouchPhase::Start ? Phase::Down : phase == TouchPhase::Move ? Phase::Move : Phase::Up,
+                  finger, {}, second);
+    if (phase == TouchPhase::Start)
+        emit inputSent();
 }
 
 void AndroidEmulatorView::mousePressEvent(QMouseEvent *event)
 {
-    if (m_status != Live || !m_link || m_panel.isEmpty() || !screenRect().contains(event->position())) {
-        event->ignore();
-        return;
-    }
     // The keys typed next go to the device.
-    forceActiveFocus(Qt::MouseFocusReason);
-    m_touching = true;
-    m_touchPoint = onPanel(event->position());
-    m_link->touch(AndroidEmulatorConnection::TouchPhase::Down, m_touchPoint);
-    emit inputSent();
-}
-
-void AndroidEmulatorView::mouseMoveEvent(QMouseEvent *event)
-{
-    if (!m_touching || !m_link) {
-        event->ignore();
-        return;
-    }
-    m_touchPoint = onPanel(event->position());
-    m_link->touch(AndroidEmulatorConnection::TouchPhase::Move, m_touchPoint);
-}
-
-void AndroidEmulatorView::mouseReleaseEvent(QMouseEvent *event)
-{
-    if (!m_touching) {
-        event->ignore();
-        return;
-    }
-    m_touchPoint = onPanel(event->position());
-    endTouch();
-}
-
-void AndroidEmulatorView::mouseUngrabEvent()
-{
-    if (m_touching)
-        endTouch();
-}
-
-void AndroidEmulatorView::endTouch()
-{
-    m_touching = false;
-    if (m_link)
-        m_link->touch(AndroidEmulatorConnection::TouchPhase::Up, m_touchPoint);
+    if (screenContains(event->position()))
+        forceActiveFocus(Qt::MouseFocusReason);
+    TouchScreenItem::mousePressEvent(event);
 }
 
 void AndroidEmulatorView::keyPressEvent(QKeyEvent *event)

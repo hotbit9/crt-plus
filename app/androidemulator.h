@@ -21,6 +21,7 @@
 #include <deque>
 #include <functional>
 #include <memory>
+#include <optional>
 
 class QGrpcServerStream;
 namespace android::emulation::control::EmulatorController {
@@ -164,8 +165,10 @@ public:
     /// Sent in order, one at a time, each once the last was taken; a move
     /// still waiting is replaced by the next one, unless either has `sent`.
     /// Without `sent`, inputFailed() says if it was not taken; so for the
-    /// others.
-    void touch(TouchPhase phase, QPointF point, Sent sent = {});
+    /// others. With `second`, of a pinch's two fingers, the other there, both
+    /// put down, moved and lifted at once; they are none of the one finger's
+    /// (sendNext()), which may touch meanwhile.
+    void touch(TouchPhase phase, QPointF point, Sent sent = {}, std::optional<QPointF> second = {});
     /// Presses key `key` and lets it go: a W3C key name ("GoHome", "GoBack",
     /// "AppSwitch", "Enter", "Backspace", ...) or one printable ASCII
     /// character. In order with the touches, and a few milliseconds after
@@ -186,6 +189,12 @@ public:
     /// Shuts the emulator down, gracefully; shutdownSent() once it took
     /// the request or could not. The emulator may end before it answers.
     void shutDown();
+    /// Whether a touch, a key or a turn is on its way or waits to be sent.
+    bool sending() const { return m_sending || !m_inputs.empty(); }
+    /// Lets go of the emulator, and deletes the object once the touches
+    /// waiting are sent, or two seconds later: a finger lifted last is not
+    /// left on the screen. Nothing else waiting is sent.
+    void finish();
 
 signals:
     /// requestStatus()'s answer; `error` empty when `ok`.
@@ -204,8 +213,10 @@ private:
         enum Kind { Touch, Key, Text, Rotation } kind = Touch;
         TouchPhase phase = TouchPhase::Down;
         QPointF point;
+        std::optional<QPointF> second;
         QString value;
         int rotation = 0;
+        int tries = 0;   // how often a lift was not taken
         Sent sent;
     };
     void queue(Input input);
@@ -220,6 +231,7 @@ private:
     Frame m_frame;
     std::deque<Input> m_inputs;                      // waiting to be sent, in order
     bool m_sending = false;                          // one is on its way
+    bool m_finishing = false;                        // finish() was called
 };
 
 /// The Android virtual devices (AVDs) of the SDK, for the app's menus, and

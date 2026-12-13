@@ -40,7 +40,6 @@
 #include <QStandardPaths>
 #include <QUuid>
 #include <QVariantMap>
-#include <QMouseEvent>
 #include <QQuickWindow>
 #include <QMatrix4x4>
 #include <QSGNode>
@@ -54,6 +53,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <mutex>
+#include <optional>
 #include <vector>
 
 #include <dlfcn.h>
@@ -169,8 +169,6 @@ const int FoldedDegrees = 0;
 const int HalfOpenDegrees = 90;
 const int OpenDegrees = 180;
 
-// The digitizer's eventType.
-enum class TouchPhase : uint64_t { Start = 0, Move = 1, End = 2 };
 // The digitizer's edge: the side of the screen, in the device's own
 // coordinates, that a system gesture comes in from (CoreDevice's
 // DigitizerEdge, numbered by its cases' order). Bottom, left and right were
@@ -1224,12 +1222,6 @@ private:
     id<MTLTexture> m_drawn = nil;
 };
 
-QPointF ratioIn(const QRectF &rect, const QPointF &position)
-{
-    return QPointF(std::clamp((position.x() - rect.left()) / rect.width(), 0.0, 1.0),
-                   std::clamp((position.y() - rect.top()) / rect.height(), 0.0, 1.0));
-}
-
 } // namespace
 
 // ---- the session: one device, followed on its own queues --------------------------
@@ -1243,7 +1235,8 @@ struct SimulatorView::Session : std::enable_shared_from_this<Session>
     void start();
     void stop();
     void follow(bool on, quint64 request);
-    void touch(TouchPhase phase, QPointF ratio);
+    void touch(TouchPhase phase, QPointF ratio, SecondFinger second);
+    void expectTouch();
     void gesture(quint64 id, QPointF from, QPointF to, int durationMs, bool isTap);
     void controlDevice(quint64 id, Control what);
     void keys(quint64 id, std::vector<KeyStroke> strokes);
@@ -1269,7 +1262,7 @@ struct SimulatorView::Session : std::enable_shared_from_this<Session>
     void surfaceChanged(quint64 attachment, IOSurfaceRef framebuffer, IOSurfaceRef masked);
 
     // Input queue.
-    void personTouch(TouchPhase phase, QPointF ratio);
+    void personTouch(TouchPhase phase, QPointF ratio, SecondFinger second);
     void runGesture(quint64 id, QPointF from, QPointF to, int durationMs, bool isTap);
     void runControl(quint64 request, Control what);
     bool pressButton(id device, uint64_t usage, QString &error);
@@ -1285,7 +1278,8 @@ struct SimulatorView::Session : std::enable_shared_from_this<Session>
     bool openDigitizer(id device);
     bool openLegacy(id device, QSizeF points, QString &error);
     void closeInput();
-    bool sendTouch(TouchPhase phase, QPointF ratio, bool confirm, Edge edge = Edge::None);
+    bool sendTouch(TouchPhase phase, QPointF ratio, bool confirm, Edge edge = Edge::None,
+                   SecondFinger second = std::nullopt);
     void slide(QPointF from, QPointF to, int durationMs, Edge edge);
     bool digitizerBarrier();
 
@@ -1400,6 +1394,7 @@ struct SimulatorView::Session : std::enable_shared_from_this<Session>
     uint64_t touchTarget = 0;   // published.touchTarget as the digitizer's connection was opened
     bool touchDown = false;
     QPointF touchRatio;
+    SecondFinger touchSecond;   // a pinch's other finger, while it is down too
 };
 
 SimulatorView::Session::Session(SimulatorView *owner, const QString &udid, quint64 generation, bool following,
@@ -1457,10 +1452,22 @@ void SimulatorView::Session::follow(bool on, quint64 request)
     dispatch_async(control, ^{ self->setFollowing(on, request); });
 }
 
-void SimulatorView::Session::touch(TouchPhase phase, QPointF ratio)
+void SimulatorView::Session::touch(TouchPhase phase, QPointF ratio, SecondFinger second)
 {
     std::shared_ptr<Session> self = shared_from_this();
-    dispatch_async(input, ^{ self->personTouch(phase, ratio); });
+    dispatch_async(input, ^{ self->personTouch(phase, ratio, second); });
+}
+
+// Connects for a touch about to come. The first connection took 440 ms
+// (measured), and a pinch done by then reached the app in the device all at
+// once, with no move in it.
+void SimulatorView::Session::expectTouch()
+{
+    std::shared_ptr<Session> self = shared_from_this();
+    dispatch_async(input, ^{
+        QString ignored;
+        self->openInput(ignored);
+    });
 }
 
 void SimulatorView::Session::gesture(quint64 id, QPointF from, QPointF to, int durationMs, bool isTap)
@@ -2002,7 +2009,7 @@ void SimulatorView::Session::surfaceChanged(quint64 attachment, IOSurfaceRef fra
     });
 }
 
-void SimulatorView::Session::personTouch(TouchPhase phase, QPointF ratio)
+void SimulatorView::Session::personTouch(TouchPhase phase, QPointF ratio, SecondFinger second)
 {
     if (phase == TouchPhase::Start) {
         QString ignored;
@@ -2011,7 +2018,7 @@ void SimulatorView::Session::personTouch(TouchPhase phase, QPointF ratio)
     } else if (!touchDown) {
         return;   // its start was not sent
     }
-    sendTouch(phase, ratio, false);
+    sendTouch(phase, ratio, false, Edge::None, second);
 }
 
 // A tap or a swipe, in ratios of the screen, start to end. The person's own
@@ -2519,11 +2526,12 @@ bool SimulatorView::Session::openLegacy(id device, QSizeF points, QString &error
 }
 
 // Lifts a finger left on the screen, which held still on the home screen
-// would start editing the icons, and closes every connection to the device.
+// would start editing the icons, or a pinch's two, and closes every
+// connection to the device.
 void SimulatorView::Session::closeInput()
 {
     if (touchDown)
-        sendTouch(TouchPhase::End, touchRatio, false);
+        sendTouch(TouchPhase::End, touchRatio, false, Edge::None, touchSecond);
     touchDown = false;
     closeService(&Session::digitizer);
     closeService(&Session::buttonService);
@@ -2535,18 +2543,28 @@ void SimulatorView::Session::closeInput()
 }
 
 // Sends one phase of the finger's touch at `ratio` of the device's own
-// screen, for a system gesture from `edge`. With `confirm`, waits until the
-// device has it, up to a second, and says whether it does; otherwise says
-// whether it was sent.
-bool SimulatorView::Session::sendTouch(TouchPhase phase, QPointF ratio, bool confirm, Edge edge)
+// screen, for a system gesture from `edge`; with `second`, of two fingers'
+// touch, the other there, both put down, moved and lifted at once. With
+// `confirm`, waits until the device has it, up to a second, and says whether
+// it does; otherwise says whether it was sent.
+bool SimulatorView::Session::sendTouch(TouchPhase phase, QPointF ratio, bool confirm, Edge edge, SecondFinger second)
 {
     bool sent = false;
     if (digitizer) {
-        xpc_object_t point = xpc_dictionary_create(nullptr, nullptr, 0);
-        xpc_dictionary_set_double(point, "x", ratio.x());
-        xpc_dictionary_set_double(point, "y", ratio.y());
+        const auto setPoint = [](xpc_object_t payload, const char *key, QPointF at) {
+            xpc_object_t point = xpc_dictionary_create(nullptr, nullptr, 0);
+            xpc_dictionary_set_double(point, "x", at.x());
+            xpc_dictionary_set_double(point, "y", at.y());
+            xpc_dictionary_set_value(payload, key, point);
+            xpc_release(point);
+        };
         xpc_object_t payload = xpc_dictionary_create(nullptr, nullptr, 0);
-        xpc_dictionary_set_value(payload, "pointOne", point);
+        setPoint(payload, "pointOne", ratio);
+        // The key was read from the event's own code; an app in the device
+        // had two touches of it, both lifted by one end, and also as the
+        // connection closed without one (measured with the probe).
+        if (second)
+            setPoint(payload, "pointTwo", *second);
         xpc_dictionary_set_uint64(payload, "eventType", uint64_t(phase));
         xpc_dictionary_set_uint64(payload, "edge", uint64_t(edge));
         xpc_dictionary_set_uint64(payload, "target", touchTarget);
@@ -2554,16 +2572,20 @@ bool SimulatorView::Session::sendTouch(TouchPhase phase, QPointF ratio, bool con
         xpc_connection_send_message(digitizer, message);
         xpc_release(message);
         xpc_release(payload);
-        xpc_release(point);
         sent = !confirm || digitizerBarrier();
     } else if (legacyClient) {
-        CGPoint point = CGPointMake(ratio.x() * legacyPoints.width(), ratio.y() * legacyPoints.height());
+        const auto inPoints = [this](QPointF at) {
+            return CGPointMake(at.x() * legacyPoints.width(), at.y() * legacyPoints.height());
+        };
+        CGPoint point = inPoints(ratio);
+        CGPoint secondPoint = inPoints(second.value_or(QPointF()));
         // The function makes no message for a drag (measured: null, which
         // crashes SimulatorKit when sent); a move is another press where the
         // finger is, which the device takes as a move (measured). Its edge
         // is taken to be numbered as the digitizer service's (not measured).
+        // A second point is a second finger, as the service's (measured).
         const NSUInteger type = phase == TouchPhase::End ? NSEventTypeLeftMouseUp : NSEventTypeLeftMouseDown;
-        void *message = env->indigoMouse(&point, nullptr, DigitizerTarget, type,
+        void *message = env->indigoMouse(&point, second ? &secondPoint : nullptr, DigitizerTarget, type,
                                          CGSizeMake(legacyPoints.width(), legacyPoints.height()), uint32_t(edge));
         if (message) {
             dispatch_semaphore_t done = confirm ? dispatch_semaphore_create(0) : nullptr;
@@ -2586,6 +2608,7 @@ bool SimulatorView::Session::sendTouch(TouchPhase phase, QPointF ratio, bool con
     if (sent) {
         touchDown = phase != TouchPhase::End;
         touchRatio = ratio;
+        touchSecond = second;
     }
     return sent;
 }
@@ -2672,11 +2695,10 @@ void SimulatorView::Session::postLocked()
 // ---- the item ----------------------------------------------------------------------
 
 SimulatorView::SimulatorView(QQuickItem *parent)
-    : QQuickItem(parent),
+    : TouchScreenItem(Qt::AltModifier, parent),
       m_statusMessage(QStringLiteral("No device identifier is set"))
 {
     setFlag(ItemHasContents, true);
-    setAcceptedMouseButtons(Qt::LeftButton);
     m_use.setSingleShot(true);
     connect(&m_use, &QTimer::timeout, this, &SimulatorView::followIfChanged);
 }
@@ -2709,7 +2731,7 @@ void SimulatorView::setActive(bool active)
 
 void SimulatorView::itemChange(ItemChange change, const ItemChangeData &value)
 {
-    QQuickItem::itemChange(change, value);
+    TouchScreenItem::itemChange(change, value);
     if (change == ItemVisibleHasChanged) {
         followIfChanged();
         redraw();
@@ -2823,7 +2845,7 @@ void SimulatorView::stopSession()
         return;
     m_session->stop();
     m_session.reset();
-    m_touching = false;   // the session lifts the finger as it ends
+    forgetTouch();   // the session lifts the finger, or a pinch's two, as it ends
 }
 
 // What the session published, posted by Session::postLocked().
@@ -2923,8 +2945,12 @@ void SimulatorView::takeState(Status status, const QString &message, const QStri
     m_statusMessage = message;
     m_frontApp = frontApp;
     m_homeScreen = homeScreen;
-    if (status != Live && m_touching)
+    // A pinch ends as the device is turned, folded or opened under it: its
+    // fingers are where the screen was then.
+    if (status != Live)
         endTouch();
+    if (status != Live || turned || displayChanged)
+        endPinch();
     // A new frame, or the device turned, needs drawing only where it can be
     // seen; a new surface needs a new texture either way.
     if (newSurface || shown())
@@ -2949,16 +2975,6 @@ void SimulatorView::takeState(Status status, const QString &message, const QStri
         emit this->statusChanged();
     if (frontChanged)
         emit frontAppChanged();
-}
-
-// Where the screen is drawn, as it is seen: fitted in the item, centred,
-// keeping its proportions.
-QRectF SimulatorView::screenRect() const
-{
-    if (m_screenSize.isEmpty() || width() <= 0 || height() <= 0)
-        return {};
-    const QSizeF fitted = QSizeF(m_screenSize).scaled(size(), Qt::KeepAspectRatio);
-    return QRectF(QPointF((width() - fitted.width()) / 2, (height() - fitted.height()) / 2), fitted);
 }
 
 // The point at ratio `seen` of the picture as a ratio of the device's own
@@ -3003,58 +3019,16 @@ QSGNode *SimulatorView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
     return turn;
 }
 
-void SimulatorView::mousePressEvent(QMouseEvent *event)
+void SimulatorView::sendTouch(TouchPhase phase, QPointF finger, SecondFinger second)
 {
-    const QRectF rect = screenRect();
-    if (m_status != Live || !rect.contains(event->position())) {
-        event->ignore();
-        return;
-    }
-    m_touching = true;
-    m_touchRatio = onDevice(ratioIn(rect, event->position()));
-    m_session->touch(TouchPhase::Start, m_touchRatio);
-    emit inputSent();
+    m_session->touch(phase, finger, second);
+    if (phase == TouchPhase::Start)
+        emit inputSent();
 }
 
-void SimulatorView::mouseMoveEvent(QMouseEvent *event)
+void SimulatorView::expectTouch()
 {
-    if (!m_touching) {
-        event->ignore();
-        return;
-    }
-    moveTouch(event->position());
-    m_session->touch(TouchPhase::Move, m_touchRatio);
-}
-
-void SimulatorView::mouseReleaseEvent(QMouseEvent *event)
-{
-    if (!m_touching) {
-        event->ignore();
-        return;
-    }
-    moveTouch(event->position());
-    endTouch();
-}
-
-void SimulatorView::mouseUngrabEvent()
-{
-    if (m_touching)
-        endTouch();
-}
-
-// The finger follows `position`, held to the screen's edges. An item shrunk
-// to nothing meanwhile leaves it where it was.
-void SimulatorView::moveTouch(QPointF position)
-{
-    const QRectF rect = screenRect();
-    if (!rect.isEmpty())
-        m_touchRatio = onDevice(ratioIn(rect, position));
-}
-
-void SimulatorView::endTouch()
-{
-    m_touching = false;
-    m_session->touch(TouchPhase::End, m_touchRatio);
+    m_session->expectTouch();
 }
 
 void SimulatorView::tap(qreal x, qreal y, const QJSValue &callback)

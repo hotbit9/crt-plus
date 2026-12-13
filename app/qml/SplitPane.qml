@@ -5929,10 +5929,11 @@ Item {
     // the content: no cursor moved, no selection, no touch on a device. One
     // let go before is a click, given to a terminal then as the press and
     // release it was (TerminalContainer.takeHeldMouse): Option-click moves
-    // the shell's cursor as before, a double click selects a word. A
-    // device's screen has no Option-click of its own (SimulatorView,
-    // AndroidEmulatorView): there the click focuses the pane, as a click
-    // does, and touches nothing. The drag leaves the focus where it is, as
+    // the shell's cursor as before, a double click selects a word. Over a
+    // simulated device's or an Android device's live screen Option is a
+    // pinch (TouchScreenItem): that part of a half is the screen's, and the
+    // edge is dragged beside it, on the device's body or the footer, where a
+    // click focuses the pane. The drag leaves the focus where it is, as
     // a divider's does. Another modifier with Option (Control+Option, the
     // terminal's column selection) is let through at once.
     Repeater {
@@ -5980,10 +5981,13 @@ Item {
                 // Option read again as the half is pressed.
                 containmentMask: QtObject {
                     function contains(point: point) : bool {
-                        return point.x >= 0 && point.y >= 0
-                            && point.x < heightGripDrag.width && point.y < heightGripDrag.height
-                            && (heightGripDrag.pressed
-                                || (heightGrip.on && (heightGrip.option || fileIO.isOptionAlonePressed())))
+                        if (!(point.x >= 0 && point.y >= 0
+                              && point.x < heightGripDrag.width && point.y < heightGripDrag.height))
+                            return false
+                        if (heightGripDrag.pressed) return true
+                        var device = splitPaneRoot.simulator || splitPaneRoot.android
+                        return heightGrip.on && (heightGrip.option || fileIO.isOptionAlonePressed())
+                            && !(device && device.screenContains(heightGripDrag, point))
                     }
                 }
                 // Where it was pressed, in the pane, which the half moves in,
@@ -6709,6 +6713,26 @@ Item {
         }
     }
 
+    // Where a pinch's two fingers are, or would be put down, on the device's
+    // screen `view` (TouchScreenItem), its parent.
+    component PinchFingers: Repeater {
+        id: pinchFingers
+        required property Item view
+        model: 2
+        Rectangle {
+            readonly property point _at: index === 0 ? pinchFingers.view.pinchFinger : pinchFingers.view.pinchOther
+            x: _at.x - width / 2
+            y: _at.y - height / 2
+            width: 28
+            height: width
+            radius: width / 2
+            color: "#808e8e93"
+            border.width: 1
+            border.color: "#c0ffffff"
+            visible: pinchFingers.view.pinchShown
+        }
+    }
+
     // A simulator pane's content: device `udid`'s screen (SimulatorView),
     // between the pane's header and its footer, zoomed as the footer says
     // (zoom), and, while it is not shown, what is happening, in the middle.
@@ -6833,6 +6857,11 @@ Item {
                 if (screen.status === SimulatorView.NotFound && udid !== "" && savedName !== "")
                     return qsTr("%1 is no longer available").arg(savedName)
                 return screen.statusMessage
+            }
+            // Whether `point`, in `item`, is on the live screen, where Option
+            // is a pinch and not the pane's edge dragged (heightGrips).
+            function screenContains(item, point) {
+                return screen.screenContains(screen.mapFromItem(item, point))
             }
             // A press on it, for its pane (SplitPane._connectSimulatorToPane).
             signal pressed()
@@ -7372,6 +7401,8 @@ Item {
                         simPane._giveAppearance()
                     }
                     onInputSent: simPane._noteUse()
+
+                    PinchFingers { view: screen }
                 }
             }
             // In the room for the screen, inside the frame.
@@ -7500,6 +7531,11 @@ Item {
             // The screen is always fitted in the pane: the zoom an AI tool
             // reads.
             readonly property string zoom: "fit"
+            // Whether `point`, in `item`, is on the live screen, where Option
+            // is a pinch and not the pane's edge dragged (heightGrips).
+            function screenContains(item, point) {
+                return screen.screenContains(screen.mapFromItem(item, point))
+            }
             // The pane is going with its tab or its pane: an AI tool's action
             // still waiting on it is answered then.
             signal gone()
@@ -8033,6 +8069,7 @@ Item {
                     readonly property real _shownHeight: screenSize.width > 0 && screenSize.height > 0
                             ? Math.min(height, width * screenSize.height / screenSize.width) : 0
                     cornerRadius: Math.min(_shownWidth, _shownHeight) * 0.07
+                    PinchFingers { view: screen }
                     // Its screen is followed while it shows: not while its tab is
                     // not in front (hidden), nor while its window is minimised,
                     // but for an AI tool that uses it (agentCurrent).

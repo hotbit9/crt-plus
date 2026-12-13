@@ -556,19 +556,22 @@ void AndroidEmulatorConnection::takeFrame()
     emit frameArrived();
 }
 
-void AndroidEmulatorConnection::touch(TouchPhase phase, QPointF point, Sent sent)
+void AndroidEmulatorConnection::touch(TouchPhase phase, QPointF point, Sent sent, std::optional<QPointF> second)
 {
     // A move waiting is replaced, unless one of the two is waited for: the
-    // one replaced would never be answered.
+    // one replaced would never be answered. Nor one of other fingers.
     if (phase == TouchPhase::Move && !sent && !m_inputs.empty() && m_inputs.back().kind == Input::Touch
-        && m_inputs.back().phase == TouchPhase::Move && !m_inputs.back().sent) {
+        && m_inputs.back().phase == TouchPhase::Move && !m_inputs.back().sent
+        && m_inputs.back().second.has_value() == second.has_value()) {
         m_inputs.back().point = point;
+        m_inputs.back().second = second;
         return;
     }
     Input input;
     input.kind = Input::Touch;
     input.phase = phase;
     input.point = point;
+    input.second = second;
     input.sent = std::move(sent);
     queue(std::move(input));
 }
@@ -631,8 +634,13 @@ void AndroidEmulatorConnection::queue(Input input)
 // before it moved.
 void AndroidEmulatorConnection::sendNext()
 {
-    if (m_sending || m_inputs.empty())
+    if (m_sending)
         return;
+    if (m_inputs.empty()) {
+        if (m_finishing)
+            deleteLater();
+        return;
+    }
     Input input = std::move(m_inputs.front());
     m_inputs.pop_front();
     std::unique_ptr<QGrpcCallReply> call;
@@ -650,14 +658,22 @@ void AndroidEmulatorConnection::sendNext()
         model.setInterpolation(PhysicalModelValue::Interpolation::STEP);
         call = m_client->setPhysicalModel(model);
     } else if (input.kind == Input::Touch) {
-        Touch touch;
-        touch.setX(qRound(input.point.x()));
-        touch.setY(qRound(input.point.y()));
-        touch.setIdentifier(0);
-        // Any pressure above 0 touches; 0 lifts the finger.
-        touch.setPressure(input.phase == TouchPhase::Up ? 0 : 1);
+        const auto finger = [&input](int identifier, QPointF point) {
+            Touch touch;
+            touch.setX(qRound(point.x()));
+            touch.setY(qRound(point.y()));
+            touch.setIdentifier(identifier);
+            // Any pressure above 0 touches; 0 lifts the finger.
+            touch.setPressure(input.phase == TouchPhase::Up ? 0 : 1);
+            return touch;
+        };
+        // A pinch's two are not the one finger's 0: an AI tool's tap, which
+        // may come during a pinch, would lift one of them as it ends.
         TouchEvent event;
-        event.setTouches({touch});
+        if (input.second)
+            event.setTouches({finger(1, input.point), finger(2, *input.second)});
+        else
+            event.setTouches({finger(0, input.point)});
         call = m_client->sendTouch(event);
     } else {
         KeyboardEvent event;
@@ -681,11 +697,23 @@ void AndroidEmulatorConnection::sendNext()
     // 62 of a text, three times out of three, with no SYN_DROPPED.
     constexpr int KeyGapMs = 8;
     const bool keys = input.kind == Input::Key || input.kind == Input::Text;
+    const bool lift = input.kind == Input::Touch && input.phase == TouchPhase::Up;
     QGrpcCallReply *reply = call.release();
     reply->setParent(this);
     connect(reply, &QGrpcCallReply::finished, this,
-            [this, reply, keys, sent = std::move(input.sent)](const QGrpcStatus &status) {
+            [this, reply, keys, lift, input = std::move(input)](const QGrpcStatus &status) mutable {
         reply->deleteLater();
+        // A finger whose lift was not taken would stay on the screen: sent
+        // again, for two seconds, as after the connection was cut, which the
+        // next call makes anew (measured with a stand-in for the emulator).
+        if (lift && !status.isOk() && input.tries++ < 20) {
+            m_inputs.push_front(std::move(input));
+            QTimer::singleShot(100, this, [this] {
+                m_sending = false;
+                sendNext();
+            });
+            return;
+        }
         // After keys, still sending until the gap is over: what `sent`
         // asks for waits too.
         if (!keys)
@@ -693,8 +721,8 @@ void AndroidEmulatorConnection::sendNext()
         // Either may let go of this object.
         QPointer<AndroidEmulatorConnection> self(this);
         const QString error = status.isOk() ? QString() : describe(status, m_port);
-        if (sent)
-            sent(error);
+        if (input.sent)
+            input.sent(error);
         else if (!error.isEmpty())
             emit inputFailed(error);
         if (!self)
@@ -720,6 +748,17 @@ void AndroidEmulatorConnection::shutDown()
         reply->deleteLater();
         emit shutdownSent(status.isOk(), status.isOk() ? QString() : describe(status, m_port));
     });
+}
+
+void AndroidEmulatorConnection::finish()
+{
+    stopFrames();
+    m_inputs.erase(std::remove_if(m_inputs.begin(), m_inputs.end(),
+                                  [](const Input &input) { return input.kind != Input::Touch; }),
+                   m_inputs.end());
+    m_finishing = true;
+    QTimer::singleShot(2000, this, &QObject::deleteLater);
+    sendNext();
 }
 
 // ---- the AVDs -----------------------------------------------------------------------

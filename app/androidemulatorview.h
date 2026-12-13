@@ -6,11 +6,11 @@
 #define ANDROIDEMULATORVIEW_H
 
 #include "androidemulator.h"
+#include "touchscreenitem.h"
 
 #include <QElapsedTimer>
 #include <QJSValue>
 #include <QPointF>
-#include <QQuickItem>
 #include <QSize>
 #include <QString>
 #include <QTimer>
@@ -21,19 +21,20 @@
 /// The screen of the Android emulator that runs AVD `avd`, live, as an item
 /// of the scene: drawn fitted in the item, centred, keeping its proportions,
 /// with rounded corners (`cornerRadius`). A press, a drag and a release on
-/// it are a finger on the device's screen, and the keys typed while it has
-/// the focus go to the device's keyboard.
+/// it are a finger on the device's screen, and with Option or Command held a
+/// pinch (TouchScreenItem); the keys typed while it has the focus go to the
+/// device's keyboard.
 ///
 /// It finds the emulator by its discovery file, so it shows one started
 /// anywhere, with its gRPC API on: by AndroidEmulators::boot(), or from a
 /// shell with -grpc. It starts and stops none: AndroidEmulators does.
 ///
 /// A separate class from SimulatorView, which shows a simulated Apple
-/// device: the two share no code below the scene graph, as the emulator is
-/// driven over gRPC and its frames come through a file it writes, where a
-/// simulated device is driven through Apple's private frameworks and its
-/// frames come as IOSurfaces.
-class AndroidEmulatorView : public QQuickItem
+/// device: the two share the person's fingers (TouchScreenItem) and nothing
+/// below, as the emulator is driven over gRPC and its frames come through a
+/// file it writes, where a simulated device is driven through Apple's
+/// private frameworks and its frames come as IOSurfaces.
+class AndroidEmulatorView : public TouchScreenItem
 {
     Q_OBJECT
     Q_PROPERTY(QString avd READ avd WRITE setAvd NOTIFY avdChanged)
@@ -109,7 +110,7 @@ public:
     void setAvd(const QString &avd);
     Status status() const { return m_status; }
     QString statusMessage() const { return m_statusMessage; }
-    QSize screenSize() const { return m_screenSize; }
+    QSize screenSize() const override { return m_screenSize; }
     Orientation orientation() const { return m_orientation; }
     bool keyboard() const { return m_keyboard; }
     qreal cornerRadius() const { return m_cornerRadius; }
@@ -195,10 +196,10 @@ signals:
 protected:
     QSGNode *updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *) override;
     void itemChange(ItemChange change, const ItemChangeData &value) override;
+    bool takesTouches() const override { return m_status == Live && m_link && !m_panel.isEmpty(); }
+    QPointF onDevice(QPointF seen) const override;
+    void sendTouch(TouchPhase phase, QPointF finger, SecondFinger second) override;
     void mousePressEvent(QMouseEvent *event) override;
-    void mouseMoveEvent(QMouseEvent *event) override;
-    void mouseReleaseEvent(QMouseEvent *event) override;
-    void mouseUngrabEvent() override;
     void keyPressEvent(QKeyEvent *event) override;
 
 private:
@@ -211,14 +212,12 @@ private:
     void look();
     void connectTo(const RunningEmulator &emulator);
     void dropConnection();
+    void liftFingers();
     void takeStatus(bool ok, const AndroidEmulatorConnection::Status &status, const QString &error);
     void takeFrame();
     void clearPicture();
     void setState(Status status, const QString &message);
-    QRectF screenRect() const;
-    QPointF onPanel(QPointF position) const;
     QPointF seenOnPanel(QPointF point) const;
-    void endTouch();
     void runOnDevice(quint64 id, const QString &command);
     void turn(int rotation, const QJSValue &callback);
     void startKeys(const QString &text, int key, int times, const QJSValue &callback);
@@ -251,8 +250,6 @@ private:
 
     std::shared_ptr<AndroidFrameFile> m_file;   // the file the frame shown is in; null for none
     quint64 m_frameCount = 0;                   // counts the frames shown, so the node knows a new one
-    bool m_touching = false;                    // a press put a finger on the screen, not lifted yet
-    QPointF m_touchPoint;                       // where, in pixels of the panel upright
 
     // A swipe() or a tap() under way: its finger, in pixels of the panel
     // upright, moved each step of m_gestureTimer.
