@@ -788,7 +788,14 @@ inline constexpr uint32_t SIMULATOR_KEY_MAX_TIMES = 100;
 enum TabAction : uint8_t {
     TAB_ACTION_RENAME_TAB  = 0x01,
     TAB_ACTION_RENAME_PANE = 0x02,
+    TAB_ACTION_RESIZE_WINDOW = 0x03,
+    TAB_ACTION_SHOW_TAB = 0x04,
 };
+
+// TAB_ACTION_RESIZE_WINDOW's width and height, in points.
+inline constexpr uint32_t WINDOW_MIN_WIDTH  = 320;
+inline constexpr uint32_t WINDOW_MIN_HEIGHT = 240;
+inline constexpr uint32_t WINDOW_MAX_SIDE   = 10000;
 
 // MSG_TAB_ACTION_REQ facts, from the daemon to the app.
 inline constexpr uint8_t TAB_ACTION_FACT_OWNS_PANE = 0x01;  // the target is the requester's, as close_pane judges a pane

@@ -8,6 +8,7 @@
 #include <QObject>
 #include <QRectF>
 #include <QVariantList>
+#include <QVariantMap>
 
 class QWindow;
 
@@ -33,6 +34,19 @@ public:
     /// The height in points of a standard window's title bar, which a window
     /// whose content runs under it counts in its own height.
     Q_INVOKABLE qreal titleBarHeight() const;
+
+    /// Gives `window` the size `width` x `height` in points, its title bar
+    /// counted, no larger than its screen has room for beside the menu bar and
+    /// the Dock, and moves it only as far as it takes to stay on that screen.
+    /// Returns {outcome, width, height}: "ok" with the size it has now, or
+    /// "full screen" or "minimized", when nothing changed.
+    Q_INVOKABLE QVariantMap resizeWindow(QWindow *window, int width, int height) const;
+
+    /// Whether the person is in the middle of something a window coming to the
+    /// front would take from them: a key pressed on the keyboard in the last
+    /// few seconds, in any app, a mouse button held down, or a dialog of
+    /// CRT Plus's own waiting for an answer.
+    Q_INVOKABLE bool personIsBusy() const;
 
     /// What shows behind the window's content wherever the content is not
     /// opaque: the desktop behind the window, blurred, dark or light, in

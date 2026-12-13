@@ -777,6 +777,8 @@ QVariantMap SessionManagerBackend::tabActionValues() const
         {QStringLiteral("actions"), QVariantMap{
             {QStringLiteral("renameTab"), int(TAB_ACTION_RENAME_TAB)},
             {QStringLiteral("renamePane"), int(TAB_ACTION_RENAME_PANE)},
+            {QStringLiteral("resizeWindow"), int(TAB_ACTION_RESIZE_WINDOW)},
+            {QStringLiteral("showTab"), int(TAB_ACTION_SHOW_TAB)},
         }},
         {QStringLiteral("facts"), QVariantMap{
             {QStringLiteral("ownsPane"), int(TAB_ACTION_FACT_OWNS_PANE)},
@@ -795,6 +797,9 @@ QVariantMap SessionManagerBackend::tabActionValues() const
         }},
         {QStringLiteral("limits"), QVariantMap{
             {QStringLiteral("nameMax"), int(TAB_OPEN_MAX_TITLE)},
+            {QStringLiteral("windowMinWidth"), int(WINDOW_MIN_WIDTH)},
+            {QStringLiteral("windowMinHeight"), int(WINDOW_MIN_HEIGHT)},
+            {QStringLiteral("windowMaxSide"), int(WINDOW_MAX_SIDE)},
         }},
     };
 }

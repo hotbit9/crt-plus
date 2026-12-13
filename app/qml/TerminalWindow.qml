@@ -233,6 +233,26 @@ ApplicationWindow {
         return terminalTabs.renamePaneForAgent(tabId, paneSessionId, name)
     }
 
+    /// An AI tool resizes this window (WindowChrome.resizeWindow); a side of 0
+    /// stays as it is.
+    function resizeForAgent(toWidth, toHeight) {
+        return windowChrome.resizeWindow(terminalWindow, toWidth || width, toHeight || height)
+    }
+
+    /// An AI tool shows tab `tabId` of this window: selected as a click on it
+    /// selects it, and the window brought to the front, out of the Dock if it
+    /// was there. Returns "ok", or, with
+    /// nothing changed, "person busy", "gone" or "busy".
+    function showTabForAgent(tabId) {
+        if (windowChrome.personIsBusy()) return "person busy"
+        var outcome = terminalTabs.selectTabForAgent(tabId)
+        if (outcome !== "ok") return outcome
+        if (!visible) show()
+        else if (visibility === Window.Minimized) visibility = Window.Windowed
+        appRoot._activateWindowAndFocus(terminalWindow)
+        return "ok"
+    }
+
     function holdsTab(tabId) {
         return terminalTabs.holdsTab(tabId)
     }

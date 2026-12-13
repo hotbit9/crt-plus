@@ -1672,6 +1672,14 @@ QtObject {
             renamePane: function(id, pane, name) {
                 var win = windowOf(id)
                 return win ? win.renamePaneForAgent(id, pane, name) : "tab changed"
+            },
+            resizeWindow: function(id, width, height) {
+                var win = windowOf(id)
+                return win ? win.resizeForAgent(width, height) : { outcome: "gone" }
+            },
+            showTab: function(id) {
+                var win = windowOf(id)
+                return win ? win.showTabForAgent(id) : "gone"
             }
         }
         var r

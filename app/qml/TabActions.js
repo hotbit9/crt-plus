@@ -1,5 +1,5 @@
 .pragma library
-// What an AI tool may do to a tab or a pane (MSG_TAB_ACTION_REQ), as plain
+// What an AI tool may do to a tab, a pane or a window (MSG_TAB_ACTION_REQ), as plain
 // functions: which actions there are, what each takes, and whose tab or pane it
 // may reach. carryOut decides a request; the window does the action through
 // `env`, the way the person's own menu item does it.
@@ -30,6 +30,48 @@ function nameProblem(name, nameMax) {
     return ""
 }
 
+/// Resizes the window the request's tab is in. Any window, whose ever it is: it
+/// changes no tab and no setting, and the person drags it back.
+function resizeWindow(req, env, refuse) {
+    var st = env.values.statuses, limits = env.values.limits, args = req.args
+    for (var key in args)
+        if (key !== "width" && key !== "height") return refuse(st.refused, "a resize takes no " + key)
+    if (!("width" in args) && !("height" in args)) return refuse(st.refused, "a resize needs a width or a height")
+    var least = { width: limits.windowMinWidth, height: limits.windowMinHeight }
+    for (var side in args) {
+        var points = args[side]
+        if (typeof points !== "number" || Math.floor(points) !== points
+                || points < least[side] || points > limits.windowMaxSide)
+            return refuse(st.refused, side + " must be a whole number from " + least[side]
+                          + " to " + limits.windowMaxSide)
+    }
+    var done = env.resizeWindow(req.tabId, args.width || 0, args.height || 0)
+    if (done.outcome === "ok") return { status: st.ok, result: { width: done.width, height: done.height } }
+    if (done.outcome === "gone") return refuse(st.tabChanged, "no window has that tab any more")
+    if (done.outcome === "full screen") return refuse(st.failed, "that window is in full screen")
+    if (done.outcome === "minimized") return refuse(st.failed, "that window is minimized in the Dock")
+    return refuse(st.failed, "CRT Plus could not resize it")
+}
+
+/// Shows the request's tab and brings its window to the front. Only the tab the
+/// AI tool runs in or one that is whole its own: it takes the screen, and the
+/// keyboard with it, from what the person has in front.
+function showTab(req, env, refuse) {
+    var st = env.values.statuses, f = env.values.facts
+    for (var key in req.args) return refuse(st.refused, "showing a tab takes no " + key)
+    if (((req.facts | 0) & (f.ownTab | f.ownsTab)) === 0)
+        return refuse(st.notYours, "that tab is not the AI tool's own")
+    var outcome = env.showTab(req.tabId)
+    if (outcome === "ok") return { status: st.ok, result: {} }
+    if (outcome === "gone") return refuse(st.tabChanged, "no window has that tab any more")
+    if (outcome === "person busy")
+        return refuse(st.failed, "the person is typing, holds a mouse button down or has a dialog open; "
+                      + "ask again in a few seconds")
+    if (outcome === "busy")
+        return refuse(st.failed, "CRT Plus is opening a tab or restoring a window there; ask again shortly")
+    return refuse(st.failed, "CRT Plus could not show it")
+}
+
 /// Decides and carries out one request. `action` is the wire's byte; `req`
 /// holds {facts, tabId, target, paneIds, args} as the daemon sent them. `env`:
 ///   values         sessionManager.tabActionValues()
@@ -39,16 +81,24 @@ function nameProblem(name, nameMax) {
 ///                  no check; returns "ok", "tab changed" or "busy"
 ///   renamePane(tabId, target, name)  returns "ok", "gone", "tab changed",
 ///                  "not split" or "busy"
+///   resizeWindow(tabId, width, height)  in points, 0 for a side to keep;
+///                  returns {outcome: "ok", width, height}, or outcome "gone",
+///                  "full screen" or "minimized"
+///   showTab(tabId)  returns "ok", "gone", "person busy" or "busy"
 /// Returns {status: one of values.statuses, result: an object}.
 function carryOut(action, req, env) {
     var v = env.values, st = v.statuses, facts = req.facts | 0
     var refuse = function(status, why) { return { status: status, result: { error: why } } }
     var isTab = action === v.actions.renameTab
-    if (!isTab && action !== v.actions.renamePane)
+    var isResize = action === v.actions.resizeWindow
+    var isShow = action === v.actions.showTab
+    if (!isTab && !isResize && !isShow && action !== v.actions.renamePane)
         return refuse(st.refused, "this CRT Plus does not know that action")
     var args = req.args
     if (!args || typeof args !== "object" || Array.isArray(args))
         return refuse(st.refused, "args are not a JSON object")
+    if (isResize) return resizeWindow(req, env, refuse)
+    if (isShow) return showTab(req, env, refuse)
     for (var key in args)
         if (key !== "name") return refuse(st.refused, "a rename takes no " + key)
     if (!("name" in args)) return refuse(st.refused, "a rename needs a name")

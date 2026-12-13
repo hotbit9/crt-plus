@@ -4,6 +4,7 @@
 
 #include "windowchrome.h"
 
+#include <QScreen>
 #include <QWindow>
 #import <AppKit/AppKit.h>
 
@@ -54,6 +55,41 @@ qreal WindowChrome::titleBarHeight() const
                                                             | NSWindowStyleMaskMiniaturizable
                                                             | NSWindowStyleMaskResizable)];
     return NSHeight(frame) - NSHeight(content);
+}
+
+QVariantMap WindowChrome::resizeWindow(QWindow *window, int width, int height) const
+{
+    const auto outcome = [](const char *what) {
+        return QVariantMap{{QStringLiteral("outcome"), QString::fromLatin1(what)}};
+    };
+    if (!window || !window->screen())
+        return outcome("gone");
+    if (window->windowStates() & Qt::WindowFullScreen)
+        return outcome("full screen");
+    if (window->windowStates() & Qt::WindowMinimized)
+        return outcome("minimized");
+
+    const QRect room = window->screen()->availableGeometry();
+    QRect frame = window->geometry();
+    const QSize largest = room.size().expandedTo(window->minimumSize());
+    frame.setSize(QSize(width, height).boundedTo(largest).expandedTo(window->minimumSize()));
+    // The left and top edges are kept on the screen last: the title bar is there.
+    frame.moveLeft(qMax(room.left(), qMin(frame.left(), room.right() - frame.width() + 1)));
+    frame.moveTop(qMax(room.top(), qMin(frame.top(), room.bottom() - frame.height() + 1)));
+    window->setGeometry(frame);
+
+    QVariantMap done = outcome("ok");
+    done.insert(QStringLiteral("width"), window->width());
+    done.insert(QStringLiteral("height"), window->height());
+    return done;
+}
+
+bool WindowChrome::personIsBusy() const
+{
+    // The hardware's own events: what an AI tool types into a tab is not among them.
+    constexpr CFTimeInterval kTypingSeconds = 3;
+    return CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState, kCGEventKeyDown) < kTypingSeconds
+        || NSEvent.pressedMouseButtons != 0 || NSApp.modalWindow != nil;
 }
 
 static NSView *subviewWithIdentifier(NSView *parent, NSString *identifier)

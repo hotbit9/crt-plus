@@ -2994,6 +2994,16 @@ Item {
         return "ok"
     }
 
+    /// An AI tool shows tab `tabId` (MSG_TAB_ACTION_REQ). Without the fade a
+    /// click has: the tool may photograph it next. Returns "ok", "gone" or "busy".
+    function selectTabForAgent(tabId) {
+        var tabIndex = _rowForListedTab(tabId)
+        if (tabIndex < 0) return "gone"
+        if (!_canRearrange()) return "busy"
+        currentIndex = tabIndex
+        return "ok"
+    }
+
     /// An AI tool names the pane running `paneSessionId` in tab `tabId`
     /// (MSG_TAB_ACTION_REQ), as Rename Pane does: only a pane of a split tab;
     /// an empty name, as Reset Pane Name, any pane. Returns "ok", "gone",
