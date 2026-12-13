@@ -46,7 +46,8 @@ import "utils.js" as Utils
 // card under the pointer, which leaves a split tab's panes listed or folded
 // as they were. A right click on a tab's card opens the tab strip's menu;
 // on a pane's card it focuses the pane, as a click does, and then opens the
-// pane's menu (paneMenu). A
+// pane's menu (paneMenu); anywhere but on a card it opens the list's
+// (listMenu). A
 // drag over a card's text selects it, for ⌘C, and selects no tab. A drag
 // from anywhere else on a tab's card, or from anywhere on it once the button
 // has been held still a moment, moves the tab up or down the list, with its
@@ -463,6 +464,31 @@ Rectangle {
         tabs.sidebarExpandedTabs = next
     }
 
+    /// The split tabs whose cards list their panes (`expanded`), or have them
+    /// folded (not `expanded`).
+    function _splitTabIds(expanded) {
+        var out = []
+        if (!tabs || !panes) return out
+        var m = tabs.tabsModel
+        for (var i = 0; i < m.count; i++) {
+            var id = m.get(i).tabUuid || ""
+            var root = panes.itemAt(i)
+            if (id === "" || !root || isExpanded(id) !== expanded) continue
+            if (root.allLeaves().filter(function(l) { return l && l._alive }).length > 1) out.push(id)
+        }
+        return out
+    }
+
+    /// Lists the panes of every split tab's card, or folds them all away. The
+    /// tab and the pane in focus stay as they are, as with a card's chevron.
+    function _setAllExpanded(expanded) {
+        if (!tabs) return
+        var next = {}
+        if (expanded)
+            _splitTabIds(true).concat(_splitTabIds(false)).forEach(function(id) { next[id] = true })
+        tabs.sidebarExpandedTabs = next
+    }
+
     // ---- Clicks ----
     // The last click on a tab's card or a pane's. A double click's first
     // click selects, and lists a split tab's folded panes; if the list
@@ -782,9 +808,39 @@ Rectangle {
     readonly property bool _paneMenuStale: paneMenu.visible && !_paneMenuActsOn(paneMenu.leaf)
     // Open over the panes: a browser pane's page is frozen meanwhile
     // (TerminalTabs.browsersFrozen), or it would hide the menu.
-    readonly property bool paneMenuShown: paneMenu.visible
+    readonly property bool paneMenuShown: paneMenu.visible || listMenu.visible
     on_PaneMenuStaleChanged: if (_paneMenuStale) Qt.callLater(_closeStalePaneMenu)
     function _closeStalePaneMenu() { if (_paneMenuStale) paneMenu.close() }
+
+    // ---- The list's menu ----
+    // A right click on the sidebar where there is no card (listMouse). Only a
+    // split tab's card has panes to list or fold: with none to change as the
+    // menu opens, its item is disabled.
+    Menu {
+        id: listMenu
+        objectName: "listMenu"
+        property bool canCollapse: false
+        property bool canExpand: false
+        MenuItem { action: newTabAction }
+        MenuItem { action: newWindowAction }
+        MenuSeparator { }
+        MenuItem {
+            text: qsTr("Collapse All Cards")
+            enabled: listMenu.canCollapse
+            onTriggered: sidebar._setAllExpanded(false)
+        }
+        MenuItem {
+            text: qsTr("Expand All Cards")
+            enabled: listMenu.canExpand
+            onTriggered: sidebar._setAllExpanded(true)
+        }
+    }
+
+    function _popupListMenu() {
+        listMenu.canCollapse = _splitTabIds(true).length > 0
+        listMenu.canExpand = _splitTabIds(false).length > 0
+        listMenu.popup()
+    }
 
     // ---- Selected text ----
     // The card with text selected in it: one at a time. While there is one
@@ -2327,6 +2383,19 @@ Rectangle {
                 dark: barButtons.dark
             }
         }
+    }
+
+    // Under the list, whose cards take their own right clicks: one between
+    // them, beside them or below the last opens the list's menu.
+    MouseArea {
+        id: listMouse
+        anchors.top: topBar.bottom
+        anchors.bottom: parent.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
+        acceptedButtons: Qt.RightButton
+        onPressed: sidebar._dropSelection()
+        onClicked: sidebar._popupListMenu()
     }
 
     ListView {
