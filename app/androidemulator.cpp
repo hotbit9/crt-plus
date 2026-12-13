@@ -3,6 +3,7 @@
 // https://github.com/hotbit9
 
 #include "androidemulator.h"
+#include "macapps.h"
 
 #include "androidgrpc/generated/emulator_controller_client.grpc.qpb.h"
 
@@ -171,6 +172,69 @@ void removeLeftFrameFiles(const QString &folder)
     }
 }
 
+// `text`, its paths in the home folder written from ~.
+QString withTilde(QString text)
+{
+    return text.replace(QDir::homePath() + QLatin1Char('/'), QLatin1String("~/"));
+}
+
+// Whether folder `root` is an Android SDK: one of the folders an SDK's
+// packages go in is there. An empty one, as ANDROID_HOME may name, is not.
+bool isSdk(const QString &root)
+{
+    static const char *const folders[] = {"platform-tools", "cmdline-tools", "build-tools", "platforms", "tools",
+                                          "system-images", "licenses"};
+    return std::any_of(std::begin(folders), std::end(folders), [&root](const char *folder) {
+        return QFileInfo(QDir(root).filePath(QLatin1String(folder))).isDir();
+    });
+}
+
+// The sdkmanager of the SDK in `root`, which installs its packages: the
+// newest command-line tools', else the old tools'; empty when it has none.
+QString sdkManagerOf(const QString &root)
+{
+    QStringList bins = {QStringLiteral("cmdline-tools/latest/bin")};
+    const QStringList versions = QDir(root + QLatin1String("/cmdline-tools"))
+                                     .entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name | QDir::Reversed);
+    for (const QString &version : versions)
+        bins.append(QStringLiteral("cmdline-tools/%1/bin").arg(version));
+    bins.append(QStringLiteral("tools/bin"));
+    for (const QString &bin : std::as_const(bins)) {
+        const QString manager = QDir(root).filePath(bin + QLatin1String("/sdkmanager"));
+        if (QFileInfo(manager).isExecutable())
+            return manager;
+    }
+    return {};
+}
+
+// AndroidEmulators::setup while no AVD was found, `listed` when the SDK's
+// emulator listed none: looked up now, as what the person sets up changes it.
+QVariantMap setupNow(bool listed)
+{
+    const AndroidSdk sdk = AndroidSdk::find();
+    if (sdk.error.isEmpty() && !listed)
+        return {};   // the emulator is there, but could not list them
+    // The preview releases' is taken to have a suffix (not measured).
+    const QString studio = installedApp({QStringLiteral("com.google.android.studio"),
+                                         QStringLiteral("com.google.android.studio-EAP")});
+    QVariantMap setup = {
+        {QStringLiteral("problem"), sdk.error.isEmpty() ? QStringLiteral("noDevice")
+                                    : !sdk.lacking.isEmpty() ? QStringLiteral("noEmulator")
+                                    : studio.isEmpty() ? QStringLiteral("noStudio") : QStringLiteral("noSdk")},
+        {QStringLiteral("noTools"), !sdk.error.isEmpty()},
+    };
+    QStringList looked;
+    for (const QString &root : sdk.tried)
+        looked.append(withTilde(root));
+    setup.insert(QStringLiteral("looked"), looked);
+    if (!studio.isEmpty())
+        setup.insert(QStringLiteral("studio"), studio);
+    const QString manager = sdk.lacking.isEmpty() ? QString() : sdkManagerOf(sdk.lacking);
+    if (!manager.isEmpty())
+        setup.insert(QStringLiteral("sdkManager"), manager);
+    return setup;
+}
+
 } // namespace
 
 // ---- the SDK and the emulators running --------------------------------------------
@@ -178,22 +242,27 @@ void removeLeftFrameFiles(const QString &folder)
 AndroidSdk AndroidSdk::find()
 {
     AndroidSdk sdk;
-    QStringList tried;
     const QString candidates[] = {qEnvironmentVariable("ANDROID_HOME"), qEnvironmentVariable("ANDROID_SDK_ROOT"),
                                   QDir::homePath() + QLatin1String("/Library/Android/sdk")};
     for (const QString &root : candidates) {
-        if (root.isEmpty() || tried.contains(root))
+        if (root.isEmpty() || sdk.tried.contains(root))
             continue;
-        tried.append(root);
+        sdk.tried.append(root);
         const QString emulator = QDir(root).filePath(QStringLiteral("emulator/emulator"));
         if (QFileInfo(emulator).isExecutable()) {
             sdk.root = root;
             sdk.emulator = emulator;
+            sdk.lacking.clear();
             return sdk;
         }
+        if (sdk.lacking.isEmpty() && isSdk(root))
+            sdk.lacking = root;
     }
-    sdk.error = QStringLiteral("The Android SDK's emulator was not found in %1. Install it with Android Studio's "
-                               "SDK Manager, or set ANDROID_HOME").arg(tried.join(QLatin1String(", ")));
+    // Short: the AVD menu shows it too.
+    sdk.error = !sdk.lacking.isEmpty()
+                    ? QStringLiteral("The Android SDK in %1 has no emulator").arg(withTilde(sdk.lacking))
+                    : QStringLiteral("There is no Android SDK in %1")
+                          .arg(withTilde(sdk.tried.join(QLatin1String(" or "))));
     return sdk;
 }
 
@@ -849,8 +918,8 @@ void AndroidEmulators::takeList(const QStringList &names, const QString &error)
     m_devices = withState(m_names);
     m_error = !m_names.isEmpty() ? QString()
               : !error.isEmpty() ? error
-                                 : QStringLiteral("The Android SDK has no virtual device: make one in Android Studio's "
-                                                  "Device Manager");
+                                 : QStringLiteral("The Android SDK has no virtual device");
+    m_setup = m_names.isEmpty() ? setupNow(error.isEmpty()) : QVariantMap();
     m_loaded = true;
     emit devicesChanged();
     if (m_refreshAgain) {

@@ -101,6 +101,7 @@ class SimulatorView : public TouchScreenItem
 public:
     enum Status {
         NoXcode,      ///< Xcode is not installed or not selected, or its CoreSimulator does not load
+                      ///< (SimulatorDevices::setup says which)
         NotFound,     ///< no device has `udid`, or `udid` is empty
         NotBooted,    ///< the device is shut down, booting or shutting down
         Connecting,   ///< looking for the device, or waiting for its screen
@@ -233,6 +234,10 @@ public:
     /// Whether the device is booted, its screen in use and no app in front
     /// on it, as while its home screen shows.
     bool homeScreen() const { return m_homeScreen; }
+
+    /// Looks for the device again from the start, as if `udid` was just set:
+    /// after NoXcode, which looks no further by itself.
+    Q_INVOKABLE void lookAgain() { restart(); }
 
     /// Puts a finger on the screen at (x, y), in points of the screen as it
     /// is seen (`pointSize`), and lifts it 50 ms later. `callback`, if
@@ -387,6 +392,17 @@ class SimulatorDevices : public QObject
     Q_PROPERTY(QVariantList devices READ devices NOTIFY devicesChanged)
     /// Why the last refresh() found none, in a sentence; empty when it worked.
     Q_PROPERTY(QString error READ error NOTIFY devicesChanged)
+    /// What the person has to set up on this Mac before there is a device, as
+    /// the last refresh() found it; empty when there is one, or when
+    /// something else failed. `problem`: "noXcode", none is installed;
+    /// "xcodeNotSelected", one is, but xcode-select does not point to it;
+    /// "xcodeNotSetUp", its CoreSimulator does not load, which opening Xcode
+    /// once installs; "noRuntime", Xcode has no system to run a device on;
+    /// or "noDevice", it has one, but no device. `noTools` (bool) for the
+    /// first three, which leave a device no way to be shown: NoXcode.
+    /// `xcode`, but for "noXcode", the path of that Xcode; and `deviceHub`,
+    /// of the Device Hub in it, when it has one.
+    Q_PROPERTY(QVariantMap setup READ setup NOTIFY devicesChanged)
     /// A refresh() has ended since the app started.
     Q_PROPERTY(bool loaded READ loaded NOTIFY devicesChanged)
 
@@ -396,8 +412,15 @@ public:
 
     QVariantList devices() const { return m_devices; }
     QString error() const { return m_error; }
+    QVariantMap setup() const { return m_setup; }
     bool loaded() const { return m_loaded; }
 
+    /// Opens the Xcode at `path` (setup's `xcode`) at its Settings >
+    /// Components, where the systems to simulate are downloaded. For an
+    /// Xcode with Device Hub, which opens it by the same link ("Add
+    /// Platforms in Xcode"): the one before, 26, does not know it (both read
+    /// from their code).
+    Q_INVOKABLE void openXcodeComponents(const QString &path);
     /// Looks the devices up again; devicesChanged() when done. Calls made while
     /// one runs are answered by one more lookup after it.
     Q_INVOKABLE void refresh();
@@ -449,12 +472,13 @@ signals:
 private:
     struct Link;
 
-    void takeDevices(const QVariantList &devices, const QString &error);
+    void takeDevices(const QVariantList &devices, const QString &error, const QVariantMap &setup);
     int startAudioInput(const QString &udid, bool set, const QString &input);
 
     std::shared_ptr<Link> m_link;   // what background work posts its results through
     QVariantList m_devices;
     QString m_error;
+    QVariantMap m_setup;
     bool m_loaded = false;
     bool m_refreshing = false;
     bool m_refreshAgain = false;

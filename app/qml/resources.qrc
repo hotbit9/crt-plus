@@ -33,6 +33,7 @@
         <file>Storage.qml</file>
         <file>BrowsingStore.qml</file>
         <file>SimulatorIdle.qml</file>
+        <file>DeviceSetupScreen.qml</file>
         <file>Components/SectionHeader.qml</file>
         <file>Components/GitHostIcon.qml</file>
         <file>ProfileSettings.qml</file>

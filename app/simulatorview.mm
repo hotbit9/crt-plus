@@ -26,6 +26,7 @@
 // release surfaces.
 
 #include "simulatorview.h"
+#include "macapps.h"
 
 #include <QCollator>
 #include <QDateTime>
@@ -487,7 +488,9 @@ QString selectedDeveloperDir()
 // What the view needs of the selected Xcode, loaded once for the process.
 struct Environment
 {
+    id context = nil;     // SimServiceContext, retained
     id deviceSet = nil;   // SimDeviceSet, retained
+    QString xcode;        // the selected Xcode's path
     QString simulatorKitPath;
     // libxpc's functions for a connection into a simulated device; null if missing.
     EndpointFromPortFunction endpointFromPort = nullptr;
@@ -501,10 +504,24 @@ struct Environment
 std::mutex environmentLock;
 Environment *environment = nullptr;   // once loaded, for the process's life
 
+// SimulatorDevices::setup for `problem`, which `xcode`, "" for none, has.
+QVariantMap setupFor(const QString &problem, const QString &xcode, bool noTools)
+{
+    QVariantMap setup = {{QStringLiteral("problem"), problem}, {QStringLiteral("noTools"), noTools}};
+    if (!xcode.isEmpty())
+        setup.insert(QStringLiteral("xcode"), xcode);
+    const QString deviceHub = xcode + QStringLiteral("/Contents/Applications/DeviceHub.app");
+    if (!xcode.isEmpty() && QFileInfo::exists(deviceHub))
+        setup.insert(QStringLiteral("deviceHub"), deviceHub);
+    return setup;
+}
+
 // Control queues. The environment, loaded now if it is not yet; null, with
-// what to show, when it cannot be. A failure is not kept: the next session
-// tries again, so installing or selecting Xcode needs no relaunch.
-Environment *loadEnvironment(SimulatorView::Status &status, QString &message)
+// what to show, when it cannot be, and in `setup`, when given, what the
+// person can set up (SimulatorDevices::setup). A failure is not kept: the
+// next session tries again, so installing or selecting Xcode needs no
+// relaunch.
+Environment *loadEnvironment(SimulatorView::Status &status, QString &message, QVariantMap *setup = nullptr)
 {
     std::lock_guard<std::mutex> guard(environmentLock);
     if (environment)
@@ -512,17 +529,23 @@ Environment *loadEnvironment(SimulatorView::Status &status, QString &message)
 
     status = SimulatorView::NoXcode;
     const QString developerDir = selectedDeveloperDir();
-    if (developerDir.isEmpty()) {
-        message = QStringLiteral("Xcode is not installed, or xcode-select does not point to it");
+    const QLatin1String developerInApp("/Contents/Developer");
+    // Nor one moved or removed since it was selected.
+    if (!developerDir.endsWith(QLatin1String(".app") + developerInApp) || !QFileInfo(developerDir).isDir()) {
+        const QString xcode = installedApp({QStringLiteral("com.apple.dt.Xcode")}, QStringLiteral("Contents/Developer"));
+        message = xcode.isEmpty() ? QStringLiteral("Xcode is not installed")
+                  : developerDir.isEmpty() ? QStringLiteral("xcode-select does not point to Xcode")
+                                           : QStringLiteral("xcode-select points to %1, not to Xcode").arg(developerDir);
+        if (setup)
+            *setup = setupFor(xcode.isEmpty() ? QStringLiteral("noXcode") : QStringLiteral("xcodeNotSelected"), xcode, true);
         return nullptr;
     }
-    if (!developerDir.endsWith(QLatin1String(".app/Contents/Developer"))) {
-        message = QStringLiteral("xcode-select points to %1, not to Xcode").arg(developerDir);
-        return nullptr;
-    }
+    const QString xcode = developerDir.chopped(developerInApp.size());
     if (!dlopen(CoreSimulatorPath, RTLD_NOW)) {
-        message = QStringLiteral("CoreSimulator does not load (%1); opening Xcode once installs it")
-                      .arg(QString::fromUtf8(dlerror()));
+        qWarning("CoreSimulator does not load: %s", dlerror());
+        message = QStringLiteral("CoreSimulator does not load; opening Xcode once installs it");
+        if (setup)
+            *setup = setupFor(QStringLiteral("xcodeNotSetUp"), xcode, true);
         return nullptr;
     }
 
@@ -557,7 +580,9 @@ Environment *loadEnvironment(SimulatorView::Status &status, QString &message)
     }
 
     environment = new Environment;
+    environment->context = [context retain];
     environment->deviceSet = [deviceSet retain];
+    environment->xcode = xcode;
     environment->simulatorKitPath =
         QDir::cleanPath(developerDir + QStringLiteral("/../SharedFrameworks/SimulatorKit.framework/SimulatorKit"));
     environment->endpointFromPort =
@@ -3483,14 +3508,28 @@ QString lastLine(const QByteArray &output, const QString &fallback)
     return fallback;
 }
 
+// Whether CoreSimulator has a system a device could run; true as well when
+// it does not say.
+bool hasRuntime(Environment *env)
+{
+    if (!answers(env->context, "supportedRuntimes"))
+        return true;
+    for (id runtime in (NSArray *)call<id>(env->context, "supportedRuntimes")) {
+        if (!answers(runtime, "available") || call<BOOL>(runtime, "available"))
+            return true;
+    }
+    return false;
+}
+
 // A global queue. The available devices of the selected Xcode, or why there
-// are none.
-void listDevices(QVariantList &devices, QString &error)
+// are none, and what the person can set up then (SimulatorDevices::setup).
+void listDevices(QVariantList &devices, QString &error, QVariantMap &setup)
 {
     SimulatorView::Status status = SimulatorView::Failed;
     Environment *env = nullptr;
+    bool runtimes = true;
     @try {
-        env = loadEnvironment(status, error);
+        env = loadEnvironment(status, error, &setup);
     } @catch (NSException *exception) {
         error = raised(exception);
     }
@@ -3522,6 +3561,8 @@ void listDevices(QVariantList &devices, QString &error)
                                                       : QString());
             devices.append(entry);
         }
+        if (devices.isEmpty())
+            runtimes = hasRuntime(env);
     } @catch (NSException *exception) {
         devices.clear();
         error = raised(exception);
@@ -3536,8 +3577,11 @@ void listDevices(QVariantList &devices, QString &error)
             return os < 0;
         return collator.compare(x.value(QStringLiteral("name")).toString(), y.value(QStringLiteral("name")).toString()) < 0;
     });
-    if (devices.isEmpty())
-        error = QStringLiteral("Xcode has no simulated device available");
+    if (devices.isEmpty()) {
+        error = runtimes ? QStringLiteral("Xcode has no simulated device available")
+                         : QStringLiteral("Xcode has no simulator runtime installed");
+        setup = setupFor(runtimes ? QStringLiteral("noDevice") : QStringLiteral("noRuntime"), env->xcode, false);
+    }
 }
 
 bool validUdid(const QString &udid)
@@ -3571,18 +3615,32 @@ void SimulatorDevices::refresh()
     dispatch_async(toolQueue(), ^{
         QVariantList devices;
         QString error;
+        QVariantMap setup;
         @autoreleasepool {
-            listDevices(devices, error);
+            listDevices(devices, error, setup);
         }
-        link->post([devices, error](SimulatorDevices *owner) { owner->takeDevices(devices, error); });
+        link->post([devices, error, setup](SimulatorDevices *owner) { owner->takeDevices(devices, error, setup); });
     });
 }
 
-void SimulatorDevices::takeDevices(const QVariantList &devices, const QString &error)
+void SimulatorDevices::openXcodeComponents(const QString &path)
+{
+    if (path.isEmpty())
+        return;
+    // With that Xcode, not the one the system gives xcode: links, should
+    // there be more.
+    [NSWorkspace.sharedWorkspace openURLs:@[[NSURL URLWithString:@"xcode://settings/components/addSimulator"]]
+                     withApplicationAtURL:[NSURL fileURLWithPath:path.toNSString()]
+                            configuration:[NSWorkspaceOpenConfiguration configuration]
+                        completionHandler:nil];
+}
+
+void SimulatorDevices::takeDevices(const QVariantList &devices, const QString &error, const QVariantMap &setup)
 {
     m_refreshing = false;
     m_devices = devices;
     m_error = error;
+    m_setup = setup;
     m_loaded = true;
     emit devicesChanged();
     if (m_refreshAgain) {

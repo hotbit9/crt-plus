@@ -44,6 +44,8 @@ struct AndroidSdk
     QString root;       // empty when none was found
     QString emulator;   // the emulator program, root/emulator/emulator
     QString error;      // why none was found, in a sentence
+    QString lacking;    // with none found, the first of them that is an SDK, but without the emulator; empty for none
+    QStringList tried;  // the folders looked in, the one found last
     static AndroidSdk find();
     /// Its adb, root/platform-tools/adb; empty when it has none.
     QString adb() const;
@@ -249,6 +251,17 @@ class AndroidEmulators : public QObject
     Q_PROPERTY(QVariantList devices READ devices NOTIFY devicesChanged)
     /// Why the last refresh() found none, in a sentence; empty when it found some.
     Q_PROPERTY(QString error READ error NOTIFY devicesChanged)
+    /// What the person has to set up on this Mac before there is an AVD, as
+    /// the last refresh() found it, as SimulatorDevices::setup has it; empty
+    /// when there is one, or when something else failed. `problem`:
+    /// "noStudio", no SDK is found, nor Android Studio; "noSdk", no SDK is
+    /// found, but Android Studio is installed; "noEmulator", an SDK is, but
+    /// without the emulator; or "noDevice", it has no AVD. `noTools` (bool)
+    /// for the first three: AndroidEmulatorView::NoSdk. `studio`, the path of
+    /// Android Studio, when it is installed; `looked`, where the SDK was
+    /// looked for, the home folder written ~; and `sdkManager`, the path of
+    /// that SDK's sdkmanager, when it has one.
+    Q_PROPERTY(QVariantMap setup READ setup NOTIFY devicesChanged)
     /// A refresh() has ended since the app started.
     Q_PROPERTY(bool loaded READ loaded NOTIFY devicesChanged)
 
@@ -258,6 +271,7 @@ public:
 
     QVariantList devices() const { return m_devices; }
     QString error() const { return m_error; }
+    QVariantMap setup() const { return m_setup; }
     bool loaded() const { return m_loaded; }
 
     /// Looks the AVDs up again; devicesChanged() when done. Calls made while
@@ -320,6 +334,7 @@ private:
     QStringList m_names;               // the AVDs, as the last refresh() found them
     QVariantList m_devices;
     QString m_error;
+    QVariantMap m_setup;
     bool m_loaded = false;
     bool m_refreshing = false;
     bool m_refreshAgain = false;

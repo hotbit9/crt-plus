@@ -6832,10 +6832,19 @@ Item {
                 screenArea.contentX = Math.max(0, Math.round((_zoomedSize.width + 2 * _bodyRoom - screenArea.width) / 2))
                 screenArea.contentY = 0
             }
+            // What this Mac lacks for the pane to show a device, as
+            // SimulatorDevices.setup has it (setupScreen says what to do);
+            // null for nothing. As it was when the pane looked: devices
+            // found for another pane or the device menu since boot none
+            // here, Try Again picks one.
+            property var _setup: null
+            // Looking what it is, for a pane whose device is known.
+            property bool _checking: false
             // The header's word for what the device is doing.
             readonly property string shortStatus: {
                 if (_note !== "") return _note
-                if (_picking) return qsTr("Looking…")
+                if (_picking || _checking) return qsTr("Looking…")
+                if (_setup) return setupScreen.title
                 if (_booting) return qsTr("Booting…")
                 if (_shuttingDown) return qsTr("Shutting Down…")
                 if (_problem !== "") return qsTr("Failed")
@@ -6850,7 +6859,7 @@ Item {
             }
             // What the middle of the pane says while the screen is not shown.
             readonly property string _centreText: {
-                if (_picking) return qsTr("Looking for a simulated device…")
+                if (_picking || _checking) return qsTr("Looking for a simulated device…")
                 if (_problem !== "") return _problem
                 if (_booting) return qsTr("Booting %1…").arg(shownName)
                 if (_shuttingDown) return qsTr("Shutting down %1…").arg(shownName)
@@ -6888,6 +6897,7 @@ Item {
             /// header's device menu calls it (TerminalTabs' simulatorMenu).
             function showDevice(id) {
                 _picking = false
+                _setup = null
                 _problem = ""
                 _note = ""
                 if (id !== udid) {
@@ -7007,11 +7017,38 @@ Item {
             function _pick() {
                 _picking = false
                 var chosen = Utils.pickSimulatorDevice(simulatorDevices.devices, appSettings.simulatorLastDevice)
-                if (chosen === "")
+                if (chosen === "") {
+                    _setup = simulatorDevices.setup.problem ? simulatorDevices.setup : null
                     _problem = simulatorDevices.error !== "" ? simulatorDevices.error
                                                              : qsTr("No simulated device is available")
-                else
+                } else
                     showDevice(chosen)
+            }
+            /// Look again for what the pane lacked, from its setup screen: a
+            /// device to pick, or, its device known, an Xcode to show it.
+            function tryAgain() {
+                _setup = null
+                _problem = ""
+                if (udid === "") _picking = true
+                else _checking = true
+                simulatorDevices.refresh()
+            }
+            // The screen's status changed: without an Xcode to show the
+            // pane's device, what this Mac lacks is looked up.
+            function _lookAtSetup() {
+                if (udid === "") return
+                _setup = null
+                _checking = screen.status === SimulatorView.NoXcode
+                if (_checking) simulatorDevices.refresh()
+            }
+            // The devices were looked up: what this Mac lacks for the pane's
+            // device now, or, with nothing lacking any more, the device
+            // looked for again.
+            function _takeSetup() {
+                _checking = false
+                if (udid === "" || screen.status !== SimulatorView.NoXcode) return
+                _setup = simulatorDevices.setup.noTools ? simulatorDevices.setup : null
+                if (!_setup) screen.lookAgain()
             }
             Component.onCompleted: {
                 if (udid !== "") {
@@ -7045,8 +7082,10 @@ Item {
                 else if (_shuttingDown) status = "shutting down"
                 else if (live) status = "live"
                 else if (_booting) status = "booting"
-                else if (_problem !== "") { status = "failed"; problem = _problem }
-                else {
+                else if (_problem !== "") {
+                    status = _setup && _setup.noTools ? "no xcode" : "failed"
+                    problem = _problem
+                } else {
                     switch (screen.status) {
                     case SimulatorView.NoXcode: status = "no xcode"; problem = screen.statusMessage; break
                     case SimulatorView.NotFound: status = "not found"; problem = _centreText; break
@@ -7247,6 +7286,7 @@ Item {
                 target: simulatorDevices
                 function onDevicesChanged() {
                     if (simPane._picking) simPane._pick()
+                    else simPane._takeSetup()
                 }
                 function onBootFinished(device, ok, error) {
                     if (!simPane._booting || device !== simPane.udid) return
@@ -7396,6 +7436,7 @@ Item {
                     // The screen come up counts as a use: a device booted
                     // while the pane shows it starts its idle time then.
                     onStatusChanged: {
+                        simPane._lookAtSetup()
                         if (status !== SimulatorView.Live) return
                         simPane._noteUse()
                         simPane._giveAppearance()
@@ -7410,7 +7451,7 @@ Item {
                 anchors.centerIn: screenArea
                 width: Math.min(screenArea.width - 32, 360)
                 spacing: 12
-                visible: screen.status !== SimulatorView.Live
+                visible: screen.status !== SimulatorView.Live && !setupScreen.visible
                 Text {
                     width: parent.width
                     horizontalAlignment: Text.AlignHCenter
@@ -7429,6 +7470,13 @@ Item {
                     focusPolicy: Qt.NoFocus
                     onClicked: simPane.boot()
                 }
+            }
+            DeviceSetupScreen {
+                id: setupScreen
+                anchors.fill: screenArea
+                setup: simPane._setup
+                dark: appRoot.simulatorPaneDark
+                onTryAgain: simPane.tryAgain()
             }
         }
     }
@@ -7489,10 +7537,17 @@ Item {
             on_MacDarkChanged: if (_appearanceFollowsMac) _giveAppearance()
             // Appearances asked for this AVD and not answered yet.
             property int _appearancesWaiting: 0
+            // What this Mac lacks for the pane to show a device, as
+            // AndroidEmulators.setup has it, kept as a simulator pane's is
+            // (simulatorComponent); null for nothing.
+            property var _setup: null
+            // Looking what it is, for a pane whose AVD is known.
+            property bool _checking: false
             // The header's word for what the emulator is doing.
             readonly property string shortStatus: {
                 if (_note !== "") return _note
-                if (_picking) return qsTr("Looking…")
+                if (_picking || _checking) return qsTr("Looking…")
+                if (_setup) return setupScreen.title
                 if (_booting) return qsTr("Booting…")
                 if (_shuttingDown) return qsTr("Shutting Down…")
                 if (_problem !== "") return qsTr("Failed")
@@ -7506,7 +7561,7 @@ Item {
             }
             // What the middle of the pane says while the screen is not shown.
             readonly property string _centreText: {
-                if (_picking) return qsTr("Looking for an Android virtual device…")
+                if (_picking || _checking) return qsTr("Looking for an Android virtual device…")
                 if (_problem !== "") return _problem
                 if (_booting) return qsTr("Booting %1…").arg(shownName)
                 if (_shuttingDown) return qsTr("Shutting down %1…").arg(shownName)
@@ -7546,6 +7601,7 @@ Item {
             /// menu calls it (TerminalTabs' androidMenu).
             function showDevice(name) {
                 _picking = false
+                _setup = null
                 _problem = ""
                 _note = ""
                 if (name !== avd) {
@@ -7659,11 +7715,38 @@ Item {
             function _pick() {
                 _picking = false
                 var chosen = Utils.pickAndroidDevice(androidEmulators.devices, appSettings.androidLastDevice)
-                if (chosen === "")
+                if (chosen === "") {
+                    _setup = androidEmulators.setup.problem ? androidEmulators.setup : null
                     _problem = androidEmulators.error !== "" ? androidEmulators.error
                                                              : qsTr("No Android virtual device is available")
-                else
+                } else
                     showDevice(chosen)
+            }
+            /// Look again for what the pane lacked, from its setup screen: an
+            /// AVD to pick, or, its AVD known, an SDK to boot it.
+            function tryAgain() {
+                _setup = null
+                _problem = ""
+                if (avd === "") _picking = true
+                else _checking = true
+                androidEmulators.refresh()
+            }
+            // The screen's status changed: without an SDK to boot the pane's
+            // AVD, what this Mac lacks is looked up.
+            function _lookAtSetup() {
+                if (avd === "") return
+                _setup = null
+                _checking = screen.status === AndroidEmulatorView.NoSdk
+                if (_checking) androidEmulators.refresh()
+            }
+            // The AVDs were looked up: what this Mac lacks for the pane's
+            // AVD now, or, with nothing lacking any more, its emulator looked
+            // for now, not in up to a second.
+            function _takeSetup() {
+                _checking = false
+                if (avd === "" || screen.status !== AndroidEmulatorView.NoSdk) return
+                _setup = androidEmulators.setup.noTools ? androidEmulators.setup : null
+                if (!_setup) screen.follow(false, function() {})
             }
             Component.onCompleted: {
                 if (avd !== "") return
@@ -7705,8 +7788,10 @@ Item {
                 else if (_shuttingDown) status = "shutting down"
                 else if (live) status = "live"
                 else if (_booting) status = "booting"
-                else if (_problem !== "") { status = "failed"; problem = _problem }
-                else {
+                else if (_problem !== "") {
+                    status = _setup && _setup.noTools ? "no android sdk" : "failed"
+                    problem = _problem
+                } else {
                     switch (screen.status) {
                     case AndroidEmulatorView.NoSdk: status = "no android sdk"; problem = screen.statusMessage; break
                     case AndroidEmulatorView.NotRunning: status = "not booted"; break
@@ -7956,6 +8041,7 @@ Item {
                 target: androidEmulators
                 function onDevicesChanged() {
                     if (androidPane._picking) androidPane._pick()
+                    else androidPane._takeSetup()
                 }
                 // Answered in the order asked (AndroidEmulators::setAppearance):
                 // only the last answer counts, the ones before it were set over.
@@ -8091,7 +8177,10 @@ Item {
                     }
                     // The screen come up: the device given the pane's
                     // appearance, as a simulator pane's is.
-                    onStatusChanged: if (status === AndroidEmulatorView.Live) androidPane._giveAppearance()
+                    onStatusChanged: {
+                        androidPane._lookAtSetup()
+                        if (status === AndroidEmulatorView.Live) androidPane._giveAppearance()
+                    }
                 }
             }
             // In the room for the screen, inside the frame.
@@ -8099,7 +8188,7 @@ Item {
                 anchors.centerIn: androidScreenArea
                 width: Math.min(androidScreenArea.width - 32, 360)
                 spacing: 12
-                visible: screen.status !== AndroidEmulatorView.Live
+                visible: screen.status !== AndroidEmulatorView.Live && !setupScreen.visible
                 Text {
                     width: parent.width
                     horizontalAlignment: Text.AlignHCenter
@@ -8119,6 +8208,14 @@ Item {
                     focusPolicy: Qt.NoFocus
                     onClicked: androidPane.boot()
                 }
+            }
+            DeviceSetupScreen {
+                id: setupScreen
+                android: true
+                anchors.fill: androidScreenArea
+                setup: androidPane._setup
+                dark: appRoot.simulatorPaneDark
+                onTryAgain: androidPane.tryAgain()
             }
         }
     }

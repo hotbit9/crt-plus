@@ -41,8 +41,8 @@ SOURCES += main.cpp \
     hangwatchdog.cpp \
     aisessionlookup.cpp
 
-HEADERS += macutils.h badgehelper.h sfsymbolprovider.h nativealert.h windowchrome.h hangwatchdog.h nativewebview.h drophelper.h touchscreenitem.h simulatorview.h sharehelper.h
-OBJECTIVE_SOURCES += macutils.mm sfsymbolprovider.mm nativealert.mm windowchrome.mm nativewebview.mm drophelper.mm touchscreenitem.mm simulatorview.mm sharehelper.mm
+HEADERS += macutils.h macapps.h badgehelper.h sfsymbolprovider.h nativealert.h windowchrome.h hangwatchdog.h nativewebview.h drophelper.h touchscreenitem.h simulatorview.h sharehelper.h
+OBJECTIVE_SOURCES += macutils.mm macapps.mm sfsymbolprovider.mm nativealert.mm windowchrome.mm nativewebview.mm drophelper.mm touchscreenitem.mm simulatorview.mm sharehelper.mm
 LIBS += -framework AppKit -framework Security -framework WebKit -framework IOSurface -framework Metal -framework IOKit
 
 # Android emulator panes: the emulator's gRPC API (EmulatorController), through
