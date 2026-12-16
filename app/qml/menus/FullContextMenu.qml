@@ -129,6 +129,18 @@ Menu {
         height: visible ? implicitHeight : 0
         onTriggered: splitBrowserRightAction.trigger()
     }
+    // A file pane beside it, as Open Browser opens a browser pane: a new
+    // file, or one chosen in the Open panel.
+    MenuItem {
+        action: newFilePaneAction
+        visible: !contextmenu.hasOpenTarget && !contextmenu.hasSelection
+        height: visible ? implicitHeight : 0
+    }
+    MenuItem {
+        action: openFilePaneAction
+        visible: !contextmenu.hasOpenTarget && !contextmenu.hasSelection
+        height: visible ? implicitHeight : 0
+    }
     MenuSeparator {
         visible: !contextmenu.hasOpenTarget && !contextmenu.hasSelection
         height: visible ? implicitHeight : 0

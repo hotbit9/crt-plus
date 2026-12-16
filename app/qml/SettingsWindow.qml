@@ -26,7 +26,8 @@ import QtQuick.Layouts 1.3
 ApplicationWindow {
     id: settings_window
     title: qsTr("Settings")
-    width: 780
+    // As wide as the toolbar's ten tabs (80 each, 4 apart), with room round them.
+    width: 860
     height: 720
 
     onVisibleChanged: if (!visible) appRoot.settingsOwnerWindow = null
@@ -58,6 +59,7 @@ ApplicationWindow {
         { icon: ">_",     label: qsTr("Terminal") },
         { icon: "",       symbol: "sidebar.left", label: qsTr("Sidebar") },
         { icon: "",       symbol: "globe", label: qsTr("Web"), key: "web" },
+        { icon: "",       symbol: "doc.text", label: qsTr("Editor") },
         { icon: "",       symbol: "ipodtouch", label: qsTr("Simulator") },
         { icon: "\u2726", label: qsTr("AI"), key: "ai" },
         { icon: "\u21C4", label: qsTr("Remote") }
@@ -202,6 +204,14 @@ ApplicationWindow {
             }
             Item {
                 SettingsWebTab {
+                    anchors {
+                        fill: parent
+                        margins: 20
+                    }
+                }
+            }
+            Item {
+                SettingsFilesTab {
                     anchors {
                         fill: parent
                         margins: 20

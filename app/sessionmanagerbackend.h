@@ -225,6 +225,16 @@ public:
     /// keyMaxTimes, the most times it presses its key; and
     /// shareWaitMaxMinutes, the longest wait a holder may ask a borrower for.
     Q_INVOKABLE QVariantMap simulatorLimits() const;
+    /// The file pane actions of MSG_BROWSER_REQ (local_protocol.h), by name:
+    /// open, list, close, ask, read, show, edit, save, reload and set.
+    Q_INVOKABLE QVariantMap fileActions() const;
+    /// Their limits (local_protocol.h): readDefaultChars, the text FILE_READ
+    /// gives when no max_chars is asked, and readMaxChars, the most it gives.
+    Q_INVOKABLE QVariantMap fileLimits() const;
+    /// The actions of MSG_BROWSER_REQ on a tab of browser, simulator, Android
+    /// or file panes alone (local_protocol.h), by name: list, show, resize and
+    /// close.
+    Q_INVOKABLE QVariantMap paneTabActions() const;
     /// An AI tool's CLOSE_PANE of `sessionId` was not carried out, as it would
     /// close the last tab of the last window: the tool hears so at once
     /// instead of an unknown outcome. Nothing without CAP2_CONTROL_ORIGIN.
@@ -234,6 +244,11 @@ public:
     /// the tab the daemon judged the close in (CAP2_APP_TAB_CHECK). Nothing
     /// without CAP2_CONTROL_ORIGIN.
     Q_INVOKABLE void refuseCloseTabChanged(const QString &sessionId, bool wholeTab);
+    /// An AI tool's CLOSE_TAB of the tab `sessionId` is in was not carried
+    /// out, as a file pane there has changes not saved. The protocol has no
+    /// reason of its own for that, so the tool hears at once that the tab is
+    /// still open, not why. Nothing without CAP2_CONTROL_ORIGIN.
+    Q_INVOKABLE void refuseCloseUnsaved(const QString &sessionId);
 
     /// What remote clients are shown. Each is sent only when it changed since
     /// the last one sent on this connection, so call it on every change and

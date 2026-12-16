@@ -746,6 +746,23 @@ enum BrowserAction : uint8_t {
     SIMULATOR_PERFORMANCE  = 0x27,
     SIMULATOR_APP          = 0x28,
     SIMULATOR_LOAD         = 0x29,
+    FILE_OPEN   = 0x2A,
+    FILE_LIST   = 0x2B,
+    FILE_CLOSE  = 0x2C,
+    FILE_ASK    = 0x2D,
+    FILE_READ   = 0x2E,
+    FILE_SHOW   = 0x2F,
+    FILE_EDIT   = 0x30,
+    FILE_SAVE   = 0x31,
+    FILE_RELOAD = 0x32,
+    FILE_SET    = 0x33,
+    // A tab of browser, simulator, Android or file panes alone: it runs no
+    // session, so the daemon's tab list and tab actions do not know it.
+    PANE_TAB_LIST   = 0x34,
+    PANE_TAB_SHOW   = 0x35,
+    PANE_TAB_RESIZE = 0x36,
+    PANE_TAB_CLOSE  = 0x37,
+    BROWSER_SAVE    = 0x38,
 };
 
 // How long a holder may ask a borrower to wait, in minutes.
@@ -778,11 +795,16 @@ inline constexpr uint32_t BROWSER_VIEWPORT_MAX_SIDE = 4000;
 // BROWSER_UPLOAD: the most files one action sets, and their size together.
 inline constexpr uint32_t BROWSER_UPLOAD_MAX_FILES = 20;
 inline constexpr uint32_t BROWSER_UPLOAD_MAX_BYTES = 50 * 1024 * 1024;
+// BROWSER_SAVE: the most bytes one action saves.
+inline constexpr uint32_t BROWSER_SAVE_MAX_BYTES = 1024 * 1024 * 1024;
 // SIMULATOR_SWIPE's and SIMULATOR_LONG_PRESS's duration_ms at most.
 inline constexpr uint32_t SIMULATOR_MAX_GESTURE_MS = 5000;
 // SIMULATOR_TYPE's text at most, in characters, and its times.
 inline constexpr uint32_t SIMULATOR_TYPE_MAX_CHARS = 500;
 inline constexpr uint32_t SIMULATOR_KEY_MAX_TIMES = 100;
+// FILE_READ's text, in characters: when max_chars is not given, and at most.
+inline constexpr uint32_t FILE_READ_DEFAULT_CHARS = 50000;
+inline constexpr uint32_t FILE_READ_MAX_CHARS = 500000;
 
 // MSG_TAB_ACTION_REQ action.
 enum TabAction : uint8_t {

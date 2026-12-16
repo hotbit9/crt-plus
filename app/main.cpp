@@ -11,6 +11,7 @@
 
 #include <QDebug>
 #include <QDir>
+#include <QProcess>
 #include <QFileInfo>
 #include <QSettings>
 #include <QThread>
@@ -52,6 +53,7 @@
 #include "sharehelper.h"
 #include "aisessionlookup.h"
 #include "nativewebview.h"
+#include "filepaneview.h"
 #include "simulatorview.h"
 #include "androidemulator.h"
 #include "androidmicrophones.h"
@@ -74,7 +76,7 @@
 // That is not a corner case: the installer pkills the app before replacing the
 // bundle, so every install cost the user their tabs.
 //
-// A signal handler may call only async-signal-safe functions -- markQuitting()
+// A signal handler may call only async-signal-safe functions -- saveSessionState()
 // runs QML and touches a SQLite database, neither of which qualifies. So the
 // handler writes one byte to a pipe and a QSocketNotifier picks it up on the
 // main thread, where calling into QML is legal.
@@ -92,12 +94,15 @@ extern "C" void crtTerminationSignalHandler(int sig)
     errno = savedErrno;
 }
 
-// App-level event filter for two purposes:
+// App-level event filter for three purposes:
 // 1. QEvent::Quit: calls markQuitting() to set _isQuitting and save state
 //    before tryCloseAllWindows() fires onClosing on each window.
 // 2. QEvent::FileOpen (macOS): a folder dropped on the Dock icon or opened with
 //    `open -a` gets a new window, once the launch has done what it does with
-//    the saved layout (main.qml createWindowForOpenedFolder).
+//    the saved layout (main.qml createWindowForOpenedFolder); a file -- also
+//    one opened with Finder's Open With, or with CRT Plus as its default app
+//    (DocumentTypes.plist) -- is shown in a file pane (main.qml
+//    openFileFromOutside, which gathers the files opened together).
 // 3. QEvent::Show of a window: see raiseRenderThreads.
 class AppEventFilter : public QObject {
 public:
@@ -136,14 +141,47 @@ protected:
                     Q_ARG(QVariant, info.absoluteFilePath()));
                 return true;
             }
+            if (info.isFile()) {
+                QMetaObject::invokeMethod(m_rootObject, "openFileFromOutside",
+                    Q_ARG(QVariant, info.absoluteFilePath()));
+                return true;
+            }
         }
         if (event->type() == QEvent::Quit && !m_quitHandled) {
+            // A file pane's edits not saved: Save, Don't Save or Cancel, before
+            // anything closes. Cancel ignores the Quit, which Qt answers to
+            // AppKit as NSTerminateCancel (applicationShouldTerminate:), and
+            // the next Quit asks again.
+            QVariant confirmed = true;
+            QMetaObject::invokeMethod(m_rootObject, "confirmUnsavedFilesForQuit",
+                Q_RETURN_ARG(QVariant, confirmed));
+            if (!confirmed.toBool()) {
+                m_rootObject->setProperty("restartAfterQuit", false);
+                // Set already when Sparkle installs an update (macutils.mm):
+                // left so, every later window close would pass for the quit's,
+                // which asks nothing.
+                m_rootObject->setProperty("_isQuitting", false);
+                event->ignore();
+                return true;
+            }
             m_quitHandled = true;
             QMetaObject::invokeMethod(m_rootObject, "markQuitting");
+            if (m_rootObject->property("restartAfterQuit").toBool())
+                openAgainAfterQuit();
         }
         return QObject::eventFilter(obj, event);
     }
 private:
+    // Opens this app again once this process has ended, for up to a minute.
+    static void openAgainAfterQuit() {
+        const QString bundle = QDir::cleanPath(QCoreApplication::applicationDirPath() + QStringLiteral("/../.."));
+        QProcess::startDetached(QStringLiteral("/bin/sh"),
+            {QStringLiteral("-c"),
+             QStringLiteral("n=0; while kill -0 \"$1\" 2>/dev/null; do n=$((n+1)); [ $n -gt 300 ] && exit 1; "
+                            "sleep 0.2; done; exec /usr/bin/open \"$2\""),
+             QStringLiteral("sh"), QString::number(QCoreApplication::applicationPid()), bundle});
+    }
+
     QObject *m_rootObject;
     bool m_quitHandled;
 };
@@ -279,6 +317,7 @@ int main(int argc, char *argv[])
 
     qmlRegisterType<FontManager>("CoolRetroTerm", 1, 0, "FontManager");
     qmlRegisterType<NativeWebView>("CoolRetroTerm", 1, 0, "NativeWebView");
+    qmlRegisterType<FilePaneView>("CoolRetroTerm", 1, 0, "FilePaneView");
     qmlRegisterType<SimulatorView>("CoolRetroTerm", 1, 0, "SimulatorView");
     qmlRegisterType<AndroidEmulatorView>("CoolRetroTerm", 1, 0, "AndroidEmulatorView");
     qmlRegisterUncreatableType<FontListModel>("CoolRetroTerm", 1, 0, "FontListModel", "FontListModel is created by FontManager");
@@ -327,6 +366,9 @@ int main(int argc, char *argv[])
 
     DropHelper dropHelper;
     engine.rootContext()->setContextProperty("dropHelper", &dropHelper);
+
+    FilePanes filePanes;
+    engine.rootContext()->setContextProperty("filePanes", &filePanes);
 
     SimulatorDevices simulatorDevices;
     engine.rootContext()->setContextProperty("simulatorDevices", &simulatorDevices);
@@ -427,11 +469,13 @@ int main(int argc, char *argv[])
                 // By the session in it when the sender named one: positions shift
                 // as tabs close. A bare position is a person's tap, made on what
                 // they could see. The QML checks the tab the daemon judged the
-                // close in, when it sent one, before anything else.
+                // close in, when it sent one, before anything else. Who asked
+                // counts as for a pane's close below.
                 if (!targetSessionId.isEmpty())
                     QMetaObject::invokeMethod(rootObj, "closeTabOfSession",
                                               Q_ARG(QVariant, targetWindowId),
                                               Q_ARG(QVariant, targetSessionId),
+                                              Q_ARG(QVariant, origin == WINDOW_CONTROL_FROM_DEVICE),
                                               Q_ARG(QVariant, expectedTabId));
                 else
                     QMetaObject::invokeMethod(rootObj, "closeTabInWindow",
@@ -486,11 +530,12 @@ int main(int argc, char *argv[])
                 char byte = 0;
                 const ssize_t ignored = ::read(g_signalPipe[0], &byte, 1);
                 (void)ignored;
-                // The Cmd-Q path: markQuitting() sets _isQuitting so each
-                // window's onClosing takes the quit branch and writes its state,
-                // then quit() unwinds the event loop and aboutToQuit saves again
-                // as the same fallback it has always been.
-                QMetaObject::invokeMethod(rootObj, "markQuitting");
+                // Saved first: quit() may ask about files with changes not
+                // saved, and whoever sent the signal may not wait for the
+                // answer. Not marked as quitting here: a Cancel there would
+                // leave it so. AppEventFilter marks it once nothing is refused,
+                // as for Cmd-Q, and aboutToQuit saves again as a fallback.
+                QMetaObject::invokeMethod(rootObj, "saveSessionState");
                 QCoreApplication::quit();
                 // quit() is vetoable. If something refuses, re-arm rather than
                 // leaving the app deaf to every later TERM -- the user asked it

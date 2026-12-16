@@ -5,32 +5,48 @@
 # recognizer), this drives the emulator-grid detector
 # qmltermwidget/lib/AutoAnswerDetector.cpp directly with synthetic visible-grid
 # snapshots. It pins the behaviours that matter for the injection path:
-#   * the captured NO-RULE two-option box matches as claude.bash.proceed.N=2
-#     (the box that was blocked before rule_above was made optional),
-#   * a RULED box still matches (optional rule didn't break the ruled families),
-#   * the safety negatives still REJECT: a persistent-grant token on option 1,
-#     the pointer resting on option 2, and a grid with no question prefix.
+#   * in a tab running Claude Code a known question with the pointer on its
+#     once-only "Yes" is answered, and nothing else is looked at: two options or
+#     four, key hints or none, "Esc to cancel" or the lower-case "esc to cancel"
+#     Claude Code draws since about 2.1.345 (the box read on the MacBook Pro on
+#     2026-12-14, which went unanswered for that alone),
+#   * the safety negatives still REJECT: an option 1 that is not exactly the
+#     once-only "Yes" (a "don't ask again" or "allow all" grant), the pointer
+#     resting on option 2, and a grid with no question prefix.
 #
 #   * an MCP tool's box shown twice in a row, the same row for row, is answered
 #     twice: a block of output that leaves no known question on screen lets the
 #     one-shot latch go, and a redraw of the box still waiting does not.
 #
-#   * a box an AI reproduces in its reply, with the cursor in the input box
-#     under it, is not answered, nor any box with the cursor above it or not
-#     known; a real box, with the cursor on its pointed option, is.
+#   * where the cursor is does not matter to a first answer in a tab running
+#     Claude Code: a box an AI reproduces in its reply reads as a box and is
+#     answered, once; the recheck, which wants the cursor at it, sends no more.
+#
+#   * the recheck after an answer (KSession::aaRecheckSoon): a box, or another
+#     AI's prompt, answered and still on screen, the same, is answered again a
+#     second after the answer and every five seconds after that, on the recheck
+#     only, never on a redraw; the prompt gone, or another in its place, ends
+#     it. A box with the cursor at it has no last try, another AI's prompt gets
+#     three answers in all. Over ssh too, a prompt answered with Enter before
+#     its box's footer was drawn then taking "1". KSession's timing is
+#     simulated here, step by step, as it is written; the boxes the MacBook Pro
+#     left waiting on 2026-12-15 are laid out from their text.
 #
 #   * the prompt path for the other AI programs (Codex, Gemini CLI, Copilot CLI,
 #     Antigravity CLI): on the screens captured from each program in
 #     dev-tests/prompt-screens (kept out of the repository; a missing capture is
 #     skipped) the right phrase of that program matches with the pointer on
-#     option 1, nothing matches with the pointer on option 2, and a Claude Code
-#     phrase is not tried in a Codex tab.
+#     option 1, reading the phrase's once-only answer; nothing matches with the
+#     pointer on option 2 or with a standing grant as option 1; and a Claude
+#     Code phrase is not tried in a Codex tab.
 #
 #   * a remote login (ssh), where the AI on the far end is not known: a Claude
 #     Code box is answered with "1" (a Windows/ConPTY one with blank rows under
 #     it too), else another AI's captured prompt with Enter from that AI's
 #     phrases, still only with the phrase on and the pointer on option 1; a
-#     shell is neither an AI nor a remote login, so it gets nothing.
+#     Claude Code box needs its key hints there, under the options, the box at
+#     the bottom of the output and the cursor at it; a shell is neither an AI
+#     nor a remote login, so it gets nothing.
 #
 #   * Claude Code's folder-trust question (detectClaudeTrustPrompt): the box as
 #     2.1.318 drew it in a PTY matches with the pointer on "No, exit", and after
@@ -103,6 +119,25 @@ static void expectTrue(const char *name, bool ok) {
     if (!ok) ++g_fail;
 }
 int main(int argc, char **argv) {
+    // The MacBook Pro's waiting edit box (see mbp_edit_box_lowercase_key_hints).
+    QVector<QString> mbpBox = grid({
+        " Edit file",
+        " notes.html",
+        "(dashed rule)",
+        " 6557            <p class=\"line\">old text</p>",
+        " 6557            <p class=\"line\">new text</p>",
+        "(dashed rule)",
+        "",
+        " Do you want to make this edit to notes.html?",
+        " ❯ 1. Yes",
+        "   2. Yes, and allow Claude to edit files in its ~/.claude folder for this session",
+        "   3. No",
+        " ↑ 4 more lines",
+        " tab to amend · ctrl+x ctrl+k twice to stop background agents · esc to cancel",
+        "",
+        "",
+    });
+    mbpBox[2] = mbpBox[5] = QString(96, QChar(0x254C));
     // The captured NO-RULE two-option box (leading spaces = box indent).
     expectMatch("no_rule_proceed_N2", grid({
         " (some earlier output)",
@@ -111,9 +146,9 @@ int main(int argc, char **argv) {
         "   2. No",
         "",
         " Esc to cancel · Tab to amend · ctrl+e to explain",
-    }), "claude.bash.proceed.N=2");
-    // More options than the variant names (Claude Code 2.1.28x): option 1 is
-    // what is answered, so the extra ones are read and do not fail the box.
+    }), "claude.bash.proceed");
+    // Four options (Claude Code 2.1.28x): option 1 is what is answered, and
+    // the number of options is not looked at.
     expectMatch("proceed_four_options", grid({
         " Do you want to proceed?",
         " ❯ 1. Yes",
@@ -122,7 +157,7 @@ int main(int argc, char **argv) {
         "   4. No, and tell Claude what to do differently",
         "",
         " Esc to cancel · Tab to amend",
-    }), "claude.bash.proceed.N=3");
+    }), "claude.bash.proceed");
     // ...but the pointer must still be on option 1, and only there.
     expectReject("proceed_four_options_pointer_on_2", grid({
         " Do you want to proceed?",
@@ -174,18 +209,26 @@ int main(int argc, char **argv) {
         "",
         " Esc to cancel · Tab to amend",
     }), "claude.workflow", "Yes, run it");
-    // DELIBERATE BEHAVIOUR CHANGE, not an oversight: a persistent-grant phrase on
-    // option 1 is now ACCEPTED. Rule (5b) used to reject it, which also rejected
-    // every legitimate suffixed label. Safety now rests on WHERE the pointer is
-    // -- we always send "1", and Claude puts the standing grant at option 2.
-    // If a box ever ships a standing grant AT option 1, restore a guard here.
-    expectMatch("opt1_suffix_accepted", grid({
+    // Option 1 has to read exactly the once-only "Yes": a standing grant there
+    // is never taken, wrapped or not. (Rows under option 1 are not read.)
+    expectReject("neg_opt1_dont_ask_again", grid({
         " Do you want to proceed?",
-        " ❯ 1. Yes",
-        "       allow all for this session",
+        " ❯ 1. Yes, and don't ask again for touch commands in /tmp/",
         "   2. No",
         " Esc to cancel · Tab to amend",
-    }), "claude.bash.proceed.N=2");
+    }), "opt1_label");
+    expectReject("neg_opt1_allow_all_edits", grid({
+        " Do you want to make this edit to main.cpp?",
+        " ❯ 1. Yes, allow all edits during this session",
+        "   2. No",
+        " Esc to cancel · Tab to amend",
+    }), "opt1_label");
+    expectReject("neg_workflow_opt1_bare_yes", grid({
+        " Run a dynamic workflow?",
+        " ❯ 1. Yes",
+        "   2. No",
+        " Esc to cancel · Tab to amend",
+    }), "opt1_label");
     // NEGATIVE: pointer resting on option 2.
     expectReject("neg_pointer_on_2", grid({
         " Do you want to proceed?",
@@ -226,8 +269,8 @@ int main(int argc, char **argv) {
         " Esc to cancel · Tab to amend · ctrl+e to explain",
     });
     // Case 1 & 2 at the detector level: BOTH boxes structurally match and fire.
-    expectMatch("collision_boxA", boxA, "claude.bash.proceed.N=2");
-    expectMatch("collision_boxB", boxB, "claude.bash.proceed.N=2");
+    expectMatch("collision_boxA", boxA, "claude.bash.proceed");
+    expectMatch("collision_boxB", boxB, "claude.bash.proceed");
     {
         // Mechanism: distinct commands -> distinct regionHash (what stops the latch
         // from suppressing B). Before the fix these were byte-identical -> collision.
@@ -245,18 +288,14 @@ int main(int argc, char **argv) {
     // block() is the release between scans for Claude Code in the tab (the
     // receivedData handler in KSession::setAutoAnswerEnabled): a block of output
     // after which no known question is on screen.
-    // feed() takes the emulator's cursor, a row of the screen (-1: not known),
-    // and checks the misfire guard and the cursor as runAutoAnswerScan does for
-    // Claude Code in the tab.
+    // feed() is runAutoAnswerScan for Claude Code in the tab as output starts
+    // it: no misfire guard, no cursor check. Its cursor argument is the
+    // emulator's, kept to show it is not looked at. (The recheck's scan looks
+    // at it: ClaudeTabClock.)
     struct Latch { bool active = false; quint32 hash = 0;
-        bool feed(const QVector<QString> &g, int cursorRow) {   // returns: would this scan inject "1"?
+        bool feed(const QVector<QString> &g, int /*cursorRow*/) {   // returns: would this scan inject "1"?
             AutoAnswerMatch m = detectAutoAnswerPrompt(g);
             if (!m.matched) { active = false; hash = 0; return false; }
-            int lastNonBlank = -1;
-            for (int i = g.size() - 1; i >= 0; --i)
-                if (!g.at(i).trimmed().isEmpty()) { lastNonBlank = i; break; }
-            if (m.lastRow < lastNonBlank - qMax(12, int(g.size()) / 3)) return false;   // misfire guard
-            if (!autoAnswerCursorAtPrompt(g, m.questionRow, m.lastRow, cursorRow, false)) return false;   // not at the box
             if (m.mcpTool && !autoAnswerMcp()) return false;    // an MCP tool's box, with its switch off
             if (active && hash == m.regionHash) return false;   // latched -> suppressed
             active = true; hash = m.regionHash; return true;    // transition -> fire
@@ -285,6 +324,181 @@ int main(int argc, char **argv) {
         std::printf("[%s] repaint_A_dedups_to_one_fire: A1_fired=%d A2_fired=%d\n",
                     ok ? "PASS" : "FAIL", fA1, fA2);
         if (!ok) ++g_fail;
+    }
+
+    // --- The box the MacBook Pro left waiting (Claude Code 2.1.346, 2026-12-14) ---
+    // Read with read_pane from the live tab, 96 columns wide: the key hints in
+    // lower case with "esc to cancel" last, and "↑ 4 more lines" under the
+    // options. Every box of a Claude Code started after that update was turned
+    // down for want of a capital E (DECLINE no_variant_matched failed=footer,
+    // 401 of them that day). The diff over the box is replaced by generic lines
+    // and the file's name by notes.html; the box's rows are as read.
+    expectMatch("mbp_edit_box_lowercase_key_hints", mbpBox, "claude.edit");
+    {
+        Latch L;
+        const bool f1 = L.feed(mbpBox, 8);   // the cursor where it was read: the pointed row
+        const bool f2 = L.feed(mbpBox, 8);
+        expectTrue("mbp_edit_box_answered_once", f1 && !f2);
+    }
+
+    // --- The recheck after an answer (KSession::aaRecheckSoon) ---
+    // Twice on the MacBook Pro on 2026-12-15 Claude Code took no "1" sent as its
+    // box was drawn (17 ms after it matched, once), and the box then waited,
+    // latched, with no second try. Now the screen is looked at again
+    // kAutoAnswerRecheckFirstMs after an answer and kAutoAnswerRecheckMs after
+    // each later one, and the box answered, still there, the same, the cursor at
+    // it, gets "1" again, with no last try; the box gone, or another in its
+    // place, ends it.
+    // The two boxes are laid out from their text as read on that screen, not
+    // cell for cell; the command is a stand-in.
+    const QVector<QString> mbpBashBox = grid({
+        " Bash command · from the bob-ios-engineer agent",
+        "",
+        "   cp notes/a.txt notes/b.txt",
+        "",
+        " Do you want to proceed?",
+        " ❯ 1. Yes",
+        "   2. Yes, and don't ask again for: cp *",
+        "   3. Yes, and switch to auto mode",
+        "   4. No",
+        "",
+        " tab to amend · ctrl+x ctrl+k twice to stop background agents · esc to cancel",
+    });
+    const QVector<QString> mbpVariableBox = grid({
+        " Bash command",
+        "",
+        "   cp \"$SRC\" notes/b.txt",
+        "",
+        " A variable in this command can't be checked before it runs",
+        "",
+        " Do you want to proceed?",
+        " ❯ 1. Yes",
+        "   2. Yes, and switch to auto mode",
+        "   3. No",
+        "",
+        " tab to amend · ctrl+x ctrl+k twice to stop background agents · esc to cancel",
+    });
+    // What Claude Code draws once it has the answer: the box gone.
+    const QVector<QString> mbpAnswered = grid({
+        " ⏺ Bash(cp notes/a.txt notes/b.txt)",
+        "   ⎿  (No output)",
+        "",
+        " > ",
+    });
+    expectMatch("mbp_bash_box_four_options", mbpBashBox, "claude.bash.proceed");
+    {
+        const AutoAnswerMatch v = detectAutoAnswerPrompt(mbpVariableBox);
+        std::printf("    variable box: matched=%d variant=%s\n", v.matched, v.variantId.toUtf8().constData());
+        expectTrue("mbp_variable_box_matches", v.matched && v.opt1Label == QStringLiteral("Yes"));
+    }
+    expectTrue("recheck_delays_1s_then_5s",
+               autoAnswerRecheckDelayMs(1) == 1000 && autoAnswerRecheckDelayMs(2) == 5000
+               && autoAnswerRecheckDelayMs(3) == 5000 && autoAnswerRecheckDelayMs(1000) == 5000);
+    // A tab running Claude Code through time, as KSession runs it: each block of
+    // output lets the latch go when no known question is left (block), then is
+    // scanned; the recheck timer's scan answers the box latched again with the
+    // cursor at it, and when it sent nothing with a box still latched, comes
+    // again kAutoAnswerRecheckMs later. `sends` holds the milliseconds at which
+    // a "1" went. A Shown is the screen from `at` on and the cursor's row in it.
+    struct Shown { int at = 0; QVector<QString> rows; int cursorRow = -1; };
+    struct ClaudeTabClock {
+        bool active = false; quint32 hash = 0; int sent = 0; int timerAt = -1;
+        QVector<int> sends;
+        void scan(const Shown &s, int now, bool recheckDue) {
+            const AutoAnswerMatch m = detectAutoAnswerPrompt(s.rows);
+            if (!m.matched) { active = false; hash = 0; return; }
+            if (active && hash == m.regionHash) {
+                if (recheckDue && autoAnswerCursorAtPrompt(s.rows, m.questionRow, m.lastRow, s.cursorRow, false)) {
+                    ++sent; sends.append(now); timerAt = now + autoAnswerRecheckDelayMs(sent);
+                }
+                return;
+            }
+            active = true; hash = m.regionHash; sent = 1; sends.append(now);
+            timerAt = now + autoAnswerRecheckDelayMs(sent);
+        }
+        void run(const QVector<Shown> &output, int until) {
+            Shown shown;
+            int next = 0;
+            for (int now = 0; now <= until; ++now) {
+                while (next < output.size() && output.at(next).at == now) {
+                    shown = output.at(next++);
+                    if (active && autoAnswerQuestionGone(shown.rows)) { active = false; hash = 0; }
+                    scan(shown, now, false);
+                }
+                if (timerAt == now) {
+                    timerAt = -1;
+                    scan(shown, now, true);
+                    if (timerAt < 0 && active) timerAt = now + kAutoAnswerRecheckMs;
+                }
+            }
+        }
+    };
+    auto sendsAre = [](const QVector<int> &got, std::initializer_list<int> want) {
+        QString s;
+        for (int t : got) s += QString::number(t) + QLatin1Char(' ');
+        std::printf("    sends at: %s\n", s.toUtf8().constData());
+        return got == QVector<int>(want);
+    };
+    // The cursor while these boxes wait: on the pointed option 1, rows 5 and 7,
+    // where Claude Code has it; with the box gone, in the input box.
+    {   // The 07:35 box: the "1" lost, the box still there half a minute on.
+        ClaudeTabClock tab;
+        tab.run({{0, mbpBashBox, 5}}, 30000);
+        expectTrue("recheck_box_left_waiting_answered_again_every_5s_no_last_try",
+                   sendsAre(tab.sends, {0, 1000, 6000, 11000, 16000, 21000, 26000}));
+    }
+    {   // The "1" taken: the box gone 40 ms later, nothing more is sent.
+        ClaudeTabClock tab;
+        tab.run({{0, mbpBashBox, 5}, {40, mbpAnswered, 3}}, 12000);
+        expectTrue("recheck_box_answered_no_second_1",
+                   sendsAre(tab.sends, {0}) && !tab.active && tab.timerAt < 0);
+    }
+    {   // Redraws of the box waiting send nothing; only the recheck does.
+        ClaudeTabClock tab;
+        tab.run({{0, mbpBashBox, 5}, {300, mbpBashBox, 5}, {700, mbpBashBox, 5}}, 999);
+        expectTrue("recheck_redraws_alone_send_nothing", sendsAre(tab.sends, {0}));
+    }
+    {   // 07:59: the first box answered by hand, the next one's "1" lost too.
+        // Its own rechecks start over, a second after its answer.
+        ClaudeTabClock tab;
+        tab.run({{0, mbpBashBox, 5}, {30, mbpAnswered, 3}, {60, mbpVariableBox, 7}}, 7000);
+        expectTrue("recheck_next_box_answered_then_rechecked_from_its_own_answer",
+                   sendsAre(tab.sends, {0, 60, 1060, 6060}));
+    }
+    {   // Another box in the place of the one answered: answered as a new box,
+        // and the first one's rechecks end.
+        ClaudeTabClock tab;
+        tab.run({{0, mbpBashBox, 5}, {500, mbpVariableBox, 7}, {800, mbpAnswered, 3}}, 7000);
+        expectTrue("recheck_other_box_in_its_place_ends_the_first_ones_rechecks",
+                   sendsAre(tab.sends, {0, 500}) && !tab.active);
+    }
+    {
+        // The same box in a taller pane: a blank row in place of "↑ 4 more lines".
+        QVector<QString> tall = mbpBox;
+        tall[11] = QString();
+        expectMatch("mbp_edit_box_tall_pane", tall, "claude.edit");
+    }
+    expectMatch("proceed_box_lowercase_key_hints", grid({
+        " Do you want to proceed?",
+        " ❯ 1. Yes",
+        "   2. Yes, and don't ask again for touch commands in /tmp/",
+        "   3. No",
+        "",
+        " tab to amend · ctrl+e to explain · esc to cancel",
+    }), "claude.bash.proceed");
+    {
+        // Key hints are not looked at in a tab running Claude Code; in a remote
+        // login they have to be there.
+        const QVector<QString> bare = grid({
+            " Do you want to proceed?",
+            " ❯ 1. Yes",
+            "   2. No",
+        });
+        expectMatch("box_without_key_hints_answered_in_claude_tab", bare, "claude.bash.proceed");
+        AutoAnswerDiag diag;
+        const AutoAnswerMatch m = detectAutoAnswerPrompt(bare, &diag, true);
+        expectTrue("box_without_key_hints_not_answered_in_remote_login",
+                   !m.matched && diag.failReason == QStringLiteral("footer"));
     }
 
     // --- An MCP tool's box, shown twice in a row ------------------------------
@@ -322,7 +536,7 @@ int main(int argc, char **argv) {
         between[2] = QString(140, QChar(0x2500));
         between[4] = QString(111, QChar(0x2500));
 
-        expectMatch("mcp_box_background_agents", mcpBox, "claude.bash.proceed.N=2");
+        expectMatch("mcp_box_background_agents", mcpBox, "claude.bash.proceed");
         expectTrue("mcp_question_gone_between_the_boxes", autoAnswerQuestionGone(between));
         expectTrue("mcp_question_not_gone_while_shown", !autoAnswerQuestionGone(mcpBox));
         expectTrue("question_gone_needs_a_screen", !autoAnswerQuestionGone(QVector<QString>()));
@@ -360,8 +574,9 @@ int main(int argc, char **argv) {
             expectTrue("question_in_output_keeps_the_latch", f1 && L.active);
         }
         {
-            // NEGATIVE: the box's text as an AI's own output, with no key hints
-            // under it. The two-option shape it has is refused for that.
+            // NEGATIVE in a remote login only: the box's text as output, with no
+            // key hints under it. (In a tab running Claude Code it is answered:
+            // key hints are not looked at there.)
             AutoAnswerDiag diag;
             const AutoAnswerMatch m = detectAutoAnswerPrompt(grid({
                 "⏺ About the fixture_crash_reports — Get Crash Report Summar… Tool:",
@@ -373,9 +588,9 @@ int main(int argc, char **argv) {
                 "    2. No",
                 "",
                 "❯ ",
-            }), &diag);
-            expectTrue("neg_mcp_text_as_output",
-                       !m.matched && diag.attempts.contains(QStringLiteral("claude.bash.proceed.N=2:footer")));
+            }), &diag, true);
+            expectTrue("neg_remote_mcp_text_as_output",
+                       !m.matched && diag.attempts.contains(QStringLiteral("claude.bash.proceed:footer")));
         }
         // NEGATIVE: the pointer on option 2.
         expectReject("neg_mcp_pointer_on_no", grid({
@@ -405,7 +620,7 @@ int main(int argc, char **argv) {
             "",
             " Esc to cancel · Tab to amend",
         });
-        expectMatch("mcp_box_three_options", mcpThree, "claude.bash.proceed.N=3");
+        expectMatch("mcp_box_three_options", mcpThree, "claude.bash.proceed");
         // NEGATIVE: the pointer on the standing grant.
         QVector<QString> onGrant = mcpThree;
         onGrant[9] = QStringLiteral("   1. Yes");
@@ -473,15 +688,13 @@ int main(int argc, char **argv) {
         }
     }
 
-    // --- The cursor: a box an AI quotes is not the box waiting -----------------
-    // While its box waits, Claude Code parks the cursor on the pointed option's
-    // row, column 1: read on every scan of Claude Code 2.1.326's Bash, MCP, edit
-    // and create boxes (120x40, 100x30, 140x12). A reply that reproduces a box
-    // row for row leaves the cursor in the input box under the reply, past that
-    // box's rule. So a box is answered only with the cursor on its rows, or
-    // below them past blank rows only; not with the cursor above it (allowed in
-    // a remote login alone, for a Windows host's ConPTY) or not known. Screens
-    // read from Claude Code 2.1.326 at 120x40.
+    // --- A box quoted in a reply, in a tab running Claude Code ------------------
+    // A reply that reproduces a box row for row leaves the cursor in the input
+    // box under the reply. That box reads as a box and is answered, once: the
+    // "1" goes to the input box. Accepted, as a first answer looks at nothing
+    // but the question and its option 1. The rechecks, which find the quoted box
+    // still there for as long as the reply is on screen, send nothing: the
+    // cursor is not at it. Screens read from Claude Code 2.1.326 at 120x40.
     {
         // Asked for the box's lines, the AI replied with them; the cursor is in
         // the input box, row 19.
@@ -511,14 +724,22 @@ int main(int argc, char **argv) {
         });
         reply[18] = reply[20] = QString(120, QChar(0x2500));
         while (reply.size() < 40) reply.append(QString());
-        expectMatch("reply_quoting_a_box_reads_as_a_box", reply, "claude.bash.proceed.N=2");
+        expectMatch("reply_quoting_a_box_reads_as_a_box", reply, "claude.bash.proceed");
         {
             Latch L;
-            expectTrue("reply_quoting_a_box_cursor_in_input_box_not_answered", !L.feed(reply, 19) && !L.active);
+            const bool f1 = L.feed(reply, 19);
+            const bool f2 = L.feed(reply, 19);
+            expectTrue("reply_quoting_a_box_answered_once", f1 && !f2);
         }
         {
-            Latch L;
-            expectTrue("reply_quoting_a_box_cursor_unknown_not_answered", !L.feed(reply, -1) && !L.active);
+            // Half a minute with the reply on screen, its "1" in the input box
+            // and then a draft of the person's after it.
+            QVector<QString> one = reply, draft = reply;
+            one[19] = QString::fromUtf8("❯ 1");
+            draft[19] = QString::fromUtf8("❯ 1 and then");
+            ClaudeTabClock tab;
+            tab.run({{0, reply, 19}, {40, one, 19}, {8000, draft, 19}}, 30000);
+            expectTrue("recheck_reply_quoting_a_box_not_answered_again", sendsAre(tab.sends, {0}) && tab.active);
         }
         // A real edit box under such a reply; the cursor is on "❯ 1. Yes", row 32.
         QVector<QString> edit = grid({
@@ -566,23 +787,21 @@ int main(int argc, char **argv) {
         expectMatch("edit_box_under_a_quoted_box", edit, "claude.edit");
         {
             Latch L;
-            expectTrue("edit_box_cursor_on_option_1_answered", L.feed(edit, 32));
+            expectTrue("edit_box_answered", L.feed(edit, 32));
         }
         {
-            Latch L;
-            expectTrue("edit_box_cursor_above_not_answered", !L.feed(edit, 18) && !L.active);
-        }
-        {
-            Latch L;
-            expectTrue("edit_box_cursor_unknown_not_answered", !L.feed(edit, -1) && !L.active);
-        }
-        {
-            // A quoted box turned down holds no latch: the real box drawn under
-            // it next is answered.
+            // The real box drawn under the quoted one is another box: answered too.
             Latch L;
             const bool f1 = L.feed(reply, 19);
             const bool f2 = L.feed(edit, 32);
-            expectTrue("quoted_box_declined_then_real_box_answered", !f1 && f2);
+            expectTrue("quoted_box_then_real_box_both_answered", f1 && f2);
+        }
+        {
+            // ...and, left waiting, again on its own rechecks.
+            ClaudeTabClock tab;
+            tab.run({{0, reply, 19}, {500, edit, 32}}, 12000);
+            expectTrue("recheck_real_box_under_a_quoted_one_answered_again",
+                       sendsAre(tab.sends, {0, 500, 1500, 6500, 11500}));
         }
     }
 
@@ -638,6 +857,12 @@ int main(int argc, char **argv) {
         check("trust_2_1_318_pointer_on_no", s.matched && !s.onYes && s.questionRow == 7 && s.lastRow == 18, s);
         const ClaudeTrustMatch d = detectClaudeTrustPrompt(down);
         check("trust_2_1_318_after_down_pointer_on_yes_same_box", d.matched && d.onYes && d.hash == s.hash, d);
+        {
+            // The key hints in lower case, as Claude Code draws its boxes' since
+            // about 2.1.345.
+            const ClaudeTrustMatch lc = detectClaudeTrustPrompt(with(start, 18, " enter to confirm · esc to cancel"));
+            check("trust_lowercase_key_hints", lc.matched && !lc.onYes && lc.lastRow == 18, lc);
+        }
         const ClaudeTrustMatch other = detectClaudeTrustPrompt(with(start, 5, " /Users/me/src/other"));
         check("trust_other_folder_other_box", other.matched && other.hash != s.hash, other);
         // The home folder's sentence, wrapped.
@@ -666,6 +891,50 @@ int main(int argc, char **argv) {
         check("trust_narrow_and_gapless", narrow.matched && !narrow.onYes, narrow);
         // The same box re-wrapped by a resize: already dealt with, not a new one.
         check("trust_rewrapped_same_box", narrow.hash == s.hash, narrow);
+
+        // The box as 2.1.348 drew it in a 40x120 PTY.
+        const QVector<QString> now = grid({
+            "",
+            "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+            " Accessing workspace:",
+            "",
+            " /private/tmp/trustdirs/plain",
+            "",
+            " Quick safety check: Is this a project you created or one you trust? (Like your own code, a well-known open source",
+            " project, or work from your team). If not, take a moment to review what's in this folder first.",
+            "",
+            " Claude Code'll be able to read, edit, and execute files here.",
+            "",
+            " Files here can run code and change settings without asking. Security guide: https://code.claude.com/docs/en/security",
+            "",
+            " ❯ No, exit",
+            "   Yes, I trust this folder",
+            "",
+            " enter to confirm · esc to cancel",
+            "", "", "",
+        });
+        const ClaudeTrustMatch n = detectClaudeTrustPrompt(now);
+        check("trust_2_1_348", n.matched && !n.onYes && n.questionRow == 6 && n.lastRow == 16, n);
+        {
+            const ClaudeTrustMatch h = detectClaudeTrustPrompt(inserted(
+                with(now, 9, " Claude Code'll be able to read, edit, and execute files here. This is your home folder, so Yes lasts for this session"),
+                10, " only."));
+            check("trust_2_1_348_home_folder", h.matched && !h.onYes, h);
+            // A row that ends inside the guide's address.
+            const ClaudeTrustMatch w = detectClaudeTrustPrompt(inserted(
+                with(now, 11, " Files here can run code and change settings without asking. Security guide: https://code.claude.com/docs/"),
+                12, " en/security"));
+            check("trust_2_1_348_address_wrapped", w.matched && w.hash == n.hash, w);
+        }
+        // In a folder inside a repository, or a worktree of one, the yes is for
+        // the whole repository: the person's.
+        reject("trust_2_1_348_whole_repository_left", with(inserted(inserted(inserted(now, 13,
+               " This folder is part of the repository at:"), 14, " │ /private/tmp/trustdirs/repo"), 15,
+               " Saying yes trusts that whole repository, including anything added there later, and its settings can run commands."),
+               17, "   Yes, I trust this folder and its repository"), "text");
+        reject("trust_2_1_348_hooks_left", inserted(now, 12,
+               " ⚠ This folder configures hooks that can run commands without asking, declared in .claude/settings.json"),
+               "text");
 
         // What the folder sets up for itself is listed between the question and
         // the options: such a box is the person's.
@@ -1007,6 +1276,43 @@ int main(int argc, char **argv) {
         screenCase("antigravity-trust",         *agy,     "antigravity.trust", true);
         screenCase("gemini-trust",              *gemini,  "gemini.trust",      true);
 
+        // A standing grant as option 1 is never answered: the phrase's own
+        // answer, the once-only "Allow" or "Yes", has to be option 1. The
+        // captures with their first two options' labels swapped.
+        auto swappedCase = [&](const char *name, const char *file, const AutoAnswerAi &ai,
+                               std::initializer_list<std::pair<const char *, const char *>> edits,
+                               const char *wantPhrase) {
+            QString screen;
+            if (!readScreen(file, screen)) { std::printf("[SKIP] %s: no capture\n", name); return; }
+            QString edited = screen;
+            for (const auto &e : edits)
+                edited.replace(QString::fromUtf8(e.first), QString::fromUtf8(e.second));
+            const AutoAnswerPromptMatch m = matchAutoAnswerPrompt(edited, autoAnswerPhrasesOf(ai), armedOf(ai));
+            const bool ok = edited != screen && m.prompt && m.pointerOnFirst && !m.matched
+                            && m.phraseId.isEmpty()
+                            && m.answerNotFirstPhraseId == QString::fromLatin1(wantPhrase);
+            std::printf("[%s] %s: prompt=%d matched=%d answerNotFirst=%s opt1=\"%s\"\n",
+                        ok ? "PASS" : "FAIL", name, m.prompt, m.matched,
+                        m.answerNotFirstPhraseId.toUtf8().constData(), m.option.toUtf8().constData());
+            if (!ok) ++g_fail;
+        };
+        swappedCase("codex_tool_session_grant_first_not_answered", "codex-mcp-tool-noargs", *codex,
+                    {{"› 1. Allow                   ", "› 1. Allow for this session  "},
+                     {"2. Allow for this session  ", "2. Allow                   "}},
+                    "codex.tool");
+        swappedCase("copilot_command_dont_ask_again_first_not_answered", "copilot-run-command", *copilot,
+                    {{"❯ 1. Yes ", "❯ 1. Yes, and don't ask again for `printf` "},
+                     {"2. Yes, and don't ask again for `printf` in this directory (/private/tmp/claude-501/.../ABC-103)",
+                      "2. Yes"}},
+                    "copilot.command");
+        swappedCase("copilot_tool_dont_ask_again_first_not_answered", "copilot-tool-pointer-on-1", *copilot,
+                    {{"❯ 1. Yes ", "❯ 1. Yes, and don't ask again "}},
+                    "copilot.tool");
+        swappedCase("antigravity_tool_always_allow_first_not_answered", "antigravity-mcp-tool", *agy,
+                    {{"> 1. Yes, allow tool call", "> 1. Yes, and always allow tool 'crt-plus/report' in this conversation"},
+                     {"  2. Yes, and always allow tool 'crt-plus/report' in this conversation", "  2. Yes, allow tool call"}},
+                    "antigravity.tool");
+
         // A phrase this session has off is reported, not answered.
         {
             QString screen;
@@ -1083,6 +1389,63 @@ int main(int argc, char **argv) {
                                                                   autoAnswerPhrasesOf(*copilot), armedOf(*copilot));
             check("latch_key_ignores_output_over_a_plain_question",
                   a.matched && b.matched && a.phraseId == QStringLiteral("copilot.tool") && a.signature == b.signature);
+
+        // The recheck after an answer on this path: the prompt answered, still
+        // there, the same, gets Enter again kAutoAnswerRecheckFirstMs after the
+        // first Enter and every kAutoAnswerRecheckMs after that, its output
+        // repainting under it or not, up to kAutoAnswerPromptTries in all -- a
+        // prompt quoted in a reply stays too, and where the cursor is does not
+        // tell for every program; the prompt gone, nothing more. `sends` holds
+        // the milliseconds at which an Enter went.
+        {
+            struct PromptTabClock {
+                QVector<AutoAnswerPhrase> phrases; QSet<QString> armed;
+                QString signature; int sent = 0; int timerAt = -1; QVector<int> sends;
+                void scan(const QString &screen, int now, bool recheckDue) {
+                    const AutoAnswerPromptMatch m = matchAutoAnswerPrompt(screen, phrases, armed);
+                    if (!m.prompt) { signature.clear(); return; }
+                    if (m.phraseId.isEmpty() || !m.pointerOnFirst) return;
+                    if (signature == m.signature) {
+                        if (recheckDue && sent < kAutoAnswerPromptTries) {
+                            ++sent; sends.append(now); timerAt = now + autoAnswerRecheckDelayMs(sent);
+                        }
+                        return;
+                    }
+                    signature = m.signature; sent = 1; sends.append(now);
+                    timerAt = now + autoAnswerRecheckDelayMs(sent);
+                }
+                void run(const QVector<QPair<int, QString>> &output, int until) {
+                    QString shown;
+                    int next = 0;
+                    for (int now = 0; now <= until; ++now) {
+                        while (next < output.size() && output.at(next).first == now)
+                            scan(shown = output.at(next++).second, now, false);
+                        if (timerAt == now) {
+                            timerAt = -1;
+                            scan(shown, now, true);
+                            if (timerAt < 0 && !signature.isEmpty()) timerAt = now + kAutoAnswerRecheckMs;
+                        }
+                    }
+                }
+            };
+            auto sendsAt = [](const QVector<int> &got, std::initializer_list<int> want) {
+                QString s;
+                for (int t : got) s += QString::number(t) + QLatin1Char(' ');
+                std::printf("    Enter at: %s\n", s.toUtf8().constData());
+                return got == QVector<int>(want);
+            };
+            const QString waiting1 = plainScreen("Elapsed: 1s");
+            const QString waiting2 = plainScreen("Elapsed: 2s");
+            const QString answered = QString::fromUtf8("  ● Running the tool\n\n  > \n");
+            PromptTabClock stays{autoAnswerPhrasesOf(*copilot), armedOf(*copilot)};
+            stays.run({{0, waiting1}, {1500, waiting2}, {2500, waiting1}}, 30000);
+            check("prompt_recheck_left_waiting_enter_again_twice_then_no_more",
+                  sendsAt(stays.sends, {0, 1000, 6000}) && !stays.signature.isEmpty());
+            PromptTabClock gone{autoAnswerPhrasesOf(*copilot), armedOf(*copilot)};
+            gone.run({{0, waiting1}, {50, answered}}, 12000);
+            check("prompt_recheck_prompt_answered_no_second_enter",
+                  sendsAt(gone.sends, {0}) && gone.signature.isEmpty() && gone.timerAt < 0);
+        }
         }
 
         // --- A remote login (ssh and the others): the AI on the far end is not known.
@@ -1122,13 +1485,16 @@ int main(int argc, char **argv) {
         // A tab keeps both one-shot latches from scan to scan, as KSession does,
         // and the cursor is the emulator's, a row of `rows`.
         struct RemoteTab { bool latchActive = false; quint32 latchHash = 0; QString latchSignature; bool fromBox = false; };
+        // `recheckDue` is the scan KSession's recheck timer starts after an
+        // answer (aaRecheckSoon): the prompt answered, still there, the same, is
+        // answered again.
         auto remoteScan = [&](RemoteTab &tab, const QVector<QString> &rows, int cursorRow,
-                              const QSet<QString> &armed, QString &phrase) -> QString {
+                              const QSet<QString> &armed, QString &phrase, bool recheckDue = false) -> QString {
             phrase.clear();
             QStringList lines;
             for (const QString &r : rows) lines.append(r);
             const QString screen = lines.join(QLatin1Char('\n'));
-            const AutoAnswerMatch box = detectAutoAnswerPrompt(rows);
+            const AutoAnswerMatch box = detectAutoAnswerPrompt(rows, nullptr, true);
             if (box.matched) {
                 phrase = box.phraseId;
                 int lastNonBlank = -1;
@@ -1142,9 +1508,15 @@ int main(int argc, char **argv) {
                 if (box.footerRow >= 0 && !autoAnswerKeyHintRow(rows.at(box.footerRow))) return QString();
                 if (!autoAnswerCursorAtPrompt(rows, box.questionRow, box.lastRow, cursorRow, true)) return QString();
                 if (!box.phraseId.isEmpty() && !armed.contains(box.phraseId)) return QString();
-                if (tab.latchActive && tab.latchHash == box.regionHash) return QString();
-                if (!promptSignature.isEmpty() && promptSignature == tab.latchSignature && !tab.fromBox)
-                    return QString();
+                if (tab.latchActive && tab.latchHash == box.regionHash)
+                    return recheckDue ? QStringLiteral("1") : QString();
+                if (!promptSignature.isEmpty() && promptSignature == tab.latchSignature && !tab.fromBox) {
+                    if (!recheckDue) return QString();
+                    tab.latchActive = true;
+                    tab.latchHash = box.regionHash;
+                    tab.fromBox = true;
+                    return QStringLiteral("1");
+                }
                 tab.latchActive = true;
                 tab.latchHash = box.regionHash;
                 tab.latchSignature = promptSignature;
@@ -1160,7 +1532,7 @@ int main(int argc, char **argv) {
             if (!m.prompt) { tab.latchSignature.clear(); return QString(); }
             if (m.phraseId.isEmpty() || !m.pointerOnFirst) return QString();
             if (!autoAnswerCursorAtPrompt(rows, m.firstRow, m.lastRow, cursorRow, false)) return QString();
-            if (tab.latchSignature == m.signature) return QString();
+            if (tab.latchSignature == m.signature) return recheckDue ? QStringLiteral("\r") : QString();
             tab.latchSignature = m.signature;
             tab.fromBox = false;
             return QStringLiteral("\r");
@@ -1209,6 +1581,24 @@ int main(int argc, char **argv) {
         });
         remoteCase("claude_box_answered", claudeBox, shippedArmed, "1", "claude.proceed");
         {
+            // The recheck after an answer, over ssh: the box answered still
+            // there gets "1" again on each recheck, and nothing on a redraw.
+            RemoteTab tab;
+            QString phrase;
+            const int cur = pointerRow(claudeBox);
+            const QString s1 = remoteScan(tab, claudeBox, cur, shippedArmed, phrase);
+            const QString s2 = remoteScan(tab, claudeBox, cur, shippedArmed, phrase);
+            const QString s3 = remoteScan(tab, claudeBox, cur, shippedArmed, phrase, true);
+            const QString s4 = remoteScan(tab, claudeBox, cur, shippedArmed, phrase, true);
+            check("ssh_tab_recheck_box_still_there_answered_again",
+                  s1 == QStringLiteral("1") && s2.isEmpty() && s3 == QStringLiteral("1") && s4 == QStringLiteral("1"));
+            // Gone from the screen: the recheck sends nothing, and the latch is let go.
+            const QVector<QString> after = grid({" (some earlier output)", " ⏺ Done.", "", " > "});
+            const QString s5 = remoteScan(tab, after, 3, shippedArmed, phrase, true);
+            check("ssh_tab_recheck_box_gone_nothing_sent",
+                  s5.isEmpty() && !tab.latchActive && tab.latchSignature.isEmpty());
+        }
+        {
             QSet<QString> off = shippedArmed;
             off.remove(QStringLiteral("claude.proceed"));
             remoteCase("claude_box_phrase_off_not_answered", claudeBox, off, "", "claude.proceed");
@@ -1235,10 +1625,12 @@ int main(int argc, char **argv) {
             while (conpty.size() < 54) conpty.append(QString(80, QLatin1Char(' ')));
             remoteCase("conpty_claude_box_answered", conpty, shippedArmed, "1", "claude.edit");
         }
+        // The MacBook Pro's box over ssh: its lower-case key hints count as key hints.
+        remoteCase("mbp_edit_box_lowercase_key_hints_answered", mbpBox, shippedArmed, "1", "claude.edit");
         struct RemoteScreen { const char *file; const char *wantSent; const char *wantPhrase; };
         // Both Gemini CLI and Copilot CLI ask "Do you trust the files in this
-        // folder?"; with every phrase on, the first in list order -- Gemini CLI's --
-        // is the one found, for either program.
+        // folder?"; each phrase's own answer tells them apart: Gemini CLI's
+        // "Trust folder" is not Copilot CLI's option 1, "Yes".
         const RemoteScreen remoteScreens[] = {
             {"codex-mcp-tool-args",       "\r", "codex.tool"},
             {"codex-mcp-tool-noargs",     "\r", "codex.tool"},
@@ -1246,7 +1638,7 @@ int main(int argc, char **argv) {
             {"copilot-tool-pointer-on-1", "\r", "copilot.tool"},
             {"copilot-tool-pointer-on-2", "",   "copilot.tool"},
             {"copilot-run-command",       "\r", "copilot.command"},
-            {"copilot-trust",             "\r", "gemini.trust"},
+            {"copilot-trust",             "\r", "copilot.trust"},
             {"antigravity-mcp-tool",      "\r", "antigravity.tool"},
             {"antigravity-trust",         "\r", "antigravity.trust"},
             {"gemini-trust",              "\r", "gemini.trust"},
@@ -1539,6 +1931,17 @@ int main(int argc, char **argv) {
             const QString t1 = remoteScan(tab2, withFooter, 1, armed, phrase);
             const QString t2 = remoteScan(tab2, noFooter, 1, armed, phrase);
             check("ssh_tab_claude_answer_then_footer_gone_answered_once", t1 == QStringLiteral("1") && t2.isEmpty());
+            // The Enter lost: on the recheck the box, drawn whole by then and
+            // still there, takes "1", and is latched as a box from then on.
+            RemoteTab tab3;
+            const QString u1 = remoteScan(tab3, noFooter, 1, armed, phrase);
+            const QString u2 = remoteScan(tab3, withFooter, 1, armed, phrase);
+            const QString u3 = remoteScan(tab3, withFooter, 1, armed, phrase, true);
+            const QString u4 = remoteScan(tab3, withFooter, 1, armed, phrase);
+            const QString u5 = remoteScan(tab3, withFooter, 1, armed, phrase, true);
+            check("ssh_tab_delayed_footer_recheck_answers_the_box",
+                  u1 == QStringLiteral("\r") && u2.isEmpty() && u3 == QStringLiteral("1") && u4.isEmpty()
+                  && u5 == QStringLiteral("1") && tab3.latchActive && tab3.fromBox);
             setAutoAnswerPhrases(defaults);
         }
         // A shell line holding a Claude Code footer's words is not its footer.

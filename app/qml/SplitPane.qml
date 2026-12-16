@@ -36,14 +36,15 @@ Item {
 
     property TerminalContainer terminal: null
     // What a leaf shows: "terminal", "browser" for a web page in place of a
-    // terminal, "simulator" for a simulated device's screen, or "android"
-    // for an Android emulator's. A browser, simulator or Android pane starts
-    // no shell and has no session, so no profile, badge or note of its own
-    // either.
+    // terminal, "simulator" for a simulated device's screen, "android" for
+    // an Android emulator's, or "file" for a file. A browser, simulator,
+    // Android or file pane starts no shell and has no session, so no
+    // profile, badge or note of its own either.
     property string paneKind: "terminal"
     readonly property bool isBrowser: isLeaf && paneKind === "browser"
     readonly property bool isSimulator: isLeaf && paneKind === "simulator"
     readonly property bool isAndroid: isLeaf && paneKind === "android"
+    readonly property bool isFile: isLeaf && paneKind === "file"
     // A browser pane's page (browserComponent), as `terminal` is a terminal
     // pane's: it goes with the pane through splits, promotions and swaps.
     property Item browser: null
@@ -56,10 +57,19 @@ Item {
     // where a simulator pane is named below, so is an Android pane, unless
     // it says otherwise.
     property Item android: null
+    // A file pane's view (fileComponent), which goes with its pane as a page
+    // does. A native view over the window as a page is, frozen and dimmed as
+    // one is (_browserFrozen, _browserOpacity); where a browser pane's page
+    // is named below for that, so is a file pane's view.
+    property Item fileView: null
     // Whether this pane, or one inside it, is a simulator or Android pane: the
     // window bar's simulator button is lit while the tab in front has one.
     readonly property bool hasSimulatorPane: isLeaf ? !!simulator || !!android
         : (!!child1 && child1.hasSimulatorPane) || (!!child2 && child2.hasSimulatorPane)
+    // Whether this pane, or one inside it, is a file pane: the window bar's
+    // file button is lit while the tab in front has one.
+    readonly property bool hasFilePane: isLeaf ? !!fileView
+        : (!!child1 && child1.hasFilePane) || (!!child2 && child2.hasFilePane)
     property QtObject paneProfileSettings: null
     // The profile the pane is drawn in: its own, else the window's.
     readonly property QtObject effectiveProfile: paneProfileSettings || terminalWindow.profileSettings
@@ -120,22 +130,22 @@ Item {
     property real paneDim: 0.5
     // The pane's own frame Size and corner Radius (0 to 1 each), set by
     // dragging its frame's corners (frameCornerDrag); -1 for none: the
-    // profile's (a terminal pane's) or Settings' (a browser or simulator
-    // pane's). Saved in the split tree (_saveOwnFrame). A terminal pane
+    // profile's (a terminal pane's) or Settings' (a browser, simulator or
+    // file pane's). Saved in the split tree (_saveOwnFrame). A terminal pane
     // keeps them in its profile (ProfileSettings.paneFrameSize,
-    // paneScreenRadius), which goes with its terminal; a browser or
-    // simulator pane here, in _panelFrameSize and _panelFrameRadius, which
-    // go with its page or device as paneDim does, each until its own in
+    // paneScreenRadius), which goes with its terminal; a browser, simulator
+    // or file pane here, in _panelFrameSize and _panelFrameRadius, which go
+    // with its page, device or file as paneDim does, each until its own in
     // Settings is changed. The new pane of a split starts with neither.
-    readonly property real paneFrameSize: browser || simulator || android ? _panelFrameSize
+    readonly property real paneFrameSize: browser || simulator || android || fileView ? _panelFrameSize
         : paneProfileSettings ? paneProfileSettings.paneFrameSize : -1
-    readonly property real paneFrameRadius: browser || simulator || android ? _panelFrameRadius
+    readonly property real paneFrameRadius: browser || simulator || android || fileView ? _panelFrameRadius
         : paneProfileSettings ? paneProfileSettings.paneScreenRadius : -1
     readonly property bool hasOwnFrame: paneFrameSize >= 0 || paneFrameRadius >= 0
     property real _panelFrameSize: -1
     property real _panelFrameRadius: -1
     function setPaneFrame(size, radius) {
-        if (browser || simulator || android) {
+        if (browser || simulator || android || fileView) {
             _panelFrameSize = size
             _panelFrameRadius = radius
         } else if (paneProfileSettings) {
@@ -160,10 +170,11 @@ Item {
     // browser pane always has one: it is the page's toolbar; so has a
     // simulator pane, for its device and its buttons.
     readonly property bool paneHeaderVisible: isLeaf && _alive
-                                              && (!!parentSplitPane || !!browser || !!simulator || !!android)
+                                              && (!!parentSplitPane || !!browser || !!simulator || !!android
+                                                  || !!fileView)
     // A browser's toolbar is taller, for its buttons and address field, and
-    // a simulator pane's for its buttons.
-    readonly property int _paneHeaderBarHeight: browser || simulator || android ? 36
+    // a simulator or file pane's for its buttons.
+    readonly property int _paneHeaderBarHeight: browser || simulator || android || fileView ? 36
         : Math.max(20, Math.ceil(paneHeaderLabel.implicitHeight) + 8)
     // The top border of the pane's screen frame. The header sits on it, so the
     // frame stays as thick at the top as at the bottom; only a border thinner
@@ -172,8 +183,8 @@ Item {
     // is drawn at (paneArea).
     readonly property real _frameSideBorder: {
         var ps = effectiveProfile
-        // A page or a simulated screen has no screen frame.
-        if (browser || simulator || android || !ps || !(ps.frameSize > 0)) return 0
+        // A page, a simulated screen or a file has no screen frame.
+        if (browser || simulator || android || fileView || !ps || !(ps.frameSize > 0)) return 0
         return Utils.frameSideBorder(ps.frameSize, terminalWindow.normalizedWindowScale,
                                      paneArea.width, paneArea.height)
     }
@@ -197,7 +208,7 @@ Item {
     // is back in its place.
     readonly property int paneHeaderHeight: paneHeaderVisible
                                             && (paneHeaderShown || !!browser || !!simulator || !!android
-                                                || _expandDrawn)
+                                                || !!fileView || _expandDrawn)
                                             && !_paneHeaderOnFrame
                                             ? Math.ceil(_paneHeaderBarHeight - _frameTopBorder) : 0
     // The room a simulator or Android pane's footer (simulatorFooter) takes
@@ -231,6 +242,7 @@ Item {
         if (browser) return browser.startPageShown ? qsTr("Start Page") : (browser.title || browser.address)
         if (simulator) return simulator.shownName
         if (android) return android.shownName
+        if (fileView) return fileView.title
         if (!terminal) return ""
         return terminalTabs.paneAutoTitle(terminal.title, terminal.currentDir,
                                           terminal.foregroundProcessName, terminal.foregroundProcessLabel)
@@ -303,6 +315,20 @@ Item {
         return _rootPane()._androidComponent.createObject(parentItem, props)
     }
     readonly property Component _androidComponent: androidComponent
+
+    /// A file pane's view, made by the root as terminals are, showing the
+    /// file at `path` from line `line` (1 on; 0 for its start), or a new
+    /// file not saved yet for a `path` of "", with properties `props` (a
+    /// restored pane's explorer's, the AI tool's that opened it: openedBy
+    /// and openedOrder, see fileComponent) set as it is made.
+    function _createFile(parentItem, path, line, props) {
+        var f = _rootPane()._fileComponent.createObject(parentItem, props || {})
+        if (!f) return null
+        if (path) f.openFile(path, line || 0)
+        else f.newFile()
+        return f
+    }
+    readonly property Component _fileComponent: fileComponent
 
     // The page is a native view drawn over the whole window: nothing QML draws
     // covers it, so it is frozen (shown as a still picture in the scene) while
@@ -481,7 +507,9 @@ Item {
     // top edge to its bottom, keeping its own left and right; "whole" over
     // the whole tab, the sidebar left out. "wide" and "tall" also go one pane
     // at a time (_expandStepTo): with Option or Command held on the glyph,
-    // or the Pane menu's Expand One Pane items. Only the
+    // or the Pane menu's Expand One Pane items; and a pane stepped both ways
+    // keeps both ("both"): one pane right, then one down, covers the pane
+    // beside, the one below and the corner between them. Only the
     // pane's own items reach past its place (paneArea, the terminal's and the
     // page's margins): the panes it covers keep their places and sizes, so
     // their terminals are not moved or resized. Its own terminal takes the
@@ -507,16 +535,16 @@ Item {
     // back, in the order they were expanded or got the focus: the last is
     // drawn over the others where they cross (_restack).
     property var _drawnPanes: []
-    // On a leaf drawn past its place: how it is expanded, "wide", "tall" or
-    // "whole"; "" on its way back. What its glyphs show; set as it sets out.
+    // On a leaf drawn past its place: how it is expanded, "wide", "tall",
+    // "both" of them or "whole"; "" on its way back. What its glyphs show;
+    // set as it sets out.
     property string _expandMode: ""
-    // On it, for "wide" and "tall": how many panes it covers that way before
-    // it (left, above) and after it (right, below), each one step
-    // (_expandRun); -1 for all of them, to the tab's edge, as the glyph
-    // clicked with no key held, its menu item, its key and the expand lock
-    // expand it. Set with _expandMode.
-    property int _expandBefore: -1
-    property int _expandAfter: -1
+    // On it, for "wide", "tall" and "both": how many panes it covers on each
+    // side, { left, right, up, down }, each one step (_expandRun); -1 for all
+    // of them, to the tab's edge, as the glyph clicked with no key held, its
+    // menu item and its key expand it. Null for "whole" and "". Set with
+    // _expandMode, always to a new object.
+    property var _expandOver: null
     // On the root: the items _restack raised over their siblings, each leaf
     // drawn past its place and each item above it up to the root, with the
     // z each had.
@@ -558,15 +586,19 @@ Item {
         if (_expandMode === "") return _restInRoot
         var root = _rootPane()
         if (_expandMode === "whole") return Qt.rect(0, 0, root.width, root.height)
+        // Its own edges the way it is not expanded: a shortened pane's too.
         var r = _rectInRoot
-        if (_expandMode === "tall") {
-            var top = root._expandReach(splitPaneRoot, false, false)
-            return Qt.rect(r.x, top, r.width, root._expandReach(splitPaneRoot, false, true) - top)
+        var left = r.x, right = r.x + r.width
+        var top = r.y + _topCut, bottom = r.y + r.height - _heightCut
+        if (_expandMode !== "tall") {
+            left = root._expandReach(splitPaneRoot, true, false)
+            right = root._expandReach(splitPaneRoot, true, true)
         }
-        // Its own top and bottom, a shortened pane's too.
-        var left = root._expandReach(splitPaneRoot, true, false)
-        return Qt.rect(left, r.y + _topCut, root._expandReach(splitPaneRoot, true, true) - left,
-                       r.height - _topCut - _heightCut)
+        if (_expandMode !== "wide") {
+            top = root._expandReach(splitPaneRoot, false, false)
+            bottom = root._expandReach(splitPaneRoot, false, true)
+        }
+        return Qt.rect(left, top, right - left, bottom - top)
     }
     readonly property rect _expandShown: {
         var to = _expandTarget, t = _expandProgress
@@ -586,22 +618,25 @@ Item {
                        Math.max(a.y + a.height, b.y + b.height) - y)
     }
     // How this leaf is expanded, as its glyphs show it: "wide", "tall",
-    // "whole", or "" while it is not (or is going back).
+    // "both", "whole", or "" while it is not (or is going back).
     readonly property string expandedMode: _expandDrawn ? _expandMode : ""
+    // Expanded over panes beside it, and over panes above or below it.
+    readonly property bool _expandedWide: expandedMode === "wide" || expandedMode === "both"
+    readonly property bool _expandedTall: expandedMode === "tall" || expandedMode === "both"
     // This leaf is drawn past its place: expanded, or going back.
     readonly property bool _expandDrawn: isLeaf && _alive && !!parentSplitPane
-                                         && (!!terminal || !!browser || !!simulator || !!android)
+                                         && (!!terminal || !!browser || !!simulator || !!android || !!fileView)
                                          && _rootPane()._drawnPanes.indexOf(splitPaneRoot) >= 0
     // This leaf's place in its tab's root pane, worked out where it is
-    // needed: for a terminal, browser, simulator or Android pane of a split
-    // (its expand glyphs), for every pane while one is drawn past its place
+    // needed: for a terminal, browser, simulator, Android or file pane of a
+    // split (its expand glyphs), for every pane while one is drawn past its place
     // (_coveredByExpandedPane), and for a shortened one (the root's
     // _roomRects). Each item above it is read, so it follows the dividers
     // and the window.
     readonly property rect _rectInRoot: {
         var root = _rootPane()
         if (!isLeaf || !parentSplitPane
-                || !(terminal || browser || simulator || android || root._drawnPanes.length > 0
+                || !(terminal || browser || simulator || android || fileView || root._drawnPanes.length > 0
                      || paneHeightShare < 1 || paneTopShare > 0))
             return Qt.rect(0, 0, width, height)
         var x = 0, y = 0
@@ -632,8 +667,8 @@ Item {
         var s = _expandShown, r = _rectInRoot
         return Math.max(-_heightCut, s.y + s.height - r.y - r.height) + slide
     }
-    // Which expand glyphs apply: "whole" to a terminal, browser, simulator
-    // or Android pane of a split, "wide" to one with a pane beside it, "tall" to one
+    // Which expand glyphs apply: "whole" to a terminal, browser, simulator,
+    // Android or file pane of a split, "wide" to one with a pane beside it, "tall" to one
     // with a pane above or below it. A pane as high as the tab has no
     // "wide", and one as wide as the tab no "tall": either would cover the
     // tab all the same, as "whole" does; unless it has more than one pane
@@ -641,7 +676,7 @@ Item {
     // (_expandStepTo), and "whole" does not. Two panes side by side, or
     // stacked, show "whole" alone.
     readonly property bool _canExpandWhole: isLeaf && _alive && !!parentSplitPane
-                                            && (!!terminal || !!browser || !!simulator || !!android)
+                                            && (!!terminal || !!browser || !!simulator || !!android || !!fileView)
     readonly property bool _canExpandWide: _canExpandAlong(true)
     readonly property bool _canExpandTall: _canExpandAlong(false)
     /// Whether "wide" (`horizontal`) or "tall" applies to this pane
@@ -1014,11 +1049,17 @@ Item {
 
     /// The expand glyph `mode` ("wide", "tall" or "whole") of pane `leaf`
     /// (called on root): the pane is expanded so, or goes back to its place
-    /// when it is already. Another glyph's way switches to this one. Another
-    /// pane expanded stays so (_expandPane).
+    /// when it is already. Another glyph's way switches to this one. Expanded
+    /// "both" ways, "wide" or "tall" puts back that way alone, and the other
+    /// stays. Another pane expanded stays so (_expandPane).
     function toggleExpanded(leaf, mode) {
         if (leaf && leaf.expandedMode !== "" && leaf.expandedMode === mode) _retractPane(leaf, true)
-        else _expandPane(leaf, mode)
+        else if (leaf && leaf.expandedMode === "both" && mode !== "whole") {
+            var now = leaf._expandOver, wide = mode === "wide"
+            _showExpanded(leaf, wide ? "tall" : "wide",
+                          { left: wide ? 0 : now.left, right: wide ? 0 : now.right,
+                            up: wide ? now.up : 0, down: wide ? now.down : 0 }, false)
+        } else _expandPane(leaf, mode)
     }
 
     /// The panes beside pane `leaf` along "wide" (`horizontal`) or "tall",
@@ -1063,7 +1104,8 @@ Item {
     /// above that pane is read, as for _rectInRoot, so it follows the
     /// dividers and the window.
     function _expandReach(leaf, horizontal, atEnd) {
-        var count = atEnd ? leaf._expandAfter : leaf._expandBefore
+        var over = leaf._expandOver
+        var count = !over ? 0 : horizontal ? (atEnd ? over.right : over.left) : (atEnd ? over.down : over.up)
         var size = horizontal ? width : height
         if (count < 0) return atEnd ? size : 0
         var run = _expandRun(leaf, horizontal)
@@ -1080,19 +1122,20 @@ Item {
     /// pane it covers on the other side, if it covers one; else it covers
     /// the next pane its way. So each way moves the expansion that way, and
     /// a pane with panes on both sides grows toward one, then the other.
-    /// From the pane's place unless it is expanded that way now, in part or
-    /// all the way. Returns { before, after, back }: the panes it covers then
-    /// on each side (both 0: back in its place), and whether the step gave
-    /// one back; null when it can do nothing.
+    /// What it covers the other way, beside it for a step up or down, above
+    /// and below it for one left or right, stays. From the pane's place
+    /// while it is not expanded, or is over the whole tab. Returns { over,
+    /// back }: the panes it covers then on each side (_expandOver; all 0:
+    /// back in its place), and whether the step gave one back; null when it
+    /// can do nothing.
     function _expandStepTo(leaf, horizontal, toEnd) {
         if (!leaf || !leaf._canExpandWhole) return null
         var run = _expandRun(leaf, horizontal)
-        var b = 0, a = 0
-        if (leaf.expandedMode === (horizontal ? "wide" : "tall")) {
-            var now = _expandCounts(run, leaf._expandBefore, leaf._expandAfter)
-            b = now.before
-            a = now.after
-        }
+        var over = leaf.expandedMode !== "" ? leaf._expandOver : null
+        if (!over) over = { left: 0, right: 0, up: 0, down: 0 }
+        var now = horizontal ? _expandCounts(run, over.left, over.right)
+                             : _expandCounts(run, over.up, over.down)
+        var b = now.before, a = now.after
         var back = toEnd ? b > 0 : a > 0
         if (toEnd) {
             if (b > 0) b--
@@ -1103,26 +1146,30 @@ Item {
             else if (b < run.before.length) b++
             else return null
         }
-        return { before: b, after: a, back: back }
+        return { over: horizontal ? { left: b, right: a, up: over.up, down: over.down }
+                                  : { left: over.left, right: over.right, up: b, down: a },
+                 back: back }
     }
 
-    /// Pane `leaf` expanded `mode` over `before` and `after` panes each side
-    /// (_expandPane), or, for mode "" or where it cannot be, back in its
-    /// place (called on root): at once with `instant`, else moving there.
-    /// How TerminalTabs ends a step (stepPaneExpanded), a restore
-    /// (restorePaneExpanded) and the expand lock let go
-    /// (_releaseExpandLock). Any other pane stays as it is.
-    function _showExpanded(leaf, mode, before, after, instant) {
-        if (mode !== "" && _expandPane(leaf, mode, instant === true, before, after)) return
+    /// Pane `leaf` expanded `mode` over the panes `over` says (_expandPane),
+    /// or, for mode "" or where it cannot be, back in its place (called on
+    /// root): at once with `instant`, else moving there. How TerminalTabs
+    /// ends a step (stepPaneExpanded), a restore (restorePaneExpanded) and
+    /// the expand lock let go (_releaseExpandLock). Any other pane stays as
+    /// it is.
+    function _showExpanded(leaf, mode, over, instant) {
+        if (mode !== "" && _expandPane(leaf, mode, instant === true, over)) return
         _retractPane(leaf, instant !== true)
     }
 
-    /// Whether pane `leaf`, expanded "wide" (`horizontal`) or "tall" over
-    /// `before` and `after` panes (-1 for every one), covers any.
-    function _expandStepCovers(leaf, horizontal, before, after) {
-        if (!leaf._canExpandWhole) return false
-        var n = _expandCounts(_expandRun(leaf, horizontal), before, after)
-        return n.before + n.after > 0
+    /// How pane `leaf` is expanded when it covers the panes `over` says
+    /// (_expandOver): "wide", "tall", "both", or "" when it covers none.
+    function _expandModeOf(leaf, over) {
+        if (!leaf._canExpandWhole) return ""
+        var across = _expandCounts(_expandRun(leaf, true), over.left, over.right)
+        var along = _expandCounts(_expandRun(leaf, false), over.up, over.down)
+        var wide = across.before + across.after > 0, tall = along.before + along.after > 0
+        return wide && tall ? "both" : wide ? "wide" : tall ? "tall" : ""
     }
 
     /// Move pane `leaf` over others, as `mode` says (called on root), from
@@ -1133,19 +1180,24 @@ Item {
     /// so, under this one where they cross, unless it cannot be drawn so: it
     /// goes back at once then (_restack). With `instant`, it is drawn where
     /// it goes from the start (the expand lock's: TerminalTabs._expandLockTab,
-    /// and _releaseExpandLock in the tabs not shown). "wide" and "tall" over
-    /// `before` and `after` panes each side (_expandBefore, _expandAfter),
-    /// all of them when not given: a step (_expandStepTo) is taken wherever
-    /// the pane has panes that way, whether its glyph shows or not, as long
-    /// as it covers one.
-    function _expandPane(leaf, mode, instant, before, after) {
+    /// and _releaseExpandLock in the tabs not shown). With `over`, not for
+    /// "whole", over the panes it says (_expandOver), and so the way they
+    /// make it (_expandModeOf); without, "wide" and "tall" over every pane
+    /// that way. A step (_expandStepTo) is taken wherever the pane has panes
+    /// that way, whether its glyph shows or not, as long as it covers one.
+    function _expandPane(leaf, mode, instant, over) {
         if (!leaf || leaf._rootPane() !== splitPaneRoot || _rearrangeBlocked()) return false
-        var b = mode === "whole" || before === undefined ? -1 : before
-        var a = mode === "whole" || after === undefined ? -1 : after
-        if (!(mode === "whole" ? leaf._canExpandWhole
-              : mode !== "wide" && mode !== "tall" ? false
-              : b >= 0 || a >= 0 ? _expandStepCovers(leaf, mode === "wide", b, a)
-              : mode === "wide" ? leaf._canExpandWide : leaf._canExpandTall)) return false
+        if (mode === "whole") {
+            if (!leaf._canExpandWhole) return false
+            over = null
+        } else if (over) {
+            mode = _expandModeOf(leaf, over)
+            if (mode === "") return false
+        } else {
+            if (!(mode === "wide" ? leaf._canExpandWide : mode === "tall" && leaf._canExpandTall)) return false
+            over = mode === "wide" ? { left: -1, right: -1, up: 0, down: 0 }
+                                   : { left: 0, right: 0, up: -1, down: -1 }
+        }
         // A pane sliding in or growing is drawn where it goes first.
         _settleSlides()
         // A pane expanded that this one crosses, put back at once (_restack),
@@ -1159,7 +1211,7 @@ Item {
         var held = []
         var leaves = allLeaves()
         for (var i = 0; i < leaves.length; i++) {
-            if (leaves[i].browser && leaves[i]._browserFrozen) {
+            if ((leaves[i].browser || leaves[i].fileView) && leaves[i]._browserFrozen) {
                 leaves[i]._frozenHeld = true
                 held.push(leaves[i])
             }
@@ -1174,8 +1226,7 @@ Item {
         leaf._expandFrom = from
         leaf._expandProgress = 0
         leaf._expandMode = mode
-        leaf._expandBefore = b
-        leaf._expandAfter = a
+        leaf._expandOver = over
         // Over every other one, where they cross.
         _drawnPanes = _drawnPanes.filter(function(p) { return p !== leaf }).concat([leaf])
         // At once, it still takes a move's time to get there, in name: its
@@ -1193,13 +1244,13 @@ Item {
         // pane expanded before, put back under this one, is one: it froze
         // only now.
         if (instant === true) {
-            var t = leaf._expandTarget, all = allLeaves()
-            for (var k = 0; k < all.length; k++) {
-                var under = all[k], r = under._expandDrawn ? under._expandShown : under._rectInRoot
-                if (under !== leaf && under.browser && under._browserFrozen
+            var t = leaf._expandTarget, panes = allLeaves()
+            for (var k = 0; k < panes.length; k++) {
+                var under = panes[k], r = under._expandDrawn ? under._expandShown : under._rectInRoot
+                if (under !== leaf && (under.browser || under.fileView) && under._browserFrozen
                         && r.x >= t.x - 0.5 && r.y >= t.y - 0.5
                         && r.x + r.width <= t.x + t.width + 0.5 && r.y + r.height <= t.y + t.height + 0.5)
-                    under.browser.hideUnderCover()
+                    (under.browser || under.fileView).hideUnderCover()
             }
         }
         return true
@@ -1224,8 +1275,7 @@ Item {
         leaf._expandFrom = from
         leaf._expandProgress = 0
         leaf._expandMode = ""
-        leaf._expandBefore = -1
-        leaf._expandAfter = -1
+        leaf._expandOver = null
         _restack()
         leaf._startExpandMotion()
     }
@@ -1251,8 +1301,7 @@ Item {
     function _dropExpanded(leaf) {
         leaf._stopExpandMotion()
         leaf._expandMode = ""
-        leaf._expandBefore = -1
-        leaf._expandAfter = -1
+        leaf._expandOver = null
         leaf._expandProgress = 1
         _drawnPanes = _drawnPanes.filter(function(p) { return p !== leaf })
         leaf._expandMoving = false
@@ -1504,6 +1553,26 @@ Item {
         return true
     }
 
+    /// A file clicked (Settings > Editor > Open files in an editor pane) or
+    /// dropped in this pane's terminal, or opened beside from this file pane's
+    /// explorer: shown in its tab's file pane that has it open, at line `line`
+    /// when there is one, or else in a new file pane beside this pane. False
+    /// when it could be shown in neither.
+    function _openFileBeside(path, line) {
+        var leaves = _rootPane().allLeaves()
+        for (var i = 0; i < leaves.length; i++) {
+            var f = leaves[i].fileView
+            if (f && leaves[i]._alive && f.path === path) {
+                _rootPane().focusPane(leaves[i])
+                if (line > 0) f.showLine(line)
+                return true
+            }
+        }
+        if (!split(Qt.Horizontal, { paneKind: "file", path: path, line: line || 0 })) return false
+        terminalTabs.broadcastAllTabMetadata()
+        return true
+    }
+
     function _getSplitPaneComponent() {
         if (!_splitPaneComponentCache)
             _splitPaneComponentCache = Qt.createComponent("SplitPane.qml")
@@ -1534,13 +1603,13 @@ Item {
     }
     // The AI tool it is handed over to, as the tab strip's marker takes it:
     // [{ session, ownerTitle }], empty when it is not handed over. Its header
-    // and its card in the tab sidebar show it. A browser, simulator or
-    // Android pane's is the AI tool that opened it, was handed it or borrows
+    // and its card in the tab sidebar show it. A browser, simulator, Android
+    // or file pane's is the AI tool that opened it, was handed it or borrows
     // its device (openedBy), while that tool's session runs in a tab
     // (appRoot.paneHolder); its session is "", as such a pane has no Take
     // Back from AI.
     readonly property var handedOver: {
-        var page = browser || simulator || android
+        var page = browser || simulator || android || fileView
         if (page) {
             var holder = page.openedBy !== "" ? appRoot.paneHolder(page.openedBy) : null
             return holder ? [{ session: "", ownerTitle: holder.title }] : []
@@ -1707,6 +1776,13 @@ Item {
             if (showBorder !== false && leaves.length > 1)
                 leaf.flashBorder()
         }
+        // A file pane: its view takes the keyboard, for its editor.
+        if (leaf && leaf.fileView && leaf._alive) {
+            leaf.fileView.forceActiveFocus()
+            _emitMainSignals(mainLeaf())
+            if (showBorder !== false && leaves.length > 1)
+                leaf.flashBorder()
+        }
     }
 
     // Push a pane's profile to the window-level profileSettings (and appSettings)
@@ -1794,6 +1870,13 @@ Item {
             focusedForegroundProcessChanged("", "")
             return
         }
+        if (leaf && leaf.fileView) {
+            // A file: its name, and no folder or program.
+            focusedTitleChanged(leaf.fileView.title)
+            focusedCurrentDirChanged("")
+            focusedForegroundProcessChanged("", "")
+            return
+        }
         if (!leaf || !leaf.terminal) return
         focusedTitleChanged(leaf.terminal.title || "")
         focusedCurrentDirChanged(leaf.terminal.currentDir || "")
@@ -1813,6 +1896,8 @@ Item {
             leaf.simulator.forceActiveFocus()
         else if (leaf && leaf.android)
             leaf.android.forceActiveFocus()
+        else if (leaf && leaf.fileView)
+            leaf.fileView.forceActiveFocus()
     }
 
     // While split() builds the new pane: its terminal's start runs a nested
@@ -1831,7 +1916,7 @@ Item {
     // `before` puts the new pane first, above (or left of) this one: the room
     // above a shortened pane (_paneInRoom).
     function split(orientation, newTermProps, keepFocus, before) {
-        if (!isLeaf || !(terminal || browser || simulator || android) || _splitting) return null
+        if (!isLeaf || !(terminal || browser || simulator || android || fileView) || _splitting) return null
         _splitting = true
         try {
             return _splitNow(orientation, newTermProps, keepFocus, before === true)
@@ -1856,9 +1941,11 @@ Item {
         var existingBrowser = browser
         var existingSimulator = simulator
         var existingAndroid = android
+        var existingFile = fileView
         // What this pane shows, which its first half keeps: its terminal, its
-        // page or its simulated or emulated screen.
+        // page, its simulated or emulated screen or its file.
         var existingContent = existingTerminal || existingBrowser || existingSimulator || existingAndroid
+                              || existingFile
         var existingProfile = paneProfileSettings
         var wrapper = _terminalWrapper
         // Side by side, both halves keep a shortened pane's top and bottom;
@@ -1912,6 +1999,10 @@ Item {
             c1.paneKind = "simulator"
             c1.simulator = existingSimulator
             _rootPane()._connectSimulatorToPane(existingSimulator, c1)
+        } else if (existingFile) {
+            c1.paneKind = "file"
+            c1.fileView = existingFile
+            _rootPane()._connectFileToPane(existingFile, c1)
         } else {
             c1.paneKind = "android"
             c1.android = existingAndroid
@@ -1925,6 +2016,7 @@ Item {
             wrapper.browser = null
             wrapper.simulator = null
             wrapper.android = null
+            wrapper.fileView = null
             wrapper.paneProfileSettings = null
             wrapper.visible = false
             wrapper.destroy()
@@ -1981,6 +2073,17 @@ Item {
             // An AVD asked for is shown as one picked is: booted if no
             // emulator runs it, and remembered.
             if (termProps.avd) c2.android.showDevice(termProps.avd)
+        } else if (termProps.paneKind === "file") {
+            // A file: no profile, terminal or shell either, as a web page.
+            // `path` "" is a new file, not saved yet.
+            c2.paneKind = "file"
+            c2.paneName = (typeof termProps.paneName === "string") ? termProps.paneName : ""
+            c2.paneDim = paneDim
+            c2.paneHeaderShown = headerShown
+            c2.fileView = _createFile(c2, termProps.path || "", termProps.line || 0,
+                                      termProps.openedBy ? { openedBy: termProps.openedBy,
+                                                             openedOrder: termProps.openedOrder || 0 } : {})
+            _rootPane()._connectFileToPane(c2.fileView, c2)
         } else {
             // The new pane takes this one's profile, unless it comes with one of
             // its own: a closed pane put back (TerminalTabs._reopenClosedPane).
@@ -2042,6 +2145,7 @@ Item {
         browser = null
         simulator = null
         android = null
+        fileView = null
         paneKind = "terminal"  // c1 shows what this pane showed
         _terminalWrapper = null
         paneName = ""          // moved to c1 with the terminal
@@ -2078,6 +2182,18 @@ Item {
         return c2
     }
 
+    /// Ask about each file of this tab with changes not saved (called on
+    /// root), as closing its pane does (closePane): false when one of the
+    /// questions was cancelled, and nothing is to close.
+    function confirmUnsavedFiles() {
+        var leaves = allLeaves()
+        for (var i = 0; i < leaves.length; i++) {
+            var f = leaves[i].fileView
+            if (f && leaves[i]._alive && f.modified && f.askToSave() < 0) return false
+        }
+        return true
+    }
+
     // Close the currently focused pane (called on root)
     function closeFocusedPane() {
         closePane(focusedLeaf())
@@ -2091,6 +2207,10 @@ Item {
             tabCloseRequested()
             return
         }
+        // A file with changes not saved: Save, Don't Save or Cancel. The
+        // question runs a nested event loop, in which the pane can go.
+        if (leaf.fileView && leaf.fileView.askToSave() < 0) return
+        if (!leaf._alive) return
         // Closing ONE pane of a split destroys its session, so its note goes
         // with it -- the same bargain as closing a tab, and it deserves the same
         // question. A note not known yet is not none: it is asked for first, and
@@ -2180,6 +2300,7 @@ Item {
             browser = survivor.browser
             simulator = survivor.simulator
             android = survivor.android
+            fileView = survivor.fileView
             paneKind = survivor.paneKind
             paneProfileSettings = survivor.paneProfileSettings
             // The name goes with the terminal. When this makes it its tab's
@@ -2217,6 +2338,12 @@ Item {
                 survivor.paneKind = "terminal"
                 _rootPane()._connectAndroidToPane(android, splitPaneRoot)
             }
+            if (fileView) {
+                // Nor a file pane's.
+                survivor.fileView = null
+                survivor.paneKind = "terminal"
+                _rootPane()._connectFileToPane(fileView, splitPaneRoot)
+            }
         } else {
             // Branch promotion: wrap survivor so its terminal descendants never move
             _reparentAsWrapper(survivor)
@@ -2250,6 +2377,8 @@ Item {
                 leaves[i].simulator.visible = true
             if (leaves[i].android)
                 leaves[i].android.visible = true
+            if (leaves[i].fileView)
+                leaves[i].fileView.visible = true
         }
         if (focused === survivor && survivorWasLeaf) focused = splitPaneRoot
         if (keepFocus && (!root.shouldHaveFocus || (focused && root._keyboardElsewhere()))) {
@@ -2336,6 +2465,12 @@ Item {
             node.android.visible = false
             node.android.destroy()
         }
+        if (node.fileView) {
+            if (node.fileView._connectionToken)
+                node.fileView._connectionToken.valid = false
+            node.fileView.visible = false
+            node.fileView.destroy()
+        }
         if (node.paneProfileSettings) node.paneProfileSettings.destroy()
     }
 
@@ -2386,7 +2521,7 @@ Item {
     /// a simulated screen.
     function _isSplitLeafOfThisTab(leaf) {
         return !!(leaf && leaf.isLeaf && leaf._alive
-                  && (leaf.terminal || leaf.browser || leaf.simulator || leaf.android)
+                  && (leaf.terminal || leaf.browser || leaf.simulator || leaf.android || leaf.fileView)
                   && leaf.parentSplitPane && leaf._rootPane() === splitPaneRoot)
     }
 
@@ -2414,8 +2549,8 @@ Item {
         var ratio = siblings ? a.parentSplitPane._splitRatio() : 0
         // What each pane shows, its terminal, its page or its simulated
         // screen, goes with it.
-        var ta = a.terminal || a.browser || a.simulator || a.android
-        var tb = b.terminal || b.browser || b.simulator || b.android
+        var ta = a.terminal || a.browser || a.simulator || a.android || a.fileView
+        var tb = b.terminal || b.browser || b.simulator || b.android || b.fileView
         var focusedContent = a.isFocused ? ta : (b.isFocused ? tb : null)
         var badgeA = a.paneBadgeCount, badgeB = b.paneBadgeCount
         var idleA = { pending: a._aaIdlePending(), badged: a._aaIdleBadged }
@@ -2457,6 +2592,7 @@ Item {
         swap("browser")
         swap("simulator")
         swap("android")
+        swap("fileView")
         // No previous owner, so nothing is transferred; each pane publishes
         // the flag its terminal already had.
         _connectContentToPane(ta, b)
@@ -3238,6 +3374,7 @@ Item {
         wrapper.browser = null
         wrapper.simulator = null
         wrapper.android = null
+        wrapper.fileView = null
         wrapper.paneProfileSettings = null
         wrapper.visible = false
         wrapper.destroy()
@@ -3291,6 +3428,39 @@ Item {
             if (isMainPane)
                 page.isMainPane = true
             return page
+        }
+        if (isLeaf && fileView) {
+            // A file: where it is, and what is the pane's own; no session.
+            // Its changes not saved are not kept: closing the pane, its tab
+            // or its window, or quitting, asks about them first. A new file
+            // never saved comes back new and empty.
+            var doc = {
+                "type": "leaf",
+                "kind": "file",
+                "path": fileView.path,
+                "isFocused": isFocused
+            }
+            // Its explorer: shown or not, how wide, at which folder.
+            if (fileView.explorerShown || fileView.explorerRoot !== "")
+                doc.explorer = {
+                    "shown": fileView.explorerShown,
+                    "width": fileView.explorerWidth,
+                    "root": fileView.explorerRoot
+                }
+            // An AI tool's pane also keeps whose it is, as a page does.
+            if (fileView.openedBy !== "") {
+                doc.openedBy = fileView.openedBy
+                doc.openedOrder = fileView.openedOrder
+            }
+            if (paneName !== "")
+                doc.paneName = paneName
+            doc.paneDim = paneDim
+            _saveOwnFrame(doc)
+            _saveOwnHeight(doc)
+            doc.paneHeaderShown = paneHeaderShown
+            if (isMainPane)
+                doc.isMainPane = true
+            return doc
         }
         if (isLeaf && simulator) {
             // A simulated device: which one, by its identifier, with its name
@@ -3419,6 +3589,7 @@ Item {
             if (leaves[i].browser) return true   // a page open is worth keeping
             if (leaves[i].simulator) return true // so is a simulated device
             if (leaves[i].android) return true   // and an emulated one
+            if (leaves[i].fileView) return true  // and a file
             var t = leaves[i].terminal
             if (!t) continue
             if (t.hasActiveProcess()) return true
@@ -3744,6 +3915,10 @@ Item {
             if (!token.valid) return
             pane._openWebLink(url)
         })
+        t.fileOpenRequested.connect(function(path, line) {
+            if (!token.valid) return
+            pane._openFileBeside(path, line)
+        })
 
         // SAMPLE the note state once, now that we are listening for changes to
         // it. Connecting a signal says nothing about the value it already has,
@@ -3831,11 +4006,50 @@ Item {
         })
     }
 
-    /// Wire `content`, what leaf `pane` shows now (its terminal, page or
-    /// simulated or emulated screen), to it.
+    /// Wire file view `f` to `pane`, the leaf showing it, as a page is
+    /// (_connectBrowserToPane).
+    function _connectFileToPane(f, pane) {
+        f._owningPane = pane
+        var token = { valid: true }
+        if (f._connectionToken) f._connectionToken.valid = false
+        f._connectionToken = token
+        // A click in the view gave it the keyboard: its item takes the focus,
+        // and its pane the tab's.
+        f.pageFocused.connect(function() {
+            if (!token.valid) return
+            f.forceActiveFocus()
+            if (!pane.isFocused) pane._rootPane().focusPane(pane)
+        })
+        // Saved As another file, or another opened in it: the tab's title
+        // follows, should it be its main pane.
+        f.pathChanged.connect(function() {
+            if (!token.valid) return
+            var root = pane._rootPane()
+            var leaf = root.mainLeaf()
+            if (leaf && leaf.fileView === f)
+                root.focusedTitleChanged(f.title)
+        })
+        // Files dropped on it after the first, which it opens itself: each
+        // as a file opened from outside is (main.qml openFileFromOutside).
+        f.filesDropped.connect(function(paths) {
+            if (!token.valid) return
+            for (var i = 0; i < paths.length; i++)
+                appRoot.openFileFromOutside(paths[i])
+        })
+        // A file its explorer opens beside it (Command- or Option-click, Open
+        // in New Pane): in a file pane next to it, or the one with it open.
+        f.openBeside.connect(function(path) {
+            if (!token.valid) return
+            pane._openFileBeside(path, 0)
+        })
+    }
+
+    /// Wire `content`, what leaf `pane` shows now (its terminal, page,
+    /// simulated or emulated screen or file), to it.
     function _connectContentToPane(content, pane) {
         if (pane.terminal === content) _connectTerminalToPane(content, pane)
         else if (pane.browser === content) _connectBrowserToPane(content, pane)
+        else if (pane.fileView === content) _connectFileToPane(content, pane)
         else if (pane.android === content) _connectAndroidToPane(content, pane)
         else _connectSimulatorToPane(content, pane)
     }
@@ -3900,9 +4114,13 @@ Item {
         // or Automatic, as macOS's appearance is. A simulator pane's header
         // is drawn as a browser's toolbar, as Settings > Simulator > Pane says,
         // and so is an Android pane's.
+        // A file pane's, as a browser's toolbar, dark or light as the
+        // file's background is (fileComponent).
         readonly property bool _toolbar: !!splitPaneRoot.browser || !!splitPaneRoot.simulator || !!splitPaneRoot.android
+                                         || !!splitPaneRoot.fileView
         readonly property bool darkBackground: splitPaneRoot.simulator || splitPaneRoot.android ? appRoot.simulatorPaneDark
                                              : splitPaneRoot.browser ? appRoot.browserDark
+                                             : splitPaneRoot.fileView ? Utils.isDark(splitPaneRoot.fileView.backgroundColor)
                                              : Utils.isDark(frameColor)
         readonly property color barColor: _toolbar ? (darkBackground ? "#39393b" : "#ffffff") : frameColor
         // The screen's text colour, unless the frame is too close to it to
@@ -3948,10 +4166,12 @@ Item {
 
         // A browser pane shows no title: its address field takes the room. A
         // simulator pane's is its device menu (simulatorDeviceButton), an
-        // Android pane's its AVD menu (androidDeviceButton).
+        // Android pane's its AVD menu (androidDeviceButton), a file pane's
+        // its file's name (fileTitle).
         Text {
             id: paneHeaderLabel
             visible: !splitPaneRoot.browser && !splitPaneRoot.simulator && !splitPaneRoot.android
+                     && !splitPaneRoot.fileView
             anchors.left: parent.left
             anchors.right: paneHeaderRepo.visible ? paneHeaderRepo.left : paneHeaderGlyphs.left
             anchors.leftMargin: splitPaneRoot._paneHeaderTitleInset
@@ -4274,7 +4494,7 @@ Item {
                             }
                             if (g.keys === Utils.expandStepBoth) {
                                 var shown = splitPaneRoot.expandedMode
-                                return shown === "whole" ? qsTr("Restore Pane Size")
+                                return shown === "whole" || shown === "both" ? qsTr("Restore Pane Size")
                                      : shown === "tall" || (shown === "" && !wide) ? qsTr("Restore Pane Height")
                                      : qsTr("Restore Pane Width")
                             }
@@ -4884,6 +5104,242 @@ Item {
             }
         }
 
+        // A file pane's Show Files or Hide Files, at the header's far left as
+        // a Finder or Xcode window's sidebar button is: its file explorer
+        // (FilePaneView.explorerShown), lit while it shows, sliding in or out
+        // (toggleExplorer). Never left out for a narrow header (fileFit).
+        BrowserButton {
+            id: fileFilesButton
+            readonly property bool shown: !!splitPaneRoot.fileView && splitPaneRoot.fileView.explorerShown
+            visible: !!splitPaneRoot.fileView
+            anchors.left: parent.left
+            anchors.leftMargin: 6
+            anchors.verticalCenter: parent.verticalCenter
+            symbol: "sidebar.left"
+            label: shown ? qsTr("Hide Files") : qsTr("Show Files")
+            lit: shown
+            dark: paneHeader.darkBackground
+            onClicked: splitPaneRoot._fileButton(function(f) { f.toggleExplorer() })
+            StyledToolTip {
+                visible: fileFilesButton.hovered && !fileFilesButton.pressed
+                delay: 700
+                text: fileFilesButton.shown ? qsTr("Hide Files (⇧⌘E)") : qsTr("Show Files (⇧⌘E)")
+                dark: paneHeader.darkBackground
+            }
+        }
+
+        // A file pane's: its file's name, then a dot while it has changes not
+        // saved; the name cut short in its middle before the buttons
+        // (fileBar) give up any room. What the file is, its encoding, lines
+        // and the rest, the pane's status bar shows (FilePaneView).
+        Row {
+            id: fileTitle
+            readonly property real room: Math.max(0, fileBar.x - 8 - x)
+            readonly property real dotRoom: fileDirtyDot.visible ? fileDirtyDot.width + spacing : 0
+            visible: !!splitPaneRoot.fileView
+            anchors.left: fileFilesButton.right
+            anchors.leftMargin: 6
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 6
+            Text {
+                id: fileTitleName
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.max(0, Math.min(implicitWidth, fileTitle.room - fileTitle.dotRoom))
+                textFormat: Text.PlainText
+                text: splitPaneRoot.paneHeaderTitle
+                elide: Text.ElideMiddle
+                font.pixelSize: 12
+                font.weight: Font.DemiBold
+                color: paneHeader.textColor
+                opacity: splitPaneRoot.isFocused || paneHeaderMouse.containsMouse ? 1.0 : 0.7
+            }
+            Rectangle {
+                id: fileDirtyDot
+                visible: !!splitPaneRoot.fileView && splitPaneRoot.fileView.modified
+                anchors.verticalCenter: parent.verticalCenter
+                width: 7
+                height: 7
+                radius: 3.5
+                color: paneHeader.textColor
+                opacity: 0.75
+                Accessible.role: Accessible.Indicator
+                Accessible.name: qsTr("Edited")
+            }
+        }
+
+        // Which of a file pane's header buttons it shows: those that apply to
+        // the file, while they fit beside the name's kept width (its first
+        // 96 pixels, and the dot); else as many as fit, the others given up
+        // in this order: Background, Share, Open, Show Preview, Save, which
+        // the menu (TerminalTabs.showFileMenu) has as well. The menu's button
+        // stays, and Show Files at the left (fileFilesButton).
+        QtObject {
+            id: fileFit
+            // Kept the longest first.
+            readonly property var order: [fileSaveButton, filePreviewButton, fileOpenButton,
+                                          fileShareButton, fileBackgroundButton]
+            readonly property real keptWidth: Math.min(fileTitleName.implicitWidth, 96) + fileTitle.dotRoom
+            readonly property real room: paneHeaderGlyphs.x - fileBar.anchors.rightMargin
+                                         - fileTitle.x - keptWidth - 8
+            /// How many of those that apply are shown: each button and the
+            /// menu's take a button's width, with the gaps between them.
+            readonly property int kept: {
+                var applies = 0
+                for (var i = 0; i < order.length; i++)
+                    if (order[i].applies) applies++
+                var step = fileMoreButton.width + fileBar.spacing
+                return Math.max(0, Math.min(applies, Math.floor((room - fileMoreButton.width) / step)))
+            }
+            /// Whether `button` is among those kept.
+            function shows(button) {
+                var n = 0
+                for (var i = 0; i < order.length; i++) {
+                    if (!order[i].applies) continue
+                    if (order[i] === button) return n < kept
+                    n++
+                }
+                return false
+            }
+        }
+
+        // A file pane's buttons, at the right: Open, which asks for another
+        // file to show here; Save, while the file is text, enabled while it
+        // has changes not saved or is new; Share, the share menu for the file
+        // as it is on disk, faint while it is on none (a new file not saved);
+        // the text's background, while it is text; Show Preview or Show
+        // Source, for an SVG or HTML file; and its menu
+        // (TerminalTabs.showFileMenu), with the rest. Those a narrow header
+        // leaves out (fileFit) are in the menu. Above the header's MouseArea,
+        // so it gets its own clicks.
+        Row {
+            id: fileBar
+            visible: !!splitPaneRoot.fileView
+            anchors.right: paneHeaderGlyphs.left
+            anchors.rightMargin: 6
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 2
+            // The open panel, once the click is done, as Save's; the edits of
+            // the file shown saved or let go first (FilePaneView.chooseAndOpen).
+            BrowserButton {
+                id: fileOpenButton
+                readonly property bool applies: !!splitPaneRoot.fileView
+                visible: applies && fileFit.shows(fileOpenButton)
+                anchors.verticalCenter: parent.verticalCenter
+                symbol: "folder"
+                label: qsTr("Open")
+                dark: paneHeader.darkBackground
+                onClicked: splitPaneRoot._fileButton(function(f) { Qt.callLater(function() { f.chooseAndOpen() }) })
+                StyledToolTip {
+                    visible: fileOpenButton.hovered && !fileOpenButton.pressed
+                    delay: 700
+                    text: fileOpenButton.label
+                    dark: paneHeader.darkBackground
+                }
+            }
+            // A 3.5" diskette (SFSymbolProvider draws it: SF Symbols has none).
+            BrowserButton {
+                id: fileSaveButton
+                readonly property bool applies: !!splitPaneRoot.fileView && splitPaneRoot.fileView.editable
+                visible: applies && fileFit.shows(fileSaveButton)
+                anchors.verticalCenter: parent.verticalCenter
+                symbol: "crtplus.floppydisk"
+                label: qsTr("Save")
+                dark: paneHeader.darkBackground
+                enabled: !!splitPaneRoot.fileView
+                         && (splitPaneRoot.fileView.modified || splitPaneRoot.fileView.path === "")
+                // Once the click is done: Save As's panel runs a nested
+                // event loop.
+                onClicked: splitPaneRoot._fileButton(function(f) { Qt.callLater(function() { f.save() }) })
+                StyledToolTip {
+                    visible: fileSaveButton.hovered && !fileSaveButton.pressed
+                    delay: 700
+                    text: fileSaveButton.label
+                    dark: paneHeader.darkBackground
+                }
+            }
+            // The file as saved, edits not saved left out: a new file not
+            // saved yet has none to share (ShareHelper shares files and
+            // addresses).
+            BrowserButton {
+                id: fileShareButton
+                readonly property bool applies: !!splitPaneRoot.fileView
+                visible: applies && fileFit.shows(fileShareButton)
+                anchors.verticalCenter: parent.verticalCenter
+                symbol: "square.and.arrow.up"
+                label: qsTr("Share")
+                dark: paneHeader.darkBackground
+                enabled: !!splitPaneRoot.fileView && splitPaneRoot.fileView.path !== ""
+                onClicked: splitPaneRoot._fileButton(function(f) {
+                    shareHelper.shareFile(f.path, fileShareButton, fileShareButton.width / 2, fileShareButton.height)
+                })
+                StyledToolTip {
+                    visible: fileShareButton.hovered && !fileShareButton.pressed
+                    delay: 700
+                    text: fileShareButton.label
+                    dark: paneHeader.darkBackground
+                }
+            }
+            // The text's background, as its symbol shows (Utils.fileBackgrounds):
+            // a menu of them, the file's own from then on, while the app runs
+            // (TerminalTabs.showFileBackgroundMenu).
+            BrowserButton {
+                id: fileBackgroundButton
+                readonly property bool applies: !!splitPaneRoot.fileView && splitPaneRoot.fileView.kind === "text"
+                readonly property var _choice: Utils.fileBackgrounds[splitPaneRoot.fileView
+                                                                     ? splitPaneRoot.fileView.backgroundChoice
+                                                                     : "profile"] || Utils.fileBackgrounds["profile"]
+                visible: applies && fileFit.shows(fileBackgroundButton)
+                anchors.verticalCenter: parent.verticalCenter
+                symbol: _choice.symbol
+                label: qsTr("Background: %1").arg(_choice.name)
+                dark: paneHeader.darkBackground
+                onClicked: {
+                    splitPaneRoot._rootPane().focusPane(splitPaneRoot)
+                    terminalTabs.showFileBackgroundMenu(fileBackgroundButton, splitPaneRoot)
+                }
+                StyledToolTip {
+                    visible: fileBackgroundButton.hovered && !fileBackgroundButton.pressed
+                    delay: 700
+                    text: fileBackgroundButton.label
+                    dark: paneHeader.darkBackground
+                }
+            }
+            BrowserButton {
+                id: filePreviewButton
+                readonly property bool shown: !!splitPaneRoot.fileView && splitPaneRoot.fileView.previewShown
+                readonly property bool applies: !!splitPaneRoot.fileView && splitPaneRoot.fileView.canPreview
+                visible: applies && fileFit.shows(filePreviewButton)
+                anchors.verticalCenter: parent.verticalCenter
+                symbol: shown ? "chevron.left.forwardslash.chevron.right" : "eye"
+                label: shown ? qsTr("Show Source") : qsTr("Show Preview")
+                dark: paneHeader.darkBackground
+                onClicked: splitPaneRoot._fileButton(function(f) { f.togglePreview() })
+                StyledToolTip {
+                    visible: filePreviewButton.hovered && !filePreviewButton.pressed
+                    delay: 700
+                    text: filePreviewButton.label
+                    dark: paneHeader.darkBackground
+                }
+            }
+            BrowserButton {
+                id: fileMoreButton
+                anchors.verticalCenter: parent.verticalCenter
+                symbol: "ellipsis"
+                label: qsTr("More")
+                dark: paneHeader.darkBackground
+                onClicked: {
+                    splitPaneRoot._rootPane().focusPane(splitPaneRoot)
+                    terminalTabs.showFileMenu(fileMoreButton, splitPaneRoot)
+                }
+                StyledToolTip {
+                    visible: fileMoreButton.hovered && !fileMoreButton.pressed
+                    delay: 700
+                    text: fileMoreButton.label
+                    dark: paneHeader.darkBackground
+                }
+            }
+        }
+
         // A browser pane's toolbar, laid out as a browser's: back, forward,
         // reload (stop while the page loads), with a home page set, home,
         // then history and bookmarks, then a rounded address field, which
@@ -5183,9 +5639,12 @@ Item {
 
             // The person's saved passwords for the page, as Edit > AutoFill >
             // Passwords… offers them, at the field's end: shown while the page
-            // has a field to sign in with.
+            // has a field to sign in with. One in a frame of another host is
+            // named by it, as the address does not tell where the password
+            // would go; of a long name its end, which says whose it is.
             BrowserButton {
                 id: addressFillButton
+                readonly property string host: splitPaneRoot.browser ? splitPaneRoot.browser.loginFrameHost : ""
                 visible: !!splitPaneRoot.browser && splitPaneRoot.browser.loginFieldShown
                          && splitPaneRoot.browser.canFillPasswords
                 anchors.right: parent.right
@@ -5195,12 +5654,14 @@ Item {
                 height: 22
                 symbol: "key.fill"
                 symbolSize: 14
-                label: qsTr("Fill Password")
+                label: host === "" ? qsTr("Fill Password")
+                                   : qsTr("Fill Password for %1").arg(host.length > 60 ? "…" + host.slice(-60) : host)
                 dark: addressBox.dark
                 onClicked: splitPaneRoot._browserButton(function(b) { b.fillPasswords() })
                 StyledToolTip {
                     visible: addressFillButton.hovered && !addressFillButton.pressed
                     delay: 700
+                    textFormat: Text.PlainText
                     text: addressFillButton.label
                     dark: addressBox.dark
                 }
@@ -5468,7 +5929,7 @@ Item {
         property bool canEnd: false
         property int stepKeys: 0
         property string litTint: ""
-        readonly property bool on: shownMode === (horizontal ? "wide" : "tall")
+        readonly property bool on: shownMode === (horizontal ? "wide" : "tall") || shownMode === "both"
         // The keys held while the pointer is over it, else 0.
         readonly property int keys: hovered ? stepKeys : 0
         readonly property bool can: keys === Utils.expandStepOption ? canStart
@@ -5512,16 +5973,51 @@ Item {
             color: button.dark ? "#ffffff" : "#000000"
             opacity: !button.enabled ? 0 : button.pressed ? 0.16 : button.hovered ? 0.09 : 0
         }
+        // Its symbol, lit or not. A change of either, once it is shown,
+        // cross-faded from what it was (as Background's symbol changing, or
+        // Show Files lit), at once with Reduce Motion.
+        readonly property string symbolSource: "image://sfsymbol/" + button.symbol + "?size=" + button.symbolSize
+                                               + "&mono=1"
+                                               + (button.lit ? "&color=" + (button.dark ? "0a84ff" : "007aff")
+                                                             : "&dark=" + (button.dark ? "1" : "0"))
+        property string shownSource: ""
+        property string fadingSource: ""
+        property real symbolChange: 1
+        onSymbolSourceChanged: {
+            if (shownSource !== "" && shownSource !== symbolSource && !filePanes.reducesMotion()) {
+                fadingSource = shownSource
+                symbolFade.restart()
+            }
+            shownSource = symbolSource
+        }
+        Component.onCompleted: shownSource = symbolSource
+        NumberAnimation {
+            id: symbolFade
+            target: button
+            property: "symbolChange"
+            from: 0
+            to: 1
+            duration: 150
+            easing.type: Easing.InOutQuad
+        }
         Image {
             anchors.centerIn: parent
-            source: "image://sfsymbol/" + button.symbol + "?size=" + button.symbolSize + "&mono=1"
-                    + (button.lit ? "&color=" + (button.dark ? "0a84ff" : "007aff")
-                                  : "&dark=" + (button.dark ? "1" : "0"))
+            source: button.symbolSource
             sourceSize: Qt.size(button.symbolSize * 2, button.symbolSize * 2)
             width: button.symbolSize
             height: button.symbolSize
             fillMode: Image.PreserveAspectFit
-            opacity: !button.enabled ? Utils.disabledOpacity : 0.9
+            opacity: (!button.enabled ? Utils.disabledOpacity : 0.9) * button.symbolChange
+        }
+        Image {
+            visible: button.symbolChange < 1
+            anchors.centerIn: parent
+            source: button.fadingSource
+            sourceSize: Qt.size(button.symbolSize * 2, button.symbolSize * 2)
+            width: button.symbolSize
+            height: button.symbolSize
+            fillMode: Image.PreserveAspectFit
+            opacity: (!button.enabled ? Utils.disabledOpacity : 0.9) * (1 - button.symbolChange)
         }
         MouseArea {
             id: buttonMouse
@@ -5539,6 +6035,15 @@ Item {
         browser.forceActiveFocus()
         _rootPane().focusPane(splitPaneRoot)
         act(browser)
+    }
+
+    // A file pane's button pressed: its view takes the keyboard and its pane
+    // the focus; then `act` runs on the view.
+    function _fileButton(act) {
+        if (!fileView) return
+        fileView.forceActiveFocus()
+        _rootPane().focusPane(splitPaneRoot)
+        act(fileView)
     }
 
     /// Open `url` in this browser pane's page, as its Home button does, and
@@ -5582,9 +6087,9 @@ Item {
                 splitPaneRoot.paneDim = to
         }
     }
-    // A browser or simulator pane with a frame Size or Radius of its own
-    // takes Settings' again once that is changed, as a terminal pane takes
-    // its profile's (ProfileSettings.paneFrameSize, paneScreenRadius).
+    // A browser, simulator or file pane with a frame Size or Radius of its
+    // own takes Settings' again once that is changed, as a terminal pane
+    // takes its profile's (ProfileSettings.paneFrameSize, paneScreenRadius).
     Connections {
         target: appSettings
         enabled: splitPaneRoot.isLeaf && (splitPaneRoot._panelFrameSize >= 0 || splitPaneRoot._panelFrameRadius >= 0)
@@ -5596,6 +6101,8 @@ Item {
         function onSimulatorFrameRadiusChanged() {
             if (splitPaneRoot.simulator || splitPaneRoot.android) splitPaneRoot._panelFrameRadius = -1
         }
+        function onFileFrameSizeChanged() { if (splitPaneRoot.fileView) splitPaneRoot._panelFrameSize = -1 }
+        function onFileFrameRadiusChanged() { if (splitPaneRoot.fileView) splitPaneRoot._panelFrameRadius = -1 }
     }
 
     function _validDim(v) { return typeof v === "number" && v >= 0 && v <= 0.8 }
@@ -5619,7 +6126,8 @@ Item {
     // the overlay over it would dim that picture twice.
     Rectangle {
         anchors.fill: paneArea
-        anchors.bottomMargin: splitPaneRoot.browser ? paneArea.height - splitPaneRoot.paneHeaderHeight : 0
+        anchors.bottomMargin: splitPaneRoot.browser || splitPaneRoot.fileView
+                              ? paneArea.height - splitPaneRoot.paneHeaderHeight : 0
         color: "black"
         opacity: splitPaneRoot.paneDim * splitPaneRoot._dimShown * (1 - terminalWindow.translucency)
         z: 100
@@ -5631,7 +6139,7 @@ Item {
         anchors.fill: paneArea
         color: "black"
         z: -1
-        visible: !!splitPaneRoot.browser
+        visible: !!splitPaneRoot.browser || !!splitPaneRoot.fileView
     }
     // The frame's borders and inner corners, which a browser pane's page or
     // a simulator pane's screen goes inside (browserComponent,
@@ -5645,6 +6153,9 @@ Item {
     // view over the window, so the frame is never under it. The dim overlay
     // covers the toolbar alone: the frame is dimmed as the page is, by its
     // opacity over the black above.
+    // Settings > Editor > Editor Frame: the same frame round a file pane's
+    // view, under its header, the view inside it (fileComponent), a native
+    // view as the page is.
     // Settings > Simulator > Simulator Frame: the same frame round a
     // simulator pane's screen, between its header and its footer, with the
     // screen inside it (simulatorComponent). The screen is drawn in the
@@ -5656,35 +6167,43 @@ Item {
         id: paneFrame
         // The focus border's width, which a pane in a split has.
         readonly property real _inset: splitPaneRoot.parentSplitPane ? 1 : 0
-        // A simulator or Android pane's, else a browser pane's: a pane shows
-        // one or the other.
+        // A simulator or Android pane's, a file pane's, else a browser
+        // pane's: a pane shows one of them.
         readonly property bool _simulator: !!splitPaneRoot.simulator || !!splitPaneRoot.android
+        readonly property bool _file: !!splitPaneRoot.fileView
         x: paneArea.x + _inset
         y: paneArea.y + splitPaneRoot.paneHeaderHeight
         width: paneArea.width - 2 * _inset
         // Down to a simulator pane's footer, which covers the focus border.
         height: paneArea.height - splitPaneRoot.paneHeaderHeight
                 - (_simulator ? splitPaneRoot.simulatorFooterHeight : _inset)
-        visible: !!splitPaneRoot.browser || _simulator
+        visible: !!splitPaneRoot.browser || _simulator || _file
         opacity: _simulator ? 1 : splitPaneRoot._browserOpacity
         z: _simulator ? 1 : 0
         // The pane's own Size, when it has one (paneFrameSize).
-        frameSizeSetting: !splitPaneRoot.browser && !_simulator ? 0
+        frameSizeSetting: !splitPaneRoot.browser && !_simulator && !_file ? 0
                         : splitPaneRoot._panelFrameSize >= 0 ? splitPaneRoot._panelFrameSize
-                        : _simulator ? appSettings.simulatorFrameSize : appSettings.webFrameSize
-        topBottomSetting: _simulator ? appSettings.simulatorFrameTopBottom : appSettings.webFrameTopBottom
+                        : _simulator ? appSettings.simulatorFrameSize
+                        : _file ? appSettings.fileFrameSize : appSettings.webFrameSize
+        topBottomSetting: _simulator ? appSettings.simulatorFrameTopBottom
+                        : _file ? appSettings.fileFrameTopBottom : appSettings.webFrameTopBottom
         frameColor: _simulator ? appSettings.simulatorFrameColor || appSettings.defaultSimulatorFrameColor
-                               : appSettings.webFrameColor || appSettings.defaultWebFrameColor
-        shininessSetting: _simulator ? appSettings.simulatorFrameShininess : appSettings.webFrameShininess
-        solid: _simulator ? appSettings.simulatorFrameSolid : appSettings.webFrameSolid
-        flat: _simulator ? appSettings.simulatorFrameFlat : appSettings.webFrameFlat
+                  : _file ? appSettings.fileFrameColor || appSettings.defaultFileFrameColor
+                  : appSettings.webFrameColor || appSettings.defaultWebFrameColor
+        shininessSetting: _simulator ? appSettings.simulatorFrameShininess
+                        : _file ? appSettings.fileFrameShininess : appSettings.webFrameShininess
+        solid: _simulator ? appSettings.simulatorFrameSolid
+             : _file ? appSettings.fileFrameSolid : appSettings.webFrameSolid
+        flat: _simulator ? appSettings.simulatorFrameFlat
+            : _file ? appSettings.fileFrameFlat : appSettings.webFrameFlat
         panelColor: paneHeader.barColor
         panelDark: paneHeader.darkBackground
         // The page's corners are cut to its inner corners (browserComponent);
         // the screen's are hidden under them. The pane's own Radius, when it
         // has one (paneFrameRadius).
         radiusSetting: splitPaneRoot._panelFrameRadius >= 0 ? splitPaneRoot._panelFrameRadius
-                     : _simulator ? appSettings.simulatorFrameRadius : appSettings.webFrameRadius
+                     : _simulator ? appSettings.simulatorFrameRadius
+                     : _file ? appSettings.fileFrameRadius : appSettings.webFrameRadius
         backingColor: _simulator ? "black" : "transparent"
     }
 
@@ -5747,9 +6266,9 @@ Item {
     // drag: a branch, one closing, or a promoted survivor's wrapper, whose
     // content the pane that took it over shows.
     readonly property var _frameEdges: {
-        var content = terminal || browser || simulator || android
+        var content = terminal || browser || simulator || android || fileView
         if (!isLeaf || !_alive || !content || content._owningPane !== splitPaneRoot) return null
-        if (browser || simulator || android) {
+        if (browser || simulator || android || fileView) {
             var fx = paneFrame.x - paneArea.x, fy = paneFrame.y - paneArea.y
             return { left: fx, top: fy, right: fx + paneFrame.width, bottom: fy + paneFrame.height,
                      side: paneFrame.frameSide, ends: paneFrame.frameTopBottom,
@@ -5947,7 +6466,7 @@ Item {
             readonly property bool on: (upper ? splitPaneRoot._atTabTop : splitPaneRoot._atTabBottom)
                                        && !splitPaneRoot._expandDrawn
                                        && !!(splitPaneRoot.terminal || splitPaneRoot.browser || splitPaneRoot.simulator
-                                             || splitPaneRoot.android)
+                                             || splitPaneRoot.android || splitPaneRoot.fileView)
             // Option alone held, as last read.
             property bool option: false
             readonly property real _middle: paneArea.y + Math.round(paneArea.height / 2)
@@ -6100,6 +6619,7 @@ Item {
                         t.takeHeldMouse(kind, mapToItem(t, at.x, at.y))
                     } else if (kind === "press") {
                         var content = splitPaneRoot.browser || splitPaneRoot.simulator || splitPaneRoot.android
+                                      || splitPaneRoot.fileView
                         if (!content) return
                         if (!splitPaneRoot.isFocused) splitPaneRoot._rootPane().focusPane(splitPaneRoot)
                         else content.forceActiveFocus()
@@ -6287,6 +6807,26 @@ Item {
             MenuItem {
                 text: qsTr("Open Android Simulator")
                 onTriggered: splitPaneRoot._paneInRoom(roomMenu.above, { paneKind: "android", avd: "" })
+            }
+            // A file pane there: a new file, not saved yet, or one chosen in
+            // the Open panel, from the folder of this pane's terminal. The
+            // panel once the menu has closed: it runs a nested event loop.
+            MenuSeparator { }
+            MenuItem {
+                text: qsTr("New File")
+                onTriggered: splitPaneRoot._paneInRoom(roomMenu.above, { paneKind: "file", path: "" })
+            }
+            MenuItem {
+                text: qsTr("Open File…")
+                onTriggered: {
+                    var above = roomMenu.above
+                    Qt.callLater(function() {
+                        var t = splitPaneRoot.terminal
+                        var path = filePanes.chooseFile(t ? t.currentDir : "")
+                        if (path !== "" && splitPaneRoot._alive && splitPaneRoot.isLeaf)
+                            splitPaneRoot._paneInRoom(above, { paneKind: "file", path: path })
+                    })
+                }
             }
         }
     }
@@ -6710,6 +7250,68 @@ Item {
             nativeOpacity: _owningPane ? _owningPane._browserOpacity : 1
             contentBlocking: appSettings.browserBlockAds
             defaultZoom: shownZoomPercent / 100
+        }
+    }
+
+    // A file pane's view (FilePaneView): a native view over the window, as a
+    // page is (browserComponent), frozen and dimmed as one is, below the
+    // pane's header and inside the focus border of a pane of a split. Text
+    // is drawn in the font and colours of the profile the pane is drawn in
+    // (effectiveProfile: the window's, as the pane has none of its own),
+    // without the profile's screen effects; the font at 13 points, scaled
+    // as the profile scales its own.
+    Component {
+        id: fileComponent
+        FilePaneView {
+            // The pane showing this file, as a page's (browserComponent).
+            property Item _owningPane: null
+            property var _connectionToken: null
+            readonly property QtObject _profile: _owningPane ? _owningPane.effectiveProfile : null
+            readonly property real _inset: _owningPane && _owningPane.parentSplitPane ? 1 : 0
+            anchors.fill: parent
+            // Inside the pane's File Frame, when it has one, as a page is in
+            // its Web Frame.
+            readonly property real _frameSide: _owningPane ? _owningPane._paneFrameSide : 0
+            readonly property real _frameTopBottom: _owningPane ? _owningPane._paneFrameTopBottom : 0
+            // While the pane is expanded, over the part of the tab it covers
+            // (its paneArea).
+            anchors.topMargin: (_owningPane ? _owningPane.paneHeaderHeight - _owningPane._expandUp : 0)
+                               + _frameTopBottom
+            anchors.leftMargin: _inset + _frameSide - (_owningPane ? _owningPane._expandLeft : 0)
+            anchors.rightMargin: _inset + _frameSide - (_owningPane ? _owningPane._expandRight : 0)
+            anchors.bottomMargin: _inset + _frameTopBottom - (_owningPane ? _owningPane._expandDown : 0)
+            cornerRadius: _owningPane ? _owningPane._paneFrameRadius : 0
+            // Option-dragging the pane's edge from the view (heightGrip), as
+            // from a page.
+            optionGripArea: {
+                var a = _owningPane ? _owningPane._heightGripArea : Qt.rect(0, 0, 0, 0)
+                return Qt.rect(a.x - x, a.y - y, a.width, a.height)
+            }
+            frozen: !!_owningPane && _owningPane._browserFrozen
+            nativeOpacity: _owningPane ? _owningPane._browserOpacity : 1
+            fontFamily: _profile && _profile.fontManager ? _profile.fontManager.fontFamily(_profile.fontName) : ""
+            fontSource: _profile && _profile.fontManager ? _profile.fontManager.fontFilePath(_profile.fontName) : ""
+            fontSize: 13 * (_profile && _profile.fontScaling > 0 ? _profile.fontScaling : 1)
+            textColor: _profile ? _profile.fontColor : "#d8d8d8"
+            backgroundColor: _profile ? _profile.backgroundColor : "#1e1e1e"
+            // Settings > Editor > Text Colours, by group of languages.
+            groupThemes: appSettings.fileGroupThemes
+            groupBackgrounds: appSettings.fileGroupBackgrounds
+            groupCustomBackgrounds: appSettings.fileGroupCustomBackgrounds
+            // The file pane as AI tools know it (FileTools.js), as a page is
+            // (browserComponent): its id, minted once as it is made and going
+            // with it through splits, promotions and swaps; the session of
+            // the AI tool that opened it or was handed it, which alone may
+            // act in it, and how many file panes AI tools had opened by then;
+            // "" and 0 for the person's. Saved with the layout
+            // (captureSplitTree).
+            readonly property string fileId: terminalTabs._mintWindowUuid()
+            property string openedBy: ""
+            property int openedOrder: 0
+            // The pane is going with its tab or its own close: an AI tool's
+            // ask for it is settled then.
+            signal gone()
+            Component.onDestruction: gone()
         }
     }
 
@@ -8297,6 +8899,10 @@ Item {
             _restoreAndroidLeaf(leafData)
             return
         }
+        if (leafData.kind === "file") {
+            _restoreFileLeaf(leafData)
+            return
+        }
         var ps
         if (leafData.profileString) {
             ps = _createProfile()
@@ -8398,6 +9004,56 @@ Item {
         _restoreOwnFrame(leafData)
         _restoreOwnHeight(leafData)
         _rootPane()._connectBrowserToPane(b, splitPaneRoot)
+        isFocused = leafData.isFocused || false
+    }
+
+    /// A saved file pane's explorer (captureSplitTree's doc.explorer), as
+    /// FilePaneView's properties: those missing or not what it writes left
+    /// out, each as a new pane has it. Its folder, gone since, is the file's
+    /// (FilePaneView::syncExplorer).
+    function _restoredExplorer(saved) {
+        var props = {}
+        if (!saved || typeof saved !== "object") return props
+        if (typeof saved.width === "number" && isFinite(saved.width) && saved.width >= 60 && saved.width <= 2000)
+            props.explorerWidth = saved.width
+        if (typeof saved.root === "string" && saved.root.charAt(0) === "/" && saved.root.length <= 4096)
+            props.explorerRoot = saved.root
+        if (saved.shown === true)
+            props.explorerShown = true
+        return props
+    }
+
+    /// A saved file pane: it shows its file again, as it is on disk now; one
+    /// gone since says so. No profile, session or shell. A path missing or
+    /// not a string, as for a new file never saved, is a new file. An AI
+    /// tool's pane is its tool's again, as a browser pane is
+    /// (_restoreBrowserLeaf). `line`, which only a tab an AI tool opens for a
+    /// file has (TerminalTabs.openFileTabForAgent), is the line it opens at.
+    function _restoreFileLeaf(leafData) {
+        paneKind = "file"
+        paneName = (typeof leafData.paneName === "string") ? leafData.paneName : ""
+        paneDim = _validDim(leafData.paneDim) ? leafData.paneDim : appSettings.unfocusedPaneDim
+        paneHeaderShown = typeof leafData.paneHeaderShown === "boolean"
+                ? leafData.paneHeaderShown : appSettings.paneHeadersShown
+        isMainPane = leafData.isMainPane === true
+        var props = _restoredExplorer(leafData.explorer)
+        var openedBy = _validSessionId(leafData.openedBy) ? leafData.openedBy : ""
+        if (openedBy !== "") props.openedBy = openedBy
+        // At most what an int property holds (fileComponent.openedOrder).
+        if (openedBy !== "" && Number.isInteger(leafData.openedOrder) && leafData.openedOrder > 0
+                && leafData.openedOrder <= 2147483647) {
+            props.openedOrder = leafData.openedOrder
+            // Panes AI tools open from now on come after it (main.qml
+            // _filePanesOpened), so a tool's last one is still found.
+            if (leafData.openedOrder > appRoot._filePanesOpened)
+                appRoot._filePanesOpened = leafData.openedOrder
+        }
+        var line = Number.isInteger(leafData.line) && leafData.line > 0 ? leafData.line : 0
+        var f = _createFile(splitPaneRoot, typeof leafData.path === "string" ? leafData.path : "", line, props)
+        fileView = f
+        _restoreOwnFrame(leafData)
+        _restoreOwnHeight(leafData)
+        _rootPane()._connectFileToPane(f, splitPaneRoot)
         isFocused = leafData.isFocused || false
     }
 

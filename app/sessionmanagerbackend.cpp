@@ -839,6 +839,7 @@ QVariantMap SessionManagerBackend::browserActions() const
         {QStringLiteral("dialog"), int(BROWSER_DIALOG)},
         {QStringLiteral("upload"), int(BROWSER_UPLOAD)},
         {QStringLiteral("link"), int(BROWSER_LINK)},
+        {QStringLiteral("save"), int(BROWSER_SAVE)},
     };
 }
 
@@ -893,6 +894,40 @@ QVariantMap SessionManagerBackend::simulatorLimits() const
     };
 }
 
+QVariantMap SessionManagerBackend::fileActions() const
+{
+    return {
+        {QStringLiteral("open"), int(FILE_OPEN)},
+        {QStringLiteral("list"), int(FILE_LIST)},
+        {QStringLiteral("close"), int(FILE_CLOSE)},
+        {QStringLiteral("ask"), int(FILE_ASK)},
+        {QStringLiteral("read"), int(FILE_READ)},
+        {QStringLiteral("show"), int(FILE_SHOW)},
+        {QStringLiteral("edit"), int(FILE_EDIT)},
+        {QStringLiteral("save"), int(FILE_SAVE)},
+        {QStringLiteral("reload"), int(FILE_RELOAD)},
+        {QStringLiteral("set"), int(FILE_SET)},
+    };
+}
+
+QVariantMap SessionManagerBackend::paneTabActions() const
+{
+    return {
+        {QStringLiteral("list"), int(PANE_TAB_LIST)},
+        {QStringLiteral("show"), int(PANE_TAB_SHOW)},
+        {QStringLiteral("resize"), int(PANE_TAB_RESIZE)},
+        {QStringLiteral("close"), int(PANE_TAB_CLOSE)},
+    };
+}
+
+QVariantMap SessionManagerBackend::fileLimits() const
+{
+    return {
+        {QStringLiteral("readDefaultChars"), int(FILE_READ_DEFAULT_CHARS)},
+        {QStringLiteral("readMaxChars"), int(FILE_READ_MAX_CHARS)},
+    };
+}
+
 QVariantMap SessionManagerBackend::browserStatuses() const
 {
     return {
@@ -919,6 +954,14 @@ void SessionManagerBackend::refuseCloseTabChanged(const QString &sessionId, bool
     DaemonClient::instance()->sendWindowControlRefused(
         wholeTab ? WINDOW_CONTROL_CLOSE_TAB : WINDOW_CONTROL_CLOSE_PANE, sessionId,
         WINDOW_CONTROL_REFUSED_TAB_CHANGED);
+}
+
+void SessionManagerBackend::refuseCloseUnsaved(const QString &sessionId)
+{
+    // 0 is none of WINDOW_CONTROL_REFUSED_*: the daemon answers any reason it
+    // does not know with TAB_CLOSE_UNKNOWN, "it was still open a moment later".
+    // The reasons it knows would tell the tool something untrue.
+    DaemonClient::instance()->sendWindowControlRefused(WINDOW_CONTROL_CLOSE_TAB, sessionId, 0);
 }
 
 void SessionManagerBackend::publishPaneAiSession(const QString &paneSessionId, const QVariant &aiSession,

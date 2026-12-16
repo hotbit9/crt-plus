@@ -21,6 +21,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQml.Models
+import QtQuick.Dialogs
 import "ProfileTools.js" as ProfileTools
 import "utils.js" as Utils
 import "Components"
@@ -534,17 +535,14 @@ Item {
         return idx
     }
 
-    // Close the single pane owning `sessionId`. Walks the same tab -> leaves
-    // structure broadcastAllTabMetadata() uses, so it sees exactly the panes the
-    // remote was shown.
-    //
-    // If the pane is the tab's ONLY leaf there is nothing to collapse into, so
-    // this closes the tab -- matching SplitPane.closeFocusedPane() in the same
-    // situation rather than leaving an empty tab behind.
     // Close the whole tab one of whose panes holds `sessionId`. Found by the
     // session, not by position: positions shift as tabs close, and a close that
     // arrives before the new ones would take the wrong tab.
-    function closeTabBySessionId(sessionId) {
+    //
+    // `fromDevice` as closePaneBySessionId's: a person's close asks nothing
+    // here, but an AI tool's never throws away a file pane's changes not
+    // saved, whoever opened that pane.
+    function closeTabBySessionId(sessionId, fromDevice) {
         if (!sessionId || sessionId.length === 0) return
         for (var i = 0; i < tabsModel.count; i++) {
             var rootPane = tabRepeater.itemAt(i)
@@ -552,6 +550,10 @@ Item {
             var leaves = rootPane.allLeaves()
             for (var j = 0; j < leaves.length; j++) {
                 if (leaves[j].terminal && leaves[j].terminal.sessionId === sessionId) {
+                    if (!fromDevice && leaves.some(function(l) { return !!l.fileView && l.fileView.modified })) {
+                        sessionManager.refuseCloseUnsaved(sessionId)
+                        return
+                    }
                     closeTab(i, true)       // asked for by a client allowed to: no prompt
                     return
                 }
@@ -559,6 +561,14 @@ Item {
         }
     }
 
+    // Close the single pane owning `sessionId`. Walks the same tab -> leaves
+    // structure broadcastAllTabMetadata() uses, so it sees exactly the panes the
+    // remote was shown.
+    //
+    // If the pane is the tab's ONLY leaf there is nothing to collapse into, so
+    // this closes the tab -- matching SplitPane.closeFocusedPane() in the same
+    // situation rather than leaving an empty tab behind.
+    //
     // `fromDevice`: a person asked on a paired device and confirmed there;
     // otherwise an AI tool did, or a daemon that does not say who asks.
     function closePaneBySessionId(sessionId, fromDevice) {
@@ -793,7 +803,7 @@ Item {
     /// The panes of the tab at `index` handed over to an AI tool, as
     /// [{ session, ownerTitle }] in pane order: each terminal that `handovers`,
     /// the daemon's list (sessionManager.handovers), names, and each browser,
-    /// simulator or Android pane its header marks (SplitPane.handedOver),
+    /// simulator, Android or file pane its header marks (SplitPane.handedOver),
     /// whose session is "". `paneCount` is the tab repeater's count, passed so that
     /// a binding calling this is read again once the tab's panes exist; the
     /// panes, their terminals and session ids are read here, so the binding
@@ -805,7 +815,7 @@ Item {
         if (!rootPane) return out
         var leaves = rootPane.allLeaves()
         for (var j = 0; j < leaves.length; j++) {
-            if (leaves[j].browser || leaves[j].simulator || leaves[j].android) {
+            if (leaves[j].browser || leaves[j].simulator || leaves[j].android || leaves[j].fileView) {
                 out = out.concat(leaves[j].handedOver)
                 continue
             }
@@ -1192,8 +1202,6 @@ Item {
             closeTab(found.tabIndex, true)
             done("tab")
         } else if (leaf.parentSplitPane) {
-            // Kept for Reopen Closed Tab, as the person's close of it is.
-            rememberClosedPane(leaf)
             leaf.parentSplitPane.removeChild(leaf, false, /*keepFocus=*/true)
             broadcastAllTabMetadata()
             done("pane")
@@ -1225,8 +1233,214 @@ Item {
             closeTab(found.tabIndex, true)
             done("tab")
         } else if (leaf.parentSplitPane) {
-            // Kept for Reopen Closed Tab, as the person's close of it is.
-            rememberClosedPane(leaf)
+            leaf.parentSplitPane.removeChild(leaf, false, /*keepFocus=*/true)
+            broadcastAllTabMetadata()
+            done("pane")
+        } else {
+            done("gone")
+        }
+    }
+
+    /// Split the pane running `paneSessionId` for an AI tool with a file
+    /// pane showing the file at `path` from line `line` (0 for its start),
+    /// or a new file not saved yet for a `path` of "", below it or to its
+    /// right. The pane is `openedBy`'s, that tool's session, and the
+    /// `openedOrder`th file pane an AI tool opened. Calls
+    /// `done(outcome, fileView, tabId)` once, as splitBrowserForAgent does,
+    /// `fileView` the new pane's fileComponent item.
+    function splitFileForAgent(paneSessionId, below, path, line, openedBy, openedOrder, done) {
+        if (_appending) {
+            _afterAppend = _afterAppend.concat([function() {
+                splitFileForAgent(paneSessionId, below, path, line, openedBy, openedOrder, done)
+            }])
+            return
+        }
+        var leaf = _leafOfTerminal(_terminalForSession(paneSessionId))
+        if (!leaf) {
+            done("no pane", null, "")
+            return
+        }
+        if (terminalWindow._restoreMode || !leaf.isLeaf || leaf._splitting) {
+            done("refused", null, "")
+            return
+        }
+        var made = leaf.split(below ? Qt.Vertical : Qt.Horizontal,
+                              { paneKind: "file", path: path, line: line, openedBy: openedBy,
+                                openedOrder: openedOrder }, true)
+        if (!made || !made.fileView) {
+            done("failed", null, "")
+            return
+        }
+        broadcastAllTabMetadata()
+        done("ok", made.fileView, tabIdOfSession(paneSessionId) || "")
+    }
+
+    /// A tab of its own for an AI tool, behind the one in front, whose one
+    /// pane is a file pane showing `path` from line `line`, or a new file for
+    /// a `path` of "", built as openFileTab builds one (no shell). The pane is
+    /// `openedBy`'s and the `openedOrder`th, as splitFileForAgent's. Calls
+    /// `done(outcome, fileView, tabId)` once its pane is built: "ok", or
+    /// "refused" while the tabs cannot change (canReopenTab), or "failed".
+    function openFileTabForAgent(path, line, openedBy, openedOrder, done) {
+        if (_appending) {
+            _afterAppend = _afterAppend.concat([function() {
+                openFileTabForAgent(path, line, openedBy, openedOrder, done)
+            }])
+            return
+        }
+        if (!canReopenTab()) {
+            done("refused", null, "")
+            return
+        }
+        var leafData = { type: "leaf", kind: "file", path: path, isFocused: true,
+                         openedBy: openedBy, openedOrder: openedOrder }
+        if (line > 0) leafData.line = line
+        var profile = _newTabProfile()
+        var tabId = reopenClosedTab({ splitTree: leafData, index: tabsModel.count, customTitle: "",
+                                      profileString: profile.string, profileIndex: profile.index,
+                                      autoAnswer: "inherit" }, false)
+        if (tabId === "") {
+            done("failed", null, "")
+            return
+        }
+        // Its pane is built on the next turn (_reopenTimer), which runs what
+        // waits in _afterAppend once it has.
+        _afterAppend = _afterAppend.concat([function() {
+            var row = rowForTabUuid(tabId)
+            var rootPane = row >= 0 ? tabRepeater.itemAt(row) : null
+            var leaves = rootPane ? rootPane.allLeaves() : []
+            var file = leaves.length === 1 && leaves[0].fileView ? leaves[0].fileView : null
+            done(file ? "ok" : "failed", file, file ? tabId : "")
+        }])
+    }
+
+    /// Every file pane of this window's tabs, in tab and pane order, as
+    /// _browserLeaves gives the browser panes.
+    function _fileLeaves() {
+        var out = []
+        for (var i = 0; i < tabsModel.count; i++) {
+            var rootPane = tabRepeater.itemAt(i)
+            if (!rootPane || !rootPane._alive) continue
+            var leaves = rootPane.allLeaves()
+            for (var j = 0; j < leaves.length; j++)
+                if (leaves[j].isFile && leaves[j].fileView && leaves[j]._alive)
+                    out.push({ leaf: leaves[j], tabIndex: i, leafCount: leaves.length })
+        }
+        return out
+    }
+
+    /// Those panes as [{ file, tabId }], `file` each one's fileComponent item,
+    /// with the id of its tab: for AI tools (main.qml _filePanes).
+    function filePanesWithTabs() {
+        return _fileLeaves().map(function(found) {
+            return { file: found.leaf.fileView, tabId: tabsModel.get(found.tabIndex).tabUuid || "" }
+        })
+    }
+
+    /// This window's tabs that hold no terminal pane, only browser, simulator,
+    /// Android or file panes, for AI tools (main.qml _paneTabs, PaneTabs.js):
+    /// they run no session, so the daemon's tab list leaves them out. Each as
+    /// { tab, index, window, windowTitle, title, panes }: `index` its place in
+    /// the tab bar, as a terminal's tabIndex has it (broadcastAllTabMetadata),
+    /// `window` this window's id as the terminals' METAs give it, `title` what
+    /// the tab bar shows, and `panes` [{ kind, item }], `kind` "file",
+    /// "browser", "simulator" or "android" and `item` the pane's
+    /// fileComponent, page, simulatorComponent or androidComponent item.
+    function paneTabsForAgent() {
+        var out = []
+        for (var i = 0; i < tabsModel.count; i++) {
+            var rootPane = tabRepeater.itemAt(i)
+            var entry = tabsModel.get(i)
+            if (!rootPane || !rootPane._alive || !entry.tabUuid) continue
+            var leaves = rootPane.allLeaves()
+            var panes = []
+            for (var j = 0; j < leaves.length && panes; j++) {
+                var leaf = leaves[j]
+                var kind = leaf.isFile ? "file" : leaf.isBrowser ? "browser" : leaf.isSimulator ? "simulator"
+                         : leaf.isAndroid ? "android" : ""
+                var item = kind === "file" ? leaf.fileView : kind === "browser" ? leaf.browser
+                         : kind === "simulator" ? leaf.simulator : leaf.android
+                if (kind === "") panes = null          // a terminal pane: the daemon knows this tab
+                else if (item && leaf._alive) panes.push({ kind: kind, item: item })
+            }
+            if (!panes || panes.length === 0) continue
+            out.push({ tab: entry.tabUuid, index: i, window: windowUuid, windowTitle: customWindowTitle,
+                       title: displayTitle(entry.customTitle, entry.title, entry.currentDir, entry.foregroundProcess,
+                                           entry.foregroundProcessLabel),
+                       panes: panes })
+        }
+        return out
+    }
+
+    /// Close tab `tabId`, one of paneTabsForAgent's, for an AI tool, as
+    /// closeFileForAgent closes a file pane alone in its tab: never the last
+    /// tab of the last window. `items` are its panes' items as the tool's
+    /// right to close it was judged by; a tab whose panes are not those any
+    /// more is left open, and so is one with a file pane whose changes are
+    /// not saved, which this close would throw away (closeTab asks nothing
+    /// for an AI tool). Calls `done(outcome)` once: "tab", "last window",
+    /// "changed", "unsaved" or "gone". Takes its turn after an append, as
+    /// closeFileForAgent does.
+    function closePaneTabForAgent(tabId, items, done) {
+        if (_appending) {
+            _afterAppend = _afterAppend.concat([function() { closePaneTabForAgent(tabId, items, done) }])
+            return
+        }
+        var row = rowForTabUuid(tabId)
+        if (row < 0) {
+            done("gone")
+            return
+        }
+        var tab = paneTabsForAgent().filter(function(t) { return t.index === row })[0]
+        var same = !!tab && tab.panes.length === items.length
+        for (var i = 0; same && i < items.length; i++)
+            same = tab.panes[i].item === items[i]
+        if (!same) {
+            done("changed")
+            return
+        }
+        for (var j = 0; j < tab.panes.length; j++) {
+            if (tab.panes[j].kind === "file" && tab.panes[j].item.modified) {
+                done("unsaved")
+                return
+            }
+        }
+        if (tabsModel.count <= 1 && appRoot.windows.length <= 1) {
+            done("last window")
+            return
+        }
+        closeTab(row, true)
+        done("tab")
+    }
+
+    /// Close the file pane `file` (its fileComponent item) for an AI tool,
+    /// as closeBrowserForAgent closes a browser pane, with the same outcomes
+    /// and "unsaved": it has changes not saved now, and not `discard`, whether
+    /// they may be thrown away (FileTools). Looked at here too, as the person
+    /// can type while the close waits for a tab being added.
+    function closeFileForAgent(file, discard, done) {
+        if (_appending) {
+            _afterAppend = _afterAppend.concat([function() { closeFileForAgent(file, discard, done) }])
+            return
+        }
+        var found = file ? _fileLeaves().filter(function(f) { return f.leaf.fileView === file })[0] : null
+        if (!found) {
+            done("gone")
+            return
+        }
+        if (file.modified && !discard) {
+            done("unsaved")
+            return
+        }
+        var leaf = found.leaf
+        if (found.leafCount === 1) {
+            if (tabsModel.count <= 1 && appRoot.windows.length <= 1) {
+                done("last window")
+                return
+            }
+            closeTab(found.tabIndex, true)
+            done("tab")
+        } else if (leaf.parentSplitPane) {
             leaf.parentSplitPane.removeChild(leaf, false, /*keepFocus=*/true)
             broadcastAllTabMetadata()
             done("pane")
@@ -1416,7 +1630,9 @@ Item {
         }
     }
 
-    function _appendTab(request) {
+    // A new tab's profile: { string, index } (_appendTab, openFileTab,
+    // openFileTabForAgent).
+    function _newTabProfile() {
         // Resolve the profile string AND its matching index together. The
         // string drives the new tab's appearance; the index is reported via
         // MSG_PROFILE_INDEX so remote clients display the correct
@@ -1438,6 +1654,13 @@ Item {
             profile = terminalWindow.profileSettings.composeProfileString()
             profIndex = terminalWindow.profileSettings.currentProfileIndex
         }
+        return { string: profile, index: profIndex }
+    }
+
+    function _appendTab(request) {
+        var newProfile = _newTabProfile()
+        var profile = newProfile.string
+        var profIndex = newProfile.index
 
         var wd = request.workDir
         var cmd = request.command
@@ -1752,9 +1975,9 @@ Item {
     /// Closed Tab (_closedPaneRecord). Before its note is deleted.
     function rememberClosedPane(leaf) {
         // A browser pane is not kept: it has no session, and its page is
-        // opened again in a moment. Nor is a simulator or Android pane, for
-        // the same reason.
-        if (leaf && (leaf.isBrowser || leaf.isSimulator || leaf.isAndroid)) return
+        // opened again in a moment. Nor is a simulator, Android or file
+        // pane, for the same reason.
+        if (leaf && (leaf.isBrowser || leaf.isSimulator || leaf.isAndroid || leaf.isFile)) return
         var record = _closedPaneRecord(leaf)
         if (record) appRoot.rememberClosedTab(record)
     }
@@ -1837,8 +2060,8 @@ Item {
         if (!rootPane) return reopenClosedTab(_paneTabRecord(record), inFront)
         var target = _leafOfTerminal(_terminalForSession(record.sibling))
         if (!target || target._rootPane() !== rootPane) target = paneMenuLeaf(row)
-        if (!target || !(target.terminal || target.browser || target.simulator || target.android)
-                || target._splitting) {
+        if (!target || !(target.terminal || target.browser || target.simulator || target.android
+                         || target.fileView) || target._splitting) {
             // Not now: kept for the next try.
             appRoot.rememberClosedTab(record)
             return ""
@@ -2349,6 +2572,10 @@ Item {
         var doomedPane = tabRepeater.itemAt(index)
         if (!fromRemote && _waitForNotes(doomedPane, null)) return
         if (!fromRemote && !confirmTabNoteLoss(doomedPane)) return
+        // Its files with changes not saved: Save, Don't Save or Cancel each.
+        // A remote client's close asks nothing, as for its notes above; an AI
+        // tool's is refused, where they may not go, before it comes here.
+        if (!fromRemote && doomedPane && !doomedPane.confirmUnsavedFiles()) return
         index = _indexOfRootPane(doomedPane)
         if (index < 0) return          // it went away while we were asking
         if (!unkept) appRoot.rememberClosedTab(_closedTabRecord(index))    // before its notes go
@@ -2380,6 +2607,8 @@ Item {
                     leaves[i].simulator._connectionToken.valid = false
                 if (leaves[i].android && leaves[i].android._connectionToken)
                     leaves[i].android._connectionToken.valid = false
+                if (leaves[i].fileView && leaves[i].fileView._connectionToken)
+                    leaves[i].fileView._connectionToken.valid = false
             }
             rootPane._alive = false
         }
@@ -2721,15 +2950,15 @@ Item {
             if (!rootPane) continue
             var entry = tabsModel.get(i)
             // The daemon and the AI tools know the panes with a session only:
-            // browser, simulator and Android panes are left out of the count,
-            // the indexes and the places, and such a main pane hands its part
-            // to the first other.
+            // browser, simulator, Android and file panes are left out of the
+            // count, the indexes and the places, and such a main pane hands
+            // its part to the first other.
             var leaves = rootPane.allLeaves().filter(function(l) {
-                return !l.isBrowser && !l.isSimulator && !l.isAndroid
+                return !l.isBrowser && !l.isSimulator && !l.isAndroid && !l.isFile
             })
             var places = panePlaceWords(_withoutBrowserPanes(rootPane))
             var mainLeaf = rootPane.mainLeaf()
-            if (mainLeaf && (mainLeaf.isBrowser || mainLeaf.isSimulator || mainLeaf.isAndroid))
+            if (mainLeaf && (mainLeaf.isBrowser || mainLeaf.isSimulator || mainLeaf.isAndroid || mainLeaf.isFile))
                 mainLeaf = leaves.length > 0 ? leaves[0] : null
             for (var j = 0; j < leaves.length; j++) {
                 var term = leaves[j].terminal
@@ -2810,7 +3039,7 @@ Item {
     /// is its other side alone. Null when only such panes are left.
     function _withoutBrowserPanes(node) {
         if (!node) return null
-        if (node.isLeaf) return node.isBrowser || node.isSimulator || node.isAndroid ? null : node
+        if (node.isLeaf) return node.isBrowser || node.isSimulator || node.isAndroid || node.isFile ? null : node
         var a = _withoutBrowserPanes(node.child1), b = _withoutBrowserPanes(node.child2)
         if (!a || !b) return a || b
         return { isLeaf: false, splitOrientation: node.splitOrientation, child1: a, child2: b }
@@ -2939,7 +3168,7 @@ Item {
             var leaves = rootPane.allLeaves()
             for (var j = 0; j < leaves.length; j++)
                 if (leaves[j].terminal === t || leaves[j].browser === t || leaves[j].simulator === t
-                        || leaves[j].android === t)
+                        || leaves[j].android === t || leaves[j].fileView === t)
                     return leaves[j]
         }
         return null
@@ -2949,9 +3178,10 @@ Item {
     /// nothing and means the current tab's focused pane.
     function openRenamePaneDialog(leaf) {
         if (!leaf) leaf = paneMenuLeaf(currentIndex)
-        if (!leaf || !leaf.parentSplitPane || !(leaf.terminal || leaf.browser || leaf.simulator || leaf.android))
+        if (!leaf || !leaf.parentSplitPane
+                || !(leaf.terminal || leaf.browser || leaf.simulator || leaf.android || leaf.fileView))
             return
-        var t = leaf.terminal || leaf.browser || leaf.simulator || leaf.android
+        var t = leaf.terminal || leaf.browser || leaf.simulator || leaf.android || leaf.fileView
         var current = leaf.paneName !== "" ? leaf.paneName : leaf.paneHeaderTitle
         var name = nativeAlert.prompt(qsTr("Rename selected Pane"), qsTr("Enter new name:"), current)
         if (name === "") return
@@ -3050,15 +3280,16 @@ Item {
     /// Whether something is drawn over this window's panes now: the tab
     /// strip's menu, the browser button's menu, a simulator pane's device,
     /// audio input or overflow menu, a page's site, address, history or
-    /// bookmarks menu, a terminal's menu, the sidebar's pane menu, the dim
-    /// popup, Clear Browsing Data's question or New Folder's
-    /// (_askingForPage), or the sidebar sliding in or out (it moves the
-    /// panes without moving the page).
+    /// bookmarks menu, a file pane's menu or Background menu, a terminal's
+    /// menu, the sidebar's pane menu, the dim popup, Clear Browsing Data's
+    /// question or New Folder's (_askingForPage), or the sidebar sliding in
+    /// or out (it moves the panes without moving the page).
     readonly property bool browsersFrozen: tabContextMenu.visible || paneDimPopup.visible || _askingForPage
                                            || browserMenu.visible || simulatorMenu.visible || siteMenu.visible
                                            || addressMenu.visible
                                            || simulatorAudioMenu.visible || androidMenu.visible
                                            || androidAudioMenu.visible || paneHeaderMoreMenu.visible
+                                           || fileMenu.visible || fileBackgroundMenu.visible
                                            || historyMenu.visible || bookmarksMenu.visible || bookmarkItemMenu.visible
                                            || !!_paneMenuShown
                                            || (!!sidebarLoader.item && !!sidebarLoader.item.paneMenuShown)
@@ -3089,6 +3320,104 @@ Item {
             broadcastAllTabMetadata()
     }
 
+    /// A file pane beside the current tab's focused pane, split
+    /// `orientation`: the file at `path` from line `line` (1 on; 0 for its
+    /// start), or a new file not saved yet for a `path` of "". False when
+    /// the pane cannot be split now.
+    function openFileSplit(orientation, path, line) {
+        var leaf = paneMenuLeaf(currentIndex)
+        if (!leaf || leaf._splitting) return false
+        if (!leaf._alive || !leaf.isLeaf || _indexOfRootPane(leaf._rootPane()) < 0) return false
+        if (!leaf.split(orientation, { paneKind: "file", path: path || "", line: line || 0 })) return false
+        broadcastAllTabMetadata()
+        return true
+    }
+    /// Open File…: a file chosen in the Open panel, from the folder of the
+    /// focused pane's terminal, in a file pane beside it (openFileSplit).
+    function chooseFileSplit(orientation) {
+        var leaf = paneMenuLeaf(currentIndex)
+        var path = filePanes.chooseFile(leaf && leaf.terminal ? leaf.terminal.currentDir : "")
+        if (path !== "") openFileSplit(orientation, path, 0)
+    }
+    /// Files opened from outside the app (main.qml openFileFromOutside), none
+    /// of them in a file pane yet. One file, with the tab in front a terminal
+    /// pane alone: beside it, as a file clicked in that terminal opens. Else
+    /// each in a tab of its own, the last one in front: a tab split already
+    /// would only get a narrower pane.
+    function openFilesFromOutside(paths) {
+        if (paths.length === 1) {
+            var rootPane = tabRepeater.itemAt(currentIndex)
+            var leaves = rootPane ? rootPane.allLeaves() : []
+            if (leaves.length === 1 && leaves[0].terminal && openFileSplit(Qt.Horizontal, paths[0], 0))
+                return
+        }
+        _fileTabsToOpen = _fileTabsToOpen.concat(paths)
+        _fileTabTimer.tries = 0
+        _fileTabTimer.start()
+    }
+    /// The tab and pane showing `path` in a file pane, selected and focused:
+    /// false when no file pane here shows it.
+    function showFilePane(path) {
+        for (var i = 0; i < tabsModel.count; i++) {
+            var rootPane = tabRepeater.itemAt(i)
+            if (!rootPane) continue
+            var leaves = rootPane.allLeaves()
+            for (var j = 0; j < leaves.length; j++) {
+                var leaf = leaves[j]
+                if (!leaf._alive || !leaf.fileView || leaf.fileView.path !== path) continue
+                selectTabFaded(i, function() { if (leaf._alive) leaf._rootPane().focusPane(leaf) })
+                return true
+            }
+        }
+        return false
+    }
+    // The files waiting for a tab of their own (openFilesFromOutside), opened
+    // one a turn: each tab is built as a closed tab is put back, over two
+    // turns, and the tabs change one at a time (canReopenTab). One waits while
+    // the tabs cannot change -- a window being restored, a tab being added or
+    // a pane split, whose new terminal waits for its session -- for at most
+    // 30 s, after which those still waiting are dropped.
+    property var _fileTabsToOpen: []
+    Timer {
+        id: _fileTabTimer
+        property int tries: 0
+        interval: 50
+        repeat: true
+        onTriggered: {
+            if (tabsRoot._fileTabsToOpen.length === 0 || ++tries > 600) {
+                if (tabsRoot._fileTabsToOpen.length > 0)
+                    console.warn("File panes not opened, the tabs stayed busy:", tabsRoot._fileTabsToOpen)
+                tabsRoot._fileTabsToOpen = []
+                stop()
+                return
+            }
+            if (!tabsRoot.canReopenTab()) return
+            var path = tabsRoot._fileTabsToOpen[0]
+            tabsRoot._fileTabsToOpen = tabsRoot._fileTabsToOpen.slice(1)
+            tabsRoot.openFileTab(path)
+        }
+    }
+    /// A tab whose one pane is a file pane showing `path`, in front: built from
+    /// a tree of that pane as a closed tab is put back (reopenClosedTab), so no
+    /// shell is started for it. The caller asks canReopenTab() first. Returns
+    /// the new tab's id, "" when there is none.
+    function openFileTab(path) {
+        var profile = _newTabProfile()
+        return reopenClosedTab({ splitTree: { type: "leaf", kind: "file", path: path, isFocused: true },
+                                 index: tabsModel.count, customTitle: "",
+                                 profileString: profile.string, profileIndex: profile.index,
+                                 autoAnswer: "inherit" }, true)
+    }
+    /// Ask about each file with changes not saved in this window's tabs
+    /// (SplitPane.confirmUnsavedFiles): false when a question was cancelled.
+    function confirmUnsavedFiles() {
+        for (var i = 0; i < tabRepeater.count; i++) {
+            var root = tabRepeater.itemAt(i)
+            if (root && !root.confirmUnsavedFiles()) return false
+        }
+        return true
+    }
+
     /// Split with Simulator: split the current tab's focused pane
     /// `orientation` with a simulator pane showing device `udid`; without
     /// one, the device the pane picks (SplitPane's simulatorComponent).
@@ -3116,6 +3445,13 @@ Item {
     readonly property bool simulatorPaneShown: {
         var shown = tabRepeater.count > 0 ? tabRepeater.itemAt(tabBar.currentIndex) : null
         return !!shown && shown.hasSimulatorPane
+    }
+
+    /// Whether the tab in front has a file pane: the window bar's file
+    /// button is lit then (TitleBar).
+    readonly property bool filePaneShown: {
+        var shown = tabRepeater.count > 0 ? tabRepeater.itemAt(tabBar.currentIndex) : null
+        return !!shown && shown.hasFilePane
     }
 
     /// Keep the port of `url`, an address opened in a browser pane, for the
@@ -3357,7 +3693,8 @@ Item {
     /// its end (`toEnd`: right, down), or the Pane menu's item or key for it:
     /// the pane's expansion moves one pane that way (SplitPane._expandStepTo),
     /// which gives a pane back on the other side first; nothing when it
-    /// cannot. Under the expand lock, whose pane covers the whole tab, the
+    /// cannot. What it covers the other way stays: one pane right, then one
+    /// down, is over both. Under the expand lock, whose pane covers the whole tab, the
     /// step is from the pane's place, and the lock is let go with it, as a
     /// click with no key held lets it go (togglePaneExpanded).
     function stepPaneExpanded(leaf, horizontal, toEnd) {
@@ -3366,9 +3703,9 @@ Item {
         var to = root._expandStepTo(leaf, horizontal, toEnd)
         if (!to) return
         // A step that leaves it covering none puts it back in its place.
-        var mode = to.before === 0 && to.after === 0 ? "" : horizontal ? "wide" : "tall"
-        if (!expandLocked) root._showExpanded(leaf, mode, to.before, to.after, false)
-        else _releaseExpandLock({ leaf: leaf, mode: mode, before: to.before, after: to.after })
+        var mode = root._expandModeOf(leaf, to.over)
+        if (!expandLocked) root._showExpanded(leaf, mode, to.over, false)
+        else _releaseExpandLock({ leaf: leaf, mode: mode, over: to.over })
     }
 
     /// The name of a step of pane `leaf`'s expansion (stepPaneExpanded) one
@@ -3394,7 +3731,7 @@ Item {
     function restorePaneExpanded(leaf) {
         if (!leaf || !leaf.parentSplitPane) return
         if (!expandLocked) {
-            if (leaf.expandedMode !== "") leaf._rootPane()._showExpanded(leaf, "", 0, 0, false)
+            if (leaf.expandedMode !== "") leaf._rootPane()._showExpanded(leaf, "", null, false)
             return
         }
         _releaseExpandLock({ leaf: leaf, mode: "" })
@@ -3431,8 +3768,8 @@ Item {
     // the order they are drawn over one another (SplitPane._drawnPanes): the
     // content of each pane (its terminal, page or device's screen), found
     // again by _leafOfTerminal, as a swap moves it to another pane; and how
-    // ("wide", "tall" or "whole"), over how many panes each side
-    // (SplitPane._expandBefore, _expandAfter).
+    // ("wide", "tall", "both" or "whole"), over how many panes each side
+    // (SplitPane._expandOver).
     property var _expandLockBefore: []
     // The lock showed the sidebar, and hides it again when let go. Cleared
     // once the person shows or hides it (TerminalWindow.toggleSidebar): their
@@ -3457,9 +3794,9 @@ Item {
             var drawn = root ? root._drawnPanes : []
             for (var d = 0; d < drawn.length; d++) {
                 var p = drawn[d]
-                var content = p && p.expandedMode !== "" ? (p.terminal || p.browser || p.simulator || p.android) : null
-                if (content) before.push({ content: content, mode: p._expandMode,
-                                           before: p._expandBefore, after: p._expandAfter })
+                var content = p && p.expandedMode !== ""
+                              ? (p.terminal || p.browser || p.simulator || p.android || p.fileView) : null
+                if (content) before.push({ content: content, mode: p._expandMode, over: p._expandOver })
             }
         }
         _expandLockBefore = before
@@ -3472,9 +3809,9 @@ Item {
     /// The expand lock let go: by its button, `asked` null; or by an expand
     /// glyph, menu item or key of pane `asked.leaf` (togglePaneExpanded,
     /// stepPaneExpanded, restorePaneExpanded), which ends up as that asked:
-    /// expanded `asked.mode`, over `asked.before` and `asked.after` panes
-    /// when given (all of them when not), drawn over the others, or, for "",
-    /// in its place.
+    /// expanded `asked.mode`, over the panes `asked.over` says when given
+    /// (SplitPane._expandOver; all of them that way when not), drawn over the
+    /// others, or, for "", in its place.
     function _releaseExpandLock(asked) {
         expandLocked = false
         expandLockRetry.stop()
@@ -3484,7 +3821,7 @@ Item {
         for (var j = 0; j < _expandLockBefore.length; j++) {
             var leaf = _leafOfTerminal(_expandLockBefore[j].content)
             if (leaf) back.push({ leaf: leaf, mode: _expandLockBefore[j].mode,
-                                  before: _expandLockBefore[j].before, after: _expandLockBefore[j].after })
+                                  over: _expandLockBefore[j].over })
         }
         if (asked) back.push(asked)
         _expandLockBefore = []
@@ -3509,11 +3846,9 @@ Item {
                 if (!want.some(function(x) { return x.leaf === drawn[d] })) r._retractPane(drawn[d], !instant)
             for (var n = 0; n < want.length; n++) {
                 var to = want[n]
-                if (to.leaf.expandedMode === to.mode
-                        && to.leaf._expandBefore === (to.before === undefined || to.mode === "whole" ? -1 : to.before)
-                        && to.leaf._expandAfter === (to.after === undefined || to.mode === "whole" ? -1 : to.after))
-                    r._raiseExpanded(to.leaf)
-                else r._showExpanded(to.leaf, to.mode, to.before, to.after, instant)
+                // The lock has each pane over the whole tab or in its place.
+                if (to.mode === "whole" && to.leaf.expandedMode === "whole") r._raiseExpanded(to.leaf)
+                else r._showExpanded(to.leaf, to.mode, to.over, instant)
             }
         }
         if (_expandLockShowedSidebar && terminalWindow.sidebarShown) terminalWindow.slideSidebar(false)
@@ -5260,6 +5595,353 @@ Item {
         if (leftOut.audio && android) paneHeaderMoreAndroidAudioMenu._inputs = androidMicrophones.inputs()
         else if (leftOut.audio) paneHeaderMoreAudioMenu._load()
         paneHeaderMoreMenu.popup(button, 0, button.height + 4)
+    }
+
+    // A menu item with its key at its right, as a macOS menu shows it:
+    // `shortcut`, as text ("⇧⌘S"), fainter than the item's name; the
+    // style's (Fusion) shows none. Not for a checkable item or one with an
+    // icon or a submenu, which keep the style's.
+    component ShortcutMenuItem: MenuItem {
+        id: shortcutItem
+        property string shortcut: ""
+        contentItem: Item {
+            readonly property color ink: shortcutItem.down || shortcutItem.highlighted
+                                         ? shortcutItem.palette.highlightedText : shortcutItem.palette.text
+            implicitWidth: itemName.implicitWidth + (itemKeys.text !== "" ? 28 + itemKeys.implicitWidth : 0)
+            implicitHeight: Math.max(itemName.implicitHeight, itemKeys.implicitHeight)
+            Text {
+                id: itemName
+                anchors.left: parent.left
+                anchors.right: itemKeys.text !== "" ? itemKeys.left : parent.right
+                anchors.rightMargin: itemKeys.text !== "" ? 28 : 0
+                anchors.verticalCenter: parent.verticalCenter
+                text: shortcutItem.text
+                font: shortcutItem.font
+                color: parent.ink
+                elide: Text.ElideRight
+            }
+            Text {
+                id: itemKeys
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                text: shortcutItem.shortcut
+                font: shortcutItem.font
+                color: parent.ink
+                opacity: shortcutItem.highlighted || !shortcutItem.enabled ? 1.0 : 0.6
+            }
+        }
+    }
+
+    // A file pane's menu, from the button at the right of its header
+    // (SplitPane's fileMoreButton): what the file shown has, each item
+    // there only for a file it applies to. Each runs once the menu has
+    // closed (_run): Save As's panel and the questions are modal, and run
+    // a nested event loop. An item's key is the one the pane takes while it
+    // has the keyboard (FilePaneView::handleCommandKey), or the window's
+    // (TerminalWindow's zoom actions, which a focused file pane has);
+    // items with none show none. Open, Save and Share are its header's
+    // buttons too, which a narrow header leaves out (SplitPane's fileFit);
+    // Show Files is, at its left, always.
+    Menu {
+        id: fileMenu
+        // The pane whose header opened it, its view, kept should the pane be
+        // split or swapped meanwhile, and the button it opened from, which
+        // Share's menu points at.
+        property Item pane: null
+        property Item view: null
+        property Item button: null
+        readonly property string kind: view ? view.kind : ""
+        readonly property bool isText: kind === "text"
+        readonly property bool isJson: isText && view.language === "json"
+        readonly property bool isXml: isText && view.language === "xml"
+        readonly property bool zooms: kind === "text" || kind === "pdf" || kind === "image" || kind === "web"
+        readonly property bool hasFile: !!view && view.path !== ""
+        // As paneHeaderMoreMenu's: a second click on the button closes it.
+        property Item _hiddenView: null
+        property real _hiddenAt: 0
+        property bool _chosen: false
+        onAboutToHide: {
+            _hiddenView = _chosen ? null : view
+            _hiddenAt = Date.now()
+            _chosen = false
+        }
+        function _run(act) {
+            _chosen = true
+            var v = view
+            Qt.callLater(function() { if (v) act(v) })
+        }
+        ShortcutMenuItem {
+            text: qsTr("Save")
+            shortcut: "⌘S"
+            visible: fileMenu.isText
+            height: visible ? implicitHeight : 0
+            enabled: !!fileMenu.view && fileMenu.view.editable
+                     && (fileMenu.view.modified || fileMenu.view.path === "")
+            onTriggered: fileMenu._run(function(v) { v.save() })
+        }
+        ShortcutMenuItem {
+            text: qsTr("Save As…")
+            shortcut: "⇧⌘S"
+            visible: fileMenu.isText
+            height: visible ? implicitHeight : 0
+            onTriggered: fileMenu._run(function(v) { v.saveAs() })
+        }
+        MenuItem {
+            text: qsTr("Reload from Disk")
+            enabled: fileMenu.hasFile
+            onTriggered: fileMenu._run(function(v) { v.reload() })
+        }
+        MenuSeparator { }
+        ShortcutMenuItem {
+            text: qsTr("Find…")
+            shortcut: "⌘F"
+            visible: fileMenu.isText || fileMenu.kind === "pdf" || fileMenu.kind === "web"
+            height: visible ? implicitHeight : 0
+            onTriggered: fileMenu._run(function(v) { v.showFind(false) })
+        }
+        ShortcutMenuItem {
+            text: qsTr("Find and Replace…")
+            shortcut: "⌥⌘F"
+            visible: fileMenu.isText
+            height: visible ? implicitHeight : 0
+            enabled: !!fileMenu.view && fileMenu.view.editable
+            onTriggered: fileMenu._run(function(v) { v.showFind(true) })
+        }
+        ShortcutMenuItem {
+            text: qsTr("Go to Line…")
+            shortcut: "⌘L"
+            visible: fileMenu.isText
+            height: visible ? implicitHeight : 0
+            onTriggered: fileMenu._run(function(v) { v.goToLine() })
+        }
+        MenuItem {
+            text: fileMenu.isJson ? qsTr("Format JSON") : qsTr("Format XML")
+            visible: fileMenu.isJson || fileMenu.isXml
+            height: visible ? implicitHeight : 0
+            enabled: !!fileMenu.view && fileMenu.view.editable
+            onTriggered: fileMenu._run(function(v) { v.formatText() })
+        }
+        MenuItem {
+            text: qsTr("Validate JSON")
+            visible: fileMenu.isJson
+            height: visible ? implicitHeight : 0
+            onTriggered: fileMenu._run(function(v) { v.validateJson() })
+        }
+        MenuSeparator { visible: fileMenu.isText; height: visible ? implicitHeight : 0 }
+        // Bindings, not plain ones, which a click would break.
+        MenuItem {
+            text: qsTr("Word Wrap")
+            visible: fileMenu.isText
+            height: visible ? implicitHeight : 0
+            checkable: true
+            Binding on checked { value: !!fileMenu.view && fileMenu.view.wordWrap }
+            onTriggered: { fileMenu._chosen = true; if (fileMenu.view) fileMenu.view.wordWrap = checked }
+        }
+        MenuItem {
+            text: qsTr("Line Numbers")
+            visible: fileMenu.isText
+            height: visible ? implicitHeight : 0
+            checkable: true
+            Binding on checked { value: !!fileMenu.view && fileMenu.view.lineNumbers }
+            onTriggered: { fileMenu._chosen = true; if (fileMenu.view) fileMenu.view.lineNumbers = checked }
+        }
+        // The header's Background button's menu, from this menu's button.
+        MenuItem {
+            readonly property var _choice: fileMenu.view
+                                           ? Utils.fileBackgrounds[fileMenu.view.backgroundChoice] : null
+            text: qsTr("Background: %1…").arg(_choice ? _choice.name : "")
+            visible: fileMenu.isText
+            height: visible ? implicitHeight : 0
+            onTriggered: {
+                var b = fileMenu.button, p = fileMenu.pane
+                fileMenu._run(function(v) { if (b && p) tabsRoot.showFileBackgroundMenu(b, p) })
+            }
+        }
+        MenuItem {
+            text: !!fileMenu.view && fileMenu.view.previewShown ? qsTr("Show Source") : qsTr("Show Preview")
+            visible: !!fileMenu.view && fileMenu.view.canPreview
+            height: visible ? implicitHeight : 0
+            onTriggered: fileMenu._run(function(v) { v.togglePreview() })
+        }
+        MenuItem {
+            text: qsTr("Thumbnails")
+            visible: fileMenu.kind === "pdf"
+            height: visible ? implicitHeight : 0
+            checkable: true
+            Binding on checked { value: !!fileMenu.view && fileMenu.view.sidebarShown }
+            onTriggered: { fileMenu._chosen = true; if (fileMenu.view) fileMenu.view.sidebarShown = checked }
+        }
+        // The pane's file explorer, as its header's button.
+        ShortcutMenuItem {
+            text: !!fileMenu.view && fileMenu.view.explorerShown ? qsTr("Hide Files") : qsTr("Show Files")
+            shortcut: "⇧⌘E"
+            onTriggered: fileMenu._run(function(v) { v.toggleExplorer() })
+        }
+        MenuSeparator { visible: fileMenu.zooms; height: visible ? implicitHeight : 0 }
+        ShortcutMenuItem {
+            text: qsTr("Zoom In")
+            shortcut: "⌘+"
+            visible: fileMenu.zooms
+            height: visible ? implicitHeight : 0
+            onTriggered: fileMenu._run(function(v) { v.zoomBy(1) })
+        }
+        ShortcutMenuItem {
+            text: qsTr("Zoom Out")
+            shortcut: "⌘−"
+            visible: fileMenu.zooms
+            height: visible ? implicitHeight : 0
+            onTriggered: fileMenu._run(function(v) { v.zoomBy(-1) })
+        }
+        ShortcutMenuItem {
+            text: qsTr("Actual Size")
+            shortcut: "⌘0"
+            visible: fileMenu.zooms
+            height: visible ? implicitHeight : 0
+            onTriggered: fileMenu._run(function(v) { v.actualSize() })
+        }
+        MenuItem {
+            text: qsTr("Zoom to Fit")
+            visible: fileMenu.kind === "pdf" || fileMenu.kind === "image"
+            height: visible ? implicitHeight : 0
+            onTriggered: fileMenu._run(function(v) { v.zoomToFit() })
+        }
+        MenuSeparator { }
+        MenuItem {
+            text: qsTr("Open File…")
+            onTriggered: fileMenu._run(function(v) { v.chooseAndOpen() })
+        }
+        // A new file beside this one, in a pane of its own.
+        MenuItem {
+            text: qsTr("New File")
+            onTriggered: {
+                fileMenu._chosen = true
+                var pane = fileMenu.pane
+                Qt.callLater(function() {
+                    if (pane && pane._alive && pane.isLeaf && _indexOfRootPane(pane._rootPane()) >= 0
+                            && pane.split(Qt.Horizontal, { paneKind: "file", path: "" }))
+                        broadcastAllTabMetadata()
+                })
+            }
+        }
+        MenuSeparator { }
+        // The share menu for the file as saved, pointing at the menu's button.
+        MenuItem {
+            text: qsTr("Share…")
+            enabled: fileMenu.hasFile
+            onTriggered: {
+                var b = fileMenu.button
+                fileMenu._run(function(v) { if (b) shareHelper.shareFile(v.path, b, b.width / 2, b.height) })
+            }
+        }
+        MenuItem {
+            text: qsTr("Show in Finder")
+            enabled: fileMenu.hasFile
+            onTriggered: fileMenu._run(function(v) { v.revealInFinder() })
+        }
+        // In the app the Mac opens it with, as a double click in the Finder.
+        MenuItem {
+            text: qsTr("Open with Default App")
+            enabled: fileMenu.hasFile
+            onTriggered: fileMenu._run(function(v) {
+                Qt.openUrlExternally("file://" + v.path.split("/").map(encodeURIComponent).join("/"))
+            })
+        }
+        MenuItem {
+            text: qsTr("Copy Path")
+            enabled: fileMenu.hasFile
+            onTriggered: { fileMenu._chosen = true; if (fileMenu.view) fileIO.setClipboardText(fileMenu.view.path) }
+        }
+        onAboutToShow: tabsRoot._fitMenuWidth(fileMenu, 360)
+    }
+    /// The menu of file pane `pane`, under `button`, the button at the right
+    /// of its header (SplitPane); closed instead when it is open, or was
+    /// closed by the press of this same click, as showPaneHeaderMoreMenu.
+    function showFileMenu(button, pane) {
+        var view = pane ? pane.fileView : null
+        if (fileMenu.visible) {
+            fileMenu.close()
+            return
+        }
+        if (view && fileMenu._hiddenView === view && Date.now() - fileMenu._hiddenAt < 500) {
+            fileMenu._hiddenView = null
+            return
+        }
+        fileMenu.pane = pane
+        fileMenu.view = view
+        fileMenu.button = button
+        fileMenu.popup(button, 0, button.height + 4)
+    }
+
+    // A file pane's text background (FilePaneView.backgroundChoice), from
+    // its header's Background button (SplitPane fileBackgroundButton) or its
+    // menu's: the one it has checked. One chosen is the file's own while
+    // the app runs, over its group's in Settings > Editor; Custom… asks for
+    // the colour (fileBackgroundDialog), the file's present one picked.
+    Menu {
+        id: fileBackgroundMenu
+        property Item view: null
+        // As fileMenu's: a second click on the button closes it.
+        property Item _hiddenView: null
+        property real _hiddenAt: 0
+        property bool _chosen: false
+        onAboutToHide: {
+            _hiddenView = _chosen ? null : view
+            _hiddenAt = Date.now()
+            _chosen = false
+        }
+        FileBackgroundItem { choice: "profile" }
+        FileBackgroundItem { choice: "dark" }
+        FileBackgroundItem { choice: "light" }
+        FileBackgroundItem { choice: "auto" }
+        FileBackgroundItem { choice: "custom" }
+    }
+    component FileBackgroundItem: MenuItem {
+        id: backgroundItem
+        property string choice
+        text: choice === "custom" ? qsTr("Custom…") : Utils.fileBackgrounds[choice].name
+        checkable: true
+        // Given again once clicked, as an audio input's.
+        checked: !!fileBackgroundMenu.view && fileBackgroundMenu.view.backgroundChoice === choice
+        onTriggered: {
+            checked = Qt.binding(function() {
+                return !!fileBackgroundMenu.view && fileBackgroundMenu.view.backgroundChoice === backgroundItem.choice
+            })
+            var v = fileBackgroundMenu.view
+            fileBackgroundMenu._chosen = true
+            if (!v) return
+            if (choice === "custom") {
+                // Once the menu has closed: the panel is modal.
+                Qt.callLater(function() {
+                    fileBackgroundDialog.view = v
+                    fileBackgroundDialog.selectedColor = v.customBackground
+                    fileBackgroundDialog.open()
+                })
+            } else {
+                v.backgroundChoice = choice
+            }
+        }
+    }
+    ColorDialog {
+        id: fileBackgroundDialog
+        property Item view: null
+        title: qsTr("Background Color")
+        modality: Qt.ApplicationModal
+        onAccepted: if (view) view.customBackground = selectedColor
+    }
+
+    function showFileBackgroundMenu(button, pane) {
+        var view = pane ? pane.fileView : null
+        if (fileBackgroundMenu.visible) {
+            fileBackgroundMenu.close()
+            return
+        }
+        if (view && fileBackgroundMenu._hiddenView === view && Date.now() - fileBackgroundMenu._hiddenAt < 500) {
+            fileBackgroundMenu._hiddenView = null
+            return
+        }
+        if (!view) return
+        fileBackgroundMenu.view = view
+        fileBackgroundMenu.popup(button, 0, button.height + 4)
     }
 
     // An Android pane's Audio Input button's, in its header (SplitPane):

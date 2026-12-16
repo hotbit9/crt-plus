@@ -2998,4 +2998,3 @@ void PhysicalModelValue::setInterpolation(PhysicalModelValue_QtProtobufNested::I
 
 } // namespace android::emulation::control
 
-#include "moc_emulator_controller.qpb.cpp"

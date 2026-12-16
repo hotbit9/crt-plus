@@ -113,6 +113,18 @@ var disabledOpacity = 0.3;
 // two, as Settings > Web > Page Zoom's 67 or 110, the next one either way.
 var browserZoomSteps = [50, 75, 85, 100, 115, 125, 150, 175, 200, 250, 300];
 
+// A file pane's text background (FilePaneView.backgroundChoice): its name,
+// in Settings > Editor and the header's menu (TerminalTabs fileBackgroundMenu),
+// and the symbol its header button shows (SplitPane fileBackgroundButton).
+var fileBackgroundKeys = ["profile", "dark", "light", "auto", "custom"];
+var fileBackgrounds = {
+    "profile": { name: "Profile", symbol: "display" },
+    "dark": { name: "Dark", symbol: "moon" },
+    "light": { name: "Light", symbol: "sun.max" },
+    "auto": { name: "Auto", symbol: "circle.lefthalf.filled" },
+    "custom": { name: "Custom", symbol: "paintpalette" }
+};
+
 // The marks drawn before a git branch, by where its repository is hosted
 // (the app's GitBranch::hostOfUrl): an SVG path, the size of the square it
 // is drawn in, and its name for VoiceOver. GitHub's mark and Bitbucket's,

@@ -30,22 +30,14 @@ QString finderPath(const QString &path)
     return QDir::cleanPath(path);
 }
 
-} // namespace
-
-bool ShareHelper::shareUrl(const QString &url, QQuickItem *item, qreal x, qreal y)
+// The share menu for `items`, below the point (x, y) of `item`. False,
+// showing nothing, when the item is not in a shown window.
+bool showPicker(NSArray *items, QQuickItem *item, qreal x, qreal y)
 {
     if (!item)
         return false;
     QQuickWindow *window = item->window();
     if (!window || !window->isVisible())
-        return false;
-    // Encoded here: a page's address as QML has it is QUrl's pretty form, with
-    // spaces and other letters NSURL refuses left as they are.
-    const QUrl address(url);
-    if (!address.isValid() || address.scheme().isEmpty())
-        return false;
-    NSURL *nsAddress = address.toNSURL();
-    if (!nsAddress)
         return false;
     // Scene coordinates are the window view's points, origin at the top left;
     // on macOS the window's id is that view, an NSView.
@@ -57,12 +49,38 @@ bool ShareHelper::shareUrl(const QString &url, QQuickItem *item, qreal x, qreal 
     if (!view.isFlipped)
         rect.origin.y = NSHeight(view.bounds) - NSMaxY(rect);
     [s_picker release];
-    s_picker = [[NSSharingServicePicker alloc] initWithItems:@[nsAddress]];
+    s_picker = [[NSSharingServicePicker alloc] initWithItems:items];
     // Below the point, whichever way the view's y runs.
     [s_picker showRelativeToRect:rect
                           ofView:view
                    preferredEdge:view.isFlipped ? NSRectEdgeMaxY : NSRectEdgeMinY];
     return true;
+}
+
+} // namespace
+
+bool ShareHelper::shareUrl(const QString &url, QQuickItem *item, qreal x, qreal y)
+{
+    if (!item)
+        return false;
+    // Encoded here: a page's address as QML has it is QUrl's pretty form, with
+    // spaces and other letters NSURL refuses left as they are.
+    const QUrl address(url);
+    if (!address.isValid() || address.scheme().isEmpty())
+        return false;
+    NSURL *nsAddress = address.toNSURL();
+    if (!nsAddress)
+        return false;
+    return showPicker(@[nsAddress], item, x, y);
+}
+
+bool ShareHelper::shareFile(const QString &path, QQuickItem *item, qreal x, qreal y)
+{
+    const QString shared = finderPath(path);
+    if (shared.isEmpty() || !QFileInfo(shared).isFile())
+        return false;
+    NSURL *url = [NSURL fileURLWithPath:shared.toNSString()];
+    return url && showPicker(@[url], item, x, y);
 }
 
 QString ShareHelper::defaultBrowserName() const

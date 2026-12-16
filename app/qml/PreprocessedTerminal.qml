@@ -64,6 +64,10 @@ Item{
     // An http or https link opened in the terminal, for a browser pane, while
     // Settings > Web > Open links in a browser pane is on.
     signal webLinkRequested(string url)
+    // A file on this Mac, clicked while Settings > Editor > Open files in an
+    // editor pane is on, or dropped with Option held: for a file pane beside,
+    // at line `line` (1 on; 0 for none).
+    signal fileOpenRequested(string path, int line)
     Connections {
         target: kterminal
         function onWebLinkActivated(url) {
@@ -1379,6 +1383,28 @@ Item{
             property point at
             onTriggered: kterminal.activateHotSpotAt(at.x, at.y, "click-action")
         }
+        // While Settings > Editor > Open files in an editor pane is on, a plain
+        // click on a file on this Mac opens it in a file pane beside, as a
+        // plain click on a web link opens it in a browser pane: once the time
+        // for a double click has passed, with no drag. Cmd+click opens it as
+        // it always has. A remote session's files are not on this Mac.
+        property bool _fileClickPending: false
+        Timer {
+            id: fileClickTimer
+            interval: Qt.styleHints.mouseDoubleClickInterval
+            property point at
+            onTriggered: {
+                var info = terminalMouseArea._fileAt(at)
+                if (info) terminalContainer.fileOpenRequested(info.path, info.line > 0 ? info.line : 0)
+            }
+        }
+        // The file on this Mac named by the text under `coord`, read on disk
+        // (TerminalDisplay::resolveFilePathInfoAt): { path, line }; null for
+        // none, or a folder.
+        function _fileAt(coord) {
+            var info = kterminal.resolveFilePathInfoAt(coord.x, coord.y)
+            return info.path && !info.isDir ? info : null
+        }
         function _webLinkAt(coord) {
             if (kterminal.hotSpotTypeAt(coord.x, coord.y) !== 1 /* Link */)
                 return false
@@ -1406,6 +1432,10 @@ Item{
             }
         }
         onDoubleClicked: function(mouse) {
+            // The second press came before this, and its release is to come:
+            // not the plain click that opens a link or a file.
+            _linkClickPending = false
+            _fileClickPending = false
             var coord = correctDistortion(mouse.x, mouse.y);
             kterminal.simulateMouseDoubleClick(coord.x, coord.y, mouse.button, mouse.buttons, mouse.modifiers);
         }
@@ -1526,10 +1556,17 @@ Item{
                     }
                 }
                 linkClickTimer.stop()
+                fileClickTimer.stop()
                 _linkClickPending = mouse.button === Qt.LeftButton
                     && mouse.modifiers === Qt.NoModifier
                     && appSettings.browserOpensLinks
                     && _webLinkAt(coord)
+                _fileClickPending = !_linkClickPending
+                    && mouse.button === Qt.LeftButton
+                    && mouse.modifiers === Qt.NoModifier
+                    && appSettings.filePaneOpensFiles
+                    && !_isRemoteSession()
+                    && _fileAt(coord) !== null
                 _linkPressAt = Qt.point(mouse.x, mouse.y)
                 kterminal.simulateMousePress(coord.x, coord.y, mouse.button, mouse.buttons, mouse.modifiers)
             }
@@ -1550,12 +1587,20 @@ Item{
                     linkClickTimer.restart()
                 }
             }
+            if (_fileClickPending && mouse.button === Qt.LeftButton) {
+                _fileClickPending = false
+                fileClickTimer.at = coord
+                fileClickTimer.restart()
+            }
         }
         onPositionChanged: function(mouse) {
             var coord = correctDistortion(mouse.x, mouse.y);
             // A drag selects rather than clicks.
-            if (_linkClickPending && Math.abs(mouse.x - _linkPressAt.x) + Math.abs(mouse.y - _linkPressAt.y) > 4)
+            if ((_linkClickPending || _fileClickPending)
+                    && Math.abs(mouse.x - _linkPressAt.x) + Math.abs(mouse.y - _linkPressAt.y) > 4) {
                 _linkClickPending = false
+                _fileClickPending = false
+            }
             // Cmd+hover highlights clickable hotspots
             var modKey = Qt.MetaModifier
             var cmdHeld = (mouse.modifiers & modKey) !== 0
@@ -1612,7 +1657,9 @@ Item{
             kterminal.forceActiveFocus()
             terminalContainer.activated()
             linkClickTimer.stop()
+            fileClickTimer.stop()
             terminalMouseArea._linkClickPending = false
+            terminalMouseArea._fileClickPending = false
             terminalMouseArea._linkPressAt = point
             kterminal.simulateMousePress(coord.x, coord.y, Qt.LeftButton, Qt.LeftButton, mods)
         } else if (kind === "doubleClick") {
@@ -1644,6 +1691,17 @@ Item{
                         files.push(decodeURIComponent(url.replace(/^file:\/\//, "")));
                     else
                         links.push(url);
+                }
+            }
+            // Dropped with Option held: the first file of it, not a folder,
+            // opened in a file pane beside instead of its path typed. Without
+            // one, the paths are typed as ever.
+            if (fileIO.isOptionPressed()) {
+                for (var f = 0; f < files.length; f++) {
+                    if (!filePanes.isFile(files[f])) continue
+                    drop.accept(Qt.CopyAction)
+                    terminalContainer.fileOpenRequested(files[f], 0)
+                    return
                 }
             }
             if (files.length === 0) {

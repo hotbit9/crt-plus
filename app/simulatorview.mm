@@ -503,6 +503,19 @@ struct Environment
 
 std::mutex environmentLock;
 Environment *environment = nullptr;   // once loaded, for the process's life
+QString loadedCoreSimulator;          // the version loaded, "" until it is
+
+// The version of the CoreSimulator installed now, "" if it cannot be read.
+// From its file: NSBundle keeps what it read first.
+QString installedCoreSimulator()
+{
+    @autoreleasepool {
+        NSString *info = [[@(CoreSimulatorPath) stringByDeletingLastPathComponent]
+            stringByAppendingPathComponent:@"Resources/Info.plist"];
+        id version = [NSDictionary dictionaryWithContentsOfFile:info][@"CFBundleVersion"];
+        return [version isKindOfClass:NSString.class] ? QString::fromNSString(version) : QString();
+    }
+}
 
 // SimulatorDevices::setup for `problem`, which `xcode`, "" for none, has.
 QVariantMap setupFor(const QString &problem, const QString &xcode, bool noTools)
@@ -548,6 +561,8 @@ Environment *loadEnvironment(SimulatorView::Status &status, QString &message, QV
             *setup = setupFor(QStringLiteral("xcodeNotSetUp"), xcode, true);
         return nullptr;
     }
+    if (loadedCoreSimulator.isEmpty())
+        loadedCoreSimulator = installedCoreSimulator();
 
     status = SimulatorView::Failed;
     Class contextClass = NSClassFromString(@"SimServiceContext");
@@ -3621,6 +3636,16 @@ void SimulatorDevices::refresh()
         }
         link->post([devices, error, setup](SimulatorDevices *owner) { owner->takeDevices(devices, error, setup); });
     });
+}
+
+QString SimulatorDevices::replacedBy() const
+{
+    // A lookup may hold the lock for as long as CoreSimulator takes to answer.
+    std::unique_lock<std::mutex> guard(environmentLock, std::try_to_lock);
+    if (!guard.owns_lock() || loadedCoreSimulator.isEmpty())
+        return {};
+    const QString installed = installedCoreSimulator();
+    return installed == loadedCoreSimulator ? QString() : installed;
 }
 
 void SimulatorDevices::openXcodeComponents(const QString &path)

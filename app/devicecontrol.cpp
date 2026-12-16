@@ -6,10 +6,12 @@
 
 #include "androidemulator.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
 #include <QPointer>
 #include <QProcess>
 #include <QRegularExpression>
@@ -18,11 +20,13 @@
 #include <QTimer>
 #include <QUuid>
 
+#include <CoreAudio/CoreAudio.h>
 #include <CoreFoundation/CoreFoundation.h>
 
 #include <algorithm>
 #include <cerrno>
 #include <cmath>
+#include <csignal>
 #include <cstdlib>
 #include <cstring>
 
@@ -89,6 +93,33 @@ bool validIsoTime(const QString &value)
     return matches(QStringLiteral("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2}(\\.\\d+)?)?(Z|[+-]\\d{2}:?\\d{2})?$"), value);
 }
 
+// An address to open, "scheme:" and the rest: no spaces or control
+// characters, so it cannot be taken for an option either.
+bool validUrl(const QString &value)
+{
+    return value.size() <= 8192 && matches(QStringLiteral("^[A-Za-z][A-Za-z0-9+.-]*:[^\\s\\x00-\\x1f\\x7f]+$"), value);
+}
+
+// A location scenario's name, as "City Run": never a path, which simctl's
+// scenarios may also be.
+bool validScenario(const QString &value)
+{
+    return matches(QStringLiteral("^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$"), value);
+}
+
+// "latitude,longitude" in degrees, as simctl takes a place; "" when `place`
+// { latitude, longitude } is none.
+QString coordinates(const QVariantMap &place)
+{
+    bool haveLatitude = false, haveLongitude = false;
+    const double latitude = place.value(QStringLiteral("latitude")).toDouble(&haveLatitude);
+    const double longitude = place.value(QStringLiteral("longitude")).toDouble(&haveLongitude);
+    if (!haveLatitude || !haveLongitude || !(latitude >= -90 && latitude <= 90)
+        || !(longitude >= -180 && longitude <= 180))
+        return QString();
+    return QStringLiteral("%1,%2").arg(QString::number(latitude, 'f', 7), QString::number(longitude, 'f', 7));
+}
+
 // A number as the device's settings take it: no exponent, few digits.
 QString decimal(double value)
 {
@@ -128,6 +159,18 @@ QHash<QString, QString> keyValues(const QByteArray &text)
     }
     return values;
 }
+
+// ---- bounds --------------------------------------------------------------------------------
+
+// What set_clipboard takes and read_clipboard gives at most.
+const int MaxClipboardCharacters = 100000;
+// start_recording's longest, and what it records for when not told.
+const int MaxRecordingSeconds = 60;
+// How long a recording may take to start (measured: 0.3 to 1 s), and to
+// write its file once it is told to end: each within the 30 s its request
+// is given (mcp.cpp's kSimulatorControlTimeoutMs).
+const int RecordingStartMs = 25000;
+const int RecordingSaveMs = 20000;
 
 // ---- the content sizes of a simulated Apple device ------------------------------------
 
@@ -169,6 +212,82 @@ QVariant scaleOfContentSize(const QString &name)
 bool knownContentSize(const QString &name)
 {
     return scaleOfContentSize(name).isValid();
+}
+
+// ---- the Mac's audio outputs --------------------------------------------------------------
+
+struct AudioOutput
+{
+    QString uid;
+    QString name;
+};
+
+// The Mac's audio devices that play sound, as CoreAudio lists them.
+QList<AudioOutput> audioOutputs()
+{
+    AudioObjectPropertyAddress address = {kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal,
+                                          kAudioObjectPropertyElementMain};
+    UInt32 size = 0;
+    if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &address, 0, nullptr, &size) != noErr || size == 0)
+        return {};
+    QList<AudioObjectID> ids(size / sizeof(AudioObjectID));
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &address, 0, nullptr, &size, ids.data()) != noErr)
+        return {};
+    ids.resize(size / sizeof(AudioObjectID));
+    const auto text = [](AudioObjectID id, AudioObjectPropertySelector selector) {
+        const AudioObjectPropertyAddress wanted = {selector, kAudioObjectPropertyScopeGlobal,
+                                                   kAudioObjectPropertyElementMain};
+        CFStringRef value = nullptr;
+        UInt32 bytes = sizeof(value);
+        if (AudioObjectGetPropertyData(id, &wanted, 0, nullptr, &bytes, &value) != noErr || !value)
+            return QString();
+        const QString found = QString::fromCFString(value);
+        CFRelease(value);
+        return found;
+    };
+    QList<AudioOutput> outputs;
+    for (AudioObjectID id : std::as_const(ids)) {
+        const AudioObjectPropertyAddress streams = {kAudioDevicePropertyStreams, kAudioObjectPropertyScopeOutput,
+                                                    kAudioObjectPropertyElementMain};
+        UInt32 bytes = 0;
+        if (AudioObjectGetPropertyDataSize(id, &streams, 0, nullptr, &bytes) != noErr || bytes == 0)
+            continue;
+        const QString uid = text(id, kAudioDevicePropertyDeviceUID);
+        if (!uid.isEmpty())
+            outputs.append({uid, text(id, kAudioObjectPropertyName)});
+    }
+    return outputs;
+}
+
+// The uid devicectl takes for the Mac's audio output `name` names: its uid,
+// else its name, else its name in any case; "systemDefault" for "default".
+// "" when none or several have it, `error` then saying which there are:
+// devicectl takes a uid the Mac does not have without a word, and has the
+// device play on some other output (measured, Xcode 27.3).
+QString audioOutputFor(const QString &name, QString &error)
+{
+    if (name.compare(QLatin1String("default"), Qt::CaseInsensitive) == 0)
+        return QStringLiteral("systemDefault");
+    const QList<AudioOutput> outputs = audioOutputs();
+    QStringList exact, sameLetters, listed;
+    for (const AudioOutput &output : outputs) {
+        if (output.uid == name)
+            return output.uid;
+        if (output.name == name)
+            exact << output.uid;
+        if (output.name.compare(name, Qt::CaseInsensitive) == 0)
+            sameLetters << output.uid;
+        listed << QStringLiteral("\"%1\" (%2)").arg(output.name, output.uid);
+    }
+    const QStringList &matches = exact.isEmpty() ? sameLetters : exact;
+    if (matches.size() == 1)
+        return matches.first();
+    error = matches.size() > 1
+                ? QStringLiteral("Several of the Mac's audio outputs are named \"%1\"; name one by its uid: %2")
+                      .arg(name, matches.join(QStringLiteral(", ")))
+                : QStringLiteral("The Mac has no audio output named \"%1\"; it has %2, and \"default\" for its default "
+                                 "output").arg(name, listed.isEmpty() ? QStringLiteral("none") : listed.join(QStringLiteral(", ")));
+    return QString();
 }
 
 // ---- the processes of a device ----------------------------------------------------------
@@ -626,7 +745,8 @@ void DeviceControl::run(const Command &command, Ran done)
     process->setArguments(command.args);
     if (!command.environment.isEmpty())
         process->setProcessEnvironment(command.environment);
-    process->setStandardInputFile(QProcess::nullDevice());
+    if (command.input.isEmpty())
+        process->setStandardInputFile(QProcess::nullDevice());
     auto settled = std::make_shared<bool>(false);
     auto finish = [process, done, settled](const Output &output) {
         if (*settled)
@@ -666,6 +786,10 @@ void DeviceControl::run(const Command &command, Ran done)
     });
     timer->start(command.timeoutMs);
     process->start();
+    if (!command.input.isEmpty()) {
+        process->write(command.input);
+        process->closeWriteChannel();
+    }
 }
 
 void DeviceControl::runAll(const QList<Command> &commands, std::function<void(const QList<Output> &)> done)
@@ -701,6 +825,43 @@ DeviceControl::Command DeviceControl::simctl(const QString &udid, const QStringL
     if (!args.isEmpty())
         command.args << args.first() << udid << args.mid(1);
     return command;
+}
+
+DeviceControl::Command DeviceControl::devicectl(const QString &udid, const QStringList &args) const
+{
+    // devicectl reaches real phones too, by their names as well: the device
+    // is always the pane's, by a udid the public functions have checked is
+    // one, and nothing an AI tool gave.
+    Command command;
+    command.program = QStringLiteral("/usr/bin/xcrun");
+    command.args = QStringList{QStringLiteral("devicectl"), QStringLiteral("device")} + args
+                   + QStringList{QStringLiteral("--device"), udid, QStringLiteral("--json-output"), QStringLiteral("-")};
+    return command;
+}
+
+// What devicectl said it did (the "result" of the JSON it prints), or, when
+// it failed, why in `error`, in its own words without its codes.
+QVariantMap DeviceControl::devicectlResult(const Output &output, QString &error)
+{
+    error.clear();
+    const QVariantMap said = QJsonDocument::fromJson(output.out).toVariant().toMap();
+    if (output.ok())
+        return said.value(QStringLiteral("result")).toMap();
+    const QVariantMap failed = said.value(QStringLiteral("error")).toMap();
+    // An Xcode before 27.3: its devicectl does not know the command (64, a
+    // usage error; every value given it is checked first), xcrun finds none
+    // (72), or it knows real devices alone and finds no device by this udid
+    // (CoreDeviceError 1000).
+    if (output.code == 64 || output.code == 72 || failed.value(QStringLiteral("code")).toInt() == 1000) {
+        error = QStringLiteral("This needs Xcode 27.3 or later: this Mac's devicectl, which comes with Xcode, cannot do "
+                               "it to a simulated device");
+        return {};
+    }
+    error = failed.value(QStringLiteral("userInfo")).toMap().value(QStringLiteral("NSLocalizedDescription")).toMap()
+                .value(QStringLiteral("string")).toString();
+    if (error.isEmpty())
+        error = failure(output.err, output.out, QStringLiteral("xcrun devicectl failed"));
+    return {};
 }
 
 bool DeviceControl::androidTarget(int request, const QString &avd, QString &serial)
@@ -764,6 +925,74 @@ void DeviceControl::iosSettings(int request, const QString &udid, const QVariant
         fail(request, QStringLiteral("animation_scale is an Android device's: a simulated Apple device has animations "
                                      "on or off (Reduce Motion)"));
         return;
+    }
+    // What devicectl alone sets, before anything else, so that an Xcode
+    // without it leaves the rest as it was; StandBy first of all, as the
+    // device refuses to show it but from its lock screen.
+    const auto given = [&changes](const char *key) { return changes.contains(QLatin1String(key)); };
+    const auto isOn = [&changes](const char *key) { return changes.value(QLatin1String(key)).toBool(); };
+    if (given("standby")) {
+        commands << devicectl(udid, {QStringLiteral("settings"), QStringLiteral("standby"),
+                                     isOn("standby") ? QStringLiteral("--show") : QStringLiteral("--hide")});
+        changed << QStringLiteral("standby");
+    }
+    if (given("biometrics")) {
+        commands << devicectl(udid, {QStringLiteral("settings"), QStringLiteral("biometrics"),
+                                     isOn("biometrics") ? QStringLiteral("--enable") : QStringLiteral("--disable")});
+        changed << QStringLiteral("biometrics");
+    }
+    if (given("voiceover")) {
+        commands << devicectl(udid, {QStringLiteral("settings"), QStringLiteral("voiceover"),
+                                     isOn("voiceover") ? QStringLiteral("--enable") : QStringLiteral("--disable")});
+        changed << QStringLiteral("voiceover");
+        if (isOn("voiceover"))
+            notes << QStringLiteral("With VoiceOver on, a tap only selects what it touches and two taps activate it; the "
+                                    "first time it is turned on, the device shows an alert about its gestures, over "
+                                    "everything until it is dismissed");
+    }
+    QStringList look;
+    if (given("reduce_transparency")) {
+        look << QStringLiteral("--reduce-transparency")
+             << (isOn("reduce_transparency") ? QStringLiteral("on") : QStringLiteral("off"));
+        changed << QStringLiteral("reduce_transparency");
+    }
+    if (given("liquid_glass_opacity")) {
+        const double opacity = changes.value(QStringLiteral("liquid_glass_opacity")).toDouble();
+        if (!(opacity >= 0 && opacity <= 1)) {
+            fail(request, QStringLiteral("liquid_glass_opacity is from 0 to 1"));
+            return;
+        }
+        look << QStringLiteral("--liquid-glass-opacity") << decimal(opacity);
+        changed << QStringLiteral("liquid_glass_opacity");
+    }
+    if (!look.isEmpty())
+        commands << devicectl(udid, QStringList{QStringLiteral("settings"), QStringLiteral("appearance")} + look);
+    QStringList sound;
+    if (given("volume")) {
+        const double volume = changes.value(QStringLiteral("volume")).toDouble();
+        if (!(volume >= 0 && volume <= 100) || volume != std::floor(volume)) {
+            fail(request, QStringLiteral("volume is a whole number from 0 to 100"));
+            return;
+        }
+        sound << QStringLiteral("--volume") << QString::number(int(volume));
+        changed << QStringLiteral("volume");
+    }
+    if (given("audio_output")) {
+        QString error;
+        const QString uid = audioOutputFor(changes.value(QStringLiteral("audio_output")).toString(), error);
+        if (uid.isEmpty()) {
+            fail(request, error);
+            return;
+        }
+        sound << QStringLiteral("--output-device=") + uid;
+        changed << QStringLiteral("audio_output");
+    }
+    if (!sound.isEmpty())
+        commands << devicectl(udid, QStringList{QStringLiteral("settings"), QStringLiteral("audio")} + sound);
+    if (given("increase_contrast")) {
+        commands << simctl(udid, {QStringLiteral("ui"), QStringLiteral("increase_contrast"),
+                                  isOn("increase_contrast") ? QStringLiteral("enabled") : QStringLiteral("disabled")});
+        changed << QStringLiteral("increase_contrast");
     }
     // Reduce Motion: what a simulated device has for "animations off". The
     // system and apps that honour it dissolve rather than move; an app's
@@ -916,11 +1145,16 @@ void DeviceControl::iosSettings(int request, const QString &udid, const QVariant
     for (const Command &command : std::as_const(commands))
         (command.args.contains(QStringLiteral("notifyutil")) ? then : first) << command;
     QPointer<DeviceControl> self(this);
-    runAll(first, [this, self, request, udid, done, then](const QList<Output> &outputs) {
+    runAll(first, [this, self, request, udid, done, first, then](const QList<Output> &outputs) {
         if (!self)
             return;
         if (!outputs.isEmpty() && !outputs.last().ok()) {
-            fail(request, failure(outputs.last().err, outputs.last().out, QStringLiteral("xcrun simctl failed")));
+            QString error;
+            if (first.at(outputs.size() - 1).args.first() == QLatin1String("devicectl"))
+                devicectlResult(outputs.last(), error);
+            else
+                error = failure(outputs.last().err, outputs.last().out, QStringLiteral("xcrun simctl failed"));
+            fail(request, error);
             return;
         }
         if (then.isEmpty()) {
@@ -953,6 +1187,13 @@ void DeviceControl::iosReadSettings(int request, const QString &udid, const QVar
                       QStringLiteral("AppleLanguages")}),
         simctl(udid, {QStringLiteral("spawn"), QStringLiteral("defaults"), QStringLiteral("read"), QStringLiteral("-g"),
                       QStringLiteral("AppleLocale")}),
+        simctl(udid, {QStringLiteral("ui"), QStringLiteral("increase_contrast")}),
+        devicectl(udid, {QStringLiteral("info"), QStringLiteral("appearance")}),
+        devicectl(udid, {QStringLiteral("info"), QStringLiteral("audio")}),
+        devicectl(udid, {QStringLiteral("info"), QStringLiteral("voiceover")}),
+        devicectl(udid, {QStringLiteral("info"), QStringLiteral("standby")}),
+        // With neither --enable nor --disable it only says which there are.
+        devicectl(udid, {QStringLiteral("settings"), QStringLiteral("biometrics")}),
     };
     auto outputs = std::make_shared<QList<Output>>();
     auto step = std::make_shared<std::function<void(int)>>();
@@ -990,12 +1231,55 @@ void DeviceControl::iosReadSettings(int request, const QString &udid, const QVar
         const QString region = locale.ok() ? lastLine(locale.out, QString()) : QString();
         settings.insert(QStringLiteral("locale"), region.isEmpty() ? QVariant() : QVariant(region));
         settings.insert(QStringLiteral("time_zone"), QVariant());
+        const QString contrast = outputs->at(5).ok() ? lastLine(outputs->at(5).out, QString()) : QString();
+        settings.insert(QStringLiteral("increase_contrast"),
+                        contrast == QLatin1String("enabled")    ? QVariant(true)
+                        : contrast == QLatin1String("disabled") ? QVariant(false)
+                                                                : QVariant());
+        // devicectl's, which an older Xcode cannot read: those are left out,
+        // and the notes say why.
+        const auto add = [&settings](const QString &name, const QVariant &value) {
+            if (!value.isNull())
+                settings.insert(name, value);
+        };
+        QStringList unread;
+        QString unreadWhy;
+        const auto said = [&outputs, &unread, &unreadWhy](int at, const QStringList &names) {
+            QString error;
+            const QVariantMap found = devicectlResult(outputs->at(at), error);
+            if (!error.isEmpty()) {
+                unread << names;
+                if (unreadWhy.isEmpty())
+                    unreadWhy = error;
+            }
+            return found;
+        };
+        const QVariantMap look = said(6, {QStringLiteral("reduce_transparency"), QStringLiteral("liquid_glass_opacity")});
+        add(QStringLiteral("reduce_transparency"),
+            look.value(QStringLiteral("reduceTransparency")).toMap().value(QStringLiteral("enabled")));
+        add(QStringLiteral("liquid_glass_opacity"), look.value(QStringLiteral("liquidGlassOpacity")));
+        const QVariantMap sound = said(7, {QStringLiteral("volume"), QStringLiteral("audio_output")});
+        add(QStringLiteral("volume"), sound.value(QStringLiteral("volume")));
+        // { systemDefault: {} }, or { device: { _0: uid } }.
+        const QVariantMap output = sound.value(QStringLiteral("audioOutputDevice")).toMap();
+        add(QStringLiteral("audio_output"), output.contains(QStringLiteral("systemDefault"))
+                                                ? QVariant(QStringLiteral("default"))
+                                                : output.value(QStringLiteral("device")).toMap().value(QStringLiteral("_0")));
+        add(QStringLiteral("voiceover"), said(8, {QStringLiteral("voiceover")}).value(QStringLiteral("enabled")));
+        add(QStringLiteral("standby"), said(9, {QStringLiteral("standby")}).value(QStringLiteral("state")));
+        QVariantMap biometrics;
+        for (const QVariant &one : said(10, {QStringLiteral("biometrics")}).value(QStringLiteral("biometrics")).toList())
+            biometrics.insert(one.toMap().value(QStringLiteral("type")).toString(),
+                              one.toMap().value(QStringLiteral("enabled")));
+        add(QStringLiteral("biometrics"), biometrics.isEmpty() ? QVariant() : QVariant(biometrics));
         QVariantMap result = done;
         result.insert(QStringLiteral("platform"), QStringLiteral("ios"));
         result.insert(QStringLiteral("settings"), settings);
         QStringList notes = result.value(QStringLiteral("notes")).toStringList();
         notes << QStringLiteral("time_zone: a simulated device keeps the Mac's; simulator_app gives an app its own as it "
                                 "launches it");
+        if (!unread.isEmpty())
+            notes << QStringLiteral("Not read: %1. %2").arg(unread.join(QStringLiteral(", ")), unreadWhy);
         if (!result.value(QStringLiteral("needs_reboot")).toStringList().isEmpty())
             notes << QStringLiteral("language and locale reach the system once the device boots again "
                                     "(simulator_device shut_down, then boot); an app launched now has them");
@@ -1410,7 +1694,8 @@ int DeviceControl::app(const QString &platform, const QString &device, const QSt
 {
     const int request = next();
     static const QStringList actions = {QStringLiteral("install"), QStringLiteral("launch"), QStringLiteral("terminate"),
-                                        QStringLiteral("clear_data"), QStringLiteral("uninstall"), QStringLiteral("list")};
+                                        QStringLiteral("clear_data"), QStringLiteral("uninstall"), QStringLiteral("list"),
+                                        QStringLiteral("open_url"), QStringLiteral("memory_warning")};
     if (!actions.contains(action)) {
         fail(request, QStringLiteral("action is one of %1").arg(actions.join(QStringLiteral(", "))));
         return request;
@@ -1432,7 +1717,8 @@ void DeviceControl::iosApp(int request, const QString &udid, const QString &acti
 {
     QPointer<DeviceControl> self(this);
     const QString bundle = args.value(QStringLiteral("app")).toString();
-    if (action != QLatin1String("install") && action != QLatin1String("list") && !validBundleId(bundle)) {
+    if (action != QLatin1String("install") && action != QLatin1String("list") && action != QLatin1String("open_url")
+        && !validBundleId(bundle)) {
         fail(request, QStringLiteral("app is the app's bundle identifier, as com.example.App"));
         return;
     }
@@ -1485,6 +1771,29 @@ void DeviceControl::iosApp(int request, const QString &udid, const QString &acti
             answer(request, true, QString(), {{QStringLiteral("action"), QStringLiteral("list")},
                                               {QStringLiteral("apps"), userApps(output.out)}});
         });
+        return;
+    }
+    if (action == QLatin1String("open_url")) {
+        const QString url = args.value(QStringLiteral("url")).toString();
+        if (!validUrl(url)) {
+            fail(request, QStringLiteral("url is an address with its scheme, as https://example.com or myapp://page, "
+                                         "without spaces"));
+            return;
+        }
+        run(simctl(udid, {QStringLiteral("openurl"), url}), [this, self, request, action, url](const Output &output) {
+            if (!self)
+                return;
+            if (output.ok())
+                answer(request, true, QString(), {{QStringLiteral("action"), action}, {QStringLiteral("url"), url}});
+            else if (output.err.contains("LSApplicationWorkspaceErrorDomain"))
+                fail(request, QStringLiteral("No app on the device opens this address"));
+            else
+                fail(request, failure(output.err, output.out, QStringLiteral("xcrun simctl openurl failed")));
+        });
+        return;
+    }
+    if (action == QLatin1String("memory_warning")) {
+        iosMemoryWarning(request, udid, bundle);
         return;
     }
     if (action == QLatin1String("clear_data")) {
@@ -1603,8 +1912,51 @@ void DeviceControl::iosApp(int request, const QString &udid, const QString &acti
     });
 }
 
+void DeviceControl::iosMemoryWarning(int request, const QString &udid, const QString &bundle)
+{
+    // devicectl warns a process, by its pid; the device's launchd names each
+    // app's as "UIKitApplication:<bundle id>[...", its pid first on the line.
+    QPointer<DeviceControl> self(this);
+    run(simctl(udid, {QStringLiteral("spawn"), QStringLiteral("launchctl"), QStringLiteral("list")}),
+        [this, self, request, udid, bundle](const Output &listed) {
+        if (!self)
+            return;
+        if (!listed.ok()) {
+            fail(request, failure(listed.err, listed.out, QStringLiteral("xcrun simctl failed")));
+            return;
+        }
+        const QByteArray label = "UIKitApplication:" + bundle.toUtf8() + '[';
+        int pid = 0;
+        for (const QByteArray &line : listed.out.split('\n')) {
+            const QList<QByteArray> columns = line.split('\t');
+            if (columns.size() == 3 && columns[2].startsWith(label))
+                pid = columns[0].toInt();   // 0 for "-", one that does not run
+        }
+        if (pid <= 0) {
+            fail(request, QStringLiteral("%1 is not running: launch it first").arg(bundle));
+            return;
+        }
+        run(devicectl(udid, {QStringLiteral("process"), QStringLiteral("sendMemoryWarning"), QStringLiteral("--pid"),
+                             QString::number(pid)}), [this, self, request, bundle, pid](const Output &output) {
+            if (!self)
+                return;
+            QString error;
+            devicectlResult(output, error);
+            if (error.isEmpty())
+                answer(request, true, QString(), {{QStringLiteral("action"), QStringLiteral("memory_warning")},
+                                                  {QStringLiteral("app"), bundle}, {QStringLiteral("pid"), pid}});
+            else
+                fail(request, error);
+        });
+    });
+}
+
 void DeviceControl::androidApp(int request, const QString &avd, const QString &action, const QVariantMap &args)
 {
+    if (action == QLatin1String("open_url") || action == QLatin1String("memory_warning")) {
+        fail(request, QStringLiteral("%1 is for a simulated Apple device; for an Android one, use the SDK's adb").arg(action));
+        return;
+    }
     QString serial;
     if (!androidTarget(request, avd, serial))
         return;
@@ -1742,6 +2094,275 @@ void DeviceControl::androidApp(int request, const QString &avd, const QString &a
         else
             fail(request, failure(output.err, output.out, QStringLiteral("adb failed")));
     });
+}
+
+// ---- what a device's pane has no button for ------------------------------------------------
+
+int DeviceControl::act(const QString &platform, const QString &device, const QString &action, const QVariantMap &args)
+{
+    const int request = next();
+    if (platform != QLatin1String("ios")) {
+        fail(request, QStringLiteral("%1 is for a simulated Apple device").arg(action));
+        return request;
+    }
+    if (QUuid::fromString(device).isNull()) {
+        fail(request, QStringLiteral("No simulated device has this identifier"));
+        return request;
+    }
+    if (action == QLatin1String("biometric_match") || action == QLatin1String("biometric_no_match"))
+        iosBiometric(request, device, action);
+    else if (action == QLatin1String("set_location") || action == QLatin1String("clear_location"))
+        iosLocation(request, device, action, args);
+    else if (action == QLatin1String("set_clipboard") || action == QLatin1String("read_clipboard"))
+        iosClipboard(request, device, action, args);
+    else if (action == QLatin1String("start_recording"))
+        startRecording(request, device, args.value(QStringLiteral("seconds"), MaxRecordingSeconds).toInt());
+    else if (action == QLatin1String("stop_recording"))
+        stopRecording(request, device);
+    else
+        fail(request, QStringLiteral("The device cannot do that"));
+    return request;
+}
+
+void DeviceControl::iosBiometric(int request, const QString &udid, const QString &action)
+{
+    // Whether any is enrolled first: devicectl says it did it either way.
+    QPointer<DeviceControl> self(this);
+    run(devicectl(udid, {QStringLiteral("settings"), QStringLiteral("biometrics")}),
+        [this, self, request, udid, action](const Output &asked) {
+        if (!self)
+            return;
+        QString error;
+        QStringList enrolled;
+        const QVariantMap state = devicectlResult(asked, error);
+        for (const QVariant &one : state.value(QStringLiteral("biometrics")).toList()) {
+            if (one.toMap().value(QStringLiteral("enabled")).toBool())
+                enrolled << one.toMap().value(QStringLiteral("type")).toString();
+        }
+        if (error.isEmpty() && enrolled.isEmpty())
+            error = QStringLiteral("The device has no Face ID or Touch ID enrolled: simulator_settings biometrics true "
+                                   "enrols it");
+        if (!error.isEmpty()) {
+            fail(request, error);
+            return;
+        }
+        run(devicectl(udid, {QStringLiteral("simulate"), QStringLiteral("biometrics"),
+                             action == QLatin1String("biometric_match") ? QStringLiteral("--success")
+                                                                        : QStringLiteral("--failure")}),
+            [this, self, request, action, enrolled](const Output &output) {
+            if (!self)
+                return;
+            QString error;
+            devicectlResult(output, error);
+            if (error.isEmpty())
+                answer(request, true, QString(), {{QStringLiteral("action"), action},
+                                                  {QStringLiteral("biometrics"), enrolled}});
+            else
+                fail(request, error);
+        });
+    });
+}
+
+void DeviceControl::iosLocation(int request, const QString &udid, const QString &action, const QVariantMap &args)
+{
+    QStringList location{QStringLiteral("location")};
+    QVariantMap result{{QStringLiteral("action"), action}};
+    const QString scenario = args.value(QStringLiteral("scenario")).toString();
+    if (action == QLatin1String("clear_location")) {
+        location << QStringLiteral("clear");
+    } else if (args.contains(QStringLiteral("waypoints"))) {
+        const QVariantList waypoints = args.value(QStringLiteral("waypoints")).toList();
+        QStringList places;
+        for (const QVariant &waypoint : waypoints)
+            places << coordinates(waypoint.toMap());
+        const double speed = args.value(QStringLiteral("speed"), 20).toDouble();
+        if (places.size() < 2 || places.size() > 100 || places.contains(QString()) || !(speed >= 0.1 && speed <= 1000)) {
+            fail(request, QStringLiteral("waypoints are 2 to 100 places, each a latitude from -90 to 90 and a longitude "
+                                         "from -180 to 180, and speed 0.1 to 1000 metres a second"));
+            return;
+        }
+        // "--": a place south of the equator starts with a "-".
+        location << QStringLiteral("start") << QStringLiteral("--speed=") + decimal(speed) << QStringLiteral("--") << places;
+        result.insert(QStringLiteral("waypoints"), int(places.size()));
+        result.insert(QStringLiteral("speed"), speed);
+    } else if (!scenario.isEmpty()) {
+        if (!validScenario(scenario)) {
+            fail(request, QStringLiteral("scenario is a scenario's name, as City Run"));
+            return;
+        }
+        location << QStringLiteral("run") << scenario;
+        result.insert(QStringLiteral("scenario"), scenario);
+    } else {
+        const QString place = coordinates(args);
+        if (place.isEmpty()) {
+            fail(request, QStringLiteral("latitude is from -90 to 90 and longitude from -180 to 180"));
+            return;
+        }
+        location << QStringLiteral("set") << place;
+        result.insert(QStringLiteral("latitude"), args.value(QStringLiteral("latitude")));
+        result.insert(QStringLiteral("longitude"), args.value(QStringLiteral("longitude")));
+    }
+    QPointer<DeviceControl> self(this);
+    run(simctl(udid, location), [this, self, request, result](const Output &output) {
+        if (!self)
+            return;
+        if (output.ok())
+            answer(request, true, QString(), result);
+        else
+            fail(request, failure(output.err, output.out, QStringLiteral("xcrun simctl location failed")));
+    });
+}
+
+void DeviceControl::iosClipboard(int request, const QString &udid, const QString &action, const QVariantMap &args)
+{
+    QPointer<DeviceControl> self(this);
+    if (action == QLatin1String("read_clipboard")) {
+        // simctl's, as devicectl says that the clipboard holds no text on the
+        // same output, and as happily, as it gives the text.
+        run(simctl(udid, {QStringLiteral("pbpaste")}), [this, self, request, action](const Output &output) {
+            if (!self)
+                return;
+            if (!output.ok()) {
+                fail(request, failure(output.err, output.out, QStringLiteral("xcrun simctl pbpaste failed")));
+                return;
+            }
+            const QString text = QString::fromUtf8(output.out);
+            QVariantMap result{{QStringLiteral("action"), action},
+                               {QStringLiteral("text"), text.left(MaxClipboardCharacters)}};
+            if (text.size() > MaxClipboardCharacters)
+                result.insert(QStringLiteral("truncated"), true);
+            answer(request, true, QString(), result);
+        });
+        return;
+    }
+    const QString text = args.value(QStringLiteral("text")).toString();
+    if (text.size() > MaxClipboardCharacters) {
+        fail(request, QStringLiteral("text is up to %1 characters").arg(MaxClipboardCharacters));
+        return;
+    }
+    // devicectl's: simctl's pbcopy says it did it and leaves the clipboard
+    // as it was (measured, Xcode 27.3 with iOS 27.0). On its standard input,
+    // where no other process sees it as it would an argument.
+    Command copy = devicectl(udid, {QStringLiteral("pasteboard"), QStringLiteral("copy")});
+    copy.input = text.toUtf8();
+    run(copy, [this, self, request, action](const Output &output) {
+        if (!self)
+            return;
+        QString error;
+        devicectlResult(output, error);
+        if (error.isEmpty())
+            answer(request, true, QString(), {{QStringLiteral("action"), action}});
+        else
+            fail(request, error);
+    });
+}
+
+void DeviceControl::startRecording(int request, const QString &udid, int seconds)
+{
+    const std::shared_ptr<Recording> before = m_recordings.value(udid);
+    if (before && before->process) {
+        fail(request, QStringLiteral("The device's screen is being recorded already: stop_recording ends that"));
+        return;
+    }
+    if (seconds < 1 || seconds > MaxRecordingSeconds) {
+        fail(request, QStringLiteral("seconds is from 1 to %1").arg(MaxRecordingSeconds));
+        return;
+    }
+    // Beside the panes' screenshots (SimulatorView::saveScreenshot), in the
+    // user's temp folder, which macOS empties of old files by itself.
+    const QString folder = QDir::temp().filePath(QStringLiteral("CRTPlus"));
+    if (!QDir().mkpath(folder)) {
+        fail(request, QStringLiteral("A folder for the recording could not be made"));
+        return;
+    }
+    auto recording = std::make_shared<Recording>();
+    recording->path = QDir(folder).filePath(
+        QStringLiteral("simulator-%1-%2.mp4")
+            .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss-zzz")),
+                 QUuid::createUuid().toString(QUuid::Id128).left(8)));
+    // Not run()'s: it answers once the recording has started, and records on
+    // meanwhile. --duration ends it even should this app be gone.
+    const Command command = devicectl(udid, {QStringLiteral("capture"), QStringLiteral("screenrecording"),
+                                             QStringLiteral("--destination"), recording->path,
+                                             QStringLiteral("--duration"), QString::number(seconds)});
+    auto *process = new QProcess(this);
+    process->setStandardInputFile(QProcess::nullDevice());
+    recording->process = process;
+    m_recordings.insert(udid, recording);
+    // Whether the request has its answer: the recording goes on after it.
+    auto answered = std::make_shared<bool>(false);
+    connect(process, &QProcess::readyReadStandardError, this, [this, process, recording, answered, request, seconds] {
+        recording->output.err += process->readAllStandardError();
+        if (*answered || !recording->output.err.contains("Recording started"))
+            return;
+        *answered = true;
+        answer(request, true, QString(), {{QStringLiteral("action"), QStringLiteral("start_recording")},
+                                          {QStringLiteral("seconds"), seconds}});
+    });
+    const auto ended = [this, process, recording, answered, request, udid](int code) {
+        recording->output.code = code;
+        recording->output.out = process->readAllStandardOutput();
+        recording->output.err += process->readAllStandardError();
+        recording->process = nullptr;
+        process->deleteLater();
+        if (!*answered) {
+            *answered = true;
+            m_recordings.remove(udid);
+            QString error;
+            devicectlResult(recording->output, error);
+            if (error.isEmpty() || recording->waiting != 0)
+                error = QStringLiteral("The recording ended before it started");
+            fail(request, error);
+        }
+        if (recording->waiting != 0)
+            stopRecording(recording->waiting, udid);
+    };
+    connect(process, &QProcess::finished, this, [ended](int code, QProcess::ExitStatus exit) {
+        ended(exit == QProcess::NormalExit ? code : -1);
+    });
+    connect(process, &QProcess::errorOccurred, this, [ended](QProcess::ProcessError error) {
+        // A program that never started has no finished() to come.
+        if (error == QProcess::FailedToStart)
+            ended(-1);
+    });
+    QTimer::singleShot(RecordingStartMs, process, [process, answered] {
+        if (!*answered)
+            process->kill();
+    });
+    process->start(command.program, command.args);
+}
+
+void DeviceControl::stopRecording(int request, const QString &udid)
+{
+    const std::shared_ptr<Recording> recording = m_recordings.value(udid);
+    if (!recording) {
+        fail(request, QStringLiteral("No recording of this device's screen was started: start_recording starts one"));
+        return;
+    }
+    if (recording->process) {
+        if (recording->waiting != 0) {
+            fail(request, QStringLiteral("The recording is being ended already"));
+            return;
+        }
+        // Ctrl+C: devicectl then writes what it has recorded and ends
+        // (measured: within 50 ms). One that does not is ended without.
+        recording->waiting = request;
+        ::kill(pid_t(recording->process->processId()), SIGINT);
+        QTimer::singleShot(RecordingSaveMs, recording->process, [process = recording->process] { process->kill(); });
+        return;
+    }
+    m_recordings.remove(udid);
+    QString error;
+    const QVariantMap said = devicectlResult(recording->output, error);
+    if (error.isEmpty() && !QFileInfo(recording->path).isFile())
+        error = QStringLiteral("devicectl saved no file");
+    if (!error.isEmpty()) {
+        fail(request, QStringLiteral("The recording failed: %1").arg(error));
+        return;
+    }
+    answer(request, true, QString(),
+           {{QStringLiteral("action"), QStringLiteral("stop_recording")}, {QStringLiteral("path"), recording->path},
+            {QStringLiteral("seconds"), std::round(said.value(QStringLiteral("duration")).toDouble() * 10) / 10}});
 }
 
 // ---- load -------------------------------------------------------------------------------

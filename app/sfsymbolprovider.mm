@@ -25,6 +25,61 @@
 #include <QPixmap>
 #include <QUrlQuery>
 
+#include <cmath>
+
+namespace {
+
+// A glyph SF Symbols lacks, drawn here in the way of its Regular weight at
+// `pointSize`, in `color`; nil for any other name. "crtplus.floppydisk": a
+// 3.5" diskette, for Save (SF Symbols has no floppy disk up to macOS 26):
+// its body, the top right corner cut, the shutter with its window, and the
+// label. As high as SF Symbols' folder is drawn (0.84 of the point size),
+// its stroke as near that one's as keeps it whole pixels: every line on
+// the half point, so at 2x it covers whole pixels and stays sharp.
+NSImage *drawnGlyph(const QString &name, int pointSize, NSColor *color)
+{
+    if (name != QLatin1String("crtplus.floppydisk"))
+        return nil;
+    const auto snap = [](CGFloat v) { return std::round(v * 2) / 2; };
+    const CGFloat side = snap(0.84 * pointSize);
+    const CGFloat line = std::max<CGFloat>(1, snap(0.075 * pointSize));
+    const CGFloat near = line / 2, far = side - line / 2;
+    const CGFloat radius = snap(0.11 * side), cut = snap(0.2 * side);
+    const CGFloat shutterLeft = snap(0.27 * side), shutterRight = snap(0.69 * side);
+    const CGFloat shutterBottom = snap(0.37 * side);
+    const CGFloat labelLeft = snap(0.2 * side), labelRight = side - labelLeft, labelTop = snap(0.57 * side);
+    return [NSImage imageWithSize:NSMakeSize(side, side) flipped:YES drawingHandler:^BOOL(NSRect) {
+        [color set];
+        NSBezierPath *body = [NSBezierPath bezierPath];
+        body.lineWidth = line;
+        body.lineJoinStyle = NSLineJoinStyleRound;
+        [body moveToPoint:NSMakePoint(near + radius, near)];
+        [body lineToPoint:NSMakePoint(far - cut, near)];
+        [body lineToPoint:NSMakePoint(far, near + cut)];
+        [body appendBezierPathWithArcFromPoint:NSMakePoint(far, far) toPoint:NSMakePoint(near, far) radius:radius];
+        [body appendBezierPathWithArcFromPoint:NSMakePoint(near, far) toPoint:NSMakePoint(near, near) radius:radius];
+        [body appendBezierPathWithArcFromPoint:NSMakePoint(near, near) toPoint:NSMakePoint(far, near) radius:radius];
+        [body closePath];
+        // The shutter and the label, open where they meet the body's edge.
+        [body moveToPoint:NSMakePoint(shutterLeft, near)];
+        [body lineToPoint:NSMakePoint(shutterLeft, shutterBottom)];
+        [body lineToPoint:NSMakePoint(shutterRight, shutterBottom)];
+        [body lineToPoint:NSMakePoint(shutterRight, near)];
+        [body moveToPoint:NSMakePoint(labelLeft, far)];
+        [body lineToPoint:NSMakePoint(labelLeft, labelTop)];
+        [body lineToPoint:NSMakePoint(labelRight, labelTop)];
+        [body lineToPoint:NSMakePoint(labelRight, far)];
+        [body stroke];
+        // The shutter's window, at its right.
+        const CGFloat windowRight = shutterRight - line / 2 - line;
+        [[NSBezierPath bezierPathWithRect:NSMakeRect(windowRight - 1.5 * line, near + line, 1.5 * line,
+                                                     shutterBottom - near - 2.5 * line)] fill];
+        return YES;
+    }];
+}
+
+} // namespace
+
 SFSymbolProvider::SFSymbolProvider()
     : QQuickImageProvider(QQuickImageProvider::Pixmap)
 {
@@ -60,9 +115,18 @@ QPixmap SFSymbolProvider::requestPixmap(const QString &id, QSize *size, const QS
         pointSize = requestedSize.width();
 
     @autoreleasepool {
-        NSString *name = symbolName.toNSString();
-        NSImage *symbol = [NSImage imageWithSystemSymbolName:name
-                                    accessibilityDescription:nil];
+        NSColor *monoColor = monoTint.isValid()
+            ? [NSColor colorWithSRGBRed:monoTint.redF() green:monoTint.greenF()
+                                   blue:monoTint.blueF() alpha:monoTint.alphaF()]
+            : dark
+            ? [NSColor colorWithWhite:0.75 alpha:1.0]
+            : [NSColor colorWithWhite:0.35 alpha:1.0];
+        // One of the app's own glyphs is in the mono colour, palette or not.
+        NSImage *symbol = drawnGlyph(symbolName, pointSize, monoColor);
+        const bool drawn = symbol != nil;
+        if (!drawn)
+            symbol = [NSImage imageWithSystemSymbolName:symbolName.toNSString()
+                               accessibilityDescription:nil];
         if (!symbol) {
             if (size) *size = QSize(pointSize, pointSize);
             return QPixmap(pointSize, pointSize);
@@ -82,12 +146,6 @@ QPixmap SFSymbolProvider::requestPixmap(const QString &id, QSize *size, const QS
 
         // "mono" for hierarchical single-color, default is palette (bell badge)
         if (mono) {
-            NSColor *monoColor = monoTint.isValid()
-                ? [NSColor colorWithSRGBRed:monoTint.redF() green:monoTint.greenF()
-                                       blue:monoTint.blueF() alpha:monoTint.alphaF()]
-                : dark
-                ? [NSColor colorWithWhite:0.75 alpha:1.0]
-                : [NSColor colorWithWhite:0.35 alpha:1.0];
             config = [config configurationByApplyingConfiguration:
                 [NSImageSymbolConfiguration configurationWithHierarchicalColor:monoColor]];
         } else {
@@ -98,7 +156,8 @@ QPixmap SFSymbolProvider::requestPixmap(const QString &id, QSize *size, const QS
                 [NSImageSymbolConfiguration configurationWithPaletteColors:
                     @[[NSColor systemRedColor], bellColor]]];
         }
-        symbol = [symbol imageWithSymbolConfiguration:config];
+        if (!drawn)
+            symbol = [symbol imageWithSymbolConfiguration:config];
 
         NSSize imgSize = symbol.size;
         CGFloat scale = 2.0;  // Always render at 2x for Retina crispness

@@ -25,6 +25,7 @@
         <file>SettingsSidebarTab.qml</file>
         <file>SidebarCardsPreview.qml</file>
         <file>SettingsWebTab.qml</file>
+        <file>SettingsFilesTab.qml</file>
         <file>SettingsSimulatorTab.qml</file>
         <file>SettingsAITab.qml</file>
         <file>SettingsRemoteAccessTab.qml</file>
@@ -52,6 +53,8 @@
         <file>ProfileTools.js</file>
         <file>BrowserTools.js</file>
         <file>SimulatorTools.js</file>
+        <file>FileTools.js</file>
+        <file>PaneTabs.js</file>
         <file>SimulatorSharing.js</file>
         <file>RemoteBrowser.js</file>
         <file>RemoteBrowsing.js</file>

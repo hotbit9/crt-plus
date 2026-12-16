@@ -290,9 +290,15 @@ Rectangle {
     /// header's word ("Not Booted"). Named: the name, and what it would
     /// have had for its title. The place is never the title again.
     function cardTextOf(leaf, name) {
-        if (!leaf || !(leaf.browser || leaf.simulator || leaf.android)) return null
+        if (!leaf || !(leaf.browser || leaf.simulator || leaf.android || leaf.fileView)) return null
         var lines
-        if (leaf.browser) {
+        if (leaf.fileView) {
+            // A file's: its name, and its folder.
+            var path = leaf.fileView.path
+            var slash = path.lastIndexOf("/")
+            lines = slash > 0 ? [leaf.fileView.title, tabs.shortDir(path.substring(0, slash))]
+                              : [leaf.fileView.title]
+        } else if (leaf.browser) {
             var b = leaf.browser
             var shown = b.bookmarksShown ? qsTr("Bookmarks") : Utils.shownUrl(b.address)
             var host = b.bookmarksShown ? "" : Utils.urlHost(b.address)
@@ -382,6 +388,8 @@ Rectangle {
     readonly property var globeGlyph: ({ kind: "globe", half: "" })
     // A simulator pane, or a tab whose only pane is one: a handheld device.
     readonly property var deviceGlyph: ({ kind: "device", half: "" })
+    // A file pane, or a tab whose only pane is one: a page of text.
+    readonly property var fileGlyph: ({ kind: "file", half: "" })
 
     /// How a split tab is divided, from its panes' places as
     /// TerminalTabs.panePlaceWords names them ("left", "top-right",
@@ -1332,17 +1340,19 @@ Rectangle {
 
         // A browser's: the system's globe, in the card's title colour, as
         // high as the window drawn for a terminal and centred where it is. A
-        // simulator pane's: a handheld device, drawn the same way.
-        readonly property bool _globe: !!glyph && glyph.kind === "globe"
+        // simulator pane's: a handheld device, drawn the same way; a file
+        // pane's, a page of text.
+        readonly property bool _globe: !!glyph && (glyph.kind === "globe" || glyph.kind === "file")
         readonly property bool _device: !!glyph && glyph.kind === "device"
+        readonly property bool _file: !!glyph && glyph.kind === "file"
         Image {
-            objectName: icon._device ? "device" : "globe"
+            objectName: icon._device ? "device" : icon._file ? "file" : "globe"
             visible: icon._globe || icon._device
             anchors.centerIn: parent
             width: icon.height
             height: icon.height
             readonly property color _colour: icon.theme ? icon.theme.titleColor : "white"
-            source: visible ? "image://sfsymbol/" + (icon._device ? "ipodtouch" : "globe") + "?size="
+            source: visible ? "image://sfsymbol/" + (icon._device ? "ipodtouch" : icon._file ? "doc.text" : "globe") + "?size="
                               + Math.round(icon.height) + "&mono=1&color=" + String(_colour).substring(1) : ""
             sourceSize: Qt.size(2 * Math.round(icon.height), 2 * Math.round(icon.height))
             fillMode: Image.PreserveAspectFit
@@ -2730,6 +2740,8 @@ Rectangle {
                     noteActionText: qsTr("Tab Note…")
                     iconGlyph: row.leaves.length === 1 && row.leaves[0] && row.leaves[0].isBrowser
                                ? sidebar.globeGlyph
+                               : row.leaves.length === 1 && row.leaves[0] && row.leaves[0].isFile
+                               ? sidebar.fileGlyph
                                : row.leaves.length === 1 && row.leaves[0]
                                  && (row.leaves[0].isSimulator || row.leaves[0].isAndroid)
                                ? sidebar.deviceGlyph : row.glyph
@@ -2823,10 +2835,12 @@ Rectangle {
                                 readonly property var region: sidebar.paneRegion(row.places[index], row.glyph)
                                 readonly property bool _browser: !!leaf && leaf.isBrowser
                                 readonly property bool _simulator: !!leaf && (leaf.isSimulator || leaf.isAndroid)
+                                readonly property bool _file: !!leaf && leaf.isFile
                                 iconGlyph: _browser ? sidebar.globeGlyph
                                          : _simulator ? sidebar.deviceGlyph
+                                         : _file ? sidebar.fileGlyph
                                          : region ? row.glyph : sidebar.promptGlyph
-                                iconRegion: _browser || _simulator ? null : region
+                                iconRegion: _browser || _simulator || _file ? null : region
                                 iconSize: 37
 
                                 Accessible.role: Accessible.ListItem

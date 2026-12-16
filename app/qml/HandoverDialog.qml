@@ -23,7 +23,8 @@ import QtQuick.Controls
 import QtQuick.Layouts
 
 // An AI tool in one tab asks for another of the person's tabs, or for one of
-// their browser panes (kind "browser") or simulator panes (kind "simulator"),
+// their browser panes (kind "browser"), simulator panes (kind "simulator") or
+// file panes (kind "file", FileTools.js),
 // or to take over a simulated device another AI tool holds (kind "share",
 // SimulatorSharing.js): Allow or Deny.
 // One ask at a time, the others waiting behind it in the order they came --
@@ -106,6 +107,7 @@ ApplicationWindow {
             kind: ask.kind || "tab",
             targetUrl: ask.targetUrl || "",
             targetDevice: ask.targetDevice || "",
+            targetPath: ask.targetPath || "",
             holderAi: ask.holderAi || "",
             holderTitle: ask.holderTitle || "",
             held: ask.held === true,
@@ -201,12 +203,15 @@ ApplicationWindow {
         if (ask.kind === "simulator")
             return who + from + (ask.targetTitle !== "" ? " asks to use your simulator pane \"" + ask.targetTitle + "\"."
                                                         : " asks to use one of your simulator panes.") + heldText(ask)
+        if (ask.kind === "file")
+            return who + from + (ask.targetTitle !== "" ? " asks to use your editor pane \"" + ask.targetTitle + "\"."
+                                                        : " asks to use one of your editor panes.") + heldText(ask)
         var what = ask.targetTitle !== "" ? " asks to use your tab \"" + ask.targetTitle + "\"."
                                           : " asks to use one of your tabs."
         return who + from + what
     }
 
-    // A browser or simulator pane another AI tool has now (`held`): allowing
+    // A browser, simulator or file pane another AI tool has now (`held`): allowing
     // takes it from that tool, which the person must know before they do.
     function heldText(ask) {
         if (!ask.held) return ""
@@ -224,6 +229,8 @@ ApplicationWindow {
             return ask.targetUrl !== "" ? "Showing there now: " + ask.targetUrl : ""
         if (ask && ask.kind === "simulator")
             return ask.targetDevice !== "" ? "Showing there now: " + ask.targetDevice : ""
+        if (ask && ask.kind === "file")
+            return ask.targetPath !== "" ? "Showing there now: " + ask.targetPath : "Showing there now: a new file, not saved"
         if (!ask || ask.targetCommand === "") return ""
         return "Running there now: " + ask.targetCommand
                + (ask.targetFolder !== "" ? " — in " + ask.targetFolder : "")
@@ -275,6 +282,7 @@ ApplicationWindow {
             text: dialog.current && dialog.current.kind === "share" ? qsTr("Lend a simulated device to another AI tool?")
                   : dialog.current && dialog.current.kind === "browser" ? qsTr("Hand a browser pane to an AI tool?")
                   : dialog.current && dialog.current.kind === "simulator" ? qsTr("Hand a simulator pane to an AI tool?")
+                  : dialog.current && dialog.current.kind === "file" ? qsTr("Hand an editor pane to an AI tool?")
                   : qsTr("Hand a tab to an AI tool?")
         }
 
@@ -345,6 +353,8 @@ ApplicationWindow {
                   ? qsTr("If you allow it, it may read the page, click, scroll, take screenshots and go to other pages there, and, as Settings > AI allows, type, run scripts and close the pane. The page may be signed in to your accounts.")
                   : dialog.current && dialog.current.kind === "simulator"
                   ? qsTr("If you allow it, it may take screenshots of the device there, touch its screen, press its buttons, turn, fold and shake it, boot it, shut it down, show another device in the pane, and, as Settings > AI allows, type and close the pane. The device's apps may be signed in to your accounts.")
+                  : dialog.current && dialog.current.kind === "file"
+                  ? qsTr("If you allow it, it may read the file there, with your changes not saved, move the caret, select, change the text, save it, read it again from disk and change how it shows, and, as Settings > AI allows, close the pane, also without the changes not saved.")
                   : qsTr("If you allow it, it may type commands in that tab and run them, start AI tools there, read it and close it, until its own tab closes or you take the tab back.")
         }
 

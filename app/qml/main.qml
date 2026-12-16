@@ -24,6 +24,8 @@ import "ProfileTools.js" as ProfileTools
 import "TabActions.js" as TabActions
 import "BrowserTools.js" as BrowserTools
 import "SimulatorTools.js" as SimulatorTools
+import "FileTools.js" as FileTools
+import "PaneTabs.js" as PaneTabs
 import "SimulatorSharing.js" as SimulatorSharing
 import "RemoteBrowser.js" as RemoteBrowser
 import "RemoteBrowsing.js" as RemoteBrowsing
@@ -1359,18 +1361,26 @@ QtObject {
     /// BrowserTools.carryOut and answered exactly once (BrowserTools.answerOnce),
     /// also when the pane closes while its page is at it. A simulator pane's
     /// actions come the same way (SIMULATOR_*), and SimulatorTools.carryOut
-    /// decides them. One whose handling throws is answered at once, rather
-    /// than at the daemon's deadline, and the error still reported.
+    /// decides them; a file pane's too (FILE_*), FileTools.carryOut; and
+    /// those on a tab of such panes alone, which the daemon does not know
+    /// (PANE_TAB_*), PaneTabs.carryOut. One whose handling throws is answered
+    /// at once, rather than at the daemon's deadline, and the error still
+    /// reported.
     function carryOutBrowserRequest(requestId, requester, browserId, action, timeoutMs, args) {
         var answer = BrowserTools.answerOnce(function(status, result) {
             sessionManager.answerBrowser(requestId, status, result)
         })
         var simulator = SimulatorTools.isAction(sessionManager.simulatorActions(), action)
-        var env = simulator ? _simulatorEnv(answer) : _browserEnv(answer)
+        var file = !simulator && FileTools.isAction(sessionManager.fileActions(), action)
+        var paneTab = !simulator && !file && PaneTabs.isAction(sessionManager.paneTabActions(), action)
+        var env = simulator ? _simulatorEnv(answer) : file ? _fileEnv(answer) : paneTab ? _paneTabEnv(answer)
+                : _browserEnv(answer)
         var req = { requester: requester, browserId: browserId || "", action: action, timeoutMs: timeoutMs,
                     args: args || {} }
         try {
             if (simulator) SimulatorTools.carryOut(req, env)
+            else if (file) FileTools.carryOut(req, env)
+            else if (paneTab) PaneTabs.carryOut(req, env)
             else BrowserTools.carryOut(req, env)
         } catch (e) {
             answer(env.statuses.failed, { error: "CRT Plus could not carry that out" })
@@ -1448,6 +1458,122 @@ QtObject {
             nextOrder: function() { return ++_browserPanesOpened },
             asks: _browserAsks
         }
+    }
+
+    // How many file panes AI tools have opened: the order of the next.
+    property int _filePanesOpened: 0
+    // The person's hand-over asks for file panes (FileTools' env.asks).
+    property var _fileAsks: ({ waiting: {}, denials: [], count: 0 })
+
+    /// Every window's file panes, in window, tab and pane order, as
+    /// [{ file, tabId, window }] (TerminalTabs.filePanesWithTabs).
+    function _filePanes() {
+        var out = []
+        for (var w = 0; w < windows.length; w++) {
+            var found = windows[w].filePanesWithTabs()
+            for (var i = 0; i < found.length; i++)
+                out.push({ file: found[i].file, tabId: found[i].tabId, window: windows[w] })
+        }
+        return out
+    }
+
+    /// What FileTools.carryOut reads and does (its env, as described there):
+    /// the browser panes' rules for asking and closing, with the switches
+    /// that allow them (_browserEnv), and the file panes', a split or a tab
+    /// with a new file pane and a close of one.
+    function _fileEnv(answer) {
+        var env = _browserEnv(answer)
+        env.actions = sessionManager.fileActions()
+        env.limits = sessionManager.fileLimits()
+        env.panes = function() {
+            return _filePanes().map(function(p) { return FileTools.paneOf(p.file, p.tabId) })
+        }
+        env.isFile = function(path) { return filePanes.isFile(path) }
+        env.open = function(paneSessionId, below, path, line, openedBy, done) {
+            var target = findWindowBySessionId(paneSessionId)
+            if (!target) {
+                done("no pane", null)
+                return
+            }
+            target.openFileForAgent(paneSessionId, below, path, line, openedBy, ++_filePanesOpened,
+                                    function(outcome, file, tabId) {
+                done(outcome, file ? FileTools.paneOf(file, tabId) : null)
+            })
+        }
+        // In the window of the pane running `paneSessionId`.
+        env.openTab = function(paneSessionId, path, line, openedBy, done) {
+            var target = findWindowBySessionId(paneSessionId)
+            if (!target) {
+                done("no pane", null)
+                return
+            }
+            target.openFileTabForAgent(path, line, openedBy, ++_filePanesOpened, function(outcome, file, tabId) {
+                done(outcome, file ? FileTools.paneOf(file, tabId) : null)
+            })
+        }
+        env.close = function(file, discard, done) {
+            var found = _filePanes().filter(function(p) { return p.file === file })[0]
+            if (found) found.window.closeFileForAgent(file, discard, done)
+            else done("gone")
+        }
+        env.nextOrder = function() { return ++_filePanesOpened }
+        env.asks = _fileAsks
+        return env
+    }
+
+    /// Every window's tabs of browser, simulator, Android or file panes
+    /// alone (TerminalTabs.paneTabsForAgent), in window and tab order, each
+    /// pane with its id, title and opener as the tools of its kind have them
+    /// (FileTools', BrowserTools' and SimulatorTools' paneOf): for AI tools
+    /// (_paneTabEnv).
+    function _paneTabs() {
+        var out = []
+        for (var w = 0; w < windows.length; w++) {
+            var found = windows[w].paneTabsForAgent()
+            for (var i = 0; i < found.length; i++) {
+                var tab = found[i]
+                tab.panes = tab.panes.map(function(p) {
+                    var pane = p.kind === "file" ? FileTools.paneOf(p.item, tab.tab)
+                             : p.kind === "browser" ? BrowserTools.paneOf(p.item, tab.tab)
+                             : SimulatorTools.paneOf(p.item, tab.tab)
+                    return { kind: p.kind,
+                             id: p.kind === "file" ? pane.file : p.kind === "browser" ? pane.browser : pane.simulator,
+                             title: pane.title, openedBy: pane.openedBy || "", item: p.item }
+                })
+                out.push(tab)
+            }
+        }
+        return out
+    }
+
+    /// What PaneTabs.carryOut reads and does (its env, as described there):
+    /// the browser panes' switches for closing (_browserEnv), every window's
+    /// tabs of panes alone, and such a tab shown or its window resized as
+    /// carryOutTabAction does it for a tab with sessions, or the tab closed.
+    function _paneTabEnv(answer) {
+        var env = _browserEnv(answer)
+        env.actions = sessionManager.paneTabActions()
+        env.tabValues = sessionManager.tabActionValues()
+        env.tabs = _paneTabs
+        var windowOf = function(id) {
+            for (var w = 0; w < windows.length; w++)
+                if (windows[w].holdsTab(id)) return windows[w]
+            return null
+        }
+        env.showTab = function(id) {
+            var win = windowOf(id)
+            return win ? win.showTabForAgent(id) : "gone"
+        }
+        env.resizeWindow = function(id, width, height) {
+            var win = windowOf(id)
+            return win ? win.resizeForAgent(width, height) : { outcome: "gone" }
+        }
+        env.closeTab = function(id, items, done) {
+            var win = windowOf(id)
+            if (win) win.closePaneTabForAgent(id, items, done)
+            else done("gone")
+        }
+        return env
     }
 
     // How many simulator panes AI tools have opened: the order of the next.
@@ -1902,8 +2028,9 @@ QtObject {
         target.closePaneBySessionId(sessionId, fromDevice === true)
     }
 
-    // The whole tab that holds `sessionId`, however many panes it has.
-    function closeTabOfSession(windowId, sessionId, expectedTabId) {
+    // The whole tab that holds `sessionId`, however many panes it has;
+    // `fromDevice` and `expectedTabId` as closePaneInWindow's.
+    function closeTabOfSession(windowId, sessionId, fromDevice, expectedTabId) {
         if (tabChangedFor(expectedTabId, sessionId)) {
             sessionManager.refuseCloseTabChanged(sessionId, true)
             return
@@ -1911,7 +2038,7 @@ QtObject {
         var target = findWindowById(windowId)
         if (!target)
             return
-        target.closeTabBySessionId(sessionId)
+        target.closeTabBySessionId(sessionId, fromDevice === true)
     }
 
     /// Whether a close the daemon judged in the tab `expectedTabId`
@@ -2014,6 +2141,66 @@ QtObject {
     // with `open -a`: a new window at it.
     function createWindowForOpenedFolder(workDir) {
         _afterLaunchSettles(function() { appRoot.createWindow("", workDir) })
+    }
+
+    // Called from main.cpp for a file dropped on the Dock icon, opened with
+    // Finder's Open With, or as CRT Plus is its default app, or with
+    // `open -a "CRT Plus"`: in a file pane, once the launch has settled. AppKit
+    // hands over the files opened together at once, and Qt sends each as an
+    // event of its own, in one turn: they are gathered here, and opened
+    // together on the next turn (_openFilesFromOutside).
+    property var _filesFromOutside: []
+    function openFileFromOutside(path) {
+        if (_filesFromOutside.indexOf(path) < 0)
+            _filesFromOutside = _filesFromOutside.concat([path])
+        Qt.callLater(_openFilesFromOutside)
+    }
+
+    // A file a file pane shows already: that pane, in front. The others go to
+    // the window the person was last in, or to a new window at the first
+    // one's folder when there is none (TerminalTabs.openFilesFromOutside).
+    function _openFilesFromOutside() {
+        var paths = _filesFromOutside
+        _filesFromOutside = []
+        if (paths.length === 0) return
+        _afterLaunchSettles(function() {
+            var fresh = []
+            for (var i = 0; i < paths.length; i++) {
+                var shown = false
+                for (var j = 0; j < windows.length && !shown; j++) {
+                    if (windows[j].showFilePane(paths[i])) {
+                        _activateWindowAndFocus(windows[j])
+                        shown = true
+                    }
+                }
+                if (!shown) fresh.push(paths[i])
+            }
+            if (fresh.length === 0) return
+            var target = appRoot.activeTerminalWindow
+            if (!target && appRoot.windows.length > 0)
+                target = appRoot.windows[appRoot.windows.length - 1]
+            if (!target) {
+                var slash = fresh[0].lastIndexOf("/")
+                target = appRoot.createWindow("", slash > 0 ? fresh[0].substring(0, slash) : "/")
+            }
+            if (!target) return
+            target.raise()
+            target.requestActivate()
+            // A new window's tab is made as it is shown: the files go in once it is.
+            Qt.callLater(function() { if (appRoot.windows.indexOf(target) >= 0) target.openFilesFromOutside(fresh) })
+        })
+    }
+
+    // Called from C++ AppEventFilter on QEvent::Quit, before markQuitting:
+    // each file pane's file with changes not saved, in every window, asked
+    // about (Save, Don't Save or Cancel). False when one was cancelled: the
+    // quit is then called off.
+    function confirmUnsavedFilesForQuit() {
+        for (var i = 0; i < windows.length; i++) {
+            var w = windows[i]
+            if (w && !w.confirmUnsavedFiles()) return false
+        }
+        return true
     }
 
     // Called from Finder Services: "New CRT Plus at Folder"
@@ -2167,6 +2354,49 @@ QtObject {
         onTriggered: appRoot._offerAIToolsSetup()
     }
 
+    /// The quit under way opens the app again (AppEventFilter). Cleared when
+    /// the person cancels that quit.
+    property bool restartAfterQuit: false
+
+    // The CoreSimulator version seen at the last look, and the one the person
+    // was asked about: asked once for each update.
+    property string _xcodeUpdateSeen: ""
+    property string _xcodeUpdateAsked: ""
+    // The question is up: its nested event loop would fire the timer.
+    property bool _xcodeUpdateAsking: false
+
+    /// After an Xcode update, asks to restart CRT Plus, which its simulator
+    /// panes need (SimulatorDevices.replacedBy). Once two looks in a row find
+    /// the same version, as the installer may still be at work at the first,
+    /// and under _offerAIToolsSetup()'s conditions.
+    function _offerRestartForXcode() {
+        var version = simulatorDevices.replacedBy()
+        var settled = version !== "" && version === _xcodeUpdateSeen
+        _xcodeUpdateSeen = version
+        if (!settled || version === _xcodeUpdateAsked || _isQuitting || windows.length === 0
+                || restoreWaiting() || !_canReopenNow() || handoverDialog.visible)
+            return
+        _xcodeUpdateAsking = true
+        var answer = nativeAlert.ask(qsTr("Xcode was updated"),
+                                     qsTr("CRT Plus needs to restart before its simulator panes work again. They may show an error until then.")
+                                     + "\n\n" + qsTr("Your terminal sessions keep running and come back when CRT Plus reopens."),
+                                     qsTr("Restart CRT Plus"), qsTr("Later"))
+        _xcodeUpdateAsking = false
+        if (_isQuitting) return
+        if (answer < 0) return   // not shown, or closed unanswered: asked again
+        _xcodeUpdateAsked = version
+        if (answer === 1) {
+            restartAfterQuit = true
+            Qt.callLater(Qt.quit)
+        }
+    }
+
+    property Timer _xcodeUpdateTimer: Timer {
+        interval: 5000; repeat: true
+        running: Qt.application.state === Qt.ApplicationActive && !appRoot._xcodeUpdateAsking
+        onTriggered: appRoot._offerRestartForXcode()
+    }
+
     function activeWindowHasTabs() {
         if (!activeTerminalWindow) return false
         return activeTerminalWindow.tabCount > 1
@@ -2191,15 +2421,13 @@ QtObject {
         return state
     }
 
-    // Called by C++ aboutToQuit signal and by closeWindow() for last window.
+    // Called by C++ (aboutToQuit, and SIGTERM or SIGINT before its quit is asked
+    // about) and by closeWindow() for last window.
     // Does NOT set _isQuitting — that's done by markQuitting().
     function saveSessionState() {
-        // Persist settings here too — not just session state. This is the path
-        // the C++ aboutToQuit fallback reaches (main.cpp), which fires on exits
-        // that never post QEvent::Quit (installer stop, SIGTERM). Session state
-        // survived those because of this fallback; settings did not, since
-        // storeSettings() only ran via markQuitting()/close(). Kept before the
-        // no-window early return so settings always flush.
+        // Settings too, not only the session state: aboutToQuit and SIGTERM
+        // come here without markQuitting() or close(), which also store them.
+        // Before the no-window return, so they are always written.
         appSettings.storeSettings()
         browsingStore.flush()
         if (windows.length === 0) return

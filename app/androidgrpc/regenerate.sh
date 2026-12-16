@@ -31,4 +31,10 @@ cd "$HERE"
 "$PROTOC" --plugin=protoc-gen-qtgrpc="$QTGRPCGEN" \
     --qtgrpc_out="$OUT" \
     -I . emulator_controller.proto
+# qtprotobufgen ends the message source with #include "moc_<name>.qpb.cpp".
+# qmake only notices that include in a build inside the source tree; in a
+# build elsewhere (build-dmg.sh's, in /tmp) it also compiles the moc file on
+# its own, which links every moc symbol twice. Without the include qmake
+# compiles it once, in every build.
+sed -i '' '/^#include "moc_.*\.qpb\.cpp"$/d' "$OUT"/*.qpb.cpp
 ls "$OUT"

@@ -41,15 +41,26 @@ SOURCES += main.cpp \
     hangwatchdog.cpp \
     aisessionlookup.cpp
 
-HEADERS += macutils.h macapps.h badgehelper.h sfsymbolprovider.h nativealert.h windowchrome.h hangwatchdog.h nativewebview.h drophelper.h touchscreenitem.h simulatorview.h sharehelper.h
-OBJECTIVE_SOURCES += macutils.mm macapps.mm sfsymbolprovider.mm nativealert.mm windowchrome.mm nativewebview.mm drophelper.mm touchscreenitem.mm simulatorview.mm sharehelper.mm
+HEADERS += macutils.h macapps.h badgehelper.h sfsymbolprovider.h nativealert.h windowchrome.h hangwatchdog.h nativewebview.h drophelper.h touchscreenitem.h simulatorview.h sharehelper.h optiongrip.h
+OBJECTIVE_SOURCES += macutils.mm macapps.mm sfsymbolprovider.mm nativealert.mm windowchrome.mm nativewebview.mm drophelper.mm touchscreenitem.mm simulatorview.mm sharehelper.mm optiongrip.mm
 LIBS += -framework AppKit -framework Security -framework WebKit -framework IOSurface -framework Metal -framework IOKit
+
+# How a file an AI tool saves is written, which crtplus shares.
+HEADERS += ../shared/file_save.h
+SOURCES += ../shared/file_save.cpp
+
+# File panes: a file shown in a pane, text in AppKit's own editor, PDFs in
+# PDFKit, pictures in ImageIO and AppKit, anything else in Quick Look; the
+# folder it is in beside it (fileexplorer.mm).
+HEADERS += filepaneview.h fileexplorer.h
+OBJECTIVE_SOURCES += filepaneview.mm fileexplorer.mm
+LIBS += -framework PDFKit -framework Quartz -framework UniformTypeIdentifiers -framework CoreText -framework ImageIO -framework CoreServices -framework QuartzCore
 
 # Android emulator panes: the emulator's gRPC API (EmulatorController), through
 # Qt's own GRPC and Protobuf modules. The sources Qt's generators made from the
 # trimmed proto are kept in the tree (androidgrpc/regenerate.sh makes them
-# again); the .qpb.cpp files include their own moc output, so their headers
-# are listed for moc as well.
+# again). Their headers are listed for moc, whose output qmake compiles: the
+# .qpb.cpp files do not include it (see regenerate.sh).
 QT += grpc protobuf
 HEADERS += androidemulator.h androidemulatorview.h \
     androidgrpc/generated/emulator_controller.qpb.h \
@@ -145,8 +156,11 @@ QMAKE_POST_LINK += /usr/libexec/PlistBuddy -c \"Add :LSUIElement bool true\" \"$
 # itself, as the linker did.
 QMAKE_POST_LINK += rm -rf \"$$DESTDIR/crt-plus.app/Contents/PlugIns/QMLTermWidget\" && mkdir -p \"$$DESTDIR/crt-plus.app/Contents/PlugIns\" && cp -R \"$$OUT_PWD/../qmltermwidget/QMLTermWidget\" \"$$DESTDIR/crt-plus.app/Contents/PlugIns/\" ;
 QMAKE_POST_LINK += install_name_tool -change libqmltermwidget.dylib @executable_path/../PlugIns/QMLTermWidget/libqmltermwidget.dylib \"$$DESTDIR/crt-plus.app/Contents/MacOS/crt-plus\" ;
-# Accept folder drops on dock icon (opens new window in that directory)
-QMAKE_POST_LINK += /usr/libexec/PlistBuddy -c \"Delete :CFBundleDocumentTypes\" \"$$PLIST\" 2>/dev/null ; /usr/libexec/PlistBuddy -c \"Add :CFBundleDocumentTypes array\" \"$$PLIST\" && /usr/libexec/PlistBuddy -c \"Add :CFBundleDocumentTypes:0 dict\" \"$$PLIST\" && /usr/libexec/PlistBuddy -c \"Add :CFBundleDocumentTypes:0:CFBundleTypeRole string Viewer\" \"$$PLIST\" && /usr/libexec/PlistBuddy -c \"Add :CFBundleDocumentTypes:0:LSItemContentTypes array\" \"$$PLIST\" && /usr/libexec/PlistBuddy -c \"Add :CFBundleDocumentTypes:0:LSItemContentTypes:0 string public.folder\" \"$$PLIST\" ;
+# The documents the app opens (DocumentTypes.plist): folders, dropped on the
+# Dock icon, in a new window at them, and the files a file pane shows, in
+# Finder's Open With; and the languages macOS has no type for. Merge adds
+# only keys the plist lacks, so both are deleted first.
+QMAKE_POST_LINK += /usr/libexec/PlistBuddy -c \"Delete :CFBundleDocumentTypes\" \"$$PLIST\" 2>/dev/null ; /usr/libexec/PlistBuddy -c \"Delete :UTImportedTypeDeclarations\" \"$$PLIST\" 2>/dev/null ; /usr/libexec/PlistBuddy -c \"Merge \\\"$$PWD/DocumentTypes.plist\\\"\" \"$$PLIST\" ;
 # Register as Finder Services provider (right-click folder menu)
 QMAKE_POST_LINK += /usr/libexec/PlistBuddy -c \"Delete :NSServices\" \"$$PLIST\" 2>/dev/null ; \
     /usr/libexec/PlistBuddy -c \"Add :NSServices array\" \"$$PLIST\" && \

@@ -185,6 +185,43 @@ ApplicationWindow {
         terminalTabs.closeSimulatorForAgent(simulator, done)
     }
 
+    /// Split the pane running `paneSessionId` with a file pane for an AI
+    /// tool, and call `done(outcome, fileView, tabId)` once (see
+    /// TerminalTabs.splitFileForAgent).
+    function openFileForAgent(paneSessionId, below, path, line, openedBy, openedOrder, done) {
+        terminalTabs.splitFileForAgent(paneSessionId, below, path, line, openedBy, openedOrder, done)
+    }
+
+    /// A tab of its own with a file pane for an AI tool, and `done(outcome,
+    /// fileView, tabId)` once (see TerminalTabs.openFileTabForAgent).
+    function openFileTabForAgent(path, line, openedBy, openedOrder, done) {
+        terminalTabs.openFileTabForAgent(path, line, openedBy, openedOrder, done)
+    }
+
+    /// The file panes of this window's tabs, with their tabs' ids (see
+    /// TerminalTabs.filePanesWithTabs).
+    function filePanesWithTabs() {
+        return terminalTabs.filePanesWithTabs()
+    }
+
+    /// Close the file pane `file` for an AI tool, and call `done(outcome)`
+    /// once (see TerminalTabs.closeFileForAgent).
+    function closeFileForAgent(file, discard, done) {
+        terminalTabs.closeFileForAgent(file, discard, done)
+    }
+
+    /// This window's tabs of browser, simulator, Android or file panes alone
+    /// (see TerminalTabs.paneTabsForAgent).
+    function paneTabsForAgent() {
+        return terminalTabs.paneTabsForAgent()
+    }
+
+    /// Close such a tab for an AI tool, and call `done(outcome)` once (see
+    /// TerminalTabs.closePaneTabForAgent).
+    function closePaneTabForAgent(tabId, items, done) {
+        terminalTabs.closePaneTabForAgent(tabId, items, done)
+    }
+
     /// Close the browser pane showing `page` for an AI tool, and call
     /// `done(outcome)` once (see TerminalTabs.closeBrowserForAgent).
     function closeBrowserForAgent(page, done) {
@@ -287,8 +324,8 @@ ApplicationWindow {
         terminalTabs.closePaneBySessionId(sessionId, fromDevice)
     }
 
-    function closeTabBySessionId(sessionId) {
-        terminalTabs.closeTabBySessionId(sessionId)
+    function closeTabBySessionId(sessionId, fromDevice) {
+        terminalTabs.closeTabBySessionId(sessionId, fromDevice)
     }
 
     function closeTab(tabIndex, fromRemote) {
@@ -385,6 +422,8 @@ ApplicationWindow {
             leaf.simulator.forceActiveFocus()
         else if (leaf.android)
             leaf.android.forceActiveFocus()
+        else if (leaf.fileView)
+            leaf.fileView.forceActiveFocus()
 
         if (_pendingRestoreRefresh && leaf.terminal) {
             _pendingRestoreRefresh = false
@@ -453,6 +492,33 @@ ApplicationWindow {
         if (now - _lastSplitTime < 300) return
         _lastSplitTime = now
         Qt.callLater(function() { terminalTabs.openBrowserSplit(orientation) })
+    }
+    // A file pane, guarded as _splitGuarded is: a new file, or with `choose`
+    // one chosen in the Open panel (TerminalTabs.chooseFileSplit), once the
+    // menu that asked for it has closed.
+    function _splitWithFileGuarded(orientation, choose) {
+        var now = Date.now()
+        if (now - _lastSplitTime < 300) return
+        _lastSplitTime = now
+        Qt.callLater(function() {
+            if (choose) terminalTabs.chooseFileSplit(orientation)
+            else terminalTabs.openFileSplit(orientation, "", 0)
+        })
+    }
+    /// Files opened from outside (main.qml openFileFromOutside), each in a
+    /// file pane (TerminalTabs.openFilesFromOutside).
+    function openFilesFromOutside(paths) {
+        terminalTabs.openFilesFromOutside(paths)
+    }
+    /// The tab and pane of this window showing `path` in a file pane, in
+    /// front: false when none does.
+    function showFilePane(path) {
+        return terminalTabs.showFilePane(path)
+    }
+    /// Each of this window's files with changes not saved asked about, for a
+    /// quit (main.qml confirmUnsavedFilesForQuit): false when cancelled.
+    function confirmUnsavedFiles() {
+        return terminalTabs.confirmUnsavedFiles()
     }
     // Split with Simulator, guarded as _splitGuarded is.
     function _splitWithSimulatorGuarded(orientation) {
@@ -701,21 +767,22 @@ ApplicationWindow {
         enabled: sidebarShown
     }
     // Zoom In and Zoom Out: with a browser pane focused, its page's zoom, in
-    // Safari's steps (browserComponent zoomBy); else the terminals' text
-    // size, as ever. Their keys, Command-+ and Command--, are the same for
+    // Safari's steps (browserComponent zoomBy), and with a file pane focused,
+    // its file's (FilePaneView.zoomBy); else the terminals' text size, as
+    // ever. Their keys, Command-+ and Command--, are the same for
     // both, so a terminal keeps them as they were. The pane is looked up as
     // the key comes: the binding of _menuPane may not have followed a focus
     // moved in the same turn.
     function _focusedPage() {
         var leaf = terminalTabs.paneMenuLeaf(terminalTabs.currentIndex)
-        return leaf && leaf.browser ? leaf.browser : null
+        return leaf ? (leaf.browser || leaf.fileView || null) : null
     }
-    readonly property bool _pageFocused: !!(_menuPane && _menuPane.browser)
+    readonly property bool _pageFocused: !!(_menuPane && (_menuPane.browser || _menuPane.fileView))
     Action {
         id: zoomIn
         text: qsTr("Zoom In")
         shortcut: StandardKey.ZoomIn
-        enabled: !_pageFocused || _menuPane.browser.canZoomIn
+        enabled: !_pageFocused || !_menuPane.browser || _menuPane.browser.canZoomIn
         onTriggered: {
             var page = terminalWindow._focusedPage()
             if (page) page.zoomBy(1)
@@ -726,7 +793,7 @@ ApplicationWindow {
         id: zoomOut
         text: qsTr("Zoom Out")
         shortcut: StandardKey.ZoomOut
-        enabled: !_pageFocused || _menuPane.browser.canZoomOut
+        enabled: !_pageFocused || !_menuPane.browser || _menuPane.browser.canZoomOut
         onTriggered: {
             var page = terminalWindow._focusedPage()
             if (page) page.zoomBy(-1)
@@ -735,7 +802,7 @@ ApplicationWindow {
     }
     // Command-= zooms a page in too, as in Safari: Zoom In's standard key is
     // Command-+, which takes Shift on most keyboards. Only while a browser
-    // pane is focused: a terminal never had it.
+    // or file pane is focused: a terminal never had it.
     QQ.Shortcut {
         sequence: "Meta+="
         enabled: terminalWindow._pageFocused
@@ -743,9 +810,9 @@ ApplicationWindow {
     }
     // The focused browser pane's page at its actual size, as Safari's Actual
     // Size: the zoom back to Settings > Web > Page Zoom's, and the pinch's
-    // magnification to none (browserComponent actualSize). Command-0 is no
-    // other item's; it does nothing while the focused pane is not a browser
-    // pane.
+    // magnification to none (browserComponent actualSize); or a file pane's
+    // text, picture or page at its own (FilePaneView::actualSize). Command-0
+    // is no other item's; it does nothing while another pane is focused.
     Action {
         id: actualPageSizeAction
         text: qsTr("Actual Page Size")
@@ -855,6 +922,18 @@ ApplicationWindow {
         text: qsTr("Split Down with Android Simulator")
         onTriggered: _splitWithAndroidGuarded(Qt.Vertical)
     }
+    // A file pane beside the focused pane: a new file not saved yet, or one
+    // chosen in the Open panel (TerminalTabs.openFileSplit, chooseFileSplit).
+    Action {
+        id: newFilePaneAction
+        text: qsTr("New File")
+        onTriggered: _splitWithFileGuarded(Qt.Horizontal, false)
+    }
+    Action {
+        id: openFilePaneAction
+        text: qsTr("Open File…")
+        onTriggered: _splitWithFileGuarded(Qt.Horizontal, true)
+    }
     // The focused pane and its sibling trade places; its parent split turns.
     // _menuPane and _menuPaneInSplit are declared with the name items below.
     Action {
@@ -928,6 +1007,7 @@ ApplicationWindow {
         checkable: true
         checked: _menuPaneInSplit && _menuPane.paneHeaderShown
         enabled: _menuPaneInSplit && !_menuPane.browser && !_menuPane.simulator && !_menuPane.android
+                 && !_menuPane.fileView
         // Triggering a checkable action flips `checked` first, which replaces
         // the binding: take the new value, then bind it again so it follows
         // the focused pane.
@@ -948,25 +1028,26 @@ ApplicationWindow {
     // The focused pane over the panes beside it, over the panes above and
     // below it, or over the whole tab, as its header's expand glyphs draw it
     // (SplitPane.toggleExpanded): only where that way applies, and again to
-    // put it back; another one turns it that way. Each lets the window's
+    // put it back; another one turns it that way, and one of the two ways a
+    // pane stepped both is expanded puts that way back alone. Each lets the window's
     // expand lock go, as the glyphs do (TerminalTabs.togglePaneExpanded).
     // The whole tab on Shift+Cmd+Return, other terminals' key for a pane over
     // its tab; not Cmd+Return alone, which pages take to send what is typed
     // in them. Across with Option added, top to bottom with Control.
     Action {
         id: expandPaneWideAction
-        text: _menuPaneInSplit && _menuPane.expandedMode === "wide" ? qsTr("Restore Pane Width")
-                                                                    : qsTr("Expand Across Tab")
+        text: _menuPaneInSplit && _menuPane._expandedWide ? qsTr("Restore Pane Width")
+                                                          : qsTr("Expand Across Tab")
         shortcut: "Meta+Alt+Shift+Return"
-        enabled: _menuPaneInSplit && (_menuPane.expandedMode === "wide" || _menuPane._canExpandWide)
+        enabled: _menuPaneInSplit && (_menuPane._expandedWide || _menuPane._canExpandWide)
         onTriggered: terminalTabs.toggleFocusedPaneExpanded("wide")
     }
     Action {
         id: expandPaneTallAction
-        text: _menuPaneInSplit && _menuPane.expandedMode === "tall" ? qsTr("Restore Pane Height")
-                                                                    : qsTr("Expand Top to Bottom")
+        text: _menuPaneInSplit && _menuPane._expandedTall ? qsTr("Restore Pane Height")
+                                                          : qsTr("Expand Top to Bottom")
         shortcut: "Ctrl+Meta+Shift+Return"
-        enabled: _menuPaneInSplit && (_menuPane.expandedMode === "tall" || _menuPane._canExpandTall)
+        enabled: _menuPaneInSplit && (_menuPane._expandedTall || _menuPane._canExpandTall)
         onTriggered: terminalTabs.toggleFocusedPaneExpanded("tall")
     }
     Action {
@@ -980,7 +1061,8 @@ ApplicationWindow {
     // The focused pane's expansion one pane left, right, up or down, as its
     // header's wide or tall glyph clicked with Option or Command held
     // (TerminalTabs.stepPaneExpanded): a pane given back on the other side
-    // first, then one more covered that way. Only while that does
+    // first, then one more covered that way; what it covers the other way
+    // stays. Only while that does
     // something, and named for what it does then: Uncover One Pane on the
     // Right for a step left that gives one back (TerminalTabs.expandStepName).
     // Option, Shift and Command with an arrow: Across's keys with the arrow
@@ -1038,7 +1120,8 @@ ApplicationWindow {
         // keeps tab notes has pane notes, and only a pane with a session: not
         // a browser or simulator pane.
         enabled: sessionManager.panesSupported
-                 && !(_menuPane && (_menuPane.browser || _menuPane.simulator || _menuPane.android))
+                 && !(_menuPane && (_menuPane.browser || _menuPane.simulator || _menuPane.android
+                                    || _menuPane.fileView))
                  && (_menuPaneInSplit
                      || !!(_menuPane && _menuPane.terminal && _menuPane.terminal.hasNote()))
         onTriggered: Qt.callLater(function() { terminalTabs.openPaneNoteDialog() })
@@ -1049,7 +1132,8 @@ ApplicationWindow {
         // Meaningless on a single-pane tab -- that pane already IS the tab --
         // and on a browser or simulator pane, which has no session to move.
         enabled: {
-            if (_menuPane && (_menuPane.browser || _menuPane.simulator || _menuPane.android)) return false
+            if (_menuPane && (_menuPane.browser || _menuPane.simulator || _menuPane.android
+                              || _menuPane.fileView)) return false
             var root = terminalTabs.currentRootSplitPane()
             return root ? root.allLeaves().length > 1 : false
         }
@@ -1246,6 +1330,14 @@ ApplicationWindow {
                 return
             }
         }
+        // Its files with changes not saved: Save, Don't Save or Cancel each.
+        // A remote client's close asks nothing, as for notes below. A quit
+        // has asked already (main.qml confirmUnsavedFilesForQuit). Here for
+        // the last window, which keeps its sessions but not those; any other
+        // is asked below.
+        if (!_closeFromRemote && !appRoot.windowCloseDestroysSessions(terminalWindow)
+                && !terminalTabs.confirmUnsavedFiles())
+            return
         // Only when the sessions are actually going away. A quit, and the last
         // window, both keep them for the next launch -- deleting notes there
         // would throw away something the user is about to get back.
@@ -1258,6 +1350,10 @@ ApplicationWindow {
             if (!remote && terminalTabs.waitForWindowNotes())
                 return
             if (!remote && !terminalTabs.confirmWindowNoteLoss())
+                return
+            // After the wait for the notes, which starts this close again: a
+            // Don't Save leaves the file as it is, and would be asked twice.
+            if (!remote && !terminalTabs.confirmUnsavedFiles())
                 return
             // Re-checked AFTER the prompt, which runs a nested event loop:
             // another window can close while it is open, making THIS the last

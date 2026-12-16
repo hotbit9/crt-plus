@@ -156,8 +156,8 @@ function _notAppleDevice(env, name, error, borrow) {
 /// Simulator Sharing state (SimulatorSharing.create), or null without one,
 /// whose panes are the simulator panes of simulated Apple devices alone;
 /// deviceControl, the app's DeviceControl (devicecontrol.h), for
-/// SIMULATOR_SETTINGS, SIMULATOR_PERFORMANCE, SIMULATOR_APP and
-/// SIMULATOR_LOAD, noteDeviceUse(udid) (Settings > Simulator's idle
+/// SIMULATOR_SETTINGS, SIMULATOR_PERFORMANCE, SIMULATOR_APP,
+/// SIMULATOR_LOAD and SIMULATOR_DEVICE (_deviceAct), noteDeviceUse(udid) (Settings > Simulator's idle
 /// shutdown counts the device as used) and idleShutdownMinutes (that
 /// setting's minutes, 0 for never).
 function carryOut(req, env) {
@@ -992,21 +992,37 @@ function _press(req, args, pane, env) {
     }, s, answer)
 }
 
+// The SIMULATOR_DEVICE actions DeviceControl::act carries out, with what
+// each takes beside action.
+var _deviceActs = {
+    biometric_match: [], biometric_no_match: [],
+    set_location: ["latitude", "longitude", "scenario", "waypoints", "speed"], clear_location: [],
+    set_clipboard: ["text"], read_clipboard: [],
+    start_recording: ["seconds"], stop_recording: []
+}
+
 /// SIMULATOR_DEVICE: the device shaken, turned, folded, booted or shut down;
 /// answered with the pane as it is then. A shutdown reaches every pane that
 /// shows the device, so one is refused while a pane not the requester's
-/// shows it.
+/// shows it. What no button of the pane does is _deviceAct's.
 function _device(req, args, pane, env) {
     var s = env.statuses, answer = env.answer
-    var unknown = _unknownKey(args, ["action"], "simulator_device")
+    var actions = ["shake", "rotate_left", "rotate_right", "fold", "half_open", "open", "boot", "shut_down"]
+    var action = args.action
+    var acts = Object.keys(_deviceActs)
+    if (actions.concat(acts).indexOf(action) === -1) {
+        answer(s.refused, { error: "action must be one of " + actions.concat(acts).join(", ") })
+        return
+    }
+    var isAct = acts.indexOf(action) !== -1
+    var unknown = _unknownKey(args, ["action"].concat(isAct ? _deviceActs[action] : []),
+                              "simulator_device " + action)
     if (unknown !== "") {
         answer(s.refused, { error: unknown })
         return
     }
-    var actions = ["shake", "rotate_left", "rotate_right", "fold", "half_open", "open", "boot", "shut_down"]
-    var action = args.action
-    if (actions.indexOf(action) === -1) {
-        answer(s.refused, { error: "action must be one of " + actions.join(", ") })
+    if (isAct) {
+        _deviceAct(req, args, pane, env)
         return
     }
     var item = pane.item
@@ -1043,6 +1059,79 @@ function _device(req, args, pane, env) {
             _whenCurrent([pane], true, function(gone) {
                 if (!gone) finish(s.ok, entryOf(pane, req.requester))
             })
+        })
+    }, s, answer)
+}
+
+// Why `place` is not { latitude, longitude } in degrees, named `name`; "".
+function _placeFault(place, name) {
+    if (typeof place !== "object" || place === null || !_given(place.latitude) || !_given(place.longitude))
+        return name + " must have latitude and longitude"
+    return _numberFault(place.latitude, name + " latitude", -90, 90)
+        || _numberFault(place.longitude, name + " longitude", -180, 180)
+}
+
+// Why set_location's `args` are not one place, scenario or route; "".
+function _locationFault(args) {
+    var place = _given(args.latitude) || _given(args.longitude)
+    if ((place ? 1 : 0) + (_given(args.scenario) ? 1 : 0) + (_given(args.waypoints) ? 1 : 0) !== 1)
+        return "set_location needs one of: latitude with longitude, scenario, or waypoints"
+    if (_given(args.speed) && !_given(args.waypoints)) return "speed goes with waypoints"
+    if (place) return _placeFault(args, "set_location")
+    if (_given(args.scenario)) {
+        // A name alone: simctl's scenarios may also be files on the Mac.
+        return typeof args.scenario === "string" && /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/.test(args.scenario)
+            ? "" : "scenario must be the name of one, as City Run"
+    }
+    if (!Array.isArray(args.waypoints) || args.waypoints.length < 2 || args.waypoints.length > 100)
+        return "waypoints must be a list of 2 to 100 places"
+    for (var i = 0; i < args.waypoints.length; i++) {
+        var fault = _placeFault(args.waypoints[i], "waypoint " + (i + 1))
+                    || _unknownKey(args.waypoints[i], ["latitude", "longitude"], "a waypoint")
+        if (fault !== "") return fault
+    }
+    return _numberFault(args.speed, "speed", 0.1, 1000)
+}
+
+// The SIMULATOR_DEVICE actions that are no button of the pane: they need the
+// device running, not its screen live in the pane. All are refused while a
+// pane not the requester's shows the device: they change it, and what is on
+// its clipboard or its screen then may be another's.
+function _deviceAct(req, args, pane, env) {
+    var s = env.statuses, answer = env.answer
+    var action = args.action
+    if (pane.platform === "android") {
+        answer(s.refused, { error: action + " is for simulated Apple devices; for an Android virtual device, use the"
+                                   + " SDK's adb from your own shell" })
+        return
+    }
+    var fault = ""
+    if (action === "set_location") fault = _locationFault(args)
+    else if (action === "start_recording") fault = _countFault(args.seconds, "seconds", 1, 60)
+    else if (action === "set_clipboard" && (typeof args.text !== "string" || args.text.length > 100000))
+        fault = "set_clipboard needs text: what to put on the clipboard, up to 100000 characters"
+    if (fault !== "") {
+        answer(s.refused, { error: fault })
+        return
+    }
+    // Pasted, it is typed: the same switch as SIMULATOR_TYPE.
+    if (action === "set_clipboard" && !env.maySend) {
+        answer(s.notAllowed, { error: "AI tools may not type in a simulated device, nor set its clipboard: the person"
+                                      + " can turn on \"" + env.switchLabel + "\" in CRT Plus Settings > AI" })
+        return
+    }
+    // A recording ends with the device, and its file can still be had.
+    if (action !== "stop_recording" && !_runningState(pane, s, answer)) return
+    if (!_mayChange(req, pane, env, "the device")) return
+    var target = _controlTarget(pane)
+    env.noteDeviceUse(target.device)
+    var rest = {}
+    for (var key in args) if (key !== "action") rest[key] = args[key]
+    _run(pane, function(finish) {
+        _control(env, function(control) { return control.act(target.platform, target.device, action, rest) },
+                 function(ok, error, result) {
+            var out = _controlAnswer(pane, ok, error, result, s)
+            finish(out.status, out.result)
         })
     }, s, answer)
 }
@@ -1265,7 +1354,10 @@ function _settings(req, args, pane, env) {
     var s = env.statuses, answer = env.answer
     var keys = ["animations", "animation_scale", "reduce_motion", "status_bar", "language", "locale", "time_zone",
                 "font_scale", "content_size"]
-    var unknown = _unknownKey(args, keys, "simulator_settings")
+    // Simulated Apple devices' alone.
+    var appleKeys = ["voiceover", "increase_contrast", "reduce_transparency", "liquid_glass_opacity", "volume",
+                     "audio_output", "standby", "biometrics"]
+    var unknown = _unknownKey(args, keys.concat(appleKeys), "simulator_settings")
     if (unknown !== "") {
         answer(s.refused, { error: unknown })
         return
@@ -1278,6 +1370,14 @@ function _settings(req, args, pane, env) {
         || _wordFault(args.language, "language", 35) || _wordFault(args.locale, "locale", 35)
         || _wordFault(args.time_zone, "time_zone", 64) || _wordFault(args.content_size, "content_size", 64)
         || _numberFault(args.font_scale, "font_scale", 0.5, 3.5)
+        || _boolFault(args.voiceover, "voiceover") || _boolFault(args.increase_contrast, "increase_contrast")
+        || _boolFault(args.reduce_transparency, "reduce_transparency")
+        || _numberFault(args.liquid_glass_opacity, "liquid_glass_opacity", 0, 1)
+        || _countFault(args.volume, "volume", 0, 100) || _wordFault(args.audio_output, "audio_output", 256)
+        || _boolFault(args.standby, "standby") || _boolFault(args.biometrics, "biometrics")
+    var apple = appleKeys.filter(function(k) { return _given(args[k]) })
+    if (fault === "" && pane.platform === "android" && apple.length > 0)
+        fault = apple.join(", ") + (apple.length > 1 ? " are" : " is") + " for simulated Apple devices"
     if (fault === "" && _given(args.animations) && _given(args.animation_scale))
         fault = "give animations or animation_scale, not both"
     if (fault === "" && _given(args.font_scale) && _given(args.content_size))
@@ -1372,25 +1472,35 @@ function _performance(req, args, pane, env) {
 }
 
 /// SIMULATOR_APP: an app on the pane's device installed, launched, stopped,
-/// given no data or removed, or the apps listed (DeviceControl::app). All
-/// but list are refused while a pane not the requester's shows the device.
+/// given no data, warned that memory is short or removed, an address opened,
+/// or the apps listed (DeviceControl::app). All but list are refused while a
+/// pane not the requester's shows the device.
 function _app(req, args, pane, env) {
     var s = env.statuses, answer = env.answer
     var keys = ["action", "app", "path", "arguments", "environment", "language", "locale", "time_zone", "relaunch",
-                "grant_permissions"]
+                "grant_permissions", "url"]
     var unknown = _unknownKey(args, keys, "simulator_app")
     if (unknown !== "") {
         answer(s.refused, { error: unknown })
         return
     }
-    var actions = ["install", "launch", "terminate", "clear_data", "uninstall", "list"]
+    var actions = ["install", "launch", "terminate", "clear_data", "uninstall", "list", "open_url", "memory_warning"]
     var action = args.action
     if (actions.indexOf(action) === -1) {
         answer(s.refused, { error: "action must be one of " + actions.join(", ") })
         return
     }
+    if (pane.platform === "android" && (action === "open_url" || action === "memory_warning")) {
+        answer(s.refused, { error: action + " is for simulated Apple devices; for an Android virtual device, use the"
+                                   + " SDK's adb from your own shell" })
+        return
+    }
     var fault = ""
-    if (action === "install") {
+    if (action === "open_url") {
+        if (typeof args.url !== "string" || args.url.length > 8192
+                || !/^[A-Za-z][A-Za-z0-9+.-]*:[^\s\x00-\x1f\x7f]+$/.test(args.url))
+            fault = "open_url needs url: an address with its scheme, as https://example.com or myapp://page, without spaces"
+    } else if (action === "install") {
         if (typeof args.path !== "string" || args.path === "" || args.path.charAt(0) !== "/")
             fault = "install needs path: the absolute path of the app (.app or .ipa; .apk on Android)"
     } else if (action !== "list" && (typeof args.app !== "string" || args.app === "")) {
@@ -1402,8 +1512,9 @@ function _app(req, args, pane, env) {
     if (fault === "" && _given(args.grant_permissions) && action !== "install")
         fault = "grant_permissions goes with action install"
     if (fault === "" && _given(args.path) && action !== "install") fault = "path goes with action install"
-    if (fault === "" && _given(args.app) && (action === "install" || action === "list"))
-        fault = "app goes with launch, terminate, clear_data and uninstall"
+    if (fault === "" && _given(args.url) && action !== "open_url") fault = "url goes with action open_url"
+    if (fault === "" && _given(args.app) && ["install", "list", "open_url"].indexOf(action) !== -1)
+        fault = "app goes with launch, terminate, clear_data, memory_warning and uninstall"
     if (fault === "" && _given(args.arguments)) {
         if (!Array.isArray(args.arguments) || args.arguments.length > 64
                 || args.arguments.some(function(a) { return typeof a !== "string" || a.length > 4096 }))

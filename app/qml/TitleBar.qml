@@ -240,15 +240,16 @@ Rectangle {
     }
 
     // The buttons at the bar's right end: the bell, with the window's unread
-    // count, which selects the next tab that shows a badge; the browser,
-    // as Pane > Split Right with Browser, whose menu, held down, turns
-    // Block Ads and Trackers on and off; the simulator, whose menu splits right
-    // with an iOS simulator or an Android emulator (Pane > Split Right with
-    // Simulator or with Android Simulator), lit while the tab in front has
-    // either pane; the
-    // expand lock; the split buttons; and the +, as Shell > New Tab. The tab
-    // sidebar's top bar has them too, in full screen. `tabs` is the window's
-    // TerminalTabs.
+    // count, which selects the next tab that shows a badge; the file, whose
+    // menu splits right with a file pane, a new file or one chosen in the
+    // Open panel (New File, Open File…), lit while the tab in front has a
+    // file pane; the browser, as Pane > Split Right with Browser, whose
+    // menu, held down, turns Block Ads and Trackers on and off; the
+    // simulator, whose menu splits right with an iOS simulator or an Android
+    // emulator (Pane > Split Right with Simulator or with Android Simulator),
+    // lit while the tab in front has either pane; the expand lock; the split
+    // buttons; and the +, as Shell > New Tab. The tab sidebar's top bar has
+    // them too, in full screen. `tabs` is the window's TerminalTabs.
     // The + shows no shortcut: New Tab's is a standard key, which
     // String(shortcut) gives as a number.
     component TrailingButtons: Row {
@@ -260,6 +261,23 @@ Rectangle {
             count: terminalWindow.badgeCount
             dark: trailing.dark
             onClicked: trailing.tabs.selectNextBadgedTab()
+        }
+        BarButton {
+            id: fileButton
+            // The sidebar's cards show a file pane with this symbol too.
+            symbol: "doc.text"
+            dark: trailing.dark
+            lit: !!trailing.tabs && trailing.tabs.filePaneShown
+            text: qsTr("Split Right with Editor")
+            enabled: newFilePaneAction.enabled || openFilePaneAction.enabled
+            onClicked: fileKindMenu.popup(fileButton, 0, fileButton.height)
+            // A new file or one to open, beside the focused pane, under the
+            // button.
+            Menu {
+                id: fileKindMenu
+                MenuItem { action: newFilePaneAction }
+                MenuItem { action: openFilePaneAction }
+            }
         }
         BarButton {
             symbol: "globe"

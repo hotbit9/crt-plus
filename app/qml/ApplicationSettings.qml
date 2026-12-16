@@ -374,6 +374,44 @@ QtObject {
     // Whether a web link opened in a terminal opens in a browser pane of its
     // tab rather than the default browser (SplitPane._openWebLink).
     property bool browserOpensLinks: true
+    // Whether a plain click on a file on this Mac, in a terminal, opens it in
+    // a file pane beside the terminal (PreprocessedTerminal, SplitPane
+    // _openFileBeside). Off, a file opens with Cmd-click alone, as ever.
+    property bool filePaneOpensFiles: false
+    // A frame round each file pane's view, under its header, as webFrame*
+    // round a browser pane's page, with the same defaults (Size,
+    // Top/bottom, Radius, colour, Shininess, Solid color, Flat): off at
+    // size 0 (SplitPane, PanelFrame).
+    readonly property string defaultFileFrameColor: "#ffffff"
+    property real fileFrameSize: 0
+    property real fileFrameTopBottom: 1.0
+    property string fileFrameColor: defaultFileFrameColor
+    property real fileFrameShininess: 0.2
+    property bool fileFrameSolid: false
+    property bool fileFrameFlat: false
+    // The inner corners' radius, as webFrameRadius: square by default.
+    property real fileFrameRadius: 0
+    // Settings > Editor: a file pane's text colours for each group of
+    // languages (FilePanes.colourGroups, by key): the theme
+    // (FilePanes.colourThemes' id), the background ("profile", "dark",
+    // "light", "auto" or "custom", FilePaneView.backgroundChoice) and the
+    // colour a custom one is. A group not in them has "profile".
+    property var fileGroupThemes: ({})
+    property var fileGroupBackgrounds: ({})
+    property var fileGroupCustomBackgrounds: ({})
+    /// Group `key`'s `value` in `which` ("themes", "backgrounds" or
+    /// "customBackgrounds"), in a new object, so that what binds to it hears.
+    function setFileGroupColour(which, key, value) {
+        var name = which === "themes" ? "fileGroupThemes"
+                 : which === "backgrounds" ? "fileGroupBackgrounds" : "fileGroupCustomBackgrounds"
+        var old = appSettings[name]
+        if ((old[key] || "") === value) return
+        var next = {}
+        for (var k in old) next[k] = old[k]
+        if (value === "" || value === "profile") delete next[key]
+        else next[key] = value
+        appSettings[name] = next
+    }
     // A frame round each browser pane's page, under its toolbar, like the tab
     // sidebar's (Size, Top/bottom, Radius, colour, Shininess, Solid color,
     // Flat): off at size 0 (SplitPane, PanelFrame).
@@ -731,6 +769,17 @@ QtObject {
             "simulatorFrameRadius": simulatorFrameRadius,
             "browserBlockAds": browserBlockAds,
             "browserOpensLinks": browserOpensLinks,
+            "filePaneOpensFiles": filePaneOpensFiles,
+            "fileFrameSize": fileFrameSize,
+            "fileFrameTopBottom": fileFrameTopBottom,
+            "fileFrameColor": fileFrameColor,
+            "fileFrameShininess": fileFrameShininess,
+            "fileFrameSolid": fileFrameSolid,
+            "fileFrameFlat": fileFrameFlat,
+            "fileFrameRadius": fileFrameRadius,
+            "fileGroupThemes": fileGroupThemes,
+            "fileGroupBackgrounds": fileGroupBackgrounds,
+            "fileGroupCustomBackgrounds": fileGroupCustomBackgrounds,
             "webFrameSize": webFrameSize,
             "webFrameTopBottom": webFrameTopBottom,
             "webFrameColor": webFrameColor,
@@ -978,6 +1027,28 @@ QtObject {
             simulatorFrameRadius = Utils.clamp(settings.simulatorFrameRadius, 0, 1)
         browserBlockAds =settings.browserBlockAds !== undefined ? settings.browserBlockAds : browserBlockAds
         browserOpensLinks = settings.browserOpensLinks !== undefined ? settings.browserOpensLinks : browserOpensLinks
+        filePaneOpensFiles = settings.filePaneOpensFiles !== undefined ? settings.filePaneOpensFiles : filePaneOpensFiles
+        fileFrameSize = settings.fileFrameSize !== undefined ? settings.fileFrameSize : fileFrameSize
+        fileFrameTopBottom = settings.fileFrameTopBottom !== undefined ? settings.fileFrameTopBottom : fileFrameTopBottom
+        fileFrameColor = settings.fileFrameColor !== undefined ? settings.fileFrameColor : fileFrameColor
+        fileFrameShininess = settings.fileFrameShininess !== undefined ? settings.fileFrameShininess : fileFrameShininess
+        fileFrameSolid = settings.fileFrameSolid !== undefined ? settings.fileFrameSolid : fileFrameSolid
+        fileFrameFlat = settings.fileFrameFlat !== undefined ? settings.fileFrameFlat : fileFrameFlat
+        if (typeof settings.fileFrameRadius === "number" && isFinite(settings.fileFrameRadius))
+            fileFrameRadius = Utils.clamp(settings.fileFrameRadius, 0, 1)
+        // Strings only: FilePaneView takes an unknown theme or background
+        // as "profile".
+        var heardColours = function(saved) {
+            var out = {}
+            if (saved && typeof saved === "object" && !Array.isArray(saved))
+                for (var group in saved)
+                    if (typeof saved[group] === "string" && saved[group] !== "") out[group] = saved[group]
+            return out
+        }
+        if (settings.fileGroupThemes !== undefined) fileGroupThemes = heardColours(settings.fileGroupThemes)
+        if (settings.fileGroupBackgrounds !== undefined) fileGroupBackgrounds = heardColours(settings.fileGroupBackgrounds)
+        if (settings.fileGroupCustomBackgrounds !== undefined)
+            fileGroupCustomBackgrounds = heardColours(settings.fileGroupCustomBackgrounds)
         webFrameSize = settings.webFrameSize !== undefined ? settings.webFrameSize : webFrameSize
         webFrameTopBottom = settings.webFrameTopBottom !== undefined ? settings.webFrameTopBottom : webFrameTopBottom
         webFrameColor = settings.webFrameColor !== undefined ? settings.webFrameColor : webFrameColor
@@ -2252,7 +2323,10 @@ QtObject {
             "browserLastPort", "simulatorLastDevice", "androidLastDevice", "androidAudioInputs", "simulatorPaneTheme", "simulatorIdleShutdownMinutes",
             "simulatorFrameSize", "simulatorFrameTopBottom", "simulatorFrameColor", "simulatorFrameShininess",
             "simulatorFrameSolid", "simulatorFrameFlat", "simulatorFrameRadius",
-            "browserBlockAds", "browserOpensLinks",
+            "browserBlockAds", "browserOpensLinks", "filePaneOpensFiles",
+            "fileFrameSize", "fileFrameTopBottom", "fileFrameColor", "fileFrameShininess",
+            "fileFrameSolid", "fileFrameFlat", "fileFrameRadius",
+            "fileGroupThemes", "fileGroupBackgrounds", "fileGroupCustomBackgrounds",
             "webFrameSize", "webFrameTopBottom", "webFrameColor", "webFrameShininess",
             "webFrameSolid", "webFrameFlat", "webFrameRadius", "webToolbarTheme", "webHomePage", "webDefaultZoom",
             "webSearchEngine", "webPrivate",

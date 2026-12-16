@@ -54,6 +54,7 @@ ShaderTerminal {
     property var _owningPane: null
     signal openInSplitRequested(var termProps)
     signal webLinkRequested(string url)
+    signal fileOpenRequested(string path, int line)
     property alias title: terminal.title
     property alias currentDir: terminal.currentDir
     property alias foregroundProcessName: terminal.foregroundProcessName
@@ -158,6 +159,7 @@ ShaderTerminal {
         onAutoAnswerPolicyPushed: function(enabled) { mainShader.autoAnswerPolicyPushed(enabled) }
         onOpenInSplitRequested: function(termProps) { mainShader.openInSplitRequested(termProps) }
         onWebLinkRequested: function(url) { mainShader.webLinkRequested(url) }
+        onFileOpenRequested: function(path, line) { mainShader.fileOpenRequested(path, line) }
     }
 
     // Deferred repaint after tab activation — catches content that was still

@@ -12,7 +12,9 @@
 // never released, so it was never deallocated.
 
 #include "nativewebview.h"
+#include "file_save.h"
 #include "local_protocol.h"
+#include "optiongrip.h"
 
 #include <QDir>
 #include <QElapsedTimer>
@@ -35,6 +37,7 @@
 #include <QTimer>
 #include <QUuid>
 
+#include <atomic>
 #include <cerrno>
 #include <cmath>
 #include <cstring>
@@ -70,6 +73,9 @@ static const int ActionPollMs = 100;
 // WAIT's load: the page must have been idle this long, so that a load a click
 // has just asked for, which WebKit starts a moment later, is waited for too.
 static const int LoadSettleMs = 300;
+// SAVE's file is written in pieces of this size, looking between them whether
+// it is still wanted.
+static const qsizetype SaveChunkBytes = 1024 * 1024;
 // Room for the caller's own JSON encoding, which may differ from Qt's in how
 // it writes numbers, when checking an answer against BROWSER_MAX_RESULT.
 static const int ResultSizeMargin = 64 * 1024;
@@ -89,6 +95,9 @@ static const int ViewportSettleMs = 1000;
 static const int MaxDialogTextForAi = 10000;
 static const int MaxDialogTextInError = 1000;
 static const int MaxDialogTextShown = 1000;
+// As much of an address as an error of SAVE's quotes: a data: one holds all of
+// its file.
+static const int MaxAddressInError = 200;
 // A file chooser the page asks for this soon after an AI tool's action that
 // ran its code ended is taken as that action's doing, unless the person
 // clicked or typed in the page since: a page may act on a click for about
@@ -99,6 +108,11 @@ static const int AiGestureMs = 5000;
 // moment after the field takes the focus (58 ms, measured).
 static const int FillWaitMs = 2000;
 static const int FillPollMs = 20;
+// The frames of a page that say they show a login field are kept up to this
+// many, as a page can have any number say so, and looked at again at most once
+// in this long (checkLoginFrames).
+static const int MaxLoginFrames = 16;
+static const int LoginCheckMs = 100;
 // A page away from its window's view (a background tab), or in a minimized
 // window, this long is given up (NativeWebView::discardPage): long enough
 // that going back and forth between a few tabs never reloads one, short
@@ -250,190 +264,68 @@ static NSString *userAgentApplicationName()
     return name;
 }
 
-// Whether `flags` hold Option and none of Shift, Control and Command, as
-// FileIO::isOptionAlonePressed reads Qt's.
-static bool optionAlone(NSEventModifierFlags flags)
-{
-    return (flags & (NSEventModifierFlagShift | NSEventModifierFlagControl | NSEventModifierFlagOption
-                     | NSEventModifierFlagCommand)) == NSEventModifierFlagOption;
-}
-
-// Qt's Qt::SizeVerCursor (QCocoaCursor::convertCursor), which the pane's edge
-// shows over Qt's view.
-static NSCursor *sizeVerCursor()
-{
-    if (@available(macOS 15, *))
-        return [NSCursor frameResizeCursorFromPosition:NSCursorFrameResizePositionTop
-                                          inDirections:NSCursorFrameResizeDirectionsAll];
-    return [NSCursor resizeUpDownCursor];
-}
-
 // The page's view. A click in the page is handled by AppKit and never reaches
-// Qt, so the view says itself when it takes the keyboard.
-@interface CRTWebView : WKWebView
+// Qt, so the view says itself when it takes the keyboard. Option-dragging the
+// pane's edge from over the page is its CRTOptionGrip's (optiongrip.h).
+@interface CRTWebView : WKWebView <CRTOptionGripView>
 {
 @public
     NativeWebView *owner;   // assign; cleared before the item releases the view
     // Not hidden, only out of the window (NativeWebView::syncNativeFrame).
     BOOL offWindow;
-    // A press handed on to Qt's view (isScenePress:): its drags and release
-    // follow it there.
-    BOOL handingOn;
-    // The resize cursor is the view's (updateGripCursor).
-    BOOL showingGrip;
-    id gripMonitor;         // retained
+    CRTOptionGrip *grip;    // retained
 }
 - (void)gripCursorSoon;
 @end
 
 @implementation CRTWebView
+- (instancetype)initWithFrame:(NSRect)frame configuration:(WKWebViewConfiguration *)configuration
+{
+    self = [super initWithFrame:frame configuration:configuration];
+    if (self)
+        grip = [[CRTOptionGrip alloc] initWithView:self];
+    return self;
+}
+
 - (void)dealloc
 {
-    if (gripMonitor) {
-        [NSEvent removeMonitor:gripMonitor];
-        [gripMonitor release];
-    }
+    [grip detach];
+    [grip release];
     [super dealloc];
 }
 
-// Whether `point`, in Qt's view (the superview), is where Option is the
-// scene's (NativeWebView::optionGripArea). Qt's view's coordinates are the
-// scene's, as hostRect places the page.
-- (BOOL)inOptionGrip:(NSPoint)point
+- (QQuickItem *)gripItem
 {
-    NSView *host = self.superview;
-    if (!owner || !host || owner->optionGripArea().isEmpty())
-        return NO;
-    const QPointF inScene(point.x, host.isFlipped ? point.y : NSHeight(host.bounds) - point.y);
-    return owner->optionGripArea().contains(owner->mapFromScene(inScene));
+    return owner;
 }
 
-// Whether `event` is a left press with Option alone held where Option is the
-// scene's (inOptionGrip:), which the scene takes.
-- (BOOL)isScenePress:(NSEvent *)event
+- (QRectF)gripArea
 {
-    return event.type == NSEventTypeLeftMouseDown && event.window && event.window == self.window
-        && optionAlone(event.modifierFlags)
-        && [self inOptionGrip:[self.superview convertPoint:event.locationInWindow fromView:nil]];
+    return owner ? owner->optionGripArea() : QRectF();
 }
 
-// Whether the pointer, at `point` in Qt's view, is over the page and not over
-// a view above it, such as a window the page opened (CRTWebPopup). AppKit's
-// own test, which gives Qt's view where this one gives none (hitTest:).
-- (BOOL)pointerOverPage:(NSPoint)point
+- (BOOL)gripOffWindow
 {
-    NSView *host = self.superview;
-    if (!host || !NSPointInRect([self convertPoint:point fromView:host], self.bounds))
-        return NO;
-    NSView *hit = [host hitTest:[host convertPoint:point toView:host.superview]];
-    return hit == host || [hit isDescendantOf:self];
+    return offWindow;
 }
 
-// Whether Option is the scene's with the pointer at `point`, in Qt's view:
-// Option alone held and no button, over the page in the key window, where
-// the scene has it (inOptionGrip:).
-- (BOOL)optionIsScenesAt:(NSPoint)point
+// The page's cursor again: the page is told where the pointer is, as AppKit
+// tells it of a move, and WebKit answers with the page's cursor there.
+- (void)gripCursorBack:(NSPoint)point
 {
-    return owner && self.window.isKeyWindow && !self.hidden && !offWindow && optionAlone(NSEvent.modifierFlags)
-        && NSEvent.pressedMouseButtons == 0 && [self pointerOverPage:point] && [self inOptionGrip:point];
+    Q_UNUSED(point);
+    tellTrackingAreasOfPointer(self);
 }
 
-// A move to keep from everyone (the grip monitor, viewDidMoveToWindow): one
-// where Option is the scene's. The page answers each move it is told of with
-// its own cursor, over the view's, whatever view the pointer is over: WebKit
-// on macOS 26 checks no hit view (measured). It is told by WebKit's own
-// object, the owner of the view's tracking areas, not through the view, so
-// no hitTest: or mouseMoved: of the view's can stop it (measured); the
-// monitor, which has the move before AppKit hands it to that owner, can.
-// Qt's view, told of the same move, has no use for it there.
-- (BOOL)keepsMove:(NSEvent *)event
-{
-    if (event.type != NSEventTypeMouseMoved || !event.window || event.window != self.window || !self.superview)
-        return NO;
-    return [self optionIsScenesAt:[self.superview convertPoint:event.locationInWindow fromView:nil]];
-}
-
-// The resize cursor while a press is handed on, and where Option is the
-// scene's (optionIsScenesAt:); the page's again once it is not, the pointer
-// over the page: the page is told where the pointer is, as AppKit tells it
-// of a move, and WebKit answers with the page's cursor there.
-- (void)updateGripCursor
-{
-    NSWindow *window = self.window;
-    NSView *host = self.superview;
-    BOOL over = NO, want = NO;
-    if (owner && window && host && !self.hidden && !offWindow) {
-        const NSPoint inHost = [host convertPoint:window.mouseLocationOutsideOfEventStream fromView:nil];
-        over = [self pointerOverPage:inHost];
-        // The button too: a release that never came leaves handingOn set
-        // until the next press (mouseDown:). Only read here, not cleared: the
-        // button may be up already with its mouseUp: still to come, which
-        // is the scene's.
-        want = (handingOn && (NSEvent.pressedMouseButtons & 1)) || [self optionIsScenesAt:inHost];
-    }
-    if (want) {
-        showingGrip = YES;
-        [sizeVerCursor() set];
-        return;
-    }
-    if (!showingGrip)
-        return;
-    showingGrip = NO;
-    if (!over)
-        return;
-    NSEvent *moved = [NSEvent mouseEventWithType:NSEventTypeMouseMoved
-                                        location:window.mouseLocationOutsideOfEventStream
-                                   modifierFlags:NSEvent.modifierFlags
-                                       timestamp:NSProcessInfo.processInfo.systemUptime
-                                    windowNumber:window.windowNumber context:nil eventNumber:0
-                                      clickCount:0 pressure:0];
-    if (!moved)
-        return;
-    // To the owner of the page's tracking area for moves, WebKit's own
-    // object, as AppKit tells it: the view has no mouseMoved: of its own
-    // (measured), and one sent to it goes on up to Qt's view.
-    for (NSTrackingArea *area in self.trackingAreas) {
-        if ((area.options & NSTrackingMouseMoved) && [area.owner respondsToSelector:@selector(mouseMoved:)])
-            [area.owner mouseMoved:moved];
-    }
-}
-
-// The cursor once AppKit, Qt and the page are done with the event at hand,
-// which may set theirs: only while it may be the view's.
 - (void)gripCursorSoon
 {
-    if (showingGrip || handingOn || optionAlone(NSEvent.modifierFlags))
-        [self performSelector:@selector(updateGripCursor) withObject:nil afterDelay:0
-                      inModes:@[NSRunLoopCommonModes]];
+    [grip cursorSoon];
 }
 
-// Option going down or up and the pointer's moves, wherever the keyboard is
-// (flagsChanged: reaches only the first responder), the pointer still or not,
-// and AppKit's cursor updates, after which the view's cursor may be due again
-// (gripCursorSoon); a move where Option is the scene's goes no further
-// (keepsMove:). As Option goes down, the page's answer to the move just
-// before may still come, over the view's cursor: that is shown again 50 ms
-// on, the answer in by then: it came within 24 ms of its move, 7 ms
-// typically (measured, 896 moves). One later still is gone at the next move.
-// The handler does not retain the view, which removes it as it goes
-// (dealloc).
 - (void)viewDidMoveToWindow
 {
     [super viewDidMoveToWindow];
-    if (!self.window || gripMonitor)
-        return;
-    __block CRTWebView *view = self;
-    gripMonitor = [[NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskFlagsChanged | NSEventMaskMouseMoved
-                                                                 | NSEventMaskCursorUpdate
-                                                         handler:^NSEvent *(NSEvent *event) {
-        if (!view->owner)
-            return event;
-        [view gripCursorSoon];
-        if (event.type == NSEventTypeFlagsChanged && optionAlone(event.modifierFlags))
-            [view performSelector:@selector(updateGripCursor) withObject:nil afterDelay:0.05
-                          inModes:@[NSRunLoopCommonModes]];
-        return [view keepsMove:event] ? nil : event;
-    }] retain];
+    [grip viewMovedToWindow];
 }
 
 // Not while it is out of the window: AppKit gives the keyboard of a view being
@@ -442,46 +334,18 @@ static NSCursor *sizeVerCursor()
 // press on, and the scene's press moves no keyboard.
 - (BOOL)acceptsFirstResponder
 {
-    return !offWindow && ![self isScenePress:NSApp.currentEvent] && [super acceptsFirstResponder];
+    return !offWindow && ![grip isScenePress:NSApp.currentEvent] && [super acceptsFirstResponder];
 }
 
-// Where Option is the scene's (inOptionGrip:), while Option alone is held and
-// no button is: none of the page's, so that a WebKit that checks the view
-// under the pointer before showing the page's cursor (its source today; not
-// the one on macOS 26, measured: keepsMove:) leaves the view's
-// (updateGripCursor). A press the scene takes comes here (mouseDown:), and
-// not to a view of WebKit's inside, to be handed on. The events the page has
-// whatever is held stay its own: other presses, scrolls, gestures.
+// A press the scene takes comes here (mouseDown:), and not to a view of
+// WebKit's inside, to be handed on; where Option alone is the scene's, none
+// of the page's, so that a WebKit that checks the view under the pointer
+// before showing the page's cursor (its source today; not the one on macOS
+// 26, measured: CRTOptionGrip's keepsMove:) leaves the grip's. The events the
+// page has whatever is held stay its own: other presses, scrolls, gestures.
 - (NSView *)hitTest:(NSPoint)point
 {
-    NSView *hit = [super hitTest:point];
-    if (!hit || ![self inOptionGrip:point])
-        return hit;
-    NSEvent *event = NSApp.currentEvent;
-    if ([self isScenePress:event])
-        return self;
-    switch (event.type) {
-    case NSEventTypeLeftMouseDown:
-    case NSEventTypeRightMouseDown:
-    case NSEventTypeRightMouseUp:
-    case NSEventTypeRightMouseDragged:
-    case NSEventTypeOtherMouseDown:
-    case NSEventTypeOtherMouseUp:
-    case NSEventTypeOtherMouseDragged:
-    case NSEventTypeScrollWheel:
-    case NSEventTypeMagnify:
-    case NSEventTypeSmartMagnify:
-    case NSEventTypeRotate:
-    case NSEventTypeSwipe:
-    case NSEventTypeBeginGesture:
-    case NSEventTypeEndGesture:
-    case NSEventTypePressure:
-    case NSEventTypeQuickLook:
-        return hit;
-    default:
-        break;
-    }
-    return optionAlone(NSEvent.modifierFlags) && NSEvent.pressedMouseButtons == 0 ? nil : hit;
+    return [grip hitTest:[super hitTest:point] at:point];
 }
 
 - (BOOL)becomeFirstResponder
@@ -502,19 +366,13 @@ static NSCursor *sizeVerCursor()
 
 // The person's own clicks and keys, which an AI tool's actions never are. A
 // click's end too: the page acts on it then, and an action may have begun since
-// the button went down. A press the scene takes (isScenePress:) is handed on
-// to Qt's view, the page's superview, as AppKit would have given it to that
-// view, and is not the page's. Set again by each press: one whose release
-// never came, the view taken out of the window meanwhile, hands on nothing
-// of the next.
+// the button went down. A press the scene takes (CRTOptionGrip's
+// isScenePress:) is handed on to Qt's view, the page's superview, as AppKit
+// would have given it to that view, and is not the page's.
 - (void)mouseDown:(NSEvent *)event
 {
-    handingOn = [self isScenePress:event];
-    if (handingOn) {
-        [self.superview mouseDown:event];
-        [self gripCursorSoon];
+    if ([grip handOnDown:event])
         return;
-    }
     if (owner)
         owner->nativePersonInput();
     [super mouseDown:event];
@@ -522,22 +380,15 @@ static NSCursor *sizeVerCursor()
 
 - (void)mouseDragged:(NSEvent *)event
 {
-    if (handingOn) {
-        [self.superview mouseDragged:event];
-        [self gripCursorSoon];
+    if ([grip handOnDragged:event])
         return;
-    }
     [super mouseDragged:event];
 }
 
 - (void)mouseUp:(NSEvent *)event
 {
-    if (handingOn) {
-        handingOn = NO;
-        [self.superview mouseUp:event];
-        [self gripCursorSoon];
+    if ([grip handOnUp:event])
         return;
-    }
     if (owner)
         owner->nativePersonInput();
     [super mouseUp:event];
@@ -979,10 +830,8 @@ static NSArray<NSNotificationName> *windowChanges()
     };
     const QString level = string(@"level");
     if (level == QLatin1String("login")) {
-        // The main frame's own fields alone.
         id shown = body[@"shown"];
-        if (message.frameInfo.isMainFrame)
-            owner->nativeLoginFieldShown([shown isKindOfClass:[NSNumber class]] && [shown boolValue]);
+        owner->nativeLoginField(message.frameInfo, [shown isKindOfClass:[NSNumber class]] && [shown boolValue]);
         return;
     }
     if (level == QLatin1String("network")) {
@@ -1035,7 +884,7 @@ static NSArray<NSNotificationName> *windowChanges()
 {
     if (owner) {
         owner->nativePageCommitted();   // emits nothing: the item is still there after it
-        owner->nativeLoginFieldShown(false);
+        owner->nativeForgetLoginFields();
     }
 }
 
@@ -1175,10 +1024,10 @@ static NSArray<NSNotificationName> *windowChanges()
 }
 @end
 
-// Pasted into ConsoleScript, LoginFocusScript and PageHelpers as they are
-// compiled. Each runs in a function of its own, so the copies never meet:
-// ConsoleScript in the page's own script world, the other two in
-// AgentWorldName's.
+// Pasted into ConsoleScript, LoginFrameScript, LoginFocusScript and
+// PageHelpers as they are compiled. Each runs in a function of its own, so the
+// copies never meet: ConsoleScript in the page's own script world, the others
+// in AgentWorldName's.
 #define SHARED_PAGE_SCRIPT R"JS(
 // Shown: laid out with a size, and not hidden by visibility. Opacity is not
 // looked at, as pages draw their own checkboxes over transparent real ones.
@@ -1189,6 +1038,9 @@ function visible(el) {
   var v = getComputedStyle(el).visibility;
   return v !== 'hidden' && v !== 'collapse';
 }
+// A frame's element, shown with room for a page in it: some hide a frame at 1
+// pixel.
+function frameShown(el) { return visible(el) && el.clientWidth > 1 && el.clientHeight > 1; }
 function disabled(el) { return el.matches(':disabled'); }
 
 // The fields a password manager fills, shown and open to typing: password
@@ -1203,11 +1055,10 @@ function loginFields() {
 )JS"
 
 // Hooks console.*, page errors and failed requests in every frame, posting
-// them to ConsoleHandlerName's handler, and in the main frame tells it
-// whether the page shows a login field. It has to run in the page's own
-// JavaScript world to see the page's console calls, so the page can post
-// fake messages too; they only ever reach consoleMessages() and CONSOLE, and
-// loginFieldShown.
+// them to ConsoleHandlerName's handler, and tells it whether each frame shows
+// a login field. It has to run in the page's own JavaScript world to see the
+// page's console calls, so the page can post fake messages too; they only ever
+// reach consoleMessages() and CONSOLE, and loginFieldShown.
 static NSString *const ConsoleScript = @R"JS(
 (function () {
   if (window.__crtConsoleHooked) return;
@@ -1297,18 +1148,25 @@ static NSString *const ConsoleScript = @R"JS(
     net('', url, 0, 'failed to load', t.localName);
   }, true);
 )JS" SHARED_PAGE_SCRIPT R"JS(
-  // Whether the page shows a login field (loginFields), posted as level
+  // Whether this frame shows a login field (loginFields), posted as level
   // "login" once for each document, as a new page clears it, then whenever it
-  // changes. Looked at half a second after the page changes, at most twice a
-  // second, with the timer the page started with: a timer the page's own
-  // scripts wrap (as Angular's zone.js does) would run their code each time.
-  if (window !== window.top) return;
-  var later = window.setTimeout, loginShown = null, loginCheck = 0;
+  // changes; and again as a frame within this one comes or goes, or is shown
+  // or hidden, which that frame itself cannot be counted on to tell
+  // (checkLoginFrames). Looked at half a second after the document changes,
+  // at most twice a second, with the timer the page started with: a timer the
+  // page's own scripts wrap (as Angular's zone.js does) would run their code
+  // each time.
+  var later = window.setTimeout, loginShown = null, loginCheck = 0, loginInner = [];
   function postLogin() {
     loginCheck = 0;
-    var shown = loginFields().length > 0;
-    if (shown === loginShown) return;
+    var shown = loginFields().length > 0, inner = [];
+    Array.prototype.forEach.call(document.querySelectorAll('iframe, frame'), function (el) {
+      inner.push(el, frameShown(el));
+    });
+    if (shown === loginShown && inner.length === loginInner.length
+        && inner.every(function (v, i) { return v === loginInner[i]; })) return;
     loginShown = shown;
+    loginInner = inner;
     try { handler.postMessage({ level: 'login', shown: shown }); } catch (e) {}
   }
   function checkLoginSoon() { if (!loginCheck) loginCheck = later.call(window, postLogin, 500); }
@@ -1452,10 +1310,33 @@ static NSString *const UrlLengthScript = @R"JS(
 })();
 )JS";
 
-// Gives the focus to the page's first login field shown, for fillPasswords():
-// the user name's while it is empty, else the password's. Answers whether one
-// took it. Run in AgentWorldName's world, so the page's scripts can neither
-// see nor change it.
+// For checkLoginFrames(), of the frame it is run in: the origin of its document
+// and the host in its address; `frames`, whether each frame within it is
+// shown; `shown`, whether it is itself, as far as it can tell: it has room
+// (none when a style takes it out of its page), and neither it nor a frame it
+// is in is hidden in a page of its own origin; and `place`, where it, or the
+// outermost frame it is in, is among the main frame's `frames`, -1 when that
+// cannot be told (a frame in a shadow tree). Run in AgentWorldName's world, so
+// that a page cannot change what it answers.
+static NSString *const LoginFrameScript = @"(function () {" SHARED_PAGE_SCRIPT R"JS(
+  var owners = Array.from(document.querySelectorAll('iframe, frame'));
+  var frames = Array.from({ length: window.length }, function (_, i) {
+    var el = owners.find(function (o) { return o.contentWindow === window[i]; });
+    return !el || frameShown(el);
+  });
+  var shown = innerWidth > 1 && innerHeight > 1, place = -1;
+  for (var w = window; w !== window.top; w = w.parent) {
+    try { if (w.frameElement && !frameShown(w.frameElement)) shown = false; } catch (e) {}   // of another origin
+    for (place = w.parent.length - 1; place >= 0 && w.parent[place] !== w; place--);
+  }
+  return { origin: self.origin, host: location.hostname, frames: frames, shown: shown, place: place };
+})();
+)JS";
+
+// Gives the focus to the frame's first login field shown, for fillPasswords():
+// the user name's while it is empty, else the password's. Answers the origin of
+// the frame's document once one took it, else "". Run in AgentWorldName's
+// world, so the page's scripts can neither see nor change it.
 static NSString *const LoginFocusScript = @"(function () {" SHARED_PAGE_SCRIPT R"JS(
   var user = null, password = null;
   loginFields().forEach(function (el) {
@@ -1463,9 +1344,9 @@ static NSString *const LoginFocusScript = @"(function () {" SHARED_PAGE_SCRIPT R
     else user = user || el;
   });
   var field = user && !user.value ? user : password || user;
-  if (!field) return false;
+  if (!field) return '';
   field.focus();
-  return document.activeElement === field;
+  return document.activeElement === field ? self.origin : '';
 })();
 )JS";
 
@@ -2002,6 +1883,81 @@ async function settled(deadline) {
     y = now;
   }
 }
+// The id the address can name for `el`, else '': its own, else that of the
+// nearest element it is in that has one, else that of the last heading or
+// section before it. A heading or section before it inside that element comes
+// first, though: it starts nearer `el`, as a heading in an article does, or
+// one in a wrapper round the whole page (#app, #root), whose id names only
+// the top. Only the id of a shown element that it finds (getElementById: the
+// first of two alike).
+var MARKS = 'h1[id], h2[id], h3[id], h4[id], h5[id], h6[id], section[id], article[id]';
+function anchorId(el) {
+  function usable(node) {
+    var id = node.id;
+    return id && document.getElementById(id) === node && visible(node) ? id : '';
+  }
+  if (usable(el)) return el.id;
+  var around = el.parentElement;
+  while (around && around !== document.documentElement && !usable(around)) around = around.parentElement;
+  if (around === document.documentElement) around = null;
+  // In document order: those before `el`, the nearest looked at first; one
+  // round it is not before it.
+  var marks = document.querySelectorAll(MARKS), last = -1;
+  while (last + 1 < marks.length && el.compareDocumentPosition(marks[last + 1]) & Node.DOCUMENT_POSITION_PRECEDING)
+    last++;
+  for (var i = last; i >= 0; i--) {
+    if (around && !around.contains(marks[i])) break;
+    if (!marks[i].contains(el) && usable(marks[i])) return marks[i].id;
+  }
+  return around ? around.id : '';
+}
+// The address with `id` as its fragment, each character outside RFC 3986's
+// percent-encoded, as a link to it would be (a page finds an id by its
+// fragment as written, else percent-decoded).
+function addressNaming(id) {
+  var fragment = id.replace(/[^A-Za-z0-9\-._~!$&'()*+,;=:@\/?]/gu, function (c) { return encodeURIComponent(c); });
+  return window.location.href.split('#')[0] + '#' + fragment;
+}
+// Its length as the app sends it, fully encoded: at most this. The address
+// WebKit gives is ASCII, and a character QUrl may encode takes three bytes.
+function wireLength(url) {
+  return url.length + 2 * (url.match(/[^A-Za-z0-9\-._~:\/?#@!$&'()*+,;=%]/g) || []).length;
+}
+// Whether `hash` is no fragment, or one a link to a place on the page has: it
+// names an element by its id, or a link by its name (<a name>), as written or
+// percent-decoded, or is #top. Else the page keeps something of its own there.
+function namesPlace(hash) {
+  var fragment = hash.slice(1);
+  if (!fragment || fragment.toLowerCase() === 'top') return true;
+  var tries = [fragment];
+  try { tries.push(decodeURIComponent(fragment)); } catch (e) {}
+  return tries.some(function (name) {
+    return document.getElementById(name)
+      || Array.prototype.some.call(document.getElementsByName(name), function (n) { return n.localName === 'a'; });
+  });
+}
+// After a scroll to `el`, the address names where the page is: an address is
+// all that a page opened from it elsewhere has, as the list of browser panes
+// a remote client is sent carries nothing else. Its fragment is replaced as a
+// link to an id sets it, but with no load, no scroll and no entry in the
+// page's history, whose state stays. Left as it is on a page that keeps its
+// own there: one routing by it ("#/", "#!"), or with one that names no place
+// on the page (a search, a token), or that changed it while it scrolled; on a
+// page that is not a web page's (http, https); and when no id is found, or
+// the address would be too long for that list (urlMax). The scroll is done
+// either way: a page whose history refuses it keeps its address.
+function nameInAddress(el, hashBefore, urlMax) {
+  try {
+    var loc = window.location;
+    if ((loc.protocol !== 'http:' && loc.protocol !== 'https:') || loc.hash !== hashBefore || /^#[\/!]/.test(loc.hash)
+        || !namesPlace(loc.hash))
+      return;
+    var id = anchorId(el);
+    if (!id) return;
+    var url = addressNaming(id);
+    if (url !== loc.href && wireLength(url) <= urlMax) history.replaceState(history.state, '', url);
+  } catch (e) {}
+}
 // Instant, over a page's own scroll-behavior: smooth, so the page is where it
 // was sent before the answer, and no animation is mistaken for the page
 // moving on its own.
@@ -2011,8 +1967,12 @@ function scroll(req) {
     var el = pick(req.selector);
     if (!el) return noMatch(req.selector);
     if (!visible(el)) return notShown(el);
+    var hashBefore = window.location.hash;
     el.scrollIntoView({ block: 'center', behavior: 'instant' });
-    return settled(deadline);
+    return settled(deadline).then(function (where) {
+      nameInAddress(el, hashBefore, req.url_max);
+      return where;
+    });
   }
   // Past either end is held to it.
   var top = req.to === 'top' ? 0 : req.to === 'bottom' ? scrollHeight() : window.scrollY + req.by * viewportHeight();
@@ -2159,6 +2119,38 @@ function upload(req) {
   }) };
 }
 
+// SAVE's page itself: the text it shows, or the document as it stands, which
+// its scripts may have changed since it loaded. The file is UTF-8 whatever the
+// page was sent as. Where the document does not say so in its first 1024
+// bytes, where browsers look, and is not all ASCII, a byte order mark does
+// (`mark`: not in the text here, as Qt's JSON reader drops one).
+function wholePage(req) {
+  if (req.format === 'text') return { content: pageText(), type: 'text/plain' };
+  var html = document.documentElement ? document.documentElement.outerHTML : '';
+  if (document.doctype) html = new XMLSerializer().serializeToString(document.doctype) + '\n' + html;
+  return { content: html, type: /xml$/.test(document.contentType) ? document.contentType : 'text/html',
+           mark: /[^\x00-\x7f]/.test(html) && !/<meta[^>]+charset\s*=\s*["']?utf-?8/i.test(html.slice(0, 1024)) };
+}
+// The address of what SAVE's selector names: the picture, video or audio an
+// element shows, of several the one the browser chose, else where it links to.
+function source(req) {
+  var el = pick(req.selector);
+  if (!el) return noMatch(req.selector);
+  var of = el.localName === 'picture' ? el.querySelector('img') || el : el;
+  var url = of.currentSrc || of.src || of.href || of.data;
+  if (!url && (of.localName === 'video' || of.localName === 'audio')) {
+    var first = of.querySelector('source[src]');
+    url = first && first.src;
+  }
+  // An SVG's picture or link.
+  if (url instanceof SVGAnimatedString) {
+    try { url = new URL(url.baseVal, document.baseURI).href; } catch (e) { url = ''; }
+  }
+  if (typeof url !== 'string' || !url)
+    return { error: describe(el) + ' is not a picture, video, audio or link with an address to save' };
+  return { url: url, what: describe(el) };
+}
+
 function run(req) {
   try {
     // The bookmarks manager (crtplus:) gives NAVIGATE its title and nothing
@@ -2176,6 +2168,8 @@ function run(req) {
     case 'check': return check(req);
     case 'title': return { title: document.title };
     case 'upload': return upload(req);
+    case 'page': return wholePage(req);
+    case 'source': return source(req);
     }
     throw new Refusal('no operation "' + req.op + '"');
   } catch (e) {
@@ -2486,6 +2480,8 @@ NativeWebView::~NativeWebView()
         [m_webView removeFromSuperview];
         [m_webView release];
         m_webView = nil;
+        [m_loginFrames release];
+        m_loginFrames = nil;
         [m_discardedState release];
         m_discardedState = nil;
         [m_contentController release];
@@ -2747,6 +2743,11 @@ void NativeWebView::nativeStateChanged()
     // A page given up keeps what it was: the view in its place has no page.
     if (m_discardedState)
         return;
+    // The page's process ended, as in a crash, and its login fields with it:
+    // WebKit loads the page again by itself, or leaves the view without one,
+    // and either way changes one of observedKeys at once (measured).
+    if ([m_webView respondsToSelector:@selector(_webProcessIdentifier)] && ![m_webView _webProcessIdentifier])
+        nativeForgetLoginFields();
     const QUrl u = QUrl::fromNSURL(m_webView.URL);
     QString t = QString::fromNSString(m_webView.title ? m_webView.title : @"");
     // Loading again, it keeps its title until the load brings it (measured:
@@ -3059,29 +3060,234 @@ static NSMenuItem *autoFillPasswordsItem(NSMenu *menu)
     return nil;
 }
 
-void NativeWebView::nativeLoginFieldShown(bool shown)
+// WebKit's own and private: which frame a WKFrameInfo is of, and the process it
+// runs in; and a script run in a frame without a click's leave to open things.
+// evaluateJavaScript:inFrame: gives a page that leave, and then takes it away,
+// the person's own with it: a sign-in button that opens its window a moment
+// after their click could no longer (measured). Asked for before use.
+@interface WKFrameInfo (CRTLogin)
+- (NSObject *)_handle;
+- (pid_t)_processIdentifier;
+@end
+@interface WKWebView (CRTLogin)
+- (void)_evaluateJavaScript:(NSString *)script withSourceURL:(NSURL *)url inFrame:(WKFrameInfo *)frame
+             inContentWorld:(WKContentWorld *)world withUserGesture:(BOOL)gesture
+          completionHandler:(void (^)(id answer, NSError *error))completionHandler;
+@end
+
+// A frame of the page, not the main one, whose script said it shows a login
+// field: `shown` once checkLoginFrames found that it is there and can be seen.
+@interface CRTLoginFrame : NSObject {
+  @public
+    WKFrameInfo *info;   // as WebKit gave it with the frame's message; retained
+    BOOL shown;
+    BOOL pagesHost;      // of the host the page's address names
+}
+@end
+
+@implementation CRTLoginFrame
+- (void)dealloc
+{
+    [info release];
+    [super dealloc];
+}
+@end
+
+// The origin of the document a frame had as WebKit gave `frame`, written as the
+// document's own script reads it (self.origin).
+static QString frameOrigin(WKFrameInfo *frame)
+{
+    WKSecurityOrigin *origin = frame.securityOrigin;
+    NSString *port = origin.port ? [NSString stringWithFormat:@":%ld", long(origin.port)] : @"";
+    return QString::fromNSString([NSString stringWithFormat:@"%@://%@%@", origin.protocol, origin.host, port]);
+}
+
+// What a frame's script says of its login fields (ConsoleScript), or any script
+// of the page in its place: so which frame it is, and of what host, is WebKit's
+// word alone. A frame other than the main one is asked after before it counts
+// (checkLoginFrames), and the others again with it: the message may be that one
+// of them has gone.
+void NativeWebView::nativeLoginField(WKFrameInfo *frame, bool shown)
 {
     if (m_tearingDown)
         return;
+    @autoreleasepool {
+        if (frame.isMainFrame) {
+            // The page left for one of another site goes on a moment in its own
+            // process, and what it posts still comes (measured).
+            if ([frame respondsToSelector:@selector(_processIdentifier)]
+                && [m_webView respondsToSelector:@selector(_webProcessIdentifier)]
+                && frame._processIdentifier != [m_webView _webProcessIdentifier])
+                return;
+            m_mainLoginShown = shown;
+        } else if ([frame respondsToSelector:@selector(_handle)]
+                   && [m_webView respondsToSelector:@selector(_evaluateJavaScript:withSourceURL:inFrame:
+                                                                  inContentWorld:withUserGesture:completionHandler:)]) {
+            if (!m_loginFrames)
+                m_loginFrames = [[NSMutableArray alloc] init];
+            const NSUInteger at = [m_loginFrames indexOfObjectPassingTest:^BOOL(CRTLoginFrame *f, NSUInteger, BOOL *) {
+                return [f->info._handle isEqual:frame._handle];
+            }];
+            CRTLoginFrame *known = at == NSNotFound ? nil : [m_loginFrames objectAtIndex:at];
+            NSString *scheme = frame.securityOrigin.protocol;
+            if (shown && ([scheme isEqualToString:@"https"] || [scheme isEqualToString:@"http"])) {
+                // A new one in the place of one known, not that one changed: a
+                // check under way may be asking after the document it had.
+                CRTLoginFrame *now = [[[CRTLoginFrame alloc] init] autorelease];
+                now->info = [frame retain];
+                if (known && frameOrigin(known->info) == frameOrigin(frame)) {
+                    now->shown = known->shown;
+                    now->pagesHost = known->pagesHost;
+                }
+                if (known)
+                    [m_loginFrames replaceObjectAtIndex:at withObject:now];
+                else if (m_loginFrames.count < MaxLoginFrames)
+                    [m_loginFrames addObject:now];
+            } else if (known) {
+                [m_loginFrames removeObjectAtIndex:at];
+            }
+        }
+    }
+    checkLoginFramesSoon();
+    updateLoginField();
+}
+
+// Another page took the place of the one shown, its process ended, or it was
+// given up: what its frames said no longer counts, nor what a check finds that
+// is under way.
+void NativeWebView::nativeForgetLoginFields()
+{
+    if (m_tearingDown)
+        return;
+    m_mainLoginShown = false;
+    [m_loginFrames removeAllObjects];
+    ++m_loginCheckSerial;
+    m_loginCheckUnderway = false;
+    m_loginCheckAgain = false;
+    updateLoginField();
+}
+
+void NativeWebView::checkLoginFramesSoon()
+{
+    if (!m_loginFrames.count)
+        return;
+    if (m_loginCheckUnderway) {
+        m_loginCheckAgain = true;
+        return;
+    }
+    m_loginCheckUnderway = true;
+    QTimer::singleShot(LoginCheckMs, this, [this, serial = m_loginCheckSerial] {
+        if (serial == m_loginCheckSerial)
+            checkLoginFrames();
+    });
+}
+
+// What LoginFrameScript answers of `frame`, nil for the main one; empty when it
+// is there no more.
+static void askLoginFrame(WKWebView *view, WKFrameInfo *frame, void (^then)(const QVariantMap &answer))
+{
+    [view _evaluateJavaScript:LoginFrameScript withSourceURL:nil inFrame:frame
+               inContentWorld:[WKContentWorld worldWithName:AgentWorldName] withUserGesture:NO
+            completionHandler:^(id answer, NSError *error) {
+        then(error ? QVariantMap() : toVariant(answer).toMap());
+    }];
+}
+
+// Asks after each frame that said it shows a login field, as one removed says
+// nothing, nor does one hidden: the main frame which of its frames are shown,
+// then each of those whether it is still there, with a document of the origin
+// it had, and can be seen. One whose document is of another origin goes: the
+// new one's script tells its own fields. What cannot be told is whether a frame
+// between the two, of another origin than the one within it, hides that one
+// while keeping its size.
+void NativeWebView::checkLoginFrames()
+{
+    m_loginCheckAgain = false;
+    const quint64 serial = m_loginCheckSerial;
+    QPointer<NativeWebView> self(this);
+    @autoreleasepool {
+        askLoginFrame(m_webView, nil, ^(const QVariantMap &page) {
+            if (!self || self->m_tearingDown || serial != self->m_loginCheckSerial)
+                return;
+            const QVariantList shown = page.value(QStringLiteral("frames")).toList();
+            const QString host = page.value(QStringLiteral("host")).toString();
+            NSArray *frames = [[self->m_loginFrames copy] autorelease];
+            __block NSUInteger left = frames.count;
+            if (!left)
+                self->loginFramesChecked();
+            for (CRTLoginFrame *frame in frames) {
+                askLoginFrame(self->m_webView, frame->info, ^(const QVariantMap &at) {
+                    if (!self || self->m_tearingDown || serial != self->m_loginCheckSerial)
+                        return;
+                    if (at.value(QStringLiteral("origin")).toString() == frameOrigin(frame->info)) {
+                        const int place = at.value(QStringLiteral("place")).toInt();
+                        frame->shown = at.value(QStringLiteral("shown")).toBool()
+                                       && (place < 0 || place >= shown.size() || shown.at(place).toBool());
+                        frame->pagesHost = host == QString::fromNSString(frame->info.securityOrigin.host);
+                    } else {
+                        [self->m_loginFrames removeObjectIdenticalTo:frame];
+                    }
+                    if (!--left)
+                        self->loginFramesChecked();
+                });
+            }
+        });
+    }
+}
+
+void NativeWebView::loginFramesChecked()
+{
+    m_loginCheckUnderway = false;
+    if (m_loginCheckAgain)
+        checkLoginFramesSoon();
+    updateLoginField();
+}
+
+// The frame whose login field counts while the main frame shows none: the first
+// to say so that is of the page's host, else the first; nil when there is none.
+CRTLoginFrame *NativeWebView::loginFrame() const
+{
+    CRTLoginFrame *first = nil;
+    for (CRTLoginFrame *frame in m_loginFrames) {
+        if (frame->shown && frame->pagesHost)
+            return frame;
+        if (frame->shown && !first)
+            first = frame;
+    }
+    return first;
+}
+
+void NativeWebView::updateLoginField()
+{
     // Looked for each time, not once: each window has a menu bar of its own,
     // and the app's is the key window's.
     bool canFill = false;
+    bool shown = m_mainLoginShown;
+    QString host;
     @autoreleasepool {
         canFill = autoFillPasswordsItem(NSApp.mainMenu) != nil;
+        if (CRTLoginFrame *frame = shown ? nil : loginFrame()) {
+            shown = true;
+            if (!frame->pagesHost)
+                host = QString::fromNSString(frame->info.securityOrigin.host);
+        }
     }
     if (canFill != m_canFillPasswords) {
         m_canFillPasswords = canFill;
         emit canFillPasswordsChanged();
     }
-    if (shown != m_loginFieldShown) {
+    if (shown != m_loginFieldShown || host != m_loginFrameHost) {
         m_loginFieldShown = shown;
+        m_loginFrameHost = host;
         emit loginFieldShownChanged();
     }
 }
 
-// The page's login field takes the focus (LoginFocusScript); once it has,
-// fillPasswordsWhenReady performs the AutoFill item. Only the newest fill
-// goes on (m_lastFillSerial).
+// The page's login field takes the focus (LoginFocusScript), the main frame's
+// or, when that shows none, that of the frame loginFrameHost goes by; once it
+// has, fillPasswordsWhenReady performs the AutoFill item: the view is the
+// window's text input for a field in any frame, of another origin too
+// (measured). Only the newest fill goes on (m_lastFillSerial).
 void NativeWebView::fillPasswords()
 {
     if (m_tearingDown)
@@ -3094,14 +3300,22 @@ void NativeWebView::fillPasswords()
         forceActiveFocus();
         syncKeyboard();
         const quint64 serial = ++m_lastFillSerial;
+        CRTLoginFrame *frame = m_mainLoginShown ? nil : loginFrame();
+        NSString *origin = frame ? frameOrigin(frame->info).toNSString() : nil;
         QPointer<NativeWebView> self(this);
-        [m_webView evaluateJavaScript:LoginFocusScript inFrame:nil
+        [m_webView evaluateJavaScript:LoginFocusScript inFrame:frame ? frame->info : nil
                        inContentWorld:[WKContentWorld worldWithName:AgentWorldName]
                     completionHandler:^(id focused, NSError *error) {
             // Nothing more when no field took the focus, the script did not
-            // run, or the item has gone.
-            if (!self || error || ![focused isKindOfClass:[NSNumber class]] || ![focused boolValue])
+            // run, or the item has gone; nor when the frame shows a document of
+            // another origin now, whose host the person was not told.
+            if (!self)
                 return;
+            if (error || ![focused isKindOfClass:[NSString class]] || ![focused length]
+                || (origin && ![focused isEqualToString:origin])) {
+                self->checkLoginFramesSoon();
+                return;
+            }
             // From a window the page opened too, which the field's focus alone
             // does not take while an AI tool uses the page (keepFromKeyboard).
             if (self->pageHasKeyboard()) {
@@ -3622,9 +3836,43 @@ QVariant NativeWebView::nativeBookmarksRequest(const QVariant &body, QString *er
 
 // ---- page actions for AI tools (runAction) ----------------------------------
 
+// WebKit's download of what SAVE fetches, into a file of its own in CRT Plus's
+// temp folder. Its delegate is this object alone: a download the page or the
+// person starts never comes here. `done` is called once, from the event loop,
+// with why it failed or nil, unless stop, or the object's end, comes first.
+@interface CRTSaveDownload : NSObject <WKDownloadDelegate>
+@property (nonatomic, readonly, copy) NSString *file;
+// What the server, or the page for a data: or blob: address, says it is, and
+// its address after any redirects. Set once it has answered.
+@property (nonatomic, readonly, copy) NSString *mimeType;
+@property (nonatomic, readonly, copy) NSString *address;
+- (instancetype)initWithFile:(NSString *)file done:(void (^)(NSString *why))done;
+- (void)startIn:(WKWebView *)view request:(NSURLRequest *)request;
+// The bytes that have come so far.
+- (int64_t)received;
+// Ends it, and removes its file and the folder that is in, made for it alone.
+- (void)stop;
+@end
+
+// SAVE's file as it is written, off the main thread. The action holds it, and
+// so does that work, which stops once `dropped`; if the file was not moved into
+// place, it is removed with the last of them.
+struct SavedFile
+{
+    FileSave file;
+    std::atomic<bool> dropped{false};
+};
+
 struct NativeWebView::PendingAction
 {
-    ~PendingAction() { [navigation release]; }
+    ~PendingAction()
+    {
+        [navigation release];
+        [download stop];
+        [download release];
+        if (saved)
+            saved->dropped = true;
+    }
 
     // What is left of the action's time, after which a page script that waits
     // for the page (SCROLL's, SCREENSHOT's box, VIEWPORT's) stops waiting.
@@ -3668,11 +3916,24 @@ struct NativeWebView::PendingAction
     // (startParkedActions).
     bool parked = false;
     QVariantMap parkedArgs;
+
+    // SAVE: where to, over a file there or not; the download of what is
+    // fetched, retained; and the file once it is being written.
+    QString path;
+    bool replace = false;
+    CRTSaveDownload *download = nil;
+    std::shared_ptr<SavedFile> saved;
 };
 
 static QJsonObject errorResult(const QString &why)
 {
     return QJsonObject{{QStringLiteral("error"), why}};
+}
+
+// Why SAVE does not save something larger than it may.
+static QString tooLargeText()
+{
+    return QStringLiteral("it is more than the %1 bytes one save may hold").arg(BROWSER_SAVE_MAX_BYTES);
 }
 
 // The answer to an action other than NAVIGATE where the bookmarks manager is
@@ -3860,7 +4121,8 @@ void NativeWebView::startAction(quint64 id, int action, const QVariantMap &args)
     // action that would wait for it is answered at once, the dialog named.
     static const QSet<int> waitForPage = {BROWSER_NAVIGATE, BROWSER_READ, BROWSER_CLICK, BROWSER_TYPE,
                                           BROWSER_PRESS, BROWSER_SCROLL, BROWSER_SELECT, BROWSER_WAIT,
-                                          BROWSER_EVAL, BROWSER_SCREENSHOT, BROWSER_VIEWPORT, BROWSER_UPLOAD};
+                                          BROWSER_EVAL, BROWSER_SCREENSHOT, BROWSER_VIEWPORT, BROWSER_UPLOAD,
+                                          BROWSER_SAVE};
     if (m_bookmarksMayShow && action != BROWSER_NAVIGATE) {
         finishAction(id, BROWSER_REFUSED, bookmarksRefusal());
     } else if (m_dialog && waitForPage.contains(action)) {
@@ -3899,6 +4161,9 @@ void NativeWebView::startAction(quint64 id, int action, const QVariantMap &args)
         case BROWSER_UPLOAD:
             startUpload(id, args);
             break;
+        case BROWSER_SAVE:
+            startSave(id, args);
+            break;
         default:
             // OPEN and LIST are about panes, which the item knows nothing of.
             finishAction(id, BROWSER_REFUSED,
@@ -3914,6 +4179,12 @@ NativeWebView::PendingAction *NativeWebView::pendingAction(quint64 id) const
     return it == m_actions.end() ? nullptr : it->second.get();
 }
 
+// Whether the bookmarks manager is shown, or came up since the action began.
+bool NativeWebView::sawBookmarks(const PendingAction &action) const
+{
+    return m_bookmarksMayShow || action.bookmarksVisits != m_bookmarksVisits;
+}
+
 // Answers an action once: an action already answered, by its timeout or by
 // the item going, is not found here and its late answer is dropped.
 void NativeWebView::finishAction(quint64 id, int status, const QJsonObject &result)
@@ -3927,8 +4198,7 @@ void NativeWebView::finishAction(quint64 id, int status, const QJsonObject &resu
     }
     const QJSValue callback = it->second->callback;
     const bool fileChooserCancelled = it->second->fileChooserCancelled;
-    const bool inBookmarks = it->second->action != BROWSER_NAVIGATE
-                            && (m_bookmarksMayShow || it->second->bookmarksVisits != m_bookmarksVisits);
+    const bool inBookmarks = it->second->action != BROWSER_NAVIGATE && sawBookmarks(*it->second);
     if (runsPageCode(it->second->action))
         m_lastAiGestureMs = monotonicMs();
     m_actions.erase(it);
@@ -3999,6 +4269,11 @@ void NativeWebView::actionTimedOut(quint64 id)
     case BROWSER_SCREENSHOT:
         why = QStringLiteral("WebKit took more than %1 ms to draw the page").arg(ms);
         break;
+    case BROWSER_SAVE:
+        why = a->download && !a->saved
+            ? QStringLiteral("%1 bytes had come after %2 ms").arg(qint64([a->download received])).arg(ms)
+            : QStringLiteral("the file was not ready after %1 ms").arg(ms);
+        break;
     default:
         why = QStringLiteral("the page did not answer in %1 ms").arg(ms);
         break;
@@ -4030,13 +4305,14 @@ void NativeWebView::abandonActions()
     }
 }
 
-// The poll timer (pollActions) runs while a WAIT or NAVIGATE is pending, and
-// only then.
+// The poll timer (pollActions) runs while a WAIT, NAVIGATE or SAVE is pending,
+// and only then.
 void NativeWebView::updateActionTimer()
 {
     bool polled = false;
     for (const auto &entry : m_actions) {
-        if (entry.second->action == BROWSER_NAVIGATE || entry.second->action == BROWSER_WAIT) {
+        if (entry.second->action == BROWSER_NAVIGATE || entry.second->action == BROWSER_WAIT
+            || entry.second->action == BROWSER_SAVE) {
             polled = true;
             break;
         }
@@ -4310,12 +4586,16 @@ void NativeWebView::startPageAction(quint64 id, int action, const QVariantMap &a
         // The page script stops waiting for a page that never settles then.
         request = {{QStringLiteral("op"), QStringLiteral("scroll")},
                    {QStringLiteral("timeout_ms"), double(pendingAction(id)->msLeft())}};
-        if (!selector.isEmpty())
+        if (!selector.isEmpty()) {
             request.insert(QStringLiteral("selector"), selector);
-        else if (hasTo)
+            // The page's address then names the element (nameInAddress), within
+            // what the list of browser panes carries to a remote client.
+            request.insert(QStringLiteral("url_max"), double(REMOTE_BROWSER_URL_MAX));
+        } else if (hasTo) {
             request.insert(QStringLiteral("to"), to);
-        else
+        } else {
             request.insert(QStringLiteral("by"), by);
+        }
         break;
     }
     }
@@ -4375,6 +4655,12 @@ void NativeWebView::pollActions()
         PendingAction *a = pendingAction(id);
         if (!a || a->parked)
             continue;
+        if (a->action == BROWSER_SAVE) {
+            // A server need not say how much it sends, or may say less.
+            if (a->download && [a->download received] > int64_t(BROWSER_SAVE_MAX_BYTES))
+                finishAction(id, BROWSER_FAILED, errorResult(tooLargeText()));
+            continue;
+        }
         const qint64 now = a->clock.elapsed();
         if (a->action == BROWSER_NAVIGATE) {
             if (busy) {
@@ -4741,6 +5027,465 @@ void NativeWebView::uploadFilesRead(quint64 id, const QString &selector, const Q
     runPageHelper(id, request, false, [id](NativeWebView *self, const QJsonObject &answer) {
         self->finishAction(id, BROWSER_OK, answer);
     }, blobs);
+}
+
+// SAVE. The order of it: the path is looked at first, so that nothing is
+// fetched for a file that could not be written; then what to save is got, the
+// page itself from WebKit, else a download to a temp file; then it is written
+// beside the path (FileSave), off the main thread; and last, if the action is
+// still waited for, moved into place here, in one step. Until then nothing has
+// changed at the path, and everything made is removed with the action.
+
+static bool isWebAddress(NSURL *url)
+{
+    NSString *scheme = url.scheme.lowercaseString;
+    return [scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"];
+}
+
+@implementation CRTSaveDownload {
+    void (^_done)(NSString *why);
+    WKDownload *_download;
+    BOOL _stopped;
+}
+
+- (instancetype)initWithFile:(NSString *)file done:(void (^)(NSString *why))done
+{
+    if ((self = [super init])) {
+        _file = [file copy];
+        _done = [done copy];
+    }
+    return self;
+}
+
+- (void)dealloc
+{
+    [self stop];
+    [_file release];
+    [_mimeType release];
+    [_address release];
+    [super dealloc];
+}
+
+- (void)startIn:(WKWebView *)view request:(NSURLRequest *)request
+{
+    // The block keeps this object until WebKit has made the download.
+    [view startDownloadUsingRequest:request completionHandler:^(WKDownload *download) {
+        if (_stopped) {
+            [download cancel:nil];
+            return;
+        }
+        _download = [download retain];
+        download.delegate = self;
+    }];
+}
+
+- (int64_t)received
+{
+    return _download.progress.completedUnitCount;
+}
+
+- (void)stop
+{
+    _stopped = YES;
+    [_done release];
+    _done = nil;
+    _download.delegate = nil;
+    [_download cancel:nil];
+    [_download release];
+    _download = nil;
+    // WebKit leaves what had come so far, and at times makes the file only
+    // after it has said the download is cancelled (measured). So its folder
+    // goes too, after which it can make none; tried again for one made
+    // between the two.
+    NSString *folder = _file.stringByDeletingLastPathComponent;
+    for (int tries = 0; tries < 10; ++tries) {
+        unlink(_file.fileSystemRepresentation);
+        if (rmdir(folder.fileSystemRepresentation) == 0 || errno != ENOTEMPTY)
+            break;
+    }
+}
+
+// The download is over: tells `done`, which may release this object.
+- (void)end:(NSString *)why
+{
+    _download.delegate = nil;
+    [_download release];
+    _download = nil;
+    void (^done)(NSString *) = _done;
+    _done = nil;
+    if (!done)
+        return;
+    [[self retain] autorelease];
+    done(why);
+    [done release];
+}
+
+- (void)download:(WKDownload *)download decideDestinationUsingResponse:(NSURLResponse *)response
+    suggestedFilename:(NSString *)suggestedFilename completionHandler:(void (^)(NSURL *destination))completionHandler
+{
+    NSString *why = nil;
+    if ([response isKindOfClass:[NSHTTPURLResponse class]]) {
+        // Any page of an error is the server's, not what was asked for; 204
+        // and 205 say there is nothing to save.
+        const NSInteger status = [(NSHTTPURLResponse *)response statusCode];
+        if (status < 200 || status > 299 || status == 204 || status == 205)
+            why = [NSString stringWithFormat:@"the server answered %ld (%@)", long(status),
+                                             [NSHTTPURLResponse localizedStringForStatusCode:status]];
+    }
+    if (!why && response.expectedContentLength > int64_t(BROWSER_SAVE_MAX_BYTES))
+        why = tooLargeText().toNSString();
+    _mimeType = [response.MIMEType copy];
+    _address = isWebAddress(response.URL) ? [response.URL.absoluteString copy] : nil;
+    completionHandler(why ? nil : [NSURL fileURLWithPath:_file]);
+    if (why)
+        [self end:why];
+}
+
+// Without this WebKit follows a redirect to a data: address too.
+- (void)download:(WKDownload *)download willPerformHTTPRedirection:(NSHTTPURLResponse *)response
+    newRequest:(NSURLRequest *)request decisionHandler:(void (^)(WKDownloadRedirectPolicy policy))decisionHandler
+{
+    const bool follow = isWebAddress(request.URL);
+    decisionHandler(follow ? WKDownloadRedirectPolicyAllow : WKDownloadRedirectPolicyCancel);
+    if (!follow)
+        [self end:[NSString stringWithFormat:@"the server sends on to a %@: address, which is not followed",
+                                             request.URL.scheme]];
+}
+
+- (void)downloadDidFinish:(WKDownload *)download
+{
+    [self end:nil];
+}
+
+- (void)download:(WKDownload *)download didFailWithError:(NSError *)error resumeData:(NSData *)resumeData
+{
+    // A blob: address its page has taken back, or that stands for a stream
+    // (MediaSource), which WebKit's own words do not say.
+    const bool blob = [download.originalRequest.URL.scheme isEqualToString:@"blob"];
+    [self end:blob ? @"there is no file behind the blob: address: the page has taken it back, or plays a video or "
+                     @"audio through it piece by piece"
+                   : errorText(error).toNSString()];
+}
+
+@end
+
+// What SAVE writes: bytes, or a file of them to copy.
+struct NativeWebView::SaveSource
+{
+    QByteArray bytes;
+    QString file;
+    QString mimeType;
+    QString url;   // empty for none to tell
+    bool fromWeb = false;
+};
+
+void NativeWebView::startSave(quint64 id, const QVariantMap &args)
+{
+    ActionArgs in{args};
+    const QString path = in.nonEmpty("path", true);
+    const bool replace = in.boolean("replace", false);
+    const QString format = in.nonEmpty("format", false);
+    const QString selector = in.nonEmpty("selector", false);
+    const QString address = in.nonEmpty("url", false).trimmed();
+    if (in.error.isEmpty() && path.contains(QChar(0)))
+        in.refuse(QStringLiteral("path holds a NUL character"));
+    if (in.error.isEmpty() && !path.startsWith(QLatin1Char('/')))
+        in.refuse(QStringLiteral("path must be absolute, starting with /"));
+    if (in.error.isEmpty() && int(!format.isEmpty()) + int(!selector.isEmpty()) + int(!address.isEmpty()) != 1)
+        in.refuse(QStringLiteral("give one of format, selector and url"));
+    static const QStringList formats = {QStringLiteral("html"), QStringLiteral("text"), QStringLiteral("pdf"),
+                                        QStringLiteral("webarchive")};
+    if (in.error.isEmpty() && !format.isEmpty() && !formats.contains(format))
+        in.refuse(QStringLiteral("format must be html, text, pdf or webarchive"));
+    const QUrl url(address);
+    if (in.error.isEmpty() && !address.isEmpty()
+        && (!url.isValid() || url.host().isEmpty()
+            || (url.scheme() != QLatin1String("http") && url.scheme() != QLatin1String("https"))))
+        in.refuse(QStringLiteral("\"%1\" is not a whole http or https address").arg(clipped(address, MaxAddressInError)));
+    if (!in.error.isEmpty()) {
+        finishAction(id, BROWSER_REFUSED, errorResult(in.error));
+        return;
+    }
+    PendingAction *a = pendingAction(id);
+    a->path = path;
+    a->replace = replace;
+    // Off the main thread: the disk may be slow, or macOS ask the person first
+    // whether CRT Plus may use the folder.
+    QPointer<NativeWebView> self(this);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        std::string why;
+        FileSave::check(QFile::encodeName(path).toStdString(), replace, why);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!self || self->m_tearingDown || !self->pendingAction(id))
+                return;
+            if (!why.empty())
+                self->finishAction(id, BROWSER_FAILED, errorResult(QString::fromStdString(why)));
+            else if (!address.isEmpty())
+                self->saveAddress(id, url.toNSURL());
+            else if (!format.isEmpty())
+                self->savePage(id, format);
+            else
+                self->saveElement(id, selector);
+        });
+    });
+}
+
+// The page itself, in one of SAVE's formats.
+void NativeWebView::savePage(quint64 id, const QString &format)
+{
+    NSURL *url = m_webView.URL;
+    if (!url) {
+        finishAction(id, BROWSER_FAILED, errorResult(QStringLiteral("the browser pane shows no page yet")));
+        return;
+    }
+    SaveSource source;
+    source.fromWeb = isWebAddress(url);
+    if (source.fromWeb || url.isFileURL)
+        source.url = QString::fromNSString(url.absoluteString);
+    if (format == QLatin1String("html") || format == QLatin1String("text")) {
+        runPageHelper(id, QJsonObject{{QStringLiteral("op"), QStringLiteral("page")}, {QStringLiteral("format"), format}},
+                      false, [id, source](NativeWebView *self, const QJsonObject &answer) {
+            SaveSource page = source;
+            page.bytes = answer.value(QStringLiteral("content")).toString().toUtf8();
+            if (answer.value(QStringLiteral("mark")).toBool())
+                page.bytes.prepend("\xEF\xBB\xBF");
+            page.mimeType = answer.value(QStringLiteral("type")).toString();
+            self->writeSave(id, page);
+        });
+        return;
+    }
+    const bool pdf = format == QLatin1String("pdf");
+    source.mimeType = pdf ? QStringLiteral("application/pdf") : QStringLiteral("application/x-webarchive");
+    QPointer<NativeWebView> self(this);
+    void (^made)(NSData *, NSError *) = ^(NSData *data, NSError *error) {
+        if (!self || self->m_tearingDown || !self->pendingAction(id))
+            return;
+        if (error || !data.length) {
+            self->finishAction(id, BROWSER_FAILED, errorResult(error ? errorText(error)
+                                                                     : QStringLiteral("WebKit gave nothing to save")));
+            return;
+        }
+        SaveSource page = source;
+        page.bytes = QByteArray::fromNSData(data);
+        self->writeSave(id, page);
+    };
+    @autoreleasepool {
+        if (pdf)
+            [m_webView createPDFWithConfiguration:nil completionHandler:made];
+        else
+            [m_webView createWebArchiveDataWithCompletionHandler:made];
+    }
+}
+
+// What the data: address `address` holds, read as browsers read one (the Fetch
+// standard). WebKit can download one too, but by CFNetwork's rules: it keeps
+// the escapes of one with a stray %, and a #fragment, and wants base64 padded.
+static bool readDataAddress(const QByteArray &address, QByteArray &bytes, QString &mimeType)
+{
+    const qsizetype start = address.indexOf(':') + 1;
+    const qsizetype hash = address.indexOf('#');
+    const qsizetype end = hash < 0 ? address.size() : hash;
+    const qsizetype comma = address.indexOf(',');
+    if (comma < 0 || comma >= end)
+        return false;
+    const QByteArray type = address.mid(start, comma - start).trimmed();
+    const qsizetype last = type.lastIndexOf(';');
+    const bool base64 = last >= 0 && type.mid(last + 1).trimmed().toLower() == "base64";
+    mimeType = QString::fromLatin1(type.split(';').first().trimmed().toLower());
+    if (!mimeType.contains(QLatin1Char('/')))
+        mimeType = QStringLiteral("text/plain");
+    const auto digit = [&](qsizetype i) {
+        const char c = i < end ? address[i] : ' ', letter = c | 0x20;
+        return c >= '0' && c <= '9' ? c - '0' : letter >= 'a' && letter <= 'f' ? letter - 'a' + 10 : -1;
+    };
+    bytes.clear();
+    bytes.reserve(end - comma);
+    for (qsizetype i = comma + 1; i < end; ++i) {
+        char c = address[i];
+        if (c == '%' && digit(i + 1) >= 0 && digit(i + 2) >= 0) {
+            c = char(digit(i + 1) << 4 | digit(i + 2));
+            i += 2;
+        }
+        if (!base64 || !c || !strchr(" \t\n\f\r", c))
+            bytes += c;
+    }
+    if (!base64)
+        return true;
+    for (int i = 0; i < 2 && bytes.endsWith('='); ++i)
+        bytes.chop(1);
+    if (bytes.size() % 4 == 1 || bytes.contains('='))
+        return false;
+    const auto decoded = QByteArray::fromBase64Encoding(bytes, QByteArray::AbortOnBase64DecodingErrors);
+    bytes = decoded.decoded;
+    return bool(decoded);
+}
+
+// What the element `selector` names shows or links to.
+void NativeWebView::saveElement(quint64 id, const QString &selector)
+{
+    const QJsonObject request{{QStringLiteral("op"), QStringLiteral("source")}, {QStringLiteral("selector"), selector}};
+    runPageHelper(id, request, false, [id](NativeWebView *self, const QJsonObject &answer) {
+        static const QStringList schemes = {QStringLiteral("http"), QStringLiteral("https"), QStringLiteral("data"),
+                                            QStringLiteral("blob")};
+        // As the page has it: WebKit has made it whole, and encoded it. From
+        // its bytes, as URLWithString would encode one with a | in it again.
+        const QString address = answer.value(QStringLiteral("url")).toString();
+        const QString scheme = address.section(QLatin1Char(':'), 0, 0).toLower();
+        if (scheme == QLatin1String("data")) {
+            SaveSource source;
+            source.fromWeb = isWebAddress(self->m_webView.URL);
+            if (readDataAddress(address.toUtf8(), source.bytes, source.mimeType))
+                self->writeSave(id, source);
+            else
+                self->finishAction(id, BROWSER_FAILED, errorResult(
+                    QStringLiteral("%1 has a data: address that cannot be read")
+                        .arg(answer.value(QStringLiteral("what")).toString())));
+            return;
+        }
+        NSURL *url = [NSURL URLWithDataRepresentation:address.toUtf8().toNSData() relativeToURL:nil];
+        if (!url || !schemes.contains(scheme)) {
+            self->finishAction(id, BROWSER_FAILED, errorResult(
+                QStringLiteral("%1 has the address \"%2\": only an http, https, data or blob address is saved")
+                    .arg(answer.value(QStringLiteral("what")).toString(), clipped(address, MaxAddressInError))));
+            return;
+        }
+        self->saveAddress(id, url);
+    });
+}
+
+// What `url` sends, as WebKit downloads it: with the page's cookies and
+// session, but through no page.
+void NativeWebView::saveAddress(quint64 id, NSURL *url)
+{
+    @autoreleasepool {
+        // A folder for this file alone, which goes with it (CRTSaveDownload).
+        const QString folder = QString::fromNSString(NSTemporaryDirectory()) + QStringLiteral("/CRTPlus/save-")
+            + QUuid::createUuid().toString(QUuid::Id128);
+        if (!QDir().mkpath(folder)) {
+            finishAction(id, BROWSER_FAILED, errorResult(QStringLiteral("could not create the folder %1").arg(folder)));
+            return;
+        }
+        const QString file = QDir::cleanPath(folder + QStringLiteral("/download"));
+        QPointer<NativeWebView> self(this);
+        CRTSaveDownload *download = [[CRTSaveDownload alloc] initWithFile:file.toNSString() done:^(NSString *why) {
+            PendingAction *a = self && !self->m_tearingDown ? self->pendingAction(id) : nullptr;
+            if (!a)
+                return;
+            if (why) {
+                self->finishAction(id, BROWSER_FAILED, errorResult(QString::fromNSString(why)));
+                return;
+            }
+            SaveSource source;
+            source.file = file;
+            source.mimeType = QString::fromNSString(a->download.mimeType);
+            source.url = QString::fromNSString(a->download.address);
+            source.fromWeb = true;
+            self->writeSave(id, source);
+        }];
+        pendingAction(id)->download = download;   // keeps it
+        [download startIn:m_webView request:[NSURLRequest requestWithURL:url]];
+    }
+}
+
+// Writes `bytes`, or the file `source`, to `saved`, until that is dropped. Why
+// it could not, or nothing.
+static std::string writeSaved(SavedFile &saved, const QByteArray &bytes, const QString &source)
+{
+    std::string why;
+    const std::string dropped = "given up";
+    if (source.isEmpty()) {
+        for (qsizetype at = 0; at < bytes.size(); at += SaveChunkBytes) {
+            if (saved.dropped)
+                return dropped;
+            if (!saved.file.write(bytes.constData() + at, size_t(qMin(bytes.size() - at, SaveChunkBytes)), why))
+                return why;
+        }
+        return why;
+    }
+    QFile from(source);
+    if (!from.open(QIODevice::ReadOnly))
+        return "cannot read what was downloaded: " + from.errorString().toStdString();
+    QByteArray chunk(SaveChunkBytes, Qt::Uninitialized);
+    for (;;) {
+        if (saved.dropped)
+            return dropped;
+        const qint64 n = from.read(chunk.data(), chunk.size());
+        if (n < 0)
+            return "cannot read what was downloaded: " + from.errorString().toStdString();
+        if (n == 0)
+            return why;
+        if (saved.file.size() + uint64_t(n) > BROWSER_SAVE_MAX_BYTES)
+            return tooLargeText().toStdString();
+        if (!saved.file.write(chunk.constData(), size_t(n), why))
+            return why;
+    }
+}
+
+void NativeWebView::writeSave(quint64 id, const SaveSource &given)
+{
+    const SaveSource source = given;   // a block keeps no more of a reference than the address
+    if (source.bytes.size() > qsizetype(BROWSER_SAVE_MAX_BYTES)) {
+        finishAction(id, BROWSER_FAILED, errorResult(tooLargeText()));
+        return;
+    }
+    PendingAction *a = pendingAction(id);
+    const std::shared_ptr<SavedFile> saved = std::make_shared<SavedFile>();
+    a->saved = saved;
+    const QString path = a->path;
+    const bool replace = a->replace;
+    QPointer<NativeWebView> self(this);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        std::string why;
+        if (saved->file.open(QFile::encodeName(path).toStdString(), replace, why)) {
+            why = writeSaved(*saved, source.bytes, source.file);
+            // As a browser marks what it downloads, for Gatekeeper. A volume
+            // that keeps no such mark gets the file without it.
+            if (source.fromWeb && why.empty()) {
+                @autoreleasepool {
+                    NSURL *made = [NSURL fileURLWithPath:@(saved->file.temporary().c_str())];
+                    [made setResourceValue:@{(NSString *)kLSQuarantineTypeKey: (NSString *)kLSQuarantineTypeWebDownload}
+                                    forKey:NSURLQuarantinePropertiesKey error:nil];
+                }
+            }
+            if (why.empty())
+                saved->file.close(why);
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (self)
+                self->saveWritten(id, *saved, why, source);
+        });
+    });
+}
+
+void NativeWebView::saveWritten(quint64 id, SavedFile &saved, const std::string &problem, const SaveSource &source)
+{
+    PendingAction *a = pendingAction(id);
+    if (m_tearingDown || !a)
+        return;
+    // All that could stop the action is looked at before the file is moved
+    // into place, as it is answered as saved from then on. Its time too: the
+    // timeout may be late, behind this in the event loop.
+    if (sawBookmarks(*a)) {
+        finishAction(id, BROWSER_REFUSED, bookmarksRefusal());
+        return;
+    }
+    if (!a->msLeft()) {
+        actionTimedOut(id);
+        return;
+    }
+    std::string why = problem;
+    if (why.empty())
+        saved.file.commit(why);
+    if (!why.empty()) {
+        finishAction(id, BROWSER_FAILED, errorResult(QString::fromStdString(why)));
+        return;
+    }
+    QJsonObject result{{QStringLiteral("path"), a->path}, {QStringLiteral("bytes"), double(saved.file.size())}};
+    if (!source.mimeType.isEmpty())
+        result.insert(QStringLiteral("mime_type"), source.mimeType);
+    if (!source.url.isEmpty())
+        result.insert(QStringLiteral("url"), source.url);
+    finishAction(id, BROWSER_OK, result);
 }
 
 // SCREENSHOT: the visible page; with full_page, the whole page; with a
@@ -6479,6 +7224,7 @@ void NativeWebView::releasePage(const QImage &picture)
         [old release];
         m_webView = view;
     }
+    nativeForgetLoginFields();   // with them the old view's frames, which keep its page
     m_snapshot = picture;
     m_snapshotDirty = true;
     m_mediaSuspended = false;

@@ -21,14 +21,17 @@
 #include <memory>
 
 class QTimer;
+struct SavedFile;
 
 Q_FORWARD_DECLARE_OBJC_CLASS(NSObject);
 Q_FORWARD_DECLARE_OBJC_CLASS(CRTWebView);
 Q_FORWARD_DECLARE_OBJC_CLASS(CRTWebViewBridge);
 Q_FORWARD_DECLARE_OBJC_CLASS(CRTWebPopup);
+Q_FORWARD_DECLARE_OBJC_CLASS(CRTLoginFrame);
 Q_FORWARD_DECLARE_OBJC_CLASS(NSMutableArray);
 Q_FORWARD_DECLARE_OBJC_CLASS(NSURLRequest);
 Q_FORWARD_DECLARE_OBJC_CLASS(NSURLResponse);
+Q_FORWARD_DECLARE_OBJC_CLASS(WKFrameInfo);
 Q_FORWARD_DECLARE_OBJC_CLASS(WKWebView);
 Q_FORWARD_DECLARE_OBJC_CLASS(WKWebViewConfiguration);
 Q_FORWARD_DECLARE_OBJC_CLASS(WKWindowFeatures);
@@ -128,6 +131,7 @@ class NativeWebView : public QQuickItem
     Q_PROPERTY(qreal cornerRadius READ cornerRadius WRITE setCornerRadius NOTIFY cornerRadiusChanged)
     Q_PROPERTY(QRectF optionGripArea READ optionGripArea WRITE setOptionGripArea NOTIFY optionGripAreaChanged)
     Q_PROPERTY(bool loginFieldShown READ loginFieldShown NOTIFY loginFieldShownChanged)
+    Q_PROPERTY(QString loginFrameHost READ loginFrameHost NOTIFY loginFieldShownChanged)
     Q_PROPERTY(bool canFillPasswords READ canFillPasswords NOTIFY canFillPasswordsChanged)
     Q_PROPERTY(QString bookmarksPageUrl READ bookmarksPageUrl CONSTANT)
     Q_PROPERTY(bool bookmarksShown READ bookmarksShown NOTIFY urlChanged)
@@ -221,10 +225,18 @@ public:
 
     /// Whether the page shows a field to sign in with: a password field, or
     /// one whose autocomplete names a user name or a password, shown and open
-    /// to typing. The main frame's own fields only. Follows the page as it
-    /// changes, within about half a second, and is false again as another
-    /// page opens.
+    /// to typing, in the main frame or in any frame of an http or https
+    /// address, unless that frame is hidden, as far as that can be told.
+    /// Follows the page as it changes, within about a second, and is false
+    /// again as another page opens.
     bool loginFieldShown() const { return m_loginFieldShown; }
+
+    /// The host of the frame whose field fillPasswords() would fill, as WebKit
+    /// names it, when that is not the host the page's address names: where a
+    /// password would go that the address does not tell, as the frame may be
+    /// another site's, so the person is to be told. Empty when the field is the
+    /// main frame's own or of the page's host, and when there is none.
+    QString loginFrameHost() const { return m_loginFrameHost; }
 
     /// Whether fillPasswords() can offer anything: the menu bar has the Edit >
     /// AutoFill > Passwords… item AppKit adds to it. Looked for again each
@@ -233,8 +245,9 @@ public:
 
     /// Offers the person's saved passwords for the page, as Edit > AutoFill >
     /// Passwords… does: the page takes the keyboard and its first login field
-    /// the focus (the user name's while it is empty, else the password's),
-    /// then that item is performed, once WebKit has made the field the
+    /// the focus (the user name's while it is empty, else the password's), the
+    /// main frame's or, when that shows none, a frame's (loginFrameHost), then
+    /// that item is performed, once WebKit has made the field the
     /// window's text input (given up after two seconds). Does nothing when the
     /// item is in no window or the menu bar has no such item; when the page
     /// shows no such field, the page only takes the keyboard.
@@ -329,7 +342,7 @@ public:
     /// Does one of the page actions an AI tool asks for: `action` is a
     /// BrowserAction from shared/local_protocol.h (NAVIGATE, READ, CLICK, TYPE,
     /// PRESS, WAIT, EVAL, CONSOLE, SCREENSHOT, SCROLL, VIEWPORT, SELECT,
-    /// DIALOG or UPLOAD) and `args` the members that action takes; other
+    /// DIALOG, UPLOAD or SAVE) and `args` the members that action takes; other
     /// members are ignored.
     /// Takes at most `timeoutMs`, from 1 to BROWSER_MAX_TIMEOUT_MS (0 or less
     /// means BROWSER_DEFAULT_TIMEOUT_MS, more means the maximum).
@@ -352,10 +365,12 @@ public:
     /// EVAL runs in the page's own world. WAIT given more than one of selector,
     /// text and load waits for all of them. SCROLL moves the page at once,
     /// whatever its own CSS scroll-behavior, and answers once scrollY has held
-    /// for a frame. READ given a selector reads the element CLICK would take
-    /// (the first shown match, else the first) and the controls within it, and
-    /// given html its outerHTML, or the page's, in place of the text, cut at
-    /// max_chars all the same. VIEWPORT gives the page a fixed size in CSS
+    /// for a frame; given a selector, it then has the page's address name that
+    /// place by its fragment, unless the page keeps something of its own there
+    /// (nameInAddress, in the page script). READ given a selector reads the
+    /// element CLICK would take (the first shown match, else the first) and the
+    /// controls within it, and given html its outerHTML, or the page's, in place
+    /// of the text, cut at max_chars all the same. VIEWPORT gives the page a fixed size in CSS
     /// pixels, which the item keeps through navigations and its own resizes
     /// until a reset or its end: the native view is that size, centred in the
     /// item, or scaled down with pageZoom to fit it, so devicePixelRatio is
@@ -367,8 +382,10 @@ public:
     /// JavaScript dialog waits, every action but DIALOG and CONSOLE is
     /// answered BROWSER_FAILED with the dialog named, at once, and so is each
     /// one under way when the dialog opened. UPLOAD reads the files off the
-    /// main thread, and only reads them. Who may do what is the caller's to
-    /// check.
+    /// main thread, and only reads them. SAVE writes off it too, beside the
+    /// path, and moves the file there only if the callback then gets
+    /// BROWSER_OK; it leaves the page's and the person's own downloads as they
+    /// are. Who may do what is the caller's to check.
     Q_INVOKABLE void runAction(int action, const QVariantMap &args, int timeoutMs, const QJSValue &callback);
 
     // Called by the web view's Objective-C delegate.
@@ -402,10 +419,11 @@ public:
     bool nativeFileChooserByAi();
     // A click or key the person gave the page itself, or a window it opened.
     void nativePersonInput();
-    // Whether the page shows a login field, as its script reports it; false
-    // as a new page replaces it. Each call also looks for the AutoFill item
-    // again (canFillPasswords).
-    void nativeLoginFieldShown(bool shown);
+    // Whether a frame of the page shows a login field, as its script reports
+    // it; and none does, as a new page replaces it. Each call also looks for
+    // the AutoFill item again (canFillPasswords).
+    void nativeLoginField(WKFrameInfo *frame, bool shown);
+    void nativeForgetLoginFields();
     // A new page took the place of the one shown.
     void nativePageCommitted();
     // A window was minimized or restored, or became covered or uncovered.
@@ -518,6 +536,11 @@ private:
     void guardKeyboard(bool held);
     void scheduleKeyboardSync();
     void syncKeyboard();
+    void checkLoginFramesSoon();
+    void checkLoginFrames();
+    void loginFramesChecked();
+    CRTLoginFrame *loginFrame() const;
+    void updateLoginField();
     void fillPasswordsWhenReady(quint64 serial, qint64 deadlineMs);
     void deliver(const QJSValue &callback, const QVariantList &args);
     // Both return the load's navigation retained, for the caller to release.
@@ -556,6 +579,14 @@ private:
     void startUpload(quint64 id, const QVariantMap &args);
     struct UploadFile;
     void uploadFilesRead(quint64 id, const QString &selector, const QList<UploadFile> &files, const QString &error);
+    bool sawBookmarks(const PendingAction &action) const;
+    void startSave(quint64 id, const QVariantMap &args);
+    void savePage(quint64 id, const QString &format);
+    void saveElement(quint64 id, const QString &selector);
+    void saveAddress(quint64 id, NSURL *url);
+    struct SaveSource;
+    void writeSave(quint64 id, const SaveSource &given);
+    void saveWritten(quint64 id, SavedFile &saved, const std::string &problem, const SaveSource &source);
     void captureScreenshot(quint64 id, const QRectF &rect, bool page);
     // `blobs`: base64 text the page script reads as its `blobs` argument.
     void runPageHelper(quint64 id, const QJsonObject &request, bool tolerateScriptErrors, const PageAnswer &then,
@@ -634,7 +665,18 @@ private:
     bool m_canGoBack = false;
     bool m_canGoForward = false;
     bool m_loginFieldShown = false;
+    QString m_loginFrameHost;
     bool m_canFillPasswords = false;
+    // Whether the main frame shows a login field, and the other frames that
+    // said they do (CRTLoginFrame), retained, the first to say so first; nil
+    // until one has. MaxLoginFrames at most.
+    bool m_mainLoginShown = false;
+    NSMutableArray *m_loginFrames = nullptr;
+    // Whether a check of those frames is due or runs, and another is to follow
+    // it. The serial tells what a check of a page now gone finds.
+    quint64 m_loginCheckSerial = 0;
+    bool m_loginCheckUnderway = false;
+    bool m_loginCheckAgain = false;
     // Numbers each fillPasswords(), so that only the newest one fills.
     quint64 m_lastFillSerial = 0;
 

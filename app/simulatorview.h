@@ -421,6 +421,12 @@ public:
     /// Platforms in Xcode"): the one before, 26, does not know it (both read
     /// from their code).
     Q_INVOKABLE void openXcodeComponents(const QString &path);
+    /// The version of the CoreSimulator installed now, when it is not the one
+    /// this process loaded, as after an Xcode update: the one loaded stays
+    /// until the app quits, and cannot talk to the new one's service
+    /// (measured, 27.2 to 27.3: every simulator pane failed until a
+    /// relaunch). "" when they are the same, or none is loaded.
+    Q_INVOKABLE QString replacedBy() const;
     /// Looks the devices up again; devicesChanged() when done. Calls made while
     /// one runs are answered by one more lookup after it.
     Q_INVOKABLE void refresh();
