@@ -18,6 +18,7 @@
 #include <QPainterPath>
 #include <QPointer>
 #include <QQuickWindow>
+#include <QRegularExpression>
 #include <QResource>
 #include <QSGOpacityNode>
 #include <QSGSimpleTextureNode>
@@ -8684,6 +8685,142 @@ QString indentedJson(const QString &text)
     return out;
 }
 
+// The place in `text` past the next `end` from `from` on, or past all of it.
+qsizetype pastNext(const QString &text, QLatin1String end, qsizetype from)
+{
+    const qsizetype at = text.indexOf(end, from);
+    return at < 0 ? text.size() : at + end.size();
+}
+
+// Where the tag or DOCTYPE at `start` ends, past its '>': one in a quoted
+// string, or in what a DOCTYPE holds between its brackets, is not it.
+qsizetype tagEnd(const QString &text, qsizetype start)
+{
+    int nested = 0;
+    qsizetype i = start + 1;
+    while (i < text.size()) {
+        const QChar c = text.at(i);
+        const QStringView rest = QStringView(text).mid(i);
+        if (c == QLatin1Char('"') || c == QLatin1Char('\'')) {
+            const qsizetype close = text.indexOf(c, i + 1);
+            i = close < 0 ? text.size() : close + 1;
+        } else if (rest.startsWith(QLatin1String("<!--"))) {
+            i = pastNext(text, QLatin1String("-->"), i);
+        } else if (rest.startsWith(QLatin1String("<?"))) {
+            i = pastNext(text, QLatin1String("?>"), i);
+        } else {
+            ++i;
+            if (c == QLatin1Char('<'))
+                ++nested;
+            else if (c == QLatin1Char('>') && nested-- == 0)
+                return i;
+        }
+    }
+    return i;
+}
+
+// Well-formed XML indented four spaces a level. Only the blank text between
+// tags changes: the rest is copied, as NSXMLDocument's own output loses or
+// repeats character references and drops the end of a DOCTYPE. An element that
+// holds text, or says xml:space="preserve", is copied whole, since blanks
+// count there.
+QString indentedXml(const QString &text)
+{
+    enum class Kind { Open, Close, Empty, Text, Blank, Comment, Other };
+    struct Token {
+        Kind kind;
+        qsizetype start, end;
+        // An opening tag's: whether its content is indented, and its closing tag.
+        bool indented = false;
+        size_t close = 0;
+    };
+    static const QRegularExpression preserve(QStringLiteral("\\sxml:space\\s*=\\s*[\"']preserve[\"']"));
+    const QStringView all(text);
+    std::vector<Token> tokens;
+    struct Element { size_t open; bool hasMarkup, keep; };
+    std::vector<Element> elements;
+
+    for (qsizetype i = 0; i < text.size();) {
+        const QStringView rest = all.mid(i);
+        Token token{Kind::Other, i, i};
+        if (!rest.startsWith(QLatin1Char('<'))) {
+            const qsizetype tag = text.indexOf(QLatin1Char('<'), i);
+            token.end = tag < 0 ? text.size() : tag;
+            // XML's blanks only: a no-break space is text.
+            const QStringView run = all.mid(i, token.end - i);
+            const bool blank = std::all_of(run.begin(), run.end(), [](QChar c) {
+                return isBlank(c.unicode()) || c == QLatin1Char('\n');
+            });
+            token.kind = blank ? Kind::Blank : Kind::Text;
+        } else if (rest.startsWith(QLatin1String("<!--"))) {
+            token.kind = Kind::Comment;
+            token.end = pastNext(text, QLatin1String("-->"), i);
+        } else if (rest.startsWith(QLatin1String("<![CDATA["))) {
+            token.kind = Kind::Text;
+            token.end = pastNext(text, QLatin1String("]]>"), i);
+        } else if (rest.startsWith(QLatin1String("<?"))) {
+            token.end = pastNext(text, QLatin1String("?>"), i);
+        } else {
+            token.end = tagEnd(text, i);
+            if (rest.startsWith(QLatin1String("</")))
+                token.kind = Kind::Close;
+            else if (!rest.startsWith(QLatin1String("<!")))
+                token.kind = text.at(token.end - 2) == QLatin1Char('/') ? Kind::Empty : Kind::Open;
+        }
+
+        if (token.kind == Kind::Close) {
+            if (!elements.empty()) {
+                const Element element = elements.back();
+                elements.pop_back();
+                tokens[element.open].indented = element.hasMarkup && !element.keep;
+                tokens[element.open].close = tokens.size();
+            }
+        } else if (!elements.empty()) {
+            if (token.kind == Kind::Text)
+                elements.back().keep = true;
+            else if (token.kind != Kind::Blank)
+                elements.back().hasMarkup = true;
+        }
+        if (token.kind == Kind::Open)
+            elements.push_back({tokens.size(), false, preserve.matchView(all.mid(i, token.end - i)).hasMatch()});
+        i = token.end;
+        tokens.push_back(token);
+    }
+
+    QString out;
+    out.reserve(text.size() + text.size() / 4);
+    int depth = 0;
+    QStringView blank;
+    for (size_t i = 0; i < tokens.size(); ++i) {
+        const Token &token = tokens[i];
+        if (token.kind == Kind::Blank) {
+            blank = all.mid(token.start, token.end - token.start);
+            continue;
+        }
+        if (token.kind == Kind::Close)
+            --depth;
+        if (token.kind == Kind::Comment && !blank.contains(QLatin1Char('\n'))) {
+            // Beside what it follows, as it was.
+            out += blank;
+        } else if (!out.isEmpty()) {
+            out += QLatin1Char('\n');
+            out += QString(depth * 4, QLatin1Char(' '));
+        }
+        blank = {};
+        qsizetype end = token.end;
+        if (token.kind == Kind::Open) {
+            if (token.indented) {
+                ++depth;
+            } else {
+                i = token.close;
+                end = tokens[i].end;
+            }
+        }
+        out += all.mid(token.start, end - token.start);
+    }
+    return out + QLatin1Char('\n');
+}
+
 // Where the JSON parser stopped, from its offset in the UTF-8 bytes: the line
 // and the column, both from 1.
 QPair<int, int> jsonErrorPlace(const QByteArray &utf8, int offset)
@@ -8741,28 +8878,15 @@ void FilePaneView::formatText()
             replaceAllUndoably(tv, formatted.toNSString());
         } else if (m_language == QLatin1String("xml")) {
             NSError *error = nil;
-            const NSUInteger options = NSXMLNodePreserveCDATA | NSXMLNodePreserveEntities
-                | NSXMLNodePreservePrefixes | NSXMLNodePreserveAttributeOrder | NSXMLNodePreserveQuotes
-                | NSXMLNodePreserveEmptyElements | NSXMLNodePreserveCharacterReferences | NSXMLNodePreserveDTD;
-            NSXMLDocument *document = [[[NSXMLDocument alloc] initWithXMLString:text options:options error:&error] autorelease];
+            // Only to check it: indentedXml works on the text itself.
+            NSXMLDocument *document = [[[NSXMLDocument alloc] initWithXMLString:text
+                options:NSXMLNodeLoadExternalEntitiesNever error:&error] autorelease];
             if (!document) {
                 showNotice(Notice::Error, tr("Not formatted: the XML is not valid: %1")
                                               .arg(QString::fromNSString(error.localizedDescription ?: @"")));
                 return;
             }
-            NSString *formatted = [document XMLStringWithOptions:NSXMLNodePrettyPrint | options];
-            // Its declaration only if it had one.
-            const bool declared = [[text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]
-                hasPrefix:@"<?xml"];
-            if (!declared && [formatted hasPrefix:@"<?xml"]) {
-                const NSRange end = [formatted rangeOfString:@"?>"];
-                if (end.location != NSNotFound)
-                    formatted = [[formatted substringFromIndex:NSMaxRange(end)]
-                        stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet];
-            }
-            if (![formatted hasSuffix:@"\n"])
-                formatted = [formatted stringByAppendingString:@"\n"];
-            replaceAllUndoably(tv, formatted);
+            replaceAllUndoably(tv, indentedXml(QString::fromNSString(text)).toNSString());
         }
     }
 }
