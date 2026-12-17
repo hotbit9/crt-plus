@@ -118,7 +118,7 @@ var browserZoomSteps = [50, 75, 85, 100, 115, 125, 150, 175, 200, 250, 300];
 // and the symbol its header button shows (SplitPane fileBackgroundButton).
 var fileBackgroundKeys = ["profile", "dark", "light", "auto", "custom"];
 var fileBackgrounds = {
-    "profile": { name: "Profile", symbol: "display" },
+    "profile": { name: "Profile", symbol: "paintbrush" },
     "dark": { name: "Dark", symbol: "moon" },
     "light": { name: "Light", symbol: "sun.max" },
     "auto": { name: "Auto", symbol: "circle.lefthalf.filled" },

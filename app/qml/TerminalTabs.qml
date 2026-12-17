@@ -5670,7 +5670,9 @@ Item {
         readonly property bool isJson: isText && view.language === "json"
         readonly property bool isXml: isText && view.language === "xml"
         readonly property bool zooms: kind === "text" || kind === "pdf" || kind === "image" || kind === "web"
+        readonly property bool finds: kind === "text" || kind === "pdf" || kind === "web"
         readonly property bool hasFile: !!view && view.path !== ""
+        readonly property bool handedOver: !!pane && pane.handedOver.length > 0
         // As paneHeaderMoreMenu's: a second click on the button closes it.
         property Item _hiddenView: null
         property real _hiddenAt: 0
@@ -5685,6 +5687,30 @@ Item {
             var v = view
             Qt.callLater(function() { if (v) act(v) })
         }
+        // The View submenu's item. Given before the submenu, which takes it
+        // when it is added.
+        delegate: MenuItem {
+            visible: fileMenu.zooms
+            height: visible ? implicitHeight : 0
+        }
+        // A new file beside this one, in a pane of its own.
+        MenuItem {
+            text: qsTr("New File")
+            onTriggered: {
+                fileMenu._chosen = true
+                var pane = fileMenu.pane
+                Qt.callLater(function() {
+                    if (pane && pane._alive && pane.isLeaf && _indexOfRootPane(pane._rootPane()) >= 0
+                            && pane.split(Qt.Horizontal, { paneKind: "file", path: "" }))
+                        broadcastAllTabMetadata()
+                })
+            }
+        }
+        MenuItem {
+            text: qsTr("Open File…")
+            onTriggered: fileMenu._run(function(v) { v.chooseAndOpen() })
+        }
+        MenuSeparator { }
         ShortcutMenuItem {
             text: qsTr("Save")
             shortcut: "⌘S"
@@ -5706,11 +5732,11 @@ Item {
             enabled: fileMenu.hasFile
             onTriggered: fileMenu._run(function(v) { v.reload() })
         }
-        MenuSeparator { }
+        MenuSeparator { visible: fileMenu.finds; height: visible ? implicitHeight : 0 }
         ShortcutMenuItem {
             text: qsTr("Find…")
             shortcut: "⌘F"
-            visible: fileMenu.isText || fileMenu.kind === "pdf" || fileMenu.kind === "web"
+            visible: fileMenu.finds
             height: visible ? implicitHeight : 0
             onTriggered: fileMenu._run(function(v) { v.showFind(false) })
         }
@@ -5742,49 +5768,12 @@ Item {
             height: visible ? implicitHeight : 0
             onTriggered: fileMenu._run(function(v) { v.validateJson() })
         }
-        MenuSeparator { visible: fileMenu.isText; height: visible ? implicitHeight : 0 }
-        // Bindings, not plain ones, which a click would break.
-        MenuItem {
-            text: qsTr("Word Wrap")
-            visible: fileMenu.isText
-            height: visible ? implicitHeight : 0
-            checkable: true
-            Binding on checked { value: !!fileMenu.view && fileMenu.view.wordWrap }
-            onTriggered: { fileMenu._chosen = true; if (fileMenu.view) fileMenu.view.wordWrap = checked }
-        }
-        MenuItem {
-            text: qsTr("Line Numbers")
-            visible: fileMenu.isText
-            height: visible ? implicitHeight : 0
-            checkable: true
-            Binding on checked { value: !!fileMenu.view && fileMenu.view.lineNumbers }
-            onTriggered: { fileMenu._chosen = true; if (fileMenu.view) fileMenu.view.lineNumbers = checked }
-        }
-        // The header's Background button's menu, from this menu's button.
-        MenuItem {
-            readonly property var _choice: fileMenu.view
-                                           ? Utils.fileBackgrounds[fileMenu.view.backgroundChoice] : null
-            text: qsTr("Background: %1…").arg(_choice ? _choice.name : "")
-            visible: fileMenu.isText
-            height: visible ? implicitHeight : 0
-            onTriggered: {
-                var b = fileMenu.button, p = fileMenu.pane
-                fileMenu._run(function(v) { if (b && p) tabsRoot.showFileBackgroundMenu(b, p) })
-            }
-        }
+        MenuSeparator { }
         MenuItem {
             text: !!fileMenu.view && fileMenu.view.previewShown ? qsTr("Show Source") : qsTr("Show Preview")
             visible: !!fileMenu.view && fileMenu.view.canPreview
             height: visible ? implicitHeight : 0
             onTriggered: fileMenu._run(function(v) { v.togglePreview() })
-        }
-        MenuItem {
-            text: qsTr("Thumbnails")
-            visible: fileMenu.kind === "pdf"
-            height: visible ? implicitHeight : 0
-            checkable: true
-            Binding on checked { value: !!fileMenu.view && fileMenu.view.sidebarShown }
-            onTriggered: { fileMenu._chosen = true; if (fileMenu.view) fileMenu.view.sidebarShown = checked }
         }
         // The pane's file explorer, as its header's button.
         ShortcutMenuItem {
@@ -5792,50 +5781,68 @@ Item {
             shortcut: "⇧⌘E"
             onTriggered: fileMenu._run(function(v) { v.toggleExplorer() })
         }
-        MenuSeparator { visible: fileMenu.zooms; height: visible ? implicitHeight : 0 }
-        ShortcutMenuItem {
-            text: qsTr("Zoom In")
-            shortcut: "⌘+"
-            visible: fileMenu.zooms
-            height: visible ? implicitHeight : 0
-            onTriggered: fileMenu._run(function(v) { v.zoomBy(1) })
-        }
-        ShortcutMenuItem {
-            text: qsTr("Zoom Out")
-            shortcut: "⌘−"
-            visible: fileMenu.zooms
-            height: visible ? implicitHeight : 0
-            onTriggered: fileMenu._run(function(v) { v.zoomBy(-1) })
-        }
-        ShortcutMenuItem {
-            text: qsTr("Actual Size")
-            shortcut: "⌘0"
-            visible: fileMenu.zooms
-            height: visible ? implicitHeight : 0
-            onTriggered: fileMenu._run(function(v) { v.actualSize() })
-        }
-        MenuItem {
-            text: qsTr("Zoom to Fit")
-            visible: fileMenu.kind === "pdf" || fileMenu.kind === "image"
-            height: visible ? implicitHeight : 0
-            onTriggered: fileMenu._run(function(v) { v.zoomToFit() })
-        }
-        MenuSeparator { }
-        MenuItem {
-            text: qsTr("Open File…")
-            onTriggered: fileMenu._run(function(v) { v.chooseAndOpen() })
-        }
-        // A new file beside this one, in a pane of its own.
-        MenuItem {
-            text: qsTr("New File")
-            onTriggered: {
-                fileMenu._chosen = true
-                var pane = fileMenu.pane
-                Qt.callLater(function() {
-                    if (pane && pane._alive && pane.isLeaf && _indexOfRootPane(pane._rootPane()) >= 0
-                            && pane.split(Qt.Horizontal, { paneKind: "file", path: "" }))
-                        broadcastAllTabMetadata()
-                })
+        // How the file is shown, for the kinds that zoom: the others have none
+        // of it, and no submenu (delegate).
+        Menu {
+            title: qsTr("View")
+            // Bindings, not plain ones, which a click would break.
+            MenuItem {
+                text: qsTr("Word Wrap")
+                visible: fileMenu.isText
+                height: visible ? implicitHeight : 0
+                checkable: true
+                Binding on checked { value: !!fileMenu.view && fileMenu.view.wordWrap }
+                onTriggered: { fileMenu._chosen = true; if (fileMenu.view) fileMenu.view.wordWrap = checked }
+            }
+            MenuItem {
+                text: qsTr("Line Numbers")
+                visible: fileMenu.isText
+                height: visible ? implicitHeight : 0
+                checkable: true
+                Binding on checked { value: !!fileMenu.view && fileMenu.view.lineNumbers }
+                onTriggered: { fileMenu._chosen = true; if (fileMenu.view) fileMenu.view.lineNumbers = checked }
+            }
+            // The header's Background button's menu, from this menu's button.
+            MenuItem {
+                readonly property var _choice: fileMenu.view
+                                               ? Utils.fileBackgrounds[fileMenu.view.backgroundChoice] : null
+                text: qsTr("Background: %1…").arg(_choice ? _choice.name : "")
+                visible: fileMenu.isText
+                height: visible ? implicitHeight : 0
+                onTriggered: {
+                    var b = fileMenu.button, p = fileMenu.pane
+                    fileMenu._run(function(v) { if (b && p) tabsRoot.showFileBackgroundMenu(b, p) })
+                }
+            }
+            MenuItem {
+                text: qsTr("Thumbnails")
+                visible: fileMenu.kind === "pdf"
+                height: visible ? implicitHeight : 0
+                checkable: true
+                Binding on checked { value: !!fileMenu.view && fileMenu.view.sidebarShown }
+                onTriggered: { fileMenu._chosen = true; if (fileMenu.view) fileMenu.view.sidebarShown = checked }
+            }
+            MenuSeparator { visible: fileMenu.isText || fileMenu.kind === "pdf"; height: visible ? implicitHeight : 0 }
+            ShortcutMenuItem {
+                text: qsTr("Zoom In")
+                shortcut: "⌘+"
+                onTriggered: fileMenu._run(function(v) { v.zoomBy(1) })
+            }
+            ShortcutMenuItem {
+                text: qsTr("Zoom Out")
+                shortcut: "⌘−"
+                onTriggered: fileMenu._run(function(v) { v.zoomBy(-1) })
+            }
+            ShortcutMenuItem {
+                text: qsTr("Actual Size")
+                shortcut: "⌘0"
+                onTriggered: fileMenu._run(function(v) { v.actualSize() })
+            }
+            MenuItem {
+                text: qsTr("Zoom to Fit")
+                visible: fileMenu.kind === "pdf" || fileMenu.kind === "image"
+                height: visible ? implicitHeight : 0
+                onTriggered: fileMenu._run(function(v) { v.zoomToFit() })
             }
         }
         MenuSeparator { }
@@ -5865,6 +5872,15 @@ Item {
             text: qsTr("Copy Path")
             enabled: fileMenu.hasFile
             onTriggered: { fileMenu._chosen = true; if (fileMenu.view) fileIO.setClipboardText(fileMenu.view.path) }
+        }
+        // This pane, while an AI tool holds it. The tab bar's menu offers the
+        // same, but a window with one tab shows no tab bar.
+        MenuSeparator { visible: fileMenu.handedOver; height: visible ? implicitHeight : 0 }
+        MenuItem {
+            text: qsTr("Take Back from AI")
+            visible: fileMenu.handedOver
+            height: visible ? implicitHeight : 0
+            onTriggered: fileMenu._run(function(v) { v.takeBack() })
         }
         onAboutToShow: tabsRoot._fitMenuWidth(fileMenu, 360)
     }
