@@ -24,6 +24,10 @@
 #   * a path over three rows is found, one over four is not (three is the most);
 #   * prose wrapped the same way finds nothing;
 #   * over ssh (no search across words) nothing is joined;
+#   * a link broken the same way is copied and underlined whole from any of its
+#     rows, one that starts with "_" or holds another link included;
+#   * the same link with its start above the screen or its end below it, and in a
+#     pane too narrow for some of its rows;
 #   * the time a Cmd-hover takes over a screen of such prose, with and without
 #     what the search keeps between moves.
 #
@@ -56,6 +60,7 @@ cat > "$DRIVER" <<'CPP'
 #include <QElapsedTimer>
 #include <QTemporaryDir>
 #include <cstdio>
+#include "History.h"
 #include "Vt102Emulation.h"
 #include "ScreenWindow.h"
 #define private public
@@ -320,6 +325,182 @@ int main(int argc, char** argv) {
                 if (!t.click(line, col).value(QStringLiteral("path")).toString().isEmpty())
                     none = false;
         check("prose_finds_nothing", none);
+    }
+
+    // --- A link a program broke over rows, as a sign-in page's: a row that
+    // starts with "_", and one that holds another link
+    {
+        const QStringList link = {
+            QStringLiteral("https://accounts.example.com/v3/signin/continue?plt="),
+            QStringLiteral("AKgnsbtMXWcp6qPpwb-k9-oTK2jgyWl11sXn_CRLkkF-q5vzJhRvjNs4XL780LI"),
+            QStringLiteral("_6jAFa4sgx&continue=https://developers.example.com/auth/success&sarp=1&"),
+            QStringLiteral("authuser")};
+        const QString whole = link.join(QString());
+        Term t(2400);
+        t.td.setFilePathWorkDir(elsewhere);
+        t.show({QStringLiteral("  Please verify your account:"), QStringLiteral("  ") + link[0], QStringLiteral("  ") + link[1],
+                QStringLiteral("  ") + link[2], QStringLiteral("  ") + link[3], QString(), QStringLiteral("  Done.")});
+        QStringList cells;
+        for (int i = 0; i < link.size(); ++i)
+            cells << QStringLiteral("%1:[2,%2)").arg(i + 1).arg(2 + link[i].length());
+        const QString want = cells.join(QLatin1Char(' '));
+        const int inner = 2 + link[2].indexOf(QStringLiteral("https://")) + 12;
+        const QList<QPair<int, int>> spots = {{1, 10}, {2, 10}, {3, 4}, {3, inner}, {4, 4}};
+        for (const auto& spot : spots) {
+            const QPointF p = t.at(spot.first, spot.second);
+            const QString got = t.td.hotSpotTextAt(int(p.x()), int(p.y()));
+            check("link_over_rows_whole_link_copied", got == whole, QStringLiteral("row %1 got %2").arg(spot.first).arg(got));
+            check("link_over_rows_is_a_link_to_a_click",
+                  t.td.hotSpotTypeAt(int(p.x()), int(p.y())) == int(Filter::HotSpot::Link));
+            const int type = t.hover(spot.first, spot.second);
+            check("link_over_rows_whole_link_underlined",
+                  type == int(Filter::HotSpot::Link) && t.underline() == want,
+                  QStringLiteral("row %1 col %2: %3").arg(spot.first).arg(spot.second).arg(t.underline()));
+            t.td.clearHoverHotSpot();
+        }
+        // Links of their own, one a row, stay apart
+        const QString one = QStringLiteral("https://one.example.com/a"), two = QStringLiteral("https://two.example.com/b");
+        t.show({QStringLiteral("  ") + one, QStringLiteral("  ") + two});
+        for (int line = 0; line < 2; ++line) {
+            const QPointF p = t.at(line, 8);
+            const QString got = t.td.hotSpotTextAt(int(p.x()), int(p.y()));
+            check("links_one_a_row_stay_apart", got == (line ? two : one), got);
+        }
+        // A link with another inside it, on one row, is the whole of it
+        const QString both = QStringLiteral("https://web.example.org/x?u=https://one.example.com/a");
+        t.show({QStringLiteral("  ") + both});
+        const QPointF p = t.at(0, 40);
+        check("link_holding_a_link_on_one_row", t.td.hotSpotTextAt(int(p.x()), int(p.y())) == both);
+    }
+
+    // --- The same link with a part of it scrolled off the screen
+    {
+        const QStringList link = {
+            QStringLiteral("https://accounts.example.com/v3/signin/continue?plt="),
+            QStringLiteral("AKgnsbton3hSei0bc0V6eaRevUOokAaB7siLBHXNtOU--WZK6rko9hTqj7-YhKXGA_Ksma-yB2B94-AGS7zG5"),
+            QStringLiteral("u1XXGDEa_g&continue=https://developers.example.com/code-assist/auth/auth_success&sarp=1&"),
+            QStringLiteral("authuser")};
+        const QString whole = link.join(QString()), indent(5, QLatin1Char(' '));
+        Term t(1400, 300);
+        t.emu.setHistory(HistoryTypeBuffer(1000));
+        t.td.setFilePathWorkDir(elsewhere);
+        const int lines = t.td.lines();
+        QStringList rows(lines, QString());
+        rows << QStringLiteral("  Please verify your account:");
+        for (const QString& r : link)
+            rows << indent + r;
+        while (rows.size() < 4 * lines)
+            rows << QString();
+        t.show(rows);
+        const int head = t.win->lineCount() - rows.size() + lines;  // the link's first row, counted from the history's
+        t.win->setTrackOutput(false);
+        const auto look = [&](const char* name, int top) {
+            t.win->scrollTo(top);
+            t.win->notifyOutputChanged();
+            t.td.updateImage();
+            QStringList cells;
+            for (int i = 0; i < link.size(); ++i)
+                if (head + i >= top && head + i < top + lines)
+                    cells << QStringLiteral("%1:[5,%2)").arg(head + i - top).arg(5 + link[i].length());
+            const QString want = cells.join(QLatin1Char(' '));
+            check(name, t.win->currentLine() == top && !cells.isEmpty(), QStringLiteral("the scroll"));
+            for (int i = 0; i < link.size(); ++i) {
+                const int row = head + i - top;
+                if (row < 0 || row >= lines)
+                    continue;
+                for (int col : {6, 5 + int(link[i].length()) - 2}) {
+                    const QPointF p = t.at(row, col);
+                    const QString got = t.td.hotSpotTextAt(int(p.x()), int(p.y()));
+                    check(name, got == whole, QStringLiteral("row %1 col %2 got %3").arg(i).arg(col).arg(got));
+                    check(name, t.td.hotSpotTypeAt(int(p.x()), int(p.y())) == int(Filter::HotSpot::Link), QStringLiteral("type"));
+                    const int type = t.hover(row, col);
+                    check(name, type == int(Filter::HotSpot::Link) && t.underline() == want,
+                          QStringLiteral("row %1 col %2 underlined %3 not %4").arg(i).arg(col).arg(t.underline(), want));
+                    QUrl opened;
+                    const auto c = QObject::connect(&t.td, &TerminalDisplay::webLinkActivated, [&](const QUrl& u) { opened = u; });
+                    t.td.activateHotSpotAt(int(p.x()), int(p.y()), QStringLiteral("click-action"));
+                    QObject::disconnect(c);
+                    check(name, opened == QUrl(whole), QStringLiteral("row %1 col %2 opened %3").arg(i).arg(col).arg(opened.toString()));
+                    t.td.clearHoverHotSpot();
+                }
+            }
+        };
+        look("link_whole_on_the_screen", head - 1);
+        look("link_with_its_start_above_the_screen", head + 1);
+        look("link_with_only_its_last_rows_on_the_screen", head + 2);
+        look("link_with_only_its_last_row_on_the_screen", head + 3);
+        look("link_with_its_end_below_the_screen", head + 2 - lines);
+        // Words alone on their rows, with no link above them, are none
+        t.show(QStringList(2 * lines, QStringLiteral("     authuser")));
+        t.win->scrollTo(t.win->lineCount() - lines);
+        t.win->notifyOutputChanged();
+        t.td.updateImage();
+        const QPointF p = t.at(0, 7);
+        check("words_under_no_link_are_no_link", t.td.hotSpotTypeAt(int(p.x()), int(p.y())) == 0);
+    }
+
+    // --- The same link in a pane too narrow for some of its rows: the terminal
+    // wraps the end of those to the left edge, as "n&" here
+    for (int narrow : {0, 1, 2}) {
+        const QString indent(5, QLatin1Char(' '));
+        Term t(1400, 300);
+        t.emu.setHistory(HistoryTypeBuffer(1000));
+        t.td.setFilePathWorkDir(elsewhere);
+        const int columns = t.td.columns(), lines = t.td.lines();
+        const auto fill = [&](QString text, int over) {  // to the pane's width and `over` more
+            while (text.length() < columns - 5 + over)
+                text.append(QStringLiteral("aZ3_x-9Q").at(text.length() % 8));
+            return text;
+        };
+        // 0: a row in the middle; 1: the first row; 2: every row but the last
+        const QStringList link = {
+            narrow == 0 ? QStringLiteral("https://accounts.example.com/v3/signin/continue?plt=")
+                        : fill(QStringLiteral("https://accounts.example.com/v3/signin/continue?plt="), 2),
+            narrow == 2 ? fill(QStringLiteral("AKgnsbton3"), 2) : QStringLiteral("AKgnsbton3hSei0bc0V6eaRevUOokAaB7siLBHX"),
+            narrow == 1 ? QStringLiteral("u1XXGDEa_g&continue=https://developers.example.com/auth")
+                        : fill(QStringLiteral("u1XXGDEa_g&continue=https://developers.example.com/auth/"), 2),
+            QStringLiteral("authuser")};
+        const QString whole = link.join(QString());
+        QByteArray bytes;
+        for (int i = 0; i < lines; ++i)
+            bytes += "\r\n";
+        bytes += "  Please verify your account:\r\n";
+        for (const QString& r : link)
+            bytes += (indent + r).toUtf8() + "\r\n";
+        for (int i = 0; i < 2 * lines; ++i)
+            bytes += "\r\n";
+        t.showBytes(bytes);
+        QVector<QPair<int, int>> rows;  // the link's rows as the terminal holds them
+        for (const QString& r : link) {
+            const int over = 5 + int(r.length()) - columns;
+            rows.append({5, over > 0 ? columns : 5 + int(r.length())});
+            if (over > 0)
+                rows.append({0, over});
+        }
+        const int head = t.win->lineCount() - 1 - 2 * lines - int(rows.size());
+        t.win->setTrackOutput(false);
+        for (int off = -1; off < rows.size(); ++off) {  // rows of it above the screen
+            t.win->scrollTo(head + off);
+            t.win->notifyOutputChanged();
+            t.td.updateImage();
+            QStringList cells;
+            for (int i = qMax(0, off); i < rows.size(); ++i)
+                cells << QStringLiteral("%1:[%2,%3)").arg(i - off).arg(rows[i].first).arg(rows[i].second);
+            const QString want = cells.join(QLatin1Char(' '));
+            for (int i = qMax(0, off); i < rows.size(); ++i) {
+                for (int col : {rows[i].first, rows[i].second - 1}) {
+                    const QPointF p = t.at(i - off, col);
+                    const QString got = t.td.hotSpotTextAt(int(p.x()), int(p.y()));
+                    const QString where = QStringLiteral("case %1, %2 rows above, row %3 col %4: ").arg(narrow).arg(off).arg(i).arg(col);
+                    check("link_wrapped_by_a_narrow_pane_copied_whole", got == whole, where + got);
+                    const int type = t.hover(i - off, col);
+                    check("link_wrapped_by_a_narrow_pane_underlined_whole",
+                          type == int(Filter::HotSpot::Link) && t.underline() == want,
+                          where + t.underline() + QStringLiteral(" not ") + want);
+                    t.td.clearHoverHotSpot();
+                }
+            }
+        }
     }
 
     // --- Time of a Cmd-hover sweep over a screen of wrapped prose (MEASURED)
