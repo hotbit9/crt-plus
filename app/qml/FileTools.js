@@ -32,13 +32,19 @@ function paneOf(item, tabId) {
              title: owning && owning.paneName ? owning.paneName : item.title, path: item.path, item: item }
 }
 
-/// The pane as FILE_LIST lists it to `requester`: its id and tab, what the
-/// pane says of itself (agentState), and whether it is the requester's.
+/// The pane as FILE_LIST lists it to `requester`: its id and tab, whether it
+/// is the requester's, and what the pane says of itself (agentState). Of one
+/// that is not, its kind alone: which file the person, or another AI tool, has
+/// open is theirs to know, and an id is all FILE_ASK takes.
 function entryOf(pane, requester) {
     var entry = { file: pane.file, tab: pane.tab }
     var state = pane.item.agentState()
-    for (var key in state) entry[key] = state[key]
-    entry.yours = !!requester && pane.openedBy === requester
+    var yours = !!requester && pane.openedBy === requester
+    if (yours)
+        for (var key in state) entry[key] = state[key]
+    else
+        entry.kind = state.kind
+    entry.yours = yours
     return entry
 }
 
@@ -165,6 +171,27 @@ function _given(v) {
 // holds (FilePaneView's agent* take ints).
 function _whole(v, min, max) {
     return typeof v === "number" && Number.isInteger(v) && v >= min && v <= Math.min(max, 2147483647)
+}
+
+// Whether args.current_path is the path of the file the pane shows now, "" for
+// a new one not saved yet; when it is not, the request is answered so here. The
+// person allows an AI tool's call by its arguments, where a pane's id says
+// nothing of the file, so an edit or a save names it too, and goes to no other.
+function _isCurrent(args, pane, env) {
+    var s = env.statuses
+    if (typeof args.current_path !== "string") {
+        env.answer(s.refused, { error: "current_path is required: the path of the file the editor pane shows, as"
+                                       + " file_pane_read gives it, or \"\" for a new file not saved yet" })
+        return false
+    }
+    // An accent can be written in two ways that look the same, and an AI tool
+    // may give back the other one.
+    if (args.current_path.normalize() !== pane.item.path.normalize()) {
+        env.answer(s.failed, { error: "current_path is not the file the editor pane shows now, so nothing was changed:"
+                                      + " file_pane_read says which file it shows" })
+        return false
+    }
+    return true
 }
 
 // The pane as the requester has it now: entryOf, with `extra`'s keys.
@@ -297,7 +324,9 @@ function _close(req, args, pane, env) {
 
 /// FILE_ASK: the person's hand-over dialog for one of their file panes, as
 /// BROWSER_ASK's for a browser pane, with the same rules: one another AI
-/// tool holds is asked for too, the dialog naming that tool.
+/// tool holds is asked for too, the dialog naming that tool. It names the
+/// file as well, so the ask ends when the pane shows another: a yes is never
+/// for a file the dialog did not name.
 function _ask(req, args, pane, env) {
     var s = env.statuses, answer = env.answer, asks = env.asks, limits = env.askLimits
     // The person's own panes are opened by "": nobody asks as them.
@@ -353,11 +382,14 @@ function _ask(req, args, pane, env) {
 
     var askId = "file-" + (++asks.count)
     var seconds = Math.max(1, Math.floor(req.timeoutMs / 1000))
-    var settle, onGone
+    var settle, onGone, onPathChanged
     settle = function(outcome) {
         if (!asks.waiting[askId]) return
         delete asks.waiting[askId]
-        if (outcome !== "gone") item.gone.disconnect(onGone)
+        if (outcome !== "gone") {
+            item.gone.disconnect(onGone)
+            item.pathChanged.disconnect(onPathChanged)
+        }
         env.drop(askId)
         if (outcome === "allow") {
             item.openedBy = req.requester
@@ -372,13 +404,18 @@ function _ask(req, args, pane, env) {
         } else if (outcome === "expired") {
             answer(s.timeout, { error: "the person did not answer within " + seconds
                                        + " seconds, so the editor pane was not handed over" })
+        } else if (outcome === "another file") {
+            answer(s.failed, { error: "the editor pane showed another file before the person answered, so it was"
+                                      + " not handed over" })
         } else {
             answer(s.noPane, { error: "the editor pane was closed while the person decided" })
         }
     }
     onGone = function() { settle("gone") }
+    onPathChanged = function() { settle("another file") }
     asks.waiting[askId] = { requester: req.requester, file: pane.file }
     item.gone.connect(onGone)
+    item.pathChanged.connect(onPathChanged)
     var asker = env.asker(req.requester) || { title: "", program: "" }
     var ai = AiCatalog.aiOfProcess(asker.program)
     var holderAi = holder ? AiCatalog.aiOfProcess(holder.program) : null
@@ -458,9 +495,11 @@ function _show(args, pane, env) {
 /// (FilePaneView::agentEdit). args.to_line left out is args.from_line, a
 /// line replaced, or, for one past the last line, args.from_line - 1: the
 /// text added after the last. Not saved: the pane's text is then modified.
+/// Only while the pane shows the file args.current_path names.
 function _edit(args, pane, env) {
     var s = env.statuses, answer = env.answer
-    var unknown = _unknownKey(args, ["text", "from_line", "to_line", "version"], "editing an editor pane")
+    var unknown = _unknownKey(args, ["current_path", "text", "from_line", "to_line", "version"],
+                              "editing an editor pane")
     if (unknown !== "") {
         answer(s.refused, { error: unknown })
         return
@@ -484,6 +523,7 @@ function _edit(args, pane, env) {
         answer(s.refused, { error: "version must be the version file_pane_read gave" })
         return
     }
+    if (!_isCurrent(args, pane, env)) return
     var from = _given(args.from_line) ? args.from_line : 0
     var to = 0
     if (_given(args.to_line)) {
@@ -503,10 +543,11 @@ function _edit(args, pane, env) {
 
 /// FILE_SAVE: the text written to its file, or to args.path (Save As), over
 /// another file there, or what another program wrote to its own meanwhile,
-/// only with args.replace (FilePaneView::agentSave).
+/// only with args.replace (FilePaneView::agentSave). Only while the pane shows
+/// the file args.current_path names.
 function _save(args, pane, env) {
     var s = env.statuses, answer = env.answer
-    var unknown = _unknownKey(args, ["path", "replace"], "saving an editor pane")
+    var unknown = _unknownKey(args, ["current_path", "path", "replace"], "saving an editor pane")
     if (unknown !== "") {
         answer(s.refused, { error: unknown })
         return
@@ -519,6 +560,7 @@ function _save(args, pane, env) {
         answer(s.refused, { error: "replace must be true or false" })
         return
     }
+    if (!_isCurrent(args, pane, env)) return
     var error = pane.item.agentSave(_given(args.path) ? args.path : "", args.replace === true)
     if (error !== "") {
         answer(s.failed, { error: error })

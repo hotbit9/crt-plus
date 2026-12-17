@@ -23,14 +23,20 @@ function isAction(actions, action) {
     return false
 }
 
-/// A tab as PANE_TAB_LIST lists it to `requester`.
+/// A tab as PANE_TAB_LIST lists it to `requester`. A file pane that is not
+/// the requester's goes without its title, its file's name, which FILE_LIST
+/// leaves out too (FileTools.entryOf); its tab's title can hold that name, so
+/// only the one the person gave the tab is told.
 function entryOf(tab, requester) {
+    var panes = tab.panes.map(function(p) {
+        var yours = !!requester && p.openedBy === requester
+        return { kind: p.kind, id: p.id, title: p.kind === "file" && !yours ? "" : p.title,
+                 opened_by: p.openedBy, yours: yours }
+    })
+    var others = panes.some(function(p) { return p.kind === "file" && !p.yours })
     return {
-        tab: tab.tab, window: tab.window, index: tab.index, window_title: tab.windowTitle, title: tab.title,
-        panes: tab.panes.map(function(p) {
-            return { kind: p.kind, id: p.id, title: p.title, opened_by: p.openedBy,
-                     yours: !!requester && p.openedBy === requester }
-        })
+        tab: tab.tab, window: tab.window, index: tab.index, window_title: tab.windowTitle,
+        title: others ? tab.customTitle : tab.title, panes: panes
     }
 }
 
@@ -41,8 +47,8 @@ function entryOf(tab, requester) {
 ///   statuses       sessionManager.browserStatuses()
 ///   answer(status, result)  answers the request (once)
 ///   tabs()         every window's tabs of panes alone, as [{ tab, index,
-///                  window, windowTitle, title, panes: [{ kind, id, title,
-///                  openedBy, item }] }] (main.qml _paneTabs)
+///                  window, windowTitle, title, customTitle, panes: [{ kind,
+///                  id, title, openedBy, item }] }] (main.qml _paneTabs)
 ///   tabOf(sessionId)  the id of the tab a session runs in, or null
 ///   tabValues      sessionManager.tabActionValues(): the facts and limits
 ///                  TabActions reads

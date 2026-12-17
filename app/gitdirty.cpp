@@ -49,6 +49,11 @@ constexpr int kReapWaitMs = 2000;
 constexpr qint64 kGitLookupMs = 60000;
 // A work tree not asked for in this long goes first when room is needed.
 constexpr qint64 kStaleMs = 60000;
+// What is kept of a setting git lists: enough for its scope and how it begins.
+constexpr qsizetype kMaxLineStart = 64;
+
+using Clock = std::chrono::steady_clock;
+using Output = std::function<void(const char *data, ssize_t size)>;
 
 bool isExecutableFile(const QString &path)
 {
@@ -71,27 +76,36 @@ void reap(pid_t pid)
     }).detach();
 }
 
-// Reads what is in the pipe now, keeping none of it. A line of
-// `git status --porcelain` is a change, unless it starts with "#" (a
-// "## branch" line, which this command is never asked for). Returns false at
-// the end of the pipe or on an error.
-bool readSome(int fd, bool &lineStart, bool &dirty)
+// Passes on what is in the pipe now. Returns false at the end of the pipe or
+// on an error.
+bool readSome(int fd, const Output &output)
 {
     char buf[4096];
     for (;;) {
         const ssize_t got = ::read(fd, buf, sizeof(buf));
         if (got > 0) {
-            for (ssize_t i = 0; i < got && !dirty; ++i) {
-                if (lineStart && buf[i] != '#')
-                    dirty = true;
-                lineStart = buf[i] == '\n';
-            }
+            output(buf, got);
             continue;
         }
         if (got < 0 && errno == EINTR)
             continue;
         return got < 0 && errno == EAGAIN;
     }
+}
+
+// Whether a setting makes `git status` start a program of the repository's
+// choosing: a filter, or an extension of git-lfs, which the person's own LFS
+// filter runs. `line` is the start of one listed by `git config --list
+// --show-scope --name-only`: "scope<TAB>name". The person's own settings are
+// theirs to choose; any other scope is taken for the repository's.
+bool startsProgram(const QByteArray &line)
+{
+    const qsizetype tab = line.indexOf('\t');
+    const QByteArray scope = line.left(tab);
+    if (scope == "system" || scope == "global" || scope == "command")
+        return false;
+    const QByteArray name = line.mid(tab + 1).toLower();
+    return name.startsWith("filter.") || name.startsWith("lfs.extension.");
 }
 
 } // namespace
@@ -132,12 +146,19 @@ std::vector<std::string> GitDirty::gitEnvironment()
         "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
         "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE",
         "GIT_PREFIX", "GIT_OPTIONAL_LOCKS", "GIT_TERMINAL_PROMPT",
+        // `git config` alone reads it, and would not list the repository's.
+        "GIT_CONFIG",
     };
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
     for (const char *name : dropped)
         env.remove(QString::fromLatin1(name));
     env.insert(QStringLiteral("GIT_OPTIONAL_LOCKS"), QStringLiteral("0"));
     env.insert(QStringLiteral("GIT_TERMINAL_PROMPT"), QStringLiteral("0"));
+    // A missing object is not fetched: the repository says how to reach its
+    // remote, and with what program. An older git does not know the first of
+    // these; the second, an empty list of protocols, leaves its fetch none.
+    env.insert(QStringLiteral("GIT_NO_LAZY_FETCH"), QStringLiteral("1"));
+    env.insert(QStringLiteral("GIT_ALLOW_PROTOCOL"), QStringLiteral(""));
     std::vector<std::string> out;
     const QStringList list = env.toStringList();
     out.reserve(list.size());
@@ -146,15 +167,13 @@ std::vector<std::string> GitDirty::gitEnvironment()
     return out;
 }
 
-GitDirty::Outcome GitDirty::check(const QString &git, const QString &workTree, int timeoutMs,
-                                  const std::vector<std::string> &env, const std::atomic_bool *cancel)
+// Runs git with `argv` (its path first, a null last) and passes on what it
+// prints. Clean when it ended without an error, whatever it printed.
+static GitDirty::Outcome runGit(const std::vector<const char *> &argv, const std::vector<std::string> &env,
+                                Clock::time_point deadline, const std::atomic_bool *cancel,
+                                const Output &output)
 {
-    if (git.isEmpty() || workTree.isEmpty())
-        return Outcome::Failed;
-    const QByteArray gitPath = QFile::encodeName(git);
-    const QByteArray tree = QFile::encodeName(workTree);
-    const char *const argv[] = {gitPath.constData(), "-C", tree.constData(),
-                                "--no-optional-locks", "status", "--porcelain", nullptr};
+    using GitDirty::Outcome;
     std::vector<char *> envp;
     envp.reserve(env.size() + 1);
     for (const std::string &entry : env)
@@ -176,8 +195,8 @@ GitDirty::Outcome GitDirty::check(const QString &git, const QString &workTree, i
     posix_spawn_file_actions_adddup2(&actions, fds[1], STDOUT_FILENO);
     posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
 
-    // A process group of its own, so a kill reaches what git starts (a status
-    // per submodule); no other descriptor of this process; the signals this
+    // A process group of its own, so a kill reaches what git starts (the
+    // person's LFS filter, say); no other descriptor of this process; the signals this
     // process ignores or blocks (SIGPIPE) back to their defaults.
     posix_spawnattr_t attributes;
     posix_spawnattr_init(&attributes);
@@ -195,7 +214,7 @@ GitDirty::Outcome GitDirty::check(const QString &git, const QString &workTree, i
 
     pid_t pid = 0;
     const int err = ::posix_spawn(&pid, argv[0], &actions, &attributes,
-                                  const_cast<char *const *>(argv), envp.data());
+                                  const_cast<char *const *>(argv.data()), envp.data());
     posix_spawnattr_destroy(&attributes);
     posix_spawn_file_actions_destroy(&actions);
     ::close(fds[1]);
@@ -204,10 +223,6 @@ GitDirty::Outcome GitDirty::check(const QString &git, const QString &workTree, i
         return Outcome::Failed;
     }
 
-    using Clock = std::chrono::steady_clock;
-    const Clock::time_point deadline = Clock::now() + std::chrono::milliseconds(std::max(0, timeoutMs));
-    bool lineStart = true;
-    bool dirty = false;
     bool open = true;
     Outcome stopped = Outcome::TimedOut;
     // git status prints only once it has looked at everything, so it is read
@@ -226,7 +241,7 @@ GitDirty::Outcome GitDirty::check(const QString &git, const QString &workTree, i
             pollfd p{fds[0], POLLIN, 0};
             const int n = ::poll(&p, 1, int(std::min<long long>(left, kPollMs)));
             if (n > 0)
-                open = readSome(fds[0], lineStart, dirty);
+                open = readSome(fds[0], output);
             else if (n < 0 && errno != EINTR)
                 open = false;
         } else {
@@ -237,10 +252,8 @@ GitDirty::Outcome GitDirty::check(const QString &git, const QString &workTree, i
         if (w == pid || (w < 0 && errno == ECHILD)) {
             // It ended. What it wrote last may still be in the pipe.
             if (open)
-                readSome(fds[0], lineStart, dirty);
+                readSome(fds[0], output);
             ::close(fds[0]);
-            if (dirty)
-                return Outcome::Dirty;
             // ECHILD: reaped elsewhere, its exit status unknown.
             if (w == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0)
                 return Outcome::Clean;
@@ -252,6 +265,58 @@ GitDirty::Outcome GitDirty::check(const QString &git, const QString &workTree, i
     ::kill(pid, SIGKILL);
     reap(pid);
     return stopped;
+}
+
+GitDirty::Outcome GitDirty::check(const QString &git, const QString &workTree, int timeoutMs,
+                                  const std::vector<std::string> &env, const std::atomic_bool *cancel)
+{
+    if (git.isEmpty() || workTree.isEmpty())
+        return Outcome::Failed;
+    const QByteArray gitPath = QFile::encodeName(git);
+    const QByteArray tree = QFile::encodeName(workTree);
+    const Clock::time_point deadline = Clock::now() + std::chrono::milliseconds(std::max(0, timeoutMs));
+
+    // Only the names of the settings: their values can hold passwords.
+    QByteArray line;
+    bool unsafe = false;
+    const Outcome listed = runGit({gitPath.constData(), "-C", tree.constData(), "config", "--list",
+                                   "--show-scope", "--name-only", nullptr}, env, deadline, cancel,
+                                  [&](const char *data, ssize_t size) {
+        for (ssize_t i = 0; i < size; ++i) {
+            if (data[i] == '\n') {
+                unsafe = unsafe || startsProgram(line);
+                line.clear();
+            } else if (line.size() < kMaxLineStart) {
+                line.append(data[i]);
+            }
+        }
+    });
+    if (listed != Outcome::Clean)
+        return listed;
+    if (unsafe || startsProgram(line))
+        return Outcome::Failed;
+
+    // The file monitor can be any program, and looking inside a submodule runs
+    // git with the settings of that repository, which were not listed. Renames
+    // are not looked for: that can need objects a partial clone lacks.
+    // A line is a change, unless it starts with "#" (a "## branch" line, which
+    // this command is never asked for).
+    bool lineStart = true;
+    bool dirty = false;
+    const Outcome ended = runGit({gitPath.constData(), "-C", tree.constData(), "-c", "core.fsmonitor=false",
+                                  "--no-optional-locks", "status", "--porcelain", "--no-renames",
+                                  "--ignore-submodules=dirty", nullptr}, env, deadline, cancel,
+                                 [&](const char *data, ssize_t size) {
+        for (ssize_t i = 0; i < size && !dirty; ++i) {
+            if (lineStart && data[i] != '#')
+                dirty = true;
+            lineStart = data[i] == '\n';
+        }
+    });
+    // A change it listed counts, also when it then ended with an error.
+    if (dirty && (ended == Outcome::Clean || ended == Outcome::Failed))
+        return Outcome::Dirty;
+    return ended;
 }
 
 GitDirtyChecker::GitDirtyChecker()

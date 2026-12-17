@@ -61,6 +61,22 @@ QString launchdSocketDir()
         QStringLiteral("crt-plus-%1").arg(getuid()));
 }
 
+// Whether the daemon's socket folder is this user's; made when it is missing.
+// Another account can make it first, as /tmp is open to all: the pid and the
+// socket in it are then not our daemon's, and one started now would refuse the
+// folder and exit, for launchd to start it over and over.
+bool socketDirIsOurs()
+{
+    const int dir = diagnostic::open_directory(launchdSocketDir().toStdString());
+    if (dir < 0) {
+        qWarning().noquote() << "DaemonLauncher:" << launchdSocketDir()
+                             << "is not a folder of this user; leaving the session daemon alone";
+        return false;
+    }
+    close(dir);
+    return true;
+}
+
 QString launchdDomain()
 {
     return QStringLiteral("gui/%1").arg(getuid());
@@ -634,6 +650,9 @@ QString DaemonLauncher::pidFilePath()
 
 void DaemonLauncher::cleanupStaleDaemon()
 {
+    if (!socketDirIsOurs())
+        return;
+
     // Try to kill the old daemon via PID file
     QString pidPath = pidFilePath();
     if (QFile::exists(pidPath)) {
@@ -682,11 +701,14 @@ bool DaemonLauncher::isDaemonRunning()
 
     QLocalSocket socket;
     socket.connectToServer(path);
-    if (socket.waitForConnected(500)) {
-        socket.disconnectFromServer();
-        return true;
-    }
-    return false;
+    if (!socket.waitForConnected(500))
+        return false;
+    // Another account may be the one listening (socketDirIsOurs)
+    uid_t uid;
+    gid_t gid;
+    const bool ours = getpeereid(static_cast<int>(socket.socketDescriptor()), &uid, &gid) == 0 && uid == getuid();
+    socket.disconnectFromServer();
+    return ours;
 }
 
 QString DaemonLauncher::daemonBinaryPath()
@@ -705,6 +727,9 @@ bool DaemonLauncher::launchDaemon(const QStringList &extraArgs)
 {
     QString binPath = daemonBinaryPath();
     if (binPath.isEmpty())
+        return false;
+
+    if (!socketDirIsOurs())
         return false;
 
     if (!registerLaunchdService(binPath, extraArgs))
@@ -745,6 +770,10 @@ void DaemonLauncher::stopDaemon()
 
 bool DaemonLauncher::restartDaemon(const QStringList &extraArgs)
 {
+    // Asked before anything is stopped, as none could be started again
+    if (!socketDirIsOurs())
+        return false;
+
     qWarning() << "DaemonLauncher: restarting the daemon to start it with" << extraArgs;
 
     // Stop the running daemon

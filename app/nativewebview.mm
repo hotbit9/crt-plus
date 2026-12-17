@@ -49,6 +49,7 @@
 
 #import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
+#import <objc/runtime.h>
 
 // Console entries kept until consoleMessages() collects them. Bounded, so a
 // page that logs in a loop while nobody reads cannot grow without limit.
@@ -95,14 +96,18 @@ static const int ViewportSettleMs = 1000;
 static const int MaxDialogTextForAi = 10000;
 static const int MaxDialogTextInError = 1000;
 static const int MaxDialogTextShown = 1000;
-// As much of an address as an error of SAVE's quotes: a data: one holds all of
+// As much of an address as an action's result quotes: a data: one holds all of
 // its file.
-static const int MaxAddressInError = 200;
-// A file chooser the page asks for this soon after an AI tool's action that
-// ran its code ended is taken as that action's doing, unless the person
-// clicked or typed in the page since: a page may act on a click for about
-// this long (WebKit's transient activation).
+static const int MaxAddressInResult = 200;
+// A file chooser or another app the page asks for this soon after an AI tool's
+// action that ran its code ended is taken as that action's doing, unless the
+// person clicked or typed in the page since: a page may act on a click for
+// about this long (WebKit's transient activation).
 static const int AiGestureMs = 5000;
+// The question whether a page may open another app takes no Open this soon
+// after it shows: a page can have it come up between the two clicks of a
+// double-click.
+static const int AppQuestionHoldMs = 500;
 // fillPasswords waits this long at most, looking this often, for the page's
 // field to be the text input AppKit's AutoFill fills: WebKit makes it so a
 // moment after the field takes the focus (58 ms, measured).
@@ -596,6 +601,23 @@ struct NativeWebView::FileChooser
     quint64 sheetSerial = 0;
 };
 
+// The question whether the page may open an address in another app. The page
+// does not wait for the answer: it was refused the address, and stays.
+struct NativeWebView::AppQuestion
+{
+    ~AppQuestion()
+    {
+        [address release];
+        [alert release];
+        [sheetParent release];
+    }
+
+    // Retained, as is the window the alert is a sheet on, nil until it shows.
+    NSURL *address = nil;
+    NSAlert *alert = nil;
+    NSWindow *sheetParent = nil;
+};
+
 // A dialog of `kind` with the page's `message`, named after the host of the
 // frame that opened it. The caller sets its handler.
 static NativeWebView::PageDialog *newPageDialog(NativeWebView::PageDialog::Kind kind, NSString *message,
@@ -612,20 +634,82 @@ static NativeWebView::PageDialog *newPageDialog(NativeWebView::PageDialog::Kind 
 static QVariant toVariant(id obj);
 static id fromVariant(const QVariant &value);
 
+// What sends a navigation of the page on to its next address, kept on it: the
+// address it last went to, whose server may redirect it, or NSNull while it is
+// a load the item itself has just started (NativeWebView::load).
+@interface WKNavigation (CRTSentFrom)
+@property (nonatomic, retain) id crtSentFrom;
+@end
+
+@implementation WKNavigation (CRTSentFrom)
+- (id)crtSentFrom
+{
+    return objc_getAssociatedObject(self, @selector(crtSentFrom));
+}
+
+- (void)setCrtSentFrom:(id)from
+{
+    objc_setAssociatedObject(self, @selector(crtSentFrom), from, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+@end
+
+// WebKit's own and private: the page's navigation an action is part of, the
+// same from redirect to redirect, nil for a frame's or a new window's, and
+// whether a redirect brought it. Asked for before use.
+@interface WKNavigationAction (CRTRedirect)
+- (WKNavigation *)_mainFrameNavigation;
+- (BOOL)_isRedirect;
+@end
+
+static WKNavigation *pageNavigation(WKNavigationAction *action)
+{
+    return [action respondsToSelector:@selector(_mainFrameNavigation)] ? [action _mainFrameNavigation] : nil;
+}
+
+// The host of the site that asks for the action's address, as WebKit knows it,
+// never as a page words it: of the server that redirected the page there, else
+// of the frame that asks. Empty when it is not known: a redirect in a frame
+// tells who was there before, and a data: page is of no site.
+static QString askingHost(WKNavigationAction *action)
+{
+    id from = pageNavigation(action).crtSentFrom;
+    if ([from isKindOfClass:[NSURL class]])
+        return QString::fromNSString([(NSURL *)from host] ?: @"");
+    if (![action respondsToSelector:@selector(_isRedirect)] || [action _isRedirect])
+        return QString();
+    return QString::fromNSString(action.sourceFrame.securityOrigin.host ?: @"");
+}
+
+// Whether WebKit loads the address itself, as http, https, file, data, about
+// and blob.
+static bool webKitLoads(NSURLRequest *request)
+{
+    NSURL *url = request.URL;
+    return (url && [NSURLConnection canHandleRequest:request]) || [url.scheme isEqualToString:@"blob"];
+}
+
+// Goes ahead, in the pane. WebKit's own and private
+// (_WKNavigationActionPolicyAllowWithoutTryingAppLink): with
+// WKNavigationActionPolicyAllow it gives a web link that was clicked to an
+// installed app that claims the site, as the App Store does apps.apple.com
+// (measured), and nobody is asked.
+static const WKNavigationActionPolicy AllowInPane = WKNavigationActionPolicy(WKNavigationActionPolicyAllow + 2);
+
 // A navigation that is not to the bookmarks manager's scheme, decided as
 // WebKit decides it when no delegate takes it (see the bridge's
-// decidePolicyForNavigationAction); one WebKit does not load itself is given
-// to the app that opens it here.
-static WKNavigationActionPolicy ordinaryNavigationPolicy(WKNavigationAction *action)
+// decidePolicyForNavigationAction), but that a web link stays in the pane
+// (AllowInPane); one WebKit does not load itself is refused, and is another
+// app's to open if the person lets it (NativeWebView::nativeAppAsked).
+static WKNavigationActionPolicy ordinaryNavigationPolicy(NativeWebView *owner, WKNavigationAction *action)
 {
-    NSURLRequest *request = action.request;
-    NSURL *url = request.URL;
     if (!action.targetFrame)
-        return WKNavigationActionPolicyAllow;
-    if ((url && [NSURLConnection canHandleRequest:request]) || [url.scheme isEqualToString:@"blob"])
-        return action.shouldPerformDownload ? WKNavigationActionPolicyDownload : WKNavigationActionPolicyAllow;
-    if (url && !url.isFileURL)
-        [[NSWorkspace sharedWorkspace] openURL:url];
+        return AllowInPane;
+    if (webKitLoads(action.request)) {
+        pageNavigation(action).crtSentFrom = action.request.URL;
+        return action.shouldPerformDownload ? WKNavigationActionPolicyDownload : AllowInPane;
+    }
+    if (owner)
+        owner->nativeAppAsked(action);
     return WKNavigationActionPolicyCancel;
 }
 
@@ -658,12 +742,13 @@ static bool opensInPlace(WKNavigationAction *action, WKWindowFeatures *features)
 // A link with target=_blank, or window.open, in `view`, the pane's page or a
 // window it opened: loaded there, or in a window of its own over `owner`'s
 // pane, which WebKit loads (opensInPlace). Never the bookmarks manager, which
-// no page brings up (the bridge's decidePolicyForNavigationAction). Nil,
+// no page brings up (the bridge's decidePolicyForNavigationAction), nor an
+// address for another app, which needs no window (nativeAppAsked). Nil,
 // refused, makes the page's window.open answer null.
 static WKWebView *newWindowView(NativeWebView *owner, WKWebView *view, WKWebViewConfiguration *configuration,
                                 WKNavigationAction *action, WKWindowFeatures *features)
 {
-    if (action.targetFrame || isBookmarksScheme(action.request.URL))
+    if (action.targetFrame || isBookmarksScheme(action.request.URL) || (owner && owner->nativeAppAsked(action)))
         return nil;
     if (opensInPlace(action, features)) {
         [view loadRequest:action.request];
@@ -896,11 +981,12 @@ static NSArray<NSNotificationName> *windowChanges()
 // link, form, script or refresh to it, a redirect to it, a page's move in its
 // history onto it, a frame of it, a new window on it. A navigation elsewhere
 // is decided as WebKit decides it when no delegate takes it (its
-// NavigationState.mm): a new window's goes ahead; an address WebKit loads
-// itself (http, https, file, data, about, blob) goes ahead, or is downloaded
-// when the page asks for that; any other, as mailto:, is refused and given to
-// the app that opens it, never a file's. WebKit lets a scheme with a handler
-// go ahead too: the one here is the manager's, decided first.
+// NavigationState.mm), but for opening other apps unasked: a new window's goes
+// ahead; an address WebKit loads itself (http, https, file, data, about, blob)
+// goes ahead, or is downloaded when the page asks for that, though an app
+// claims its site; any other, as mailto:, is refused, and the person asked
+// whether the app that opens it may, never a file's. WebKit lets a scheme with
+// a handler go ahead too: the one here is the manager's, decided first.
 - (void)webView:(WKWebView *)view decidePolicyForNavigationAction:(WKNavigationAction *)action
     decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler
 {
@@ -911,7 +997,7 @@ static NSArray<NSNotificationName> *windowChanges()
         decisionHandler(byItem ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
         return;
     }
-    decisionHandler(ordinaryNavigationPolicy(action));
+    decisionHandler(ordinaryNavigationPolicy(owner, action));
 }
 
 // Every response a frame is to show, the page's own and its frames': one with
@@ -2367,6 +2453,28 @@ static void setLoadDelegate(WKWebView *view, id delegate)
         [view _setResourceLoadDelegate:delegate];
 }
 
+// The navigation delegate of a view given up (retireView): its page goes
+// nowhere any more.
+@interface CRTRetiredViewDelegate : NSObject <WKNavigationDelegate>
+@end
+
+@implementation CRTRetiredViewDelegate
+- (void)webView:(WKWebView *)view decidePolicyForNavigationAction:(WKNavigationAction *)action
+    decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler
+{
+    decisionHandler(WKNavigationActionPolicyCancel);
+}
+@end
+
+void retireView(WKWebView *view)
+{
+    static CRTRetiredViewDelegate *const refuses = [[CRTRetiredViewDelegate alloc] init];   // no view retains it
+    view.navigationDelegate = refuses;
+    view.UIDelegate = nil;
+    setLoadDelegate(view, nil);
+    [view stopLoading];
+}
+
 // The CPU time a process has used, in seconds, or -1.
 static double processCpuSeconds(pid_t pid)
 {
@@ -2472,10 +2580,7 @@ NativeWebView::~NativeWebView()
         [m_contentController removeAllUserScripts];
         [m_contentController removeAllContentRuleLists];
         [m_bridge detach];
-        m_webView.navigationDelegate = nil;
-        m_webView.UIDelegate = nil;
-        setLoadDelegate(m_webView, nil);
-        [m_webView stopLoading];
+        retireView(m_webView);
         releaseKeyboard();   // else the window itself is left with the keyboard
         [m_webView removeFromSuperview];
         [m_webView release];
@@ -2540,6 +2645,7 @@ WKNavigation *NativeWebView::load(const QUrl &url)
         } else {
             navigation = [m_webView loadRequest:[NSURLRequest requestWithURL:url.toNSURL()]];
         }
+        navigation.crtSentFrom = [NSNull null];
         return [navigation retain];
     }
 }
@@ -2879,12 +2985,14 @@ void NativeWebView::nativeBecameFirstResponder()
 {
     if (m_tearingDown)
         return;
-    // A dialog the page opened while it did not have the keyboard shows now,
-    // whoever gave it the keyboard. Queued, as is the signal: not inside
-    // AppKit's first-responder change. Both are dropped if the item is
-    // destroyed before they are delivered.
+    // A dialog the page opened, or another app it asked for, while it did not
+    // have the keyboard shows now, whoever gave it the keyboard. Queued, as is
+    // the signal: not inside AppKit's first-responder change. All are dropped
+    // if the item is destroyed before they are delivered.
     if (m_dialog && !m_dialog->sheet)
         QMetaObject::invokeMethod(this, &NativeWebView::showDialogSheet, Qt::QueuedConnection);
+    if (m_appQuestion && !m_appQuestion->sheetParent)
+        QMetaObject::invokeMethod(this, &NativeWebView::showAppQuestion, Qt::QueuedConnection);
     if (m_takingKeyboard)
         return;
     QMetaObject::invokeMethod(this, &NativeWebView::pageFocused, Qt::QueuedConnection);
@@ -3910,6 +4018,9 @@ struct NativeWebView::PendingAction
     // The page asked for a file chooser while it ran, answered with nothing
     // chosen (nativeFileChooserOpened); its result says so.
     bool fileChooserCancelled = false;
+    // The address the page asked another app to open while it ran, clipped
+    // (nativeAppAsked); its result says so.
+    QString otherApp;
     // m_bookmarksVisits as it started.
     quint64 bookmarksVisits = 0;
     // Waiting, with its args, for the page given up to load again
@@ -4198,6 +4309,7 @@ void NativeWebView::finishAction(quint64 id, int status, const QJsonObject &resu
     }
     const QJSValue callback = it->second->callback;
     const bool fileChooserCancelled = it->second->fileChooserCancelled;
+    const QString otherApp = it->second->otherApp;
     const bool inBookmarks = it->second->action != BROWSER_NAVIGATE && sawBookmarks(*it->second);
     if (runsPageCode(it->second->action))
         m_lastAiGestureMs = monotonicMs();
@@ -4214,6 +4326,11 @@ void NativeWebView::finishAction(quint64 id, int status, const QJsonObject &resu
                       QStringLiteral("the page asked for a file chooser while this ran; none was shown, and the page "
                                      "was told nothing was chosen. To give the page files, upload them to its file "
                                      "input"));
+    if (!otherApp.isEmpty())
+        answer.insert(QStringLiteral("other_app"),
+                      QStringLiteral("the page asked to open %1 in another app while this ran; only the person can "
+                                     "allow that. If it is needed, ask them to do this step in the pane")
+                          .arg(otherApp));
     // Nothing an action found or did in the bookmarks manager is told.
     if (inBookmarks) {
         status = BROWSER_REFUSED;
@@ -5201,7 +5318,7 @@ void NativeWebView::startSave(quint64 id, const QVariantMap &args)
     if (in.error.isEmpty() && !address.isEmpty()
         && (!url.isValid() || url.host().isEmpty()
             || (url.scheme() != QLatin1String("http") && url.scheme() != QLatin1String("https"))))
-        in.refuse(QStringLiteral("\"%1\" is not a whole http or https address").arg(clipped(address, MaxAddressInError)));
+        in.refuse(QStringLiteral("\"%1\" is not a whole http or https address").arg(clipped(address, MaxAddressInResult)));
     if (!in.error.isEmpty()) {
         finishAction(id, BROWSER_REFUSED, errorResult(in.error));
         return;
@@ -5346,7 +5463,7 @@ void NativeWebView::saveElement(quint64 id, const QString &selector)
         if (!url || !schemes.contains(scheme)) {
             self->finishAction(id, BROWSER_FAILED, errorResult(
                 QStringLiteral("%1 has the address \"%2\": only an http, https, data or blob address is saved")
-                    .arg(answer.value(QStringLiteral("what")).toString(), clipped(address, MaxAddressInError))));
+                    .arg(answer.value(QStringLiteral("what")).toString(), clipped(address, MaxAddressInResult))));
             return;
         }
         self->saveAddress(id, url);
@@ -5610,6 +5727,7 @@ void NativeWebView::nativePersonInput()
 {
     m_lastPersonInputMs = monotonicMs();
     m_personActed = true;
+    m_mayAskForApp = true;
     guardKeyboard(viewHasKeyboard());
 }
 
@@ -5770,10 +5888,12 @@ void NativeWebView::answerDialog(bool accept, const QString *text, bool fromShee
 }
 
 // Answers the waiting dialog, if any, as Cancel, its sheet ended: before a
-// load, which would wait for it, and as the item goes.
+// load, which would wait for it, and as the item goes. So is the question of
+// the page the load leaves (cancelAppQuestion).
 void NativeWebView::dismissDialog()
 {
     answerDialog(false, nullptr, false);
+    cancelAppQuestion();
 }
 
 QJsonObject NativeWebView::dialogInfo() const
@@ -5804,7 +5924,8 @@ QJsonObject NativeWebView::dialogResult(bool underway) const
 
 // An AI tool's action that can run the page's code is under way, or one ended
 // a moment ago and the person has not clicked or typed in the page since: a
-// file chooser the page asks for now is taken as the tool's doing.
+// file chooser or another app the page asks for now is taken as the tool's
+// doing.
 bool NativeWebView::aiGesture() const
 {
     for (const auto &entry : m_actions) {
@@ -5871,6 +5992,114 @@ void NativeWebView::cancelFileChooser()
         if (chooser->panel)
             [chooser->sheetParent endSheet:chooser->panel returnCode:NSModalResponseCancel];   // finds no chooser
         chooser->answer(nil);
+    }
+}
+
+// ---- other apps the page would open ----------------------------------------
+
+// The question whether the site at `host`, empty when it is not known, may
+// open `address` in `app`: the page's dialog (pageDialogAlert) in words of its
+// own. Return is no shortcut for Open, as the person may be typing in the page
+// when it shows, and Open takes no click yet (showAppQuestion).
+static NSAlert *appQuestionAlert(const QString &host, NSURL *app, NSURL *address)
+{
+    // Finder's name for it, without the .app it may be set to show.
+    NSString *name = [[NSFileManager defaultManager] displayNameAtPath:app.path];
+    if ([name.pathExtension caseInsensitiveCompare:@"app"] == NSOrderedSame)
+        name = name.stringByDeletingPathExtension;
+    NSString *site = host.isEmpty() ? @"A web page" : host.toNSString();
+    NSString *asks = [NSString stringWithFormat:@"It asks %@ to open:\n%@", name, address.absoluteString];
+    NSAlert *alert = pageDialogAlert(host, QString::fromNSString(asks), true);
+    alert.messageText = [NSString stringWithFormat:@"%@ wants to open %@", site, name];
+    NSButton *open = alert.buttons.firstObject;
+    open.title = @"Open";
+    open.keyEquivalent = @"";
+    open.enabled = NO;
+    return alert;
+}
+
+// The page, or a window it opened (CRTWebPopup), goes to an address: whether
+// it is one another app opens, as mailto: or an app's own scheme. The item's
+// own load, as of an address the person typed, is given to that app at once.
+// Any other is asked about (showAppQuestion), a link the person clicked too:
+// the page decides what a click does, and WebKit tells a script's click as
+// theirs (measured). Nothing is asked or opened for an AI tool's doing, nor
+// while another question waits, nor once the person has answered one, until
+// they click or type in the page or load another: else a page could ask until
+// they give in.
+bool NativeWebView::nativeAppAsked(WKNavigationAction *action)
+{
+    NSURL *url = action.request.URL;
+    if (m_tearingDown || !url || url.isFileURL || webKitLoads(action.request))
+        return false;
+    @autoreleasepool {
+        NSWorkspace *workspace = [NSWorkspace sharedWorkspace];
+        if ([pageNavigation(action).crtSentFrom isKindOfClass:[NSNull class]]) {
+            [workspace openURL:url];
+            return true;
+        }
+        NSURL *app = [workspace URLForApplicationToOpenURL:url];
+        if (!app)
+            return false;
+        for (const auto &entry : m_actions)
+            entry.second->otherApp = clipped(QString::fromNSString(url.absoluteString), MaxAddressInResult);
+        if (aiGesture() || m_appQuestion || !m_mayAskForApp)
+            return true;
+        m_appQuestion = new AppQuestion;
+        m_appQuestion->address = [url retain];
+        m_appQuestion->alert = [appQuestionAlert(askingHost(action), app, url) retain];
+    }
+    showAppQuestion();
+    return true;
+}
+
+// The question as a sheet, only while the page, or a window it opened, has the
+// keyboard, as a dialog's (showDialogSheet), and no other sheet is up: one
+// behind that would come up under a click meant for the one in front.
+void NativeWebView::showAppQuestion()
+{
+    AppQuestion *question = m_appQuestion;
+    if (!question || question->sheetParent || m_tearingDown || m_webView.hidden || !pageHasKeyboard())
+        return;
+    @autoreleasepool {
+        NSWindow *window = m_webView.window;
+        if (!window)
+            return;
+        if (window.attachedSheet) {
+            QTimer::singleShot(AppQuestionHoldMs, this, &NativeWebView::showAppQuestion);
+            return;
+        }
+        question->sheetParent = [window retain];
+        NSAlert *alert = question->alert;
+        QPointer<NativeWebView> self(this);
+        [alert beginSheetModalForWindow:window completionHandler:^(NSModalResponse response) {
+            // Ended in code (cancelAppQuestion).
+            if (!self || !self->m_appQuestion || self->m_appQuestion->alert != alert)
+                return;
+            std::unique_ptr<AppQuestion> answered(self->m_appQuestion);
+            self->m_appQuestion = nullptr;
+            self->m_mayAskForApp = false;
+            if (response == NSAlertFirstButtonReturn)
+                [[NSWorkspace sharedWorkspace] openURL:answered->address];
+        }];
+        NSButton *open = alert.buttons.firstObject;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, AppQuestionHoldMs * NSEC_PER_MSEC), dispatch_get_main_queue(),
+                       ^{ open.enabled = YES; });
+    }
+}
+
+// Forgets the question, shown or waiting, its sheet ended as Cancel: before a
+// load of the item's own, as the item leaves its window, and as it goes. The
+// page may ask again, as the person has not answered, or went to another.
+void NativeWebView::cancelAppQuestion()
+{
+    std::unique_ptr<AppQuestion> question(m_appQuestion);
+    m_appQuestion = nullptr;
+    m_mayAskForApp = true;
+    if (!question || !question->sheetParent)
+        return;
+    @autoreleasepool {
+        [question->sheetParent endSheet:question->alert.window returnCode:NSModalResponseAbort];   // finds no question
     }
 }
 
@@ -6328,9 +6557,7 @@ static NSAttributedString *popupAddress(NSURL *url)
     for (NSString *key in popupObservedKeys())
         [m_view removeObserver:self forKeyPath:key context:PopupKVOContext];
     m_view->popup = nil;
-    m_view.navigationDelegate = nil;
-    m_view.UIDelegate = nil;
-    [m_view stopLoading];
+    retireView(m_view);
     [m_view autorelease];
     m_view = nil;
     m_address->popup = nil;
@@ -6380,7 +6607,7 @@ static NSAttributedString *popupAddress(NSURL *url)
         decisionHandler(WKNavigationActionPolicyCancel);
         return;
     }
-    decisionHandler(ordinaryNavigationPolicy(action));
+    decisionHandler(ordinaryNavigationPolicy(owner, action));
 }
 
 - (void)webView:(WKWebView *)view decidePolicyForNavigationResponse:(WKNavigationResponse *)response
@@ -7215,10 +7442,7 @@ void NativeWebView::releasePage(const QImage &picture)
         [m_bridge moveToWebView:view];
         releaseKeyboard();
         old->owner = nullptr;
-        old.navigationDelegate = nil;
-        old.UIDelegate = nil;
-        setLoadDelegate(old, nil);
-        [old stopLoading];
+        retireView(old);
         [old.superview addSubview:view positioned:NSWindowAbove relativeTo:old];
         [old removeFromSuperview];
         [old release];
@@ -7350,9 +7574,11 @@ void NativeWebView::attachToWindow(QQuickWindow *window)
             disconnect(c);
         m_windowConnections.clear();
         // A sheet stays on the window it began on: the dialog waits to show
-        // in the new one, and the file chooser is answered with nothing chosen.
+        // in the new one, and the file chooser is answered with nothing chosen,
+        // as is the question whether another app may open.
         endDialogSheet();
         cancelFileChooser();
+        cancelAppQuestion();
         releaseKeyboard();
         [m_webView removeFromSuperview];
         // The windows the page opened go with it, their sheets answered as

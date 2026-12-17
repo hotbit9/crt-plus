@@ -3,9 +3,12 @@
 // https://github.com/hotbit9
 
 #include "filepaneview.h"
+#include "file_save.h"
 #include "fileexplorer.h"
+#include "nativewebview.h"
 #include "optiongrip.h"
 
+#include <QDeadlineTimer>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -280,14 +283,39 @@ static QString expandedPath(const QString &path)
     return p.isEmpty() ? p : QFileInfo(p).absoluteFilePath();
 }
 
+static FilePaneView::DiskVersion versionOf(const struct stat &st)
+{
+    return {quint64(st.st_ino), qint64(st.st_size),
+            qint64(st.st_mtimespec.tv_sec) * 1000000000LL + qint64(st.st_mtimespec.tv_nsec)};
+}
+
 // The file at `path` as it is on disk now; none when it is not there.
 static std::optional<FilePaneView::DiskVersion> diskVersion(const QString &path)
 {
     struct stat st;
     if (::stat(QFile::encodeName(path).constData(), &st) != 0)
         return std::nullopt;
-    return FilePaneView::DiskVersion{quint64(st.st_ino), qint64(st.st_size),
-                                     qint64(st.st_mtimespec.tv_sec) * 1000000000LL + qint64(st.st_mtimespec.tv_nsec)};
+    return versionOf(st);
+}
+
+// The file at `real` (realPath) opened to be read, `*st` what it was then; nil,
+// `*error` saying why, when it cannot be, or is no regular file. The system
+// itself refuses a symbolic link anywhere on the way: one put there since the
+// path was looked at leads to nothing read here.
+static NSFileHandle *openedFile(const QString &real, struct stat *st, NSError **error)
+{
+    // A pipe put there would hold the app until its other end is opened.
+    const int fd = ::open(QFile::encodeName(real).constData(), O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY);
+    const int problem = fd < 0 || ::fstat(fd, st) != 0 ? errno : S_ISREG(st->st_mode) ? 0 : EFTYPE;
+    if (problem) {
+        if (fd >= 0)
+            ::close(fd);
+        if (error)
+            *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:problem userInfo:nil];
+        return nil;
+    }
+    ::fcntl(fd, F_SETFL, 0);   // a slow disk is waited for
+    return [[[NSFileHandle alloc] initWithFileDescriptor:fd closeOnDealloc:YES] autorelease];
 }
 
 // What tells a file's bytes from others (measured: 3 ms for 10 MB).
@@ -298,12 +326,55 @@ static QByteArray digestOf(NSData *data)
     return digest;
 }
 
+// A link clicked in a file: a web page or a mail address opens in the default
+// app for it, any other address nowhere. macOS would take them all: a file's
+// starts the program it names, and other schemes reach apps that act on them
+// without asking.
+static void openLink(NSURL *url)
+{
+    if ([@[@"http", @"https", @"mailto"] containsObject:url.scheme.lowercaseString ?: @""])
+        [[NSWorkspace sharedWorkspace] openURL:url];
+}
+
+// What `open` gives, run on another thread so that the app waits for it no
+// longer than OpenPatience. Nil when it gives nothing, or not in time, which
+// `*late` then says: what it gives after that goes away.
+static id openedInTime(id (^open)(const QDeadlineTimer &patience), bool *late)
+{
+    NSMutableArray *opened = [NSMutableArray array];
+    const QDeadlineTimer patience(FilePaneView::OpenPatience);
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+        @autoreleasepool {
+            if (id thing = open(patience))
+                [opened addObject:thing];
+        }
+        dispatch_semaphore_signal(done);
+    });
+    const bool ended =
+        dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, FilePaneView::OpenPatience * NSEC_PER_MSEC)) == 0;
+    dispatch_release(done);
+    id thing = ended ? opened.firstObject : nil;
+    *late = !ended || (!thing && patience.hasExpired());
+    return thing;
+}
+
+static QString takesTooLong(const QString &title)
+{
+    return FilePaneView::tr("“%1” takes too long to open: it may be damaged, have very many pages, or be on a "
+                            "slow disk.").arg(title);
+}
+
 // ---- where the lines start -----------------------------------------------------------
 
 namespace {
+std::vector<double> lineShares(NSString *text, NSFont *font);
+double fullestView(const std::vector<double> &shares);
+
 // The index of each line's first character, kept as the text is edited
 // (textStorage:didProcessEditing:), for the line numbers, Go to Line and the
-// line count without a scan of the whole text at each key.
+// line count without a scan of the whole text at each key. With it, what each
+// line takes up, so that an edit has only its own lines looked at (linesFit:).
 class LineIndex
 {
 public:
@@ -320,6 +391,11 @@ public:
         auto last = std::upper_bound(first, m_starts.end(), oldEnd);
         for (auto it = last; it != m_starts.end(); ++it)
             *it = NSUInteger(NSInteger(*it) + delta);
+        if (!m_shares.empty()) {
+            const auto next = m_shares.begin() + (first - m_starts.begin());
+            *(next - 1) = NotKnown;
+            m_shares.insert(m_shares.erase(next, next + (last - first)), middle.size(), NotKnown);
+        }
         const auto at = m_starts.erase(first, last);
         m_starts.insert(at, middle.begin(), middle.end());
     }
@@ -330,6 +406,27 @@ public:
         return NSUInteger(std::upper_bound(m_starts.begin(), m_starts.end(), index) - m_starts.begin()) - 1;
     }
     NSUInteger startOf(NSUInteger line) const { return m_starts[std::min<size_t>(line, m_starts.size() - 1)]; }
+    // Where `line` ends in a text of `length` characters, its newline left out.
+    NSUInteger endOf(NSUInteger line, NSUInteger length) const
+    {
+        return line + 1 < count() ? startOf(line + 1) - 1 : length;
+    }
+    // What each of lines [from, to) of `text` takes up in `font`, looked at
+    // once and kept until the line is edited, or all are forgotten. One that
+    // has \r in it is several to macOS (lineShares): what the fullest view of
+    // those takes up.
+    std::vector<double> shares(NSString *text, NSFont *font, NSUInteger from, NSUInteger to)
+    {
+        m_shares.resize(m_starts.size(), NotKnown);
+        for (NSUInteger line = from; line < to; ++line) {
+            const NSUInteger start = startOf(line);
+            if (m_shares[line] == NotKnown)
+                m_shares[line] = fullestView(
+                    lineShares([text substringWithRange:NSMakeRange(start, endOf(line, text.length) - start)], font));
+        }
+        return {m_shares.begin() + from, m_shares.begin() + to};
+    }
+    void forgetShares() { m_shares.clear(); }
 
 private:
     static void scan(NSString *text, NSUInteger from, NSUInteger length, std::vector<NSUInteger> &out)
@@ -345,7 +442,9 @@ private:
             done += n;
         }
     }
+    static constexpr double NotKnown = -1;
     std::vector<NSUInteger> m_starts{0};
+    std::vector<double> m_shares;   // none until they are asked for
 };
 
 // The column (from 0) character `at` is at in the line starting at
@@ -372,8 +471,14 @@ NSUInteger displayColumn(NSString *text, NSUInteger lineStart, NSUInteger at, in
     return column;
 }
 
+// Between the parts a line too long to show whole is cut in (longLineCuts): to
+// macOS a paragraph's end, so that each is laid out by itself, but no line of
+// its own to the line numbers (LineIndex).
+NSString *const PartSeparator = @"\u2029";
+
 // What the status bar counts: characters (Unicode scalars, line breaks
-// too) and words (runs of what is not white space, as wc counts them).
+// too) and words (runs of what is not white space, as wc counts them), the
+// cuts of a text shown in parts left out.
 struct TextCounts
 {
     qint64 characters = 0;
@@ -387,7 +492,7 @@ inline bool isWhiteSpace(unichar c)
         || c == 0x3000;
 }
 
-TextCounts countText(NSString *text, NSRange range)
+TextCounts countText(NSString *text, NSRange range, bool inParts)
 {
     TextCounts counts;
     unichar buf[16384];
@@ -397,6 +502,8 @@ TextCounts countText(NSString *text, NSRange range)
         [text getCharacters:buf range:NSMakeRange(range.location + done, n)];
         for (NSUInteger i = 0; i < n; ++i) {
             const unichar c = buf[i];
+            if (inParts && c == [PartSeparator characterAtIndex:0])
+                continue;
             if (c < 0xDC00 || c > 0xDFFF)
                 ++counts.characters;
             const bool space = isWhiteSpace(c);
@@ -462,6 +569,135 @@ Indentation detectIndentation(NSString *text)
     }
     out.width = best ? best : 4;
     return out;
+}
+
+// How much of a text that can be shown as it is a line takes up, 1 being all
+// of it, given its characters in turn (add). macOS lays a line out whole,
+// wrapped or not, on the main thread, and several times as a file opens. The
+// time grows with the line's length for characters the font has, but with the
+// square of their number for the others, for tabs, and for what reads from
+// right to left, which is the whole of a line that starts so. It does too for
+// marks and joiners, drawn with the characters about them, but only those
+// that follow one another: two plain characters end such a run.
+struct LineShare
+{
+    static constexpr double PlainMost = 12000000;
+    static constexpr double SlowMost = 25000;
+
+    double plain = 0;
+    double slow = 0;
+    double joined = 0;      // the run of marks and joiners, by weight
+    double ended = 0;       // the runs before it, each squared
+    bool directed = false;  // it had a letter: the first gives it its direction
+    bool leftward = false;
+    bool plainLast = false;
+
+    void add(char32_t c, bool inFont)
+    {
+        const QChar::Direction d = QChar::direction(c);
+        const bool fromRight = d == QChar::DirR || d == QChar::DirAL;
+        leftward = leftward || (fromRight && !directed) || d == QChar::DirRLE || d == QChar::DirRLO || d == QChar::DirRLI;
+        directed = directed || fromRight || d == QChar::DirL;
+        const bool mark = QChar::isMark(c);
+        if (c == 0x034F || c == 0x200D || (mark && c >= 0x0900)) {
+            joined += 8;
+            plainLast = false;
+            return;
+        }
+        plain += mark ? 40 : 1;
+        const bool isSlow = leftward || fromRight || !inFont || c == '\t';
+        slow += isSlow;
+        const bool isPlain = !isSlow && c != ' ';
+        if (isPlain && plainLast) {
+            ended += joined * joined;
+            joined = 0;
+        }
+        plainLast = isPlain;
+    }
+    double share() const
+    {
+        return plain / PlainMost + (slow * slow + joined * joined + ended) / (SlowMost * SlowMost);
+    }
+};
+
+// The most lines a view holds, about: so many that follow one another may take
+// up 1 together, and each line of a text that has more is cut in parts of 1
+// over this.
+constexpr size_t ViewLines = 100;
+
+// `each` is given the characters of `text` in turn: where one is, what it is,
+// and whether `font` has it.
+template <class Each>
+void eachCharacter(NSString *text, NSFont *font, Each each)
+{
+    const auto inFont = (CFCharacterSetRef)font.coveredCharacterSet;
+    const NSUInteger length = text.length;
+    CFStringInlineBuffer buffer;
+    CFStringInitInlineBuffer((CFStringRef)text, &buffer, CFRangeMake(0, CFIndex(length)));
+    for (NSUInteger i = 0; i < length; ++i) {
+        const NSUInteger at = i;
+        char32_t c = CFStringGetCharacterFromInlineBuffer(&buffer, CFIndex(i));
+        if (QChar::isHighSurrogate(c) && i + 1 < length) {
+            const unichar low = CFStringGetCharacterFromInlineBuffer(&buffer, CFIndex(i + 1));
+            if (QChar::isLowSurrogate(low)) {
+                c = QChar::surrogateToUcs4(char16_t(c), low);
+                ++i;
+            }
+        }
+        each(at, c, c < 0x80 || CFCharacterSetIsLongCharacterMember(inFont, c));
+    }
+}
+
+// What each line of `text` takes up in `font`. One ends at \r too, as macOS
+// lays it out: a paste may bring some (writeText).
+std::vector<double> lineShares(NSString *text, NSFont *font)
+{
+    std::vector<double> shares;
+    LineShare line;
+    eachCharacter(text, font, [&](NSUInteger, char32_t c, bool inFont) {
+        if (c == '\n' || c == '\r') {
+            shares.push_back(line.share());
+            line = LineShare();
+        } else {
+            line.add(c, inFont);
+        }
+    });
+    shares.push_back(line.share());
+    return shares;
+}
+
+// The most that ViewLines lines in a row, of those taking up `shares`, take up
+// together: over 1, they are too long to show whole.
+double fullestView(const std::vector<double> &shares)
+{
+    double most = 0, inView = 0;
+    for (size_t i = 0; i < shares.size(); ++i) {
+        inView += shares[i] - (i < ViewLines ? 0 : shares[i - ViewLines]);
+        most = std::max(most, inView);
+    }
+    return most;
+}
+
+// Where the long lines of `text` are cut to show it in `font`; none when it
+// can be shown as it is.
+std::vector<NSUInteger> longLineCuts(NSString *text, NSFont *font)
+{
+    std::vector<NSUInteger> cuts;
+    if (fullestView(lineShares(text, font)) <= 1)
+        return cuts;
+    LineShare part;
+    eachCharacter(text, font, [&](NSUInteger at, char32_t c, bool inFont) {
+        if (c == '\n') {
+            part = LineShare();
+            return;
+        }
+        if (part.share() > 1.0 / ViewLines) {
+            cuts.push_back(at);
+            part = LineShare();
+        }
+        part.add(c, inFont);
+    });
+    return cuts;
 }
 
 // ---- syntax colours ------------------------------------------------------------------
@@ -556,6 +792,11 @@ constexpr NSUInteger LookBack = 65536;
 // At most this many characters past the visible ones, either side, when the
 // lines in view are longer (a minified file on one line).
 constexpr NSUInteger LineCap = 20000;
+// Of a longer line only this many characters either side of the middle of the
+// view, which holds far fewer, get their colours: a colour is far slower to
+// set than to find (measured: 0.5 s to set those of a minified file's 3
+// million characters, 0.05 s to find them).
+constexpr NSUInteger ColourCap = 3000;
 
 QSet<QString> words(const char *list)
 {
@@ -1729,6 +1970,8 @@ void scanCode(const Syntax &sx, const unichar *b, NSUInteger end, int inBlock, s
     NSUInteger codeLineEnd = end;
     bool firstOnLine = true;    // nothing but blanks before `i` on its line
     bool instruction = false;   // the next name is the line's instruction (assembly)
+    NSUInteger marked = 0;      // past the last : { ; or } before `markedTo` (hashColors)
+    NSUInteger markedTo = 0;
     // A line's start, and its columns in the languages that give some a
     // meaning. Where its code starts.
     const auto beginLine = [&](NSUInteger at) -> NSUInteger {
@@ -2036,10 +2279,9 @@ void scanCode(const Syntax &sx, const unichar *b, NSUInteger end, int inBlock, s
             && !(i > lineBegin && isIdentChar(b[i - 1]))) {
             if (c == '#' && (b[i + 1] == '[' || (b[i + 1] == '!' && i + 2 < end && b[i + 2] == '['))) {
                 // #[derive(Debug)] (Rust), #[Attribute] (PHP)
-                const NSUInteger lineEnd = lineEndFrom(b, i, end);
                 NSUInteger to = i + 1;
                 int depth = 0;
-                for (; to < lineEnd; ++to) {
+                for (; to < end && b[to] != '\n'; ++to) {
                     if (b[to] == '[') {
                         ++depth;
                     } else if (b[to] == ']' && --depth == 0) {
@@ -2087,11 +2329,16 @@ void scanCode(const Syntax &sx, const unichar *b, NSUInteger end, int inBlock, s
                 while (digits < end && isHexDigit(b[digits]))
                     ++digits;
                 const NSUInteger count = digits - i - 1;
-                NSUInteger k = i;   // a ':' before it on the line, not after a { ; or }
-                while (k > lineBegin && !QStringLiteral(":{;}").contains(QChar(b[k - 1])))
+                // A ':' before it on the line, not after a { ; or }. Looked for
+                // only back to the '#' before: a line can be full of them.
+                NSUInteger k = i;
+                while (k > markedTo && !QStringLiteral(":{;}").contains(QChar(b[k - 1])))
                     --k;
+                if (k > markedTo)
+                    marked = k;
+                markedTo = i;
                 if ((count == 3 || count == 4 || count == 6 || count == 8)
-                    && !(digits < end && isNameChar(sx, b[digits])) && k > lineBegin && b[k - 1] == ':')
+                    && !(digits < end && isNameChar(sx, b[digits])) && marked > lineBegin && b[marked - 1] == ':')
                     to = digits;
             }
             if (to) {
@@ -2354,6 +2601,7 @@ void scanMarkdown(const unichar *b, NSUInteger end, bool inFence, std::vector<Sp
                     i = d + 2;
                 }
             }
+            NSUInteger close = i;   // the next ']', looked for once: a line can be full of '['
             while (i < lineEnd) {
                 if (b[i] == '`') {
                     NSUInteger stop = i + 1;
@@ -2363,7 +2611,8 @@ void scanMarkdown(const unichar *b, NSUInteger end, bool inFence, std::vector<Sp
                     add(i, stop, String);
                     i = stop;
                 } else if (b[i] == '[') {
-                    NSUInteger close = i + 1;
+                    if (close <= i)
+                        close = i + 1;
                     while (close < lineEnd && b[close] != ']')
                         ++close;
                     if (close + 1 < lineEnd && b[close + 1] == '(') {
@@ -2811,7 +3060,9 @@ static NSString *decodeText(NSData *data, NSStringEncoding *encoding, bool *bom)
     return decode(0, NSISOLatin1StringEncoding);
 }
 
-static Detected detect(const QString &path)
+// What the file at `path` is, by its name and by what is in it, read at `real`,
+// where it is.
+static Detected detect(const QString &path, const QString &real)
 {
     Detected d;
     struct stat st;
@@ -2837,8 +3088,8 @@ static Detected detect(const QString &path)
     [url getResourceValue:&type forKey:NSURLContentTypeKey error:nil];
     if (type)
         d.typeName = QString::fromNSString(type.localizedDescription ?: @"");
-    NSFileHandle *file = [NSFileHandle fileHandleForReadingFromURL:url error:nil];
-    NSData *head = file ? [file readDataUpToLength:65536 error:nil] : nil;
+    NSFileHandle *file = openedFile(real, &st, nullptr);
+    NSData *head = [file readDataUpToLength:65536 error:nil];
     [file closeFile];
     if (!head) {
         d.kind = QStringLiteral("binary");
@@ -2902,7 +3153,8 @@ static Detected detect(const QString &path)
 
 // The font `family` at `size` points, from font file `source` when given (one
 // of the app's resources, ":/...", is not known to macOS: the app hands it to
-// Qt alone), else by its family name; nil when neither is found.
+// Qt alone), else by its family name; macOS's monospaced one when neither is
+// found.
 static NSFont *makeFont(const QString &family, const QString &source, CGFloat size)
 {
     CFArrayRef descriptors = nullptr;
@@ -2935,7 +3187,7 @@ static NSFont *makeFont(const QString &family, const QString &source, CGFloat si
     }
     if (!font && !family.isEmpty())
         font = [[NSFontManager sharedFontManager] fontWithFamily:family.toNSString() traits:0 weight:5 size:size];
-    return font;
+    return font ?: [NSFont monospacedSystemFontOfSize:size weight:NSFontWeightRegular];
 }
 
 // ---- native views ----------------------------------------------------------------------
@@ -3061,6 +3313,31 @@ static NSFont *makeFont(const QString &family, const QString &source, CGFloat si
 }
 @end
 
+// The editor's undo. AppKit names a paste, a cut and a drop also when they were
+// refused (textView:shouldChangeTextInRanges:replacementStrings:), and a name
+// with no edit to it makes a step of its own, that undoes nothing, marks the
+// text changed and ends what there was to redo.
+@interface CRTFileUndoManager : NSUndoManager
+@end
+
+@implementation CRTFileUndoManager
+- (void)setActionName:(NSString *)name
+{
+    if (self.groupingLevel)
+        [super setActionName:name];
+}
+@end
+
+// The editor's layout manager. The syntax colours of what is in view are set
+// as one change of it (highlightVisible): macOS looks up what is in view at
+// each change (measured: 21 s for the colours of long lines of Hindi).
+@interface CRTFileLayoutManager : NSLayoutManager
+{
+@public
+    BOOL colouring;
+}
+@end
+
 // The pictures' clip view: a picture smaller than the pane is centred in it.
 @interface CRTFileCentringClipView : NSClipView
 @end
@@ -3181,7 +3458,7 @@ enum StatusItem {
 /// notices (the file changed on disk, a save that failed), a search bar for
 /// PDFs and pages, the content, of which one shows: the editor, a PDF, a
 /// picture, a page, Quick Look, or a message; and a status bar under it.
-@interface CRTFilePaneHost : NSView <NSTextViewDelegate, NSTextStorageDelegate, WKNavigationDelegate,
+@interface CRTFilePaneHost : NSView <NSTextViewDelegate, NSTextStorageDelegate, WKNavigationDelegate, PDFViewDelegate,
                                      NSSearchFieldDelegate, CRTFileExplorerOwner, CRTOptionGripView>
 {
 @public
@@ -3211,6 +3488,7 @@ enum StatusItem {
     NSTextStorage *storage;
     CRTFileLineRuler *ruler;
     NSUndoManager *undo;
+    BOOL reloading;        // the text is being made the file's, a change at a time (reloadText)
 
     NSView *pdfBox;
     CRTFilePdfView *pdfView;
@@ -3224,6 +3502,7 @@ enum StatusItem {
     BOOL imageFit;
 
     CRTFileWebView *webView;
+    NSURL *waitingPage;                // retained: held back until its rules are there (loadWaitingPage)
 
     QLPreviewView *quickLook;
     NSView *quickLookBox;              // shown for Quick Look: the preview, the catcher over it
@@ -3283,8 +3562,9 @@ enum StatusItem {
 - (void)setFlashAlpha:(CGFloat)alpha;
 - (void)showContent:(NSView *)view;
 - (void)makeText;
-- (BOOL)showPdf:(NSURL *)url;
-- (BOOL)showImage:(NSURL *)url;
+- (BOOL)linesFit:(NSArray<NSString *> *)strings in:(NSArray<NSValue *> *)ranges;
+- (BOOL)showPdf:(NSURL *)url why:(QString *)why;
+- (BOOL)showImage:(NSURL *)url why:(QString *)why;
 - (void)showWeb:(NSURL *)url;
 - (void)showQuickLook:(NSURL *)url;
 - (void)showMessage:(NSString *)text button:(NSString *)button;
@@ -3411,6 +3691,18 @@ enum StatusItem {
         replacementRange:self.selectedRange];
 }
 
+// What is copied, or dragged elsewhere, without the cuts made to show it
+// (longLineCuts).
+- (BOOL)writeSelectionToPasteboard:(NSPasteboard *)pasteboard type:(NSPasteboardType)type
+{
+    const BOOL written = [super writeSelectionToPasteboard:pasteboard type:type];
+    FilePaneView *owner = host ? host->owner : nullptr;
+    NSString *copied = written && owner && owner->shownInParts() ? [pasteboard stringForType:type] : nil;
+    return copied ? [pasteboard setString:[copied stringByReplacingOccurrencesOfString:PartSeparator withString:@""]
+                                  forType:type]
+                  : written;
+}
+
 - (void)keyUp:(NSEvent *)event
 {
     NSView *qtView = host.superview;
@@ -3423,6 +3715,14 @@ enum StatusItem {
 }
 
 CRT_FILE_DROPS_GO_TO_PANE(NSTextView)
+@end
+
+@implementation CRTFileLayoutManager
+- (void)invalidateDisplayForCharacterRange:(NSRange)range
+{
+    if (!colouring)
+        [super invalidateDisplayForCharacterRange:range];
+}
 @end
 
 @implementation CRTFileStatusItem
@@ -3740,6 +4040,7 @@ static const CFTimeInterval ExplorerSlideTime = 0.22;
     [undo release];
     undo = nil;
     pdfView.document = nil;
+    pdfView.delegate = nil;
     if (pdfView)
         pdfView->host = nil;
     [pdfView release];
@@ -3755,12 +4056,13 @@ static const CFTimeInterval ExplorerSlideTime = 0.22;
     [imageScroll release];
     imageScroll = nil;
     if (webView) {
-        webView.navigationDelegate = nil;
+        retireView(webView);
         webView->host = nil;
-        [webView stopLoading];
         [webView release];
         webView = nil;
     }
+    [waitingPage release];
+    waitingPage = nil;
     if (quickLook) {
         [quickLook close];
         [quickLook release];
@@ -3954,6 +4256,8 @@ static const CFTimeInterval ExplorerSlideTime = 0.22;
         } else if (old == imageScroll) {
             imageView.image = nil;
         } else if (old == webView) {
+            [waitingPage release];
+            waitingPage = nil;
             [webView stopLoading];
             [webView loadHTMLString:@"" baseURL:nil];
         } else if (old == quickLookBox) {
@@ -3979,7 +4283,7 @@ static const CFTimeInterval ExplorerSlideTime = 0.22;
 
     storage = [[NSTextStorage alloc] init];
     storage.delegate = self;
-    NSLayoutManager *layout = [[[NSLayoutManager alloc] init] autorelease];
+    NSLayoutManager *layout = [[[CRTFileLayoutManager alloc] init] autorelease];
     // Only what shows is laid out: a file of millions of lines opens at once.
     layout.allowsNonContiguousLayout = YES;
     [storage addLayoutManager:layout];
@@ -4026,7 +4330,7 @@ static const CFTimeInterval ExplorerSlideTime = 0.22;
 
     // An undo of the pane's own: the window's would be shared with every
     // editor in it.
-    undo = [[NSUndoManager alloc] init];
+    undo = [[CRTFileUndoManager alloc] init];
     NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
     [center addObserver:self selector:@selector(undoClosedGroup:) name:NSUndoManagerDidCloseUndoGroupNotification object:undo];
     [center addObserver:self selector:@selector(undoUndid:) name:NSUndoManagerDidUndoChangeNotification object:undo];
@@ -4045,6 +4349,51 @@ static const CFTimeInterval ExplorerSlideTime = 0.22;
 - (NSUndoManager *)undoManagerForTextView:(NSTextView *)view
 {
     return undo;
+}
+
+// Whether the text's lines can still be shown whole (longLineCuts) with
+// `strings` in place of `ranges` of it. Only the lines those are in are looked
+// at: what the ones about them take up is kept from edit to edit (LineIndex).
+- (BOOL)linesFit:(NSArray<NSString *> *)strings in:(NSArray<NSValue *> *)ranges
+{
+    NSString *text = storage.string;
+    NSFont *font = ruler->textFont;
+    const NSUInteger first = lines->lineOf(ranges.firstObject.rangeValue.location);
+    const NSUInteger last = lines->lineOf(NSMaxRange(ranges.lastObject.rangeValue));
+    NSMutableString *edited = [NSMutableString string];   // those lines, as they would be
+    NSUInteger at = lines->startOf(first);
+    for (NSUInteger i = 0; i < ranges.count; ++i) {
+        const NSRange range = ranges[i].rangeValue;
+        [edited appendString:[text substringWithRange:NSMakeRange(at, range.location - at)]];
+        [edited appendString:strings[i]];
+        at = NSMaxRange(range);
+    }
+    [edited appendString:[text substringWithRange:NSMakeRange(at, lines->endOf(last, text.length) - at)]];
+
+    const NSUInteger from = first - std::min<NSUInteger>(first, ViewLines - 1);
+    const NSUInteger to = std::min<NSUInteger>(last + ViewLines, lines->count());
+    std::vector<double> shares = lines->shares(text, font, from, first);
+    for (const std::vector<double> &more : {lineShares(edited, font), lines->shares(text, font, last + 1, to)})
+        shares.insert(shares.end(), more.begin(), more.end());
+    const double full = fullestView(shares);
+    // Too long already, as another font can make them: not longer still.
+    return full <= 1 || full <= fullestView(lines->shares(text, font, from, to));
+}
+
+// Asked before each edit of the text: typed, pasted, dropped, Find's Replace,
+// Format's, an AI tool's. One that would make its lines too long to show whole
+// is refused, all of it, as macOS would hold the app up laying them out. Undo
+// and redo are not: they bring back a text that was shown, and lose their step
+// when refused. Nor is a reload, whose text was looked at whole and may pass
+// the limit on its way.
+- (BOOL)textView:(NSTextView *)view shouldChangeTextInRanges:(NSArray<NSValue *> *)ranges
+    replacementStrings:(NSArray<NSString *> *)strings
+{
+    if (!strings || reloading || undo.isUndoing || undo.isRedoing || [self linesFit:strings in:ranges])
+        return YES;
+    if (owner)
+        owner->nativeEditRefused();
+    return NO;
 }
 
 // As NSDocument counts changes: a group closed (a typing run, a paste, a
@@ -4097,15 +4446,31 @@ static const CFTimeInterval ExplorerSlideTime = 0.22;
     [textView performTextFinderAction:item];
 }
 
-- (BOOL)showPdf:(NSURL *)url
+// NO when it is no PDF, or takes too long to open: `*why` says which.
+- (BOOL)showPdf:(NSURL *)url why:(QString *)why
 {
-    PDFDocument *document = [[[PDFDocument alloc] initWithURL:url] autorelease];
-    if (!document)
+    bool late = false;
+    PDFDocument *document = openedInTime(^id(const QDeadlineTimer &patience) {
+        PDFDocument *opened = [[[PDFDocument alloc] initWithURL:url] autorelease];
+        // Each page is looked up here already: PDFView does so on the main
+        // thread, measured 9 s for 20,000 in one list, and at once for those
+        // Core Graphics has.
+        const size_t pages = opened.pageCount;
+        size_t found = 0;
+        while (found < pages && !patience.hasExpired())
+            CGPDFDocumentGetPage(opened.documentRef, ++found);
+        return found == pages ? opened : nil;
+    }, &late);
+    if (!document) {
+        *why = late ? takesTooLong(owner->title())
+                    : FilePaneView::tr("“%1” could not be opened as a PDF: it may be damaged.").arg(owner->title());
         return NO;
+    }
     if (!pdfBox) {
         pdfBox = [[NSView alloc] initWithFrame:self.bounds];
         pdfView = [[CRTFilePdfView alloc] initWithFrame:self.bounds];
         pdfView->host = self;
+        pdfView.delegate = self;
         pdfView.autoScales = YES;
         pdfView.displayMode = kPDFDisplaySinglePageContinuous;
         pdfView.displaysPageBreaks = YES;
@@ -4127,6 +4492,14 @@ static const CFTimeInterval ExplorerSlideTime = 0.22;
     return YES;
 }
 
+// A link to another page of the PDF does not come here. Without this, PDFKit
+// gives macOS whatever address the link has, and a /Launch action's file.
+- (void)PDFViewWillClickOnLink:(PDFView *)sender withURL:(NSURL *)url
+{
+    (void)sender;
+    openLink(url);
+}
+
 - (void)pdfChanged:(NSNotification *)note
 {
     if (!owner)
@@ -4137,18 +4510,51 @@ static const CFTimeInterval ExplorerSlideTime = 0.22;
         owner->nativeZoomedByHand();
 }
 
-- (BOOL)showImage:(NSURL *)url
+// NO when it is no picture NSImage reads; or one too large (PictureLimit) or
+// that takes too long to open, which `*why` then says. `*why` with YES: an
+// animation shown still.
+- (BOOL)showImage:(NSURL *)url why:(QString *)why
 {
-    NSImage *image = [[[NSImage alloc] initWithContentsOfURL:url] autorelease];
+    const auto tooLarge = [&](const QString &size) {
+        *why = FilePaneView::tr("“%1” is %2: too large to show as a picture.").arg(owner->title(), size);
+        return NO;
+    };
+    const QLocale locale;
+    const qint64 bytes = QFileInfo(owner->path()).size();
+    if (bytes > FilePaneView::PictureLimit)
+        return tooLarge(locale.formattedDataSize(bytes));
+    // Read here first, however slow its disk: only the work the picture itself
+    // makes is timed.
+    [[[NSData alloc] initWithContentsOfURL:url] release];
+    __block bool gif = false, tooMany = false;
+    bool late = false;
+    NSImage *image = openedInTime(^id(const QDeadlineTimer &) {
+        // NSImage's time grows with the square of a file's pages or frames,
+        // except a GIF's, and nothing stops it: measured 31 s for a TIFF of
+        // 10,000 pages, so days for one of a million.
+        if (CGImageSourceRef source = CGImageSourceCreateWithURL((CFURLRef)url, nullptr)) {
+            gif = [(NSString *)CGImageSourceGetType(source) isEqualToString:UTTypeGIF.identifier];
+            tooMany = !gif && CGImageSourceGetCount(source) > 10000;
+            CFRelease(source);
+        }
+        return tooMany ? nil : [[[NSImage alloc] initWithContentsOfURL:url] autorelease];
+    }, &late);
+    if (late || (!image && tooMany)) {
+        *why = takesTooLong(owner->title());
+        return NO;
+    }
     if (!image || image.representations.count == 0)
         return NO;
     // Its size in pixels: the largest of its representations (an icon has
     // several), one pixel a point at Actual Size.
     NSSize pixels = NSZeroSize;
+    NSInteger bits = 8;
     NSInteger frames = 1;
     for (NSImageRep *rep in image.representations) {
-        if (rep.pixelsWide * rep.pixelsHigh > pixels.width * pixels.height)
+        if (rep.pixelsWide * rep.pixelsHigh > pixels.width * pixels.height) {
             pixels = NSMakeSize(rep.pixelsWide, rep.pixelsHigh);
+            bits = std::max<NSInteger>(8, rep.bitsPerSample);
+        }
         if ([rep isKindOfClass:[NSBitmapImageRep class]]) {
             NSNumber *count = [(NSBitmapImageRep *)rep valueForProperty:NSImageFrameCount];
             frames = std::max<NSInteger>(frames, count.integerValue);
@@ -4158,6 +4564,18 @@ static const CFTimeInterval ExplorerSlideTime = 0.22;
         pixels = image.size;
     if (pixels.width < 1 || pixels.height < 1)
         return NO;
+    // Nothing of it is decoded before it is drawn. A small file can hold a
+    // picture of any size.
+    const double decoded = pixels.width * pixels.height * 4 * bits / 8;
+    if (decoded > FilePaneView::PictureLimit)
+        return tooLarge(FilePaneView::tr("%1 × %2 pixels").arg(locale.toString(qRound64(pixels.width)),
+                                                               locale.toString(qRound64(pixels.height))));
+    // Each frame stays decoded once it was shown, except a GIF's: measured
+    // 10 GB for the six frames of a file of 25 MB.
+    const bool still = !gif && decoded * frames > FilePaneView::PictureLimit;
+    if (still)
+        *why = FilePaneView::tr("Shown still: playing its %1 frames would take too much memory.")
+                   .arg(locale.toString(qlonglong(frames)));
     if (!imageScroll) {
         imageScroll = [[NSScrollView alloc] initWithFrame:self.bounds];
         CRTFileCentringClipView *clip = [[[CRTFileCentringClipView alloc] initWithFrame:self.bounds] autorelease];
@@ -4172,7 +4590,6 @@ static const CFTimeInterval ExplorerSlideTime = 0.22;
         imageView = [[CRTFileImageView alloc] initWithFrame:NSZeroRect];
         imageView->host = self;
         imageView.imageScaling = NSImageScaleAxesIndependently;
-        imageView.animates = YES;
         imageView.editable = NO;
         imageScroll.documentView = imageView;
         [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(imageMagnified:)
@@ -4181,6 +4598,7 @@ static const CFTimeInterval ExplorerSlideTime = 0.22;
     image.size = pixels;
     imagePixels = pixels;
     imageFrames = frames;
+    imageView.animates = !still;
     imageView.image = image;
     imageView.frame = NSMakeRect(0, 0, pixels.width, pixels.height);
     [self showContent:imageScroll];
@@ -4278,6 +4696,10 @@ static const CFTimeInterval ExplorerSlideTime = 0.22;
     }
 }
 
+// Shows a file as a page, which runs no script and loads nothing from the
+// network: the file can come from anyone, and opening it would tell them so,
+// with whatever its scripts found out, open other apps, and put a page of
+// theirs in the file's place.
 - (void)showWeb:(NSURL *)url
 {
     if (!webView) {
@@ -4285,28 +4707,93 @@ static const CFTimeInterval ExplorerSlideTime = 0.22;
         // Nothing kept: a file's page shares no cookies or storage with the
         // browser panes.
         config.websiteDataStore = [WKWebsiteDataStore nonPersistentDataStore];
-        config.preferences.javaScriptCanOpenWindowsAutomatically = NO;
+        config.defaultWebpagePreferences.allowsContentJavaScript = NO;
         webView = [[CRTFileWebView alloc] initWithFrame:self.bounds configuration:config];
         webView->host = self;
         webView.navigationDelegate = self;
         webView.allowsMagnification = YES;
     }
-    [webView loadFileURL:url allowingReadAccessToURL:url.URLByDeletingLastPathComponent];
     [self showContent:webView];
+    [waitingPage release];
+    waitingPage = [url retain];
+    [self loadWaitingPage];
 }
 
-// A file's page loads files beside it; a link to anywhere else opens in the
-// default browser, not over the file.
+// The rules that keep a page off the network are compiled once for the app, as
+// the first page is shown. The page waits for them, as one loaded before would
+// have asked for its pictures by then, and is not shown without them.
+- (void)loadWaitingPage
+{
+    static WKContentRuleList *rules = nil;   // retained, for the app's life
+    if (!waitingPage)
+        return;
+    if (rules) {
+        [webView.configuration.userContentController addContentRuleList:rules];
+        [webView loadFileURL:waitingPage allowingReadAccessToURL:waitingPage.URLByDeletingLastPathComponent];
+        [waitingPage release];
+        waitingPage = nil;
+        return;
+    }
+    [[WKContentRuleListStore defaultStore]
+        compileContentRuleListForIdentifier:@"CRTPlusFilePages"
+                     encodedContentRuleList:
+        @"[{\"trigger\":{\"url-filter\":\".*\"},\"action\":{\"type\":\"block\"}},"
+         "{\"trigger\":{\"url-filter\":\"^file:\"},\"action\":{\"type\":\"ignore-previous-rules\"}},"
+         "{\"trigger\":{\"url-filter\":\"^about:\"},\"action\":{\"type\":\"ignore-previous-rules\"}},"
+         "{\"trigger\":{\"url-filter\":\"^data:\"},\"action\":{\"type\":\"ignore-previous-rules\"}},"
+         "{\"trigger\":{\"url-filter\":\"^blob:\"},\"action\":{\"type\":\"ignore-previous-rules\"}}]"
+                          completionHandler:^(WKContentRuleList *list, NSError *error) {
+        @autoreleasepool {
+            if (list && !rules)
+                rules = [list retain];
+            if (rules) {
+                [self loadWaitingPage];
+            } else if (waitingPage) {
+                qWarning("FilePaneView: the rules for a file's page did not compile: %s",
+                         error.localizedDescription.UTF8String);
+                [self showMessage:FilePaneView::tr("“%1” could not be shown as a page: CRT Plus could not block "
+                                                   "what it loads from the internet.")
+                                      .arg(owner->title()).toNSString()
+                           button:@"Show in Finder"];
+            }
+        }
+    }];
+}
+
+// Where a page may go: to a file in its folder or in one in that, and, sent
+// there by the person, to a web page or a mail address, in the default app for
+// it. buttonNumber tells those (a click, Return on a link, the menu's Open
+// Link) from what a page does by itself, a refresh, which has 0 (measured).
 - (void)webView:(WKWebView *)view decidePolicyForNavigationAction:(WKNavigationAction *)action
     decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler
 {
     NSURL *url = action.request.URL;
-    if (action.navigationType == WKNavigationTypeLinkActivated && url && !url.isFileURL) {
-        [[NSWorkspace sharedWorkspace] openURL:url];
-        decisionHandler(WKNavigationActionPolicyCancel);
-        return;
-    }
-    decisionHandler(WKNavigationActionPolicyAllow);
+    const bool inFrame = action.targetFrame && !action.targetFrame.mainFrame;
+    bool allowed = false;
+    if (url.isFileURL)
+        allowed = [self pageMayShow:url.path];
+    else if ([url.absoluteString isEqualToString:@"about:blank"])   // showContent: leaves the view with it
+        allowed = true;
+    else if (inFrame && [url.scheme isEqualToString:@"data"])   // its page is in the file itself
+        allowed = true;
+    else if (action.navigationType == WKNavigationTypeLinkActivated && action.buttonNumber != 0)
+        openLink(url);
+    decisionHandler(allowed ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
+}
+
+// The page itself, or a file in its folder or in one in that, wherever links
+// on the way lead; no folder, and so no app or other package.
+- (bool)pageMayShow:(NSString *)path
+{
+    if (!owner)
+        return false;
+    NSString *page = owner->path().toNSString();
+    NSString *folder = [CRTFileExplorer canonicalPath:page.stringByDeletingLastPathComponent];
+    NSString *real = [CRTFileExplorer canonicalPath:path];
+    struct stat st;
+    return stat(real.fileSystemRepresentation, &st) == 0 && S_ISREG(st.st_mode)
+        && ([real hasPrefix:[folder stringByAppendingString:@"/"]]
+            || [real isEqualToString:[CRTFileExplorer canonicalPath:page]]);
 }
 
 - (void)showQuickLook:(NSURL *)url
@@ -5389,9 +5876,34 @@ QSet<FilePaneView *> &filePaneViews()
 // new file starts.
 const char *const ExplorerRootSetting = "filePanes/explorerRoot";
 
-NSString *canonicalPath(const QString &path)
+// `path` as the person is shown it, their home folder as ~.
+QString shownPath(const QString &path)
 {
-    return [CRTFileExplorer canonicalPath:path.toNSString()];
+    const QString home = QDir::homePath();
+    return path.startsWith(home + QLatin1Char('/')) ? QLatin1Char('~') + path.mid(home.size()) : path;
+}
+
+// Where `path` is, the symbolic links on the way followed; for what is not
+// there, where the folder it would be in is, and the rest of it.
+QString realPath(const QString &path)
+{
+    @autoreleasepool {
+        return QString::fromNSString([CRTFileExplorer canonicalPath:path.toNSString()]);
+    }
+}
+
+// Whether a symbolic link leads `path` to `real`, its realPath. Told from the
+// two alone, as FileSave::check_links tells it from the disk, which can change
+// before it is looked at again: /tmp, /var and /etc, which macOS makes links, are
+// none here either, nor is a name in another case or with its accents written
+// otherwise.
+bool isLinked(const QString &path, const QString &real)
+{
+    @autoreleasepool {
+        NSString *there = real.toNSString(), *said = path.toNSString();
+        return [there caseInsensitiveCompare:said] != NSOrderedSame
+            && [there caseInsensitiveCompare:[@"/private" stringByAppendingString:said]] != NSOrderedSame;
+    }
 }
 
 QString encodingName(unsigned long encoding, bool bom)
@@ -5857,7 +6369,7 @@ void FilePaneView::syncExplorer()
         CRTFileExplorer *explorer = m_host ? m_host->explorer : nil;
         if (m_tearingDown || !m_explorerShown || !explorer)
             return;
-        NSString *file = m_path.isEmpty() ? nil : canonicalPath(m_path);
+        NSString *file = m_path.isEmpty() ? nil : m_realPath.toNSString();
         if (!explorer.root.length) {
             // The folder it was at (a restored pane's) while it holds the
             // file; with no file, that one, else the last any explorer was
@@ -5893,15 +6405,15 @@ void FilePaneView::nativeExplorerOpen(const QString &path, bool beside)
             emit self->openBeside(path);
             return;
         }
-        if (!self->m_path.isEmpty() && QString::fromNSString(canonicalPath(self->m_path)) == path)
-            return;
+        if (self->m_realPath == path && realPath(path) == path)
+            return;   // the file shown, no link put in its place since
         // Save, Don't Save or Cancel first, as for Open; cancelled, the file
         // shown is selected again.
         const int answer = self->askToSave();
         if (!self || self->m_tearingDown)
             return;
         if (answer >= 0)
-            self->openFile(path, 0);
+            self->openForPerson(path);
         else
             self->syncExplorer();
     }, Qt::QueuedConnection);
@@ -5946,26 +6458,20 @@ void FilePaneView::nativeExplorerMoved(const QString &from, const QString &to)
 
 void FilePaneView::followMove(const QString &from, const QString &to)
 {
-    if (m_path.isEmpty())
-        return;
-    QString target;
-    @autoreleasepool {
-        const QString current = QString::fromNSString(canonicalPath(m_path));
-        if (current == from)
-            target = to;
-        else if (current.startsWith(from + QLatin1Char('/')))
-            target = to + current.mid(from.size());
-        else
-            return;
-    }
-    takePath(target);
+    const auto moved = [&](const QString &path) {
+        return path == from || path.startsWith(from + QLatin1Char('/')) ? to + path.mid(from.size()) : path;
+    };
+    const QString current = realPath(m_path), target = moved(current);
+    // Where it is need not have moved with its path: a link to it was renamed.
+    if (target != current && !isElsewhere(current))
+        takePath(target, moved(m_realPath));
 }
 
 // The language, unless one was chosen in the status bar, which stays the
 // text's, and whether there is a preview go by the file's name and what it
 // holds, as when it is opened (detect): found again for another name, not
 // for the same one in another folder.
-void FilePaneView::takePath(const QString &path)
+void FilePaneView::takePath(const QString &path, const QString &real)
 {
     const bool renamed = QFileInfo(path).fileName() != QFileInfo(m_path).fileName();
     const QString languageBefore = m_language;
@@ -5973,11 +6479,12 @@ void FilePaneView::takePath(const QString &path)
     if (m_textLoadedFor == m_path)
         m_textLoadedFor = path;
     m_path = path;
+    m_realPath = real;
     if (m_languageChosen)
         chosenLanguages().insert(path, m_language);
     if (renamed && (m_kind == QLatin1String("text") || m_kind == QLatin1String("web"))) {
         @autoreleasepool {
-            const Detected d = detect(path);
+            const Detected d = detect(path, real);
             if (!m_languageChosen && !d.language.isEmpty())
                 m_language = d.language;
             if (m_kind == QLatin1String("web") && !d.canPreview)
@@ -6045,8 +6552,7 @@ void FilePaneView::applyAppearance(bool text)
         // The status bar: the profile's font, smaller and not zoomed with
         // the text, and its colours.
         const CGFloat statusSize = CGFloat(std::clamp<qreal>(m_fontSize * 0.85, 10, 13));
-        NSFont *statusFont = makeFont(m_fontFamily, m_fontSource, statusSize)
-            ?: [NSFont monospacedSystemFontOfSize:statusSize weight:NSFontWeightRegular];
+        NSFont *statusFont = makeFont(m_fontFamily, m_fontSource, statusSize);
         [h->statusFont release];
         h->statusFont = [statusFont retain];
         [h->statusColor release];
@@ -6062,8 +6568,6 @@ void FilePaneView::applyAppearance(bool text)
             return;
         const CGFloat size = CGFloat(m_fontSize * std::pow(1.1, sharedTextZoom()));
         NSFont *font = makeFont(m_fontFamily, m_fontSource, size);
-        if (!font)
-            font = [NSFont monospacedSystemFontOfSize:size weight:NSFontWeightRegular];
         NSTextView *tv = h->textView;
         NSMutableParagraphStyle *paragraph = [[[NSMutableParagraphStyle alloc] init] autorelease];
         const CGFloat space = [@" " sizeWithAttributes:@{NSFontAttributeName: font}].width;
@@ -6104,6 +6608,7 @@ void FilePaneView::applyAppearance(bool text)
         CRTFileLineRuler *ruler = h->ruler;
         [ruler->textFont release];
         ruler->textFont = [font retain];
+        h->lines->forgetShares();   // which are the font's
         [ruler->numberFont release];
         ruler->numberFont = [[NSFont monospacedDigitSystemFontOfSize:std::max<CGFloat>(9, size * 0.8)
                                                               weight:NSFontWeightRegular] retain];
@@ -6573,8 +7078,7 @@ void FilePaneView::openFile(const QString &path, int line)
     if (full.isEmpty())
         return;
     m_pendingLine = qMax(0, line);
-    m_previewShown = true;
-    load(full, false);
+    load(full, realPath(full), false);
 }
 
 void FilePaneView::newFile()
@@ -6586,9 +7090,10 @@ void FilePaneView::newFile()
         clearNotice(false);
         const bool moved = !m_path.isEmpty();
         m_path.clear();
+        m_realPath.clear();
         m_textLoadedFor.clear();
         m_canPreview = false;
-        m_readOnly = false;
+        m_readOnly = m_inParts = false;
         m_language = QStringLiteral("plain");
         m_encoding = NSUTF8StringEncoding;
         m_bom = false;
@@ -6634,8 +7139,21 @@ bool FilePaneView::chooseAndOpen()
     const QString chosen = FilePanes().chooseFile(m_path.isEmpty() ? QString() : QFileInfo(m_path).absolutePath());
     if (chosen.isEmpty() || !self)
         return false;   // or the pane went meanwhile
-    openFile(chosen, 0);
+    openForPerson(chosen);
     return true;
+}
+
+void FilePaneView::openForPerson(const QString &path)
+{
+    QPointer<FilePaneView> self(this);
+    // Looked up once: what is loaded is what was told from the file shown.
+    const QString full = expandedPath(path), real = realPath(full);
+    if (real != m_realPath)
+        emit personOpenedFile();
+    if (!self || m_tearingDown)
+        return;
+    m_pendingLine = 0;
+    load(full, real, false);
 }
 
 void FilePaneView::nativeDropped(const QStringList &paths)
@@ -6649,37 +7167,40 @@ void FilePaneView::nativeDropped(const QStringList &paths)
     QPointer<FilePaneView> self(this);
     QMetaObject::invokeMethod(this, [self, paths] {
         if (self && self->askToSave() >= 0)
-            self->openFile(paths.first(), 0);
+            self->openForPerson(paths.first());
         if (self && paths.size() > 1)
             emit self->filesDropped(paths.mid(1));
     }, Qt::QueuedConnection);
 }
 
-void FilePaneView::load(const QString &path, bool keepPlace)
+void FilePaneView::load(const QString &path, const QString &real, bool keepPlace)
 {
     @autoreleasepool {
         if (m_zoomTimer->isActive())
             rememberZoom();   // the file shown before's
         unwatch();
         m_diskTimer->stop();
-        const bool moved = path != m_path;
+        const bool moved = path != m_path || real != m_realPath;
         m_path = path;
+        m_realPath = real;
         if (moved)
             emit pathChanged();
         if (!keepPlace) {
+            m_previewShown = true;
             clearNotice(false);   // another file: its own notices, if any
             // The text of the one before goes with it, its edits saved or
             // let go already (askToSave): not this file's, nor its own when
             // it is opened again.
             m_textLoadedFor.clear();
             setModified(false);
-        } else if (m_notice == Notice::Changed || m_notice == Notice::Deleted) {
+        } else if (m_notice == Notice::Changed || m_notice == Notice::Deleted || m_notice == Notice::Reordered) {
             clearNotice();
         }
         m_diskGone = false;
-        m_readOnly = false;
+        if (m_textLoadedFor.isEmpty())
+            m_readOnly = false;   // else as the text kept in the editor is, which could be saved (holdsText)
 
-        const Detected d = detect(path);
+        const Detected d = detect(path, real);
         m_canPreview = d.canPreview;
         m_language = d.language;
         m_languageChosen = false;
@@ -6706,15 +7227,23 @@ void FilePaneView::load(const QString &path, bool keepPlace)
                 [m_host showMessage:why.toNSString() button:@"Show in Finder"];
             }
         } else if (kind == QLatin1String("pdf")) {
-            if (![m_host showPdf:url]) {
+            QString why;
+            if (![m_host showPdf:url why:&why]) {
                 kind = QStringLiteral("binary");
-                [m_host showMessage:tr("“%1” could not be opened as a PDF: it may be damaged.").arg(title()).toNSString()
-                             button:@"Show in Finder"];
+                [m_host showMessage:why.toNSString() button:@"Show in Finder"];
             }
         } else if (kind == QLatin1String("image")) {
-            if (![m_host showImage:url]) {
-                kind = QStringLiteral("quicklook");
-                [m_host showQuickLook:url];
+            QString why;
+            if (![m_host showImage:url why:&why]) {
+                if (why.isEmpty()) {
+                    kind = QStringLiteral("quicklook");
+                    [m_host showQuickLook:url];
+                } else {
+                    kind = QStringLiteral("binary");
+                    [m_host showMessage:why.toNSString() button:@"Show in Finder"];
+                }
+            } else if (!why.isEmpty()) {
+                showNotice(Notice::Message, why, false);
             }
         } else if (kind == QLatin1String("web")) {
             [m_host showWeb:url];
@@ -6971,24 +7500,28 @@ struct FileText
     qint64 size = 0;
     FilePaneView::DiskVersion disk;
     QByteArray digest;
+    std::vector<NSUInteger> cuts;   // longLineCuts: with any, it is not shown as it is
 };
 } // namespace
 
-// The text of the file at `path` (`title` in what goes wrong). False, with
-// `why`, when it cannot be read, is not text or is too large.
-static bool readFileText(const QString &path, const QString &title, FileText *file, QString *why)
+// The text of the file at `real`, where it is (`title` in what goes wrong), to
+// be shown in `font`. False, with `why`, when it cannot be read, is not text or
+// is too large.
+static bool readFileText(const QString &real, const QString &title, NSFont *font, FileText *file, QString *why)
 {
     NSError *error = nil;
-    // Before it is read: changed while it is, it is then not the one read.
-    const std::optional<FilePaneView::DiskVersion> disk = diskVersion(path);
-    if (disk && disk->size > FilePaneView::OpenLimit) {
+    // As it is before it is read: changed while it is, it is then not the one
+    // read.
+    struct stat st;
+    NSFileHandle *opened = openedFile(real, &st, &error);
+    if (opened && st.st_size > FilePaneView::OpenLimit) {
         *why = FilePaneView::tr("“%1” is %2: too large to show as text.")
-                   .arg(title, QLocale().formattedDataSize(disk->size));
+                   .arg(title, QLocale().formattedDataSize(st.st_size));
         return false;
     }
     // Not mapped: another program cutting the file short while it is read
     // here would end the app.
-    NSData *data = [NSData dataWithContentsOfFile:path.toNSString() options:0 error:&error];
+    NSData *data = [opened readDataUpToLength:NSUInteger(st.st_size) error:&error];
     if (!data) {
         *why = FilePaneView::tr("“%1” cannot be read: %2")
                    .arg(title, QString::fromNSString(error.localizedDescription ?: @""));
@@ -7017,19 +7550,33 @@ static bool readFileText(const QString &path, const QString &title, FileText *fi
     file->bom = bom;
     file->ending = ending;
     file->size = qint64(data.length);
-    file->disk = disk.value_or(FilePaneView::DiskVersion());
+    file->disk = versionOf(st);
     file->digest = digestOf(data);
+    file->cuts = longLineCuts(text, font);
     return true;
 }
 
-// The text of the file at m_path in the editor. False, with `why`, when it
-// is not text or is too large.
+// The text of the file at m_path in the editor, its lines in parts when they
+// are too long (longLineCuts): read-only then, as the parts are not the
+// file's. False, with `why`, when it is not text or is too large.
 bool FilePaneView::loadText(bool keepPlace, QString *why)
 {
     FileText file;
-    if (!readFileText(m_path, title(), &file, why))
+    if (!readFileText(m_realPath, title(), makeFont(m_fontFamily, m_fontSource, m_fontSize), &file, why))
         return false;
     NSString *text = file.text;
+    m_inParts = !file.cuts.empty();
+    if (m_inParts) {
+        NSMutableString *parts = [NSMutableString stringWithCapacity:text.length + file.cuts.size()];
+        NSUInteger from = 0;
+        for (NSUInteger at : file.cuts) {
+            [parts appendString:[text substringWithRange:NSMakeRange(from, at - from)]];
+            [parts appendString:PartSeparator];
+            from = at;
+        }
+        [parts appendString:[text substringFromIndex:from]];
+        text = parts;
+    }
     m_encoding = file.encoding;
     m_bom = file.bom;
     m_lineEnding = file.ending;
@@ -7059,7 +7606,7 @@ bool FilePaneView::loadText(bool keepPlace, QString *why)
     // One read again as it grows, read-only before too: the person may have
     // closed the notice.
     const bool knownReadOnly = samePlace && !tv.editable;
-    m_readOnly = file.size > EditableLimit;
+    m_readOnly = file.size > EditableLimit || m_inParts;
     tv.editable = !m_readOnly;
     detectIndent();
     [h showContent:h->textScroll];
@@ -7080,10 +7627,31 @@ bool FilePaneView::loadText(bool keepPlace, QString *why)
             goToLineNumber(m_pendingLine);
     }
     m_pendingLine = 0;
+    const QString reordered = reorderedText();
+    QStringList said;
+    if (!reordered.isEmpty())
+        said << reordered;
     if (m_readOnly && !knownReadOnly)
-        showNotice(Notice::ReadOnly, tr("Opened read-only: the file is over %1.")
-                                         .arg(QLocale().formattedDataSize(EditableLimit)), samePlace);
+        said << (m_inParts ? tr("Opened read-only: its lines are too long to show whole, so they are shown in parts.")
+                           : tr("Opened read-only: the file is over %1.")
+                                 .arg(QLocale().formattedDataSize(EditableLimit)));
+    if (!said.isEmpty())
+        showNotice(reordered.isEmpty() ? Notice::ReadOnly : Notice::Reordered, said.join(QLatin1Char(' ')), samePlace);
+    else if (knownReadOnly && !m_readOnly)
+        clearNotice();   // the one that said it is read-only
     return true;
+}
+
+QString FilePaneView::reorderedText() const
+{
+    // The bidirectional embeddings, overrides and isolates, and their ends.
+    NSMutableCharacterSet *marks = [NSMutableCharacterSet characterSetWithRange:NSMakeRange(0x202A, 5)];
+    [marks addCharactersInRange:NSMakeRange(0x2066, 4)];
+    const NSUInteger first = [m_host->storage.string rangeOfCharacterFromSet:marks].location;
+    if (first == NSNotFound)
+        return QString();
+    return tr("Hidden characters can show parts of this text out of order, first on line %1: a program may read it "
+              "differently.").arg(QLocale().toString(qulonglong(m_host->lines->lineOf(first) + 1)));
 }
 
 void FilePaneView::togglePreview()
@@ -7100,6 +7668,12 @@ void FilePaneView::setPreviewShown(bool on)
 {
     if (!m_canPreview || on == m_previewShown)
         return;
+    // The page is read by its path, which may lead to another file by now: not
+    // shown then, only said.
+    if (on && !followPath(false).isEmpty()) {
+        checkDisk();
+        return;
+    }
     m_previewShown = on;
     @autoreleasepool {
         if (on) {
@@ -7186,6 +7760,11 @@ void FilePaneView::nativeTextChanged()
     }
 }
 
+void FilePaneView::nativeEditRefused()
+{
+    showNotice(Notice::Message, tr("The text was not changed: its lines would be too long to show whole."));
+}
+
 void FilePaneView::nativeUndoStep(int delta)
 {
     if (m_tearingDown)
@@ -7254,11 +7833,7 @@ void FilePaneView::updateStatus()
         if (m_path.isEmpty()) {
             [h setStatusPath:tr("Untitled").toNSString() tip:nil label:tr("File: Untitled, not saved").toNSString()];
         } else {
-            const QString home = QDir::homePath();
-            QString shown = m_path;
-            if (shown.startsWith(home + QLatin1Char('/')))
-                shown = QLatin1Char('~') + shown.mid(home.size());
-            [h setStatusPath:shown.toNSString()
+            [h setStatusPath:shownPath(m_path).toNSString()
                          tip:tr("%1\nDouble-click to show it in Finder.").arg(m_path).toNSString()
                        label:tr("File path: %1").arg(m_path).toNSString()];
         }
@@ -7286,8 +7861,9 @@ void FilePaneView::updateStatus()
             [h setStatus:StatusIndent text:indent.toNSString() brief:nil label:indentLabel.toNSString() menu:YES];
             if (m_readOnly) {
                 [h setStatus:StatusReadOnly text:tr("Read-only").toNSString() brief:nil
-                       label:tr("Read-only: the file is over %1").arg(QLocale().formattedDataSize(EditableLimit))
-                                 .toNSString()
+                       label:(m_inParts ? tr("Read-only: its lines are too long to show whole")
+                                        : tr("Read-only: the file is over %1")
+                                              .arg(QLocale().formattedDataSize(EditableLimit))).toNSString()
                         menu:NO];
             }
         } else if (show && m_kind != QLatin1String("missing")) {
@@ -7373,7 +7949,7 @@ void FilePaneView::updateCaretStatus()
                     const NSRange r = NSIntersectionRange(value.rangeValue, NSMakeRange(0, length));
                     if (!r.length)
                         continue;
-                    const TextCounts c = countText(string, r);
+                    const TextCounts c = countText(string, r, m_inParts);
                     sum.characters += c.characters;
                     sum.words += c.words;
                 }
@@ -7414,7 +7990,7 @@ void FilePaneView::countSoon()
         NSString *string = m_host->storage.string;
         if (string.length <= CountNowLimit) {
             m_countTimer->stop();
-            const TextCounts counts = countText(string, NSMakeRange(0, string.length));
+            const TextCounts counts = countText(string, NSMakeRange(0, string.length), m_inParts);
             m_characters = counts.characters;
             m_words = counts.words;
             m_countedGeneration = m_textGeneration;
@@ -7431,9 +8007,10 @@ void FilePaneView::showCounts()
     @autoreleasepool {
         NSString *copy = [[m_host->storage.string copy] autorelease];
         const quint64 generation = m_textGeneration;
+        const bool inParts = m_inParts;
         QPointer<FilePaneView> self(this);
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-            const TextCounts counts = countText(copy, NSMakeRange(0, copy.length));
+            const TextCounts counts = countText(copy, NSMakeRange(0, copy.length), inParts);
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (!self || self->m_tearingDown || self->m_textGeneration != generation)
                     return;
@@ -7636,6 +8213,27 @@ void FilePaneView::highlightSoon()
     }, Qt::QueuedConnection);
 }
 
+// A glyph of `line`, a line fragment, at most some letters from x: its place
+// guessed from where the glyphs either side are, every other time the one
+// halfway. NSLayoutManager's own glyphIndexForPoint goes through all of them
+// (measured: 0.35 s in a line of 3 million).
+static NSUInteger glyphNear(NSLayoutManager *layout, NSRange line, CGFloat x)
+{
+    NSUInteger low = line.location, high = NSMaxRange(line) - 1;
+    CGFloat lowX = [layout locationForGlyphAtIndex:low].x, highX = [layout locationForGlyphAtIndex:high].x;
+    for (bool guess = true; high - low > 10; guess = !guess) {
+        const double part = guess && highX != lowX ? std::clamp((x - lowX) / (highX - lowX), 0.0, 1.0) : 0.5;
+        const NSUInteger at = low + 1 + NSUInteger(part * (high - low - 2));
+        const CGFloat atX = [layout locationForGlyphAtIndex:at].x;
+        if (std::abs(atX - x) < 100)
+            return at;
+        const bool before = (atX < x) == (lowX < highX);   // a right-to-left line's go down
+        (before ? low : high) = at;
+        (before ? lowX : highX) = atX;
+    }
+    return low;
+}
+
 void FilePaneView::highlightVisible()
 {
     @autoreleasepool {
@@ -7645,7 +8243,7 @@ void FilePaneView::highlightVisible()
             return;
         NSString *string = h->storage.string;
         const NSUInteger length = string.length;
-        NSLayoutManager *layout = tv.layoutManager;
+        auto layout = static_cast<CRTFileLayoutManager *>(tv.layoutManager);
         if (!length)
             return;
         const NSPoint origin = tv.textContainerOrigin;
@@ -7763,11 +8361,28 @@ void FilePaneView::highlightVisible()
         NSColor *colors[StyleCount];
         for (int s = 0; s < StyleCount; ++s)
             colors[s] = s < m_styleColours.size() && m_styleColours[s].isValid() ? nsColor(m_styleColours[s]) : nil;
+        std::vector<NSRange> shown;   // what gets its colours, line by line
+        std::vector<NSRange> *lines = &shown;
+        [layout enumerateLineFragmentsForGlyphRange:glyphs
+                                         usingBlock:^(NSRect rect, NSRect, NSTextContainer *, NSRange line, BOOL *) {
+            if (line.length > 2 * ColourCap) {
+                const NSUInteger middle = glyphNear(layout, line, NSMidX(visible) - NSMinX(rect));
+                line = NSIntersectionRange(line, NSMakeRange(middle > ColourCap ? middle - ColourCap : 0, 2 * ColourCap));
+            }
+            lines->push_back([layout characterRangeForGlyphRange:line actualGlyphRange:nullptr]);
+        }];
+        layout->colouring = YES;
         for (const Span &span : spans) {
-            if (NSColor *color = colors[span.style])
-                [layout addTemporaryAttribute:NSForegroundColorAttributeName value:color
-                            forCharacterRange:NSMakeRange(from + span.at, span.length)];
+            const NSRange place = NSMakeRange(from + span.at, span.length);
+            const auto line = std::partition_point(shown.begin(), shown.end(), [&](const NSRange &r) {
+                return NSMaxRange(r) <= place.location;
+            });
+            NSColor *color = colors[span.style];
+            if (color && line != shown.end() && NSMaxRange(place) > line->location)
+                [layout addTemporaryAttribute:NSForegroundColorAttributeName value:color forCharacterRange:place];
         }
+        layout->colouring = NO;
+        [layout invalidateDisplayForCharacterRange:range];
     }
 }
 
@@ -7799,8 +8414,9 @@ bool FilePaneView::save()
     if (!holdsText())
         return false;
     if (m_readOnly) {
-        showNotice(Notice::Error, tr("The file is open read-only: it is over %1.")
-                                      .arg(QLocale().formattedDataSize(EditableLimit)));
+        showNotice(Notice::Error, m_inParts ? tr("The file is open read-only: its lines are too long to show whole.")
+                                            : tr("The file is open read-only: it is over %1.")
+                                                  .arg(QLocale().formattedDataSize(EditableLimit)));
         return false;
     }
     if (m_path.isEmpty())
@@ -7833,8 +8449,12 @@ bool FilePaneView::saveTo(const QString &target, QString *why)
 {
     if (!writeText(target, why, true))
         return false;
-    if (target != m_path)
-        takePath(target);
+    if (target != m_path) {
+        // An AI tool's is at the place the path says (writeText), whatever link
+        // was put there since.
+        const QString real = realPath(target);
+        takePath(target, why && isLinked(target, real) ? target : real);
+    }
     return true;
 }
 
@@ -7842,14 +8462,17 @@ bool FilePaneView::saveTo(const QString &target, QString *why)
 // something that writing `data` over it would lose. Looked at there, not
 // taken from the notice bar, which comes once the file's events settle. Not
 // one that is gone, nor one only touched or written again as it was: the
-// bytes the text was read from or saved as still, or those of `data`.
+// bytes the text was read from or saved as still, or those of `data`. Another
+// file its path leads to by now is always told.
 bool FilePaneView::changedOnDisk(NSData *data, DiskVersion *now)
 {
     const std::optional<DiskVersion> found = diskVersion(m_path);
     if (!found || *found == m_textDisk)
         return false;
-    if (found->size <= EditableLimit || found->size == qint64(data.length)) {
-        NSData *there = [NSData dataWithContentsOfFile:m_path.toNSString()];
+    const QString real = realPath(m_path);
+    if (!isElsewhere(real) && (found->size <= EditableLimit || found->size == qint64(data.length))) {
+        struct stat st;
+        NSData *there = [openedFile(real, &st, nullptr) readDataToEndOfFileAndReturnError:nil];
         if (there && ([there isEqualToData:data] || digestOf(there) == m_textDigest)) {
             m_textDisk = *found;
             return false;
@@ -7869,10 +8492,18 @@ bool FilePaneView::askToReplace(const DiskVersion &theirs)
     QPointer<FilePaneView> self(this);
     @autoreleasepool {
         NSAlert *alert = [[[NSAlert alloc] init] autorelease];
-        alert.messageText = tr("“%1” was changed elsewhere since you opened it.").arg(title()).toNSString();
-        alert.informativeText = tr("Another program, or another pane, changed the file. If you save anyway, your "
-                                   "version replaces those changes. Reload shows the changed file here in place "
-                                   "of your edits, and Undo brings your edits back.").toNSString();
+        const QString real = realPath(m_path);
+        if (isElsewhere(real)) {
+            alert.messageText = tr("“%1” now leads to another file.").arg(title()).toNSString();
+            alert.informativeText = tr("If you save anyway, your version replaces that file, “%1”. Reload shows it "
+                                       "here in place of your edits, and Undo brings your edits back.")
+                                        .arg(shownPath(real)).toNSString();
+        } else {
+            alert.messageText = tr("“%1” was changed elsewhere since you opened it.").arg(title()).toNSString();
+            alert.informativeText = tr("Another program, or another pane, changed the file. If you save anyway, your "
+                                       "version replaces those changes. Reload shows the changed file here in place "
+                                       "of your edits, and Undo brings your edits back.").toNSString();
+        }
         // Return is Reload, which Undo takes back: what Save Anyway writes
         // over is gone.
         [alert addButtonWithTitle:tr("Reload").toNSString()];
@@ -7887,7 +8518,7 @@ bool FilePaneView::askToReplace(const DiskVersion &theirs)
         }
         if (response == NSAlertFirstButtonReturn) {
             if (diskVersion(m_path))
-                reloadFromDisk();
+                reload();
             else
                 checkDisk();   // deleted meanwhile: the edits are all there is of it
         }
@@ -7950,37 +8581,30 @@ bool FilePaneView::writeText(const QString &target, QString *why, bool replace)
             return askToReplace(theirs) && save();
         }
 
-        // Written where a link leads, its mode kept; written whole beside it
-        // and moved over it, so a failure leaves the file as it was.
-        const QByteArray targetBytes = QFile::encodeName(target);
-        char resolved[PATH_MAX];
-        const QString real = ::realpath(targetBytes.constData(), resolved) ? QFile::decodeName(resolved) : target;
-        const QByteArray realBytes = QFile::encodeName(real);
-        struct stat st;
-        const bool existed = ::stat(realBytes.constData(), &st) == 0;
-        if (existed && ::access(realBytes.constData(), W_OK) != 0) {
+        // Written where a link leads, also when the file it leads to is gone,
+        // but for an AI tool, whose save goes through none (agentSave); written
+        // whole beside it and moved over it, so a failure leaves the file as it
+        // was.
+        const auto links = why ? FileSave::Links::Refuse : FileSave::Links::Follow;
+        const QFileInfo info(target);
+        const QString place = !why && info.isSymLink() && !info.exists() ? info.symLinkTarget() : target;
+        if (info.exists() && !info.isWritable()) {
             const QString said = tr("“%1” cannot be written: you do not have permission. Save As… to keep "
-                                    "the edits elsewhere.").arg(QFileInfo(target).fileName());
+                                    "the edits elsewhere.").arg(info.fileName());
             showNotice(Notice::Error, said);
             if (why)
                 *why = said;
             return false;
         }
-        NSError *error = nil;
-        if (![data writeToFile:real.toNSString() options:NSDataWritingAtomic error:&error]) {
-            const QString said = tr("“%1” was not saved: %2")
-                                     .arg(QFileInfo(target).fileName(),
-                                          QString::fromNSString(error.localizedDescription ?: @""));
+        FileSave file;
+        std::string problem;
+        if (!file.open(QFile::encodeName(place).toStdString(), true, problem, links)
+            || !file.write(data.bytes, data.length, problem) || !file.close(problem) || !file.commit(problem)) {
+            const QString said = tr("“%1” was not saved: %2").arg(info.fileName(), QString::fromStdString(problem));
             showNotice(Notice::Error, said);
             if (why)
                 *why = said;
             return false;
-        }
-        if (existed) {
-            ::chmod(realBytes.constData(), st.st_mode & 07777);
-            if (::chown(realBytes.constData(), st.st_uid, st.st_gid) != 0) {
-                // Another owner's file in a folder of ours: it is ours now.
-            }
         }
         m_encoding = encoding;
         m_bom = bom;
@@ -7990,6 +8614,8 @@ bool FilePaneView::writeText(const QString &target, QString *why, bool replace)
         m_savedCount = m_changeCount;
         setModified(false);
         if (target == m_path) {
+            if (!why)
+                followPath(true);
             rememberDiskState();
             watch();
             if (m_kind == QLatin1String("web"))
@@ -8113,6 +8739,31 @@ void FilePaneView::unwatch()
     unwatchPath(m_watchFolderSource);
 }
 
+bool FilePaneView::isElsewhere(const QString &real) const
+{
+    return isLinked(m_realPath, real) && isLinked(m_path, real);
+}
+
+QString FilePaneView::followPath(bool byPerson)
+{
+    const QString real = realPath(m_path);
+    if (real == m_realPath || !diskVersion(real))
+        return {};   // the same, or gone, to come back where it was
+    if (isElsewhere(real)) {
+        if (!byPerson)
+            return real;
+        emit personOpenedFile();
+    }
+    m_realPath = real;
+    emit pathChanged();
+    return {};
+}
+
+QString FilePaneView::linkedTo() const
+{
+    return isLinked(m_path, m_realPath) ? m_realPath : QString();
+}
+
 void FilePaneView::nativeFileEvent()
 {
     if (m_tearingDown)
@@ -8132,28 +8783,38 @@ void FilePaneView::checkDisk()
     if (m_path.isEmpty() || m_tearingDown)
         return;
     const std::optional<DiskVersion> now = diskVersion(m_path);
-    if (!now) {
-        if (!m_diskGone) {
+    const QString elsewhere = now ? followPath(false) : QString();
+    if (!now || !elsewhere.isEmpty()) {
+        // Said once for nothing there, and for each version of another file.
+        const DiskVersion there = now.value_or(DiskVersion());
+        if (!m_diskGone || !(there == m_diskNoticed)) {
             m_diskGone = true;
-            watch();   // its folder, for it to come back; the file let go
-            showNotice(Notice::Deleted, tr("“%1” was deleted or moved away on disk.").arg(title()));
+            m_diskNoticed = there;
+            watch();   // the folder, for it to come back, and the other file
+            if (now)
+                showNotice(Notice::Changed, tr("“%1” now leads to another file, not opened: %2")
+                                                .arg(title(), shownPath(elsewhere)));
+            else
+                showNotice(Notice::Deleted, tr("“%1” was deleted or moved away on disk.").arg(title()));
         }
         m_diskTimer->start(2000);
         return;
     }
     const bool wasGone = m_diskGone;
-    const bool same = !wasGone && *now == m_disk;
+    m_diskGone = false;
     // A new file in its place, or the one gone back: watched again.
     if (wasGone || now->inode != m_disk.inode || !m_watchSource)
         watch();
-    if (same)
+    if (*now == m_disk) {
+        if (wasGone && (m_notice == Notice::Changed || m_notice == Notice::Deleted))
+            clearNotice();   // back as it was
         return;
+    }
     if (m_modified && holdsText()) {
         // A preview over the edits shows the file as it is there now, loaded
         // once for each version of it.
         if (m_kind != QLatin1String("text") && !(*now == m_diskNoticed))
             reloadShown();
-        m_diskGone = false;
         m_diskNoticed = *now;
         showNotice(Notice::Changed, tr("“%1” changed on disk, and has edits here.").arg(title()));
         return;
@@ -8301,7 +8962,7 @@ void FilePaneView::reloadFromDisk()
     @autoreleasepool {
         const bool text = m_kind == QLatin1String("text");
         if (!(text ? reloadText() : reloadShown())) {
-            load(m_path, true);   // another kind of file now, or it cannot be read
+            load(m_path, m_realPath, true);   // another kind of file now, or it cannot be read
             return;
         }
         // The one behind the preview too, which shows next: read anew then
@@ -8310,8 +8971,11 @@ void FilePaneView::reloadFromDisk()
             m_textLoadedFor.clear();
             setModified(false);
         }
-        if (m_notice == Notice::Changed || m_notice == Notice::Deleted)
+        if (m_notice == Notice::Changed || m_notice == Notice::Deleted || m_notice == Notice::Reordered)
             clearNotice();
+        const QString reordered = holdsText() ? reorderedText() : QString();
+        if (!reordered.isEmpty())
+            showNotice(Notice::Reordered, reordered);
         m_diskGone = false;
         rememberDiskState();
         updateStatus();
@@ -8334,7 +8998,8 @@ bool FilePaneView::reloadText()
         return false;
     FileText file;
     QString why;
-    if (!readFileText(m_path, title(), &file, &why) || file.size > EditableLimit)
+    if (!readFileText(m_realPath, title(), makeFont(m_fontFamily, m_fontSource, m_fontSize), &file, &why)
+        || file.size > EditableLimit || !file.cuts.empty())
         return false;
     NSTextStorage *storage = h->storage;
     // A copy: the storage's string changes with it.
@@ -8372,6 +9037,7 @@ bool FilePaneView::reloadText()
 
         const BOOL busy = [h personIsBusy];
         const QScopedValueRollback acted(h->personActed);   // the caret put back is not the person's
+        const QScopedValueRollback reloading(h->reloading, YES);
         const TextPlace place = textPlace(tv);
 
         crossFade(h->textScroll);
@@ -8432,8 +9098,9 @@ bool FilePaneView::reloadText()
 bool FilePaneView::reloadShown()
 {
     CRTFilePaneHost *h = m_host;
-    const Detected d = detect(m_path);
+    const Detected d = detect(m_path, m_realPath);
     NSURL *url = [NSURL fileURLWithPath:m_path.toNSString()];
+    QString why;
     if (m_kind == QLatin1String("pdf") && d.kind == QLatin1String("pdf") && h->pdfView.document) {
         // The page shown most and where the view's top left is on it (its
         // currentDestination, measured, can be the page before, at a point
@@ -8447,7 +9114,7 @@ bool FilePaneView::reloadShown()
         const BOOL autoScales = pdf.autoScales;
         const CGFloat scale = pdf.scaleFactor;
         crossFade(h->pdfBox);
-        if (![h showPdf:url])
+        if (![h showPdf:url why:&why])
             return false;
         if (!autoScales) {
             pdf.autoScales = NO;
@@ -8467,8 +9134,10 @@ bool FilePaneView::reloadShown()
         const CGFloat magnification = [h imageMagnificationAhead];
         const NSPoint scrolled = h->imageScroll.contentView.bounds.origin;
         crossFade(h->imageScroll);
-        if (![h showImage:url])
+        if (![h showImage:url why:&why])
             return false;
+        if (!why.isEmpty())
+            showNotice(Notice::Message, why);
         h->imageFit = fitted;
         if (fitted) {
             [h fitImage];
@@ -8480,7 +9149,7 @@ bool FilePaneView::reloadShown()
         updateImageInfo();
         return true;
     }
-    if (m_kind == QLatin1String("web") && d.kind == QLatin1String("web") && h->webView) {
+    if (m_kind == QLatin1String("web") && d.kind == QLatin1String("web") && h->shown == h->webView) {
         [h->webView reload];   // where the page was scrolled, as a browser's reload
         return true;
     }
@@ -8500,11 +9169,13 @@ void FilePaneView::nativeNoticeAction(int which)
     QMetaObject::invokeMethod(this, [this, notice, which] {
         if (notice == Notice::Changed) {
             if (which == 1) {
-                reloadFromDisk();   // Reload: the edits there to undo back to
+                reload();   // the edits there to undo back to
             } else {
                 // Keep Mine (or the bar closed): the version of the file it
-                // was about is known, no later one, and the edits stay.
-                m_disk = m_textDisk = m_diskNoticed;
+                // was about is known, no later one, and the edits stay. One of
+                // another file (checkDisk) a save asks about all the same.
+                if (!m_diskGone)
+                    m_disk = m_textDisk = m_diskNoticed;
                 clearNotice();
             }
         } else if (notice == Notice::Deleted && which == 1) {
@@ -8615,6 +9286,8 @@ void FilePaneView::goToLineNumber(int line)
 
 namespace {
 // JSON indented two spaces a level, its tokens as they were, in their order.
+// Null once it is over what the editor edits: the spaces before each line grow
+// with its level, and a small file of deep ones is gigabytes of them.
 QString indentedJson(const QString &text)
 {
     QString out;
@@ -8625,7 +9298,7 @@ QString indentedJson(const QString &text)
         out += QLatin1Char('\n');
         out += QString(depth * 2, QLatin1Char(' '));
     };
-    for (qsizetype i = 0; i < text.size(); ++i) {
+    for (qsizetype i = 0; i < text.size() && out.size() <= FilePaneView::EditableLimit; ++i) {
         const QChar c = text.at(i);
         if (inString) {
             out += c;
@@ -8682,7 +9355,7 @@ QString indentedJson(const QString &text)
             break;
         }
     }
-    return out;
+    return out.size() <= FilePaneView::EditableLimit ? out : QString();
 }
 
 // The place in `text` past the next `end` from `from` on, or past all of it.
@@ -8719,11 +9392,47 @@ qsizetype tagEnd(const QString &text, qsizetype start)
     return i;
 }
 
+// The XML that macOS's parser is given to check `text`: without its XML
+// declaration, its DOCTYPE and the comments around them, and with a DOCTYPE,
+// its references to entities as plain text. The parser expands the entities a
+// DOCTYPE declares, and has no limit: a few hundred bytes of them, each made of
+// others, are gigabytes (NSXMLNodePreserveEntities spares only those in text,
+// not in attributes: measured); and it reads the text in the encoding that the
+// declaration names. Lines keep their numbers.
+QString xmlToCheck(const QString &text)
+{
+    static const QRegularExpression reference(QStringLiteral("&([^\\s&;#<>\"']+);"));
+    QString checked;
+    bool declares = false;
+    qsizetype i = 0;
+    for (qsizetype at; (at = text.indexOf(QLatin1Char('<'), i)) >= 0;) {
+        const QStringView rest = QStringView(text).mid(at);
+        qsizetype end;
+        if (rest.startsWith(QLatin1String("<!--"))) {
+            end = pastNext(text, QLatin1String("-->"), at);
+        } else if (rest.startsWith(QLatin1String("<?"))) {
+            end = pastNext(text, QLatin1String("?>"), at);
+        } else if (rest.startsWith(QLatin1String("<!DOCTYPE"))) {
+            end = tagEnd(text, at);
+            declares = true;
+        } else {
+            break;
+        }
+        checked += QStringView(text).mid(i, at - i);
+        checked += QString(rest.left(end - at).count(QLatin1Char('\n')), QLatin1Char('\n'));
+        i = end;
+    }
+    checked += QStringView(text).mid(i);
+    if (declares)
+        checked.replace(reference, QStringLiteral("\\1"));
+    return checked;
+}
+
 // Well-formed XML indented four spaces a level. Only the blank text between
 // tags changes: the rest is copied, as NSXMLDocument's own output loses or
 // repeats character references and drops the end of a DOCTYPE. An element that
 // holds text, or says xml:space="preserve", is copied whole, since blanks
-// count there.
+// count there. Null once it is over what the editor edits, as indentedJson.
 QString indentedXml(const QString &text)
 {
     enum class Kind { Open, Close, Empty, Text, Blank, Comment, Other };
@@ -8781,8 +9490,12 @@ QString indentedXml(const QString &text)
             else if (token.kind != Kind::Blank)
                 elements.back().hasMarkup = true;
         }
-        if (token.kind == Kind::Open)
+        if (token.kind == Kind::Open) {
+            // Its own end until its closing tag is found: 0 would send the loop
+            // below back to the first token.
+            token.close = tokens.size();
             elements.push_back({tokens.size(), false, preserve.matchView(all.mid(i, token.end - i)).hasMatch()});
+        }
         i = token.end;
         tokens.push_back(token);
     }
@@ -8791,7 +9504,7 @@ QString indentedXml(const QString &text)
     out.reserve(text.size() + text.size() / 4);
     int depth = 0;
     QStringView blank;
-    for (size_t i = 0; i < tokens.size(); ++i) {
+    for (size_t i = 0; i < tokens.size() && out.size() <= FilePaneView::EditableLimit; ++i) {
         const Token &token = tokens[i];
         if (token.kind == Kind::Blank) {
             blank = all.mid(token.start, token.end - token.start);
@@ -8818,7 +9531,7 @@ QString indentedXml(const QString &text)
         }
         out += all.mid(token.start, end - token.start);
     }
-    return out + QLatin1Char('\n');
+    return out.size() <= FilePaneView::EditableLimit ? out + QLatin1Char('\n') : QString();
 }
 
 // Where the JSON parser stopped, from its offset in the UTF-8 bytes: the line
@@ -8858,10 +9571,9 @@ void FilePaneView::formatText()
     if (m_kind != QLatin1String("text") || !m_host->textView || m_readOnly)
         return;
     @autoreleasepool {
-        NSTextView *tv = m_host->textView;
-        NSString *text = m_host->storage.string;
+        const QString source = QString::fromNSString(m_host->storage.string);
+        QString formatted;
         if (m_language == QLatin1String("json")) {
-            const QString source = QString::fromNSString(text);
             const QByteArray utf8 = source.toUtf8();
             QJsonParseError error;
             QJsonDocument::fromJson(utf8, &error);
@@ -8872,22 +9584,29 @@ void FilePaneView::formatText()
                 goToLineNumber(place.first);
                 return;
             }
-            QString formatted = indentedJson(source);
-            if (source.endsWith(QLatin1Char('\n')))
+            formatted = indentedJson(source);
+            if (!formatted.isNull() && source.endsWith(QLatin1Char('\n')))
                 formatted += QLatin1Char('\n');
-            replaceAllUndoably(tv, formatted.toNSString());
         } else if (m_language == QLatin1String("xml")) {
             NSError *error = nil;
             // Only to check it: indentedXml works on the text itself.
-            NSXMLDocument *document = [[[NSXMLDocument alloc] initWithXMLString:text
+            NSXMLDocument *document = [[[NSXMLDocument alloc] initWithXMLString:xmlToCheck(source).toNSString()
                 options:NSXMLNodeLoadExternalEntitiesNever error:&error] autorelease];
             if (!document) {
                 showNotice(Notice::Error, tr("Not formatted: the XML is not valid: %1")
                                               .arg(QString::fromNSString(error.localizedDescription ?: @"")));
                 return;
             }
-            replaceAllUndoably(tv, indentedXml(QString::fromNSString(text)).toNSString());
+            formatted = indentedXml(source);
+        } else {
+            return;
         }
+        if (formatted.isNull()) {
+            showNotice(Notice::Error, tr("Not formatted: indented, the text would be over %1.")
+                                          .arg(QLocale().formattedDataSize(EditableLimit)));
+            return;
+        }
+        replaceAllUndoably(m_host->textView, formatted.toNSString());
     }
 }
 
@@ -9069,6 +9788,7 @@ void FilePaneView::reload()
         checkDisk();   // deleted: the edits are all there is of it
         return;
     }
+    followPath(true);
     reloadFromDisk();
     watch();   // another file may be in its place, its event not here yet
 }
@@ -9106,12 +9826,6 @@ NSUInteger codePoints(NSString *text, NSUInteger from, NSUInteger to)
         at += len;
     }
     return n;
-}
-
-// Where line `line` (from 0) ends, its newline left out.
-NSUInteger lineEndOf(const LineIndex &lines, NSUInteger line, NSUInteger length)
-{
-    return line + 1 < lines.count() ? lines.startOf(line + 1) - 1 : length;
 }
 
 // The character before which column `column` (from 1) of the line
@@ -9222,7 +9936,10 @@ QVariantMap FilePaneView::agentRead(bool withText, int fromLine, int toLine, int
             if (cut > start && CFStringIsSurrogateHighCharacter([text characterAtIndex:cut - 1]))
                 --cut;
         }
-        out.insert(QStringLiteral("text"), QString::fromNSString([text substringWithRange:NSMakeRange(start, cut - start)]));
+        QString read = QString::fromNSString([text substringWithRange:NSMakeRange(start, cut - start)]);
+        if (m_inParts)
+            read.remove(QString::fromNSString(PartSeparator));
+        out.insert(QStringLiteral("text"), read);
         out.insert(QStringLiteral("text_from_line"), qulonglong(from));
         out.insert(QStringLiteral("text_to_line"), qulonglong(truncated && cut > start ? lines.lineOf(cut - 1) + 1 : to));
         out.insert(QStringLiteral("truncated"), truncated);
@@ -9253,7 +9970,7 @@ QString FilePaneView::agentShow(int line, int column, int endLine, int endColumn
         }
         const auto indexAt = [&](int l, int c) {
             const NSUInteger at = NSUInteger(l - 1);
-            return indexOfColumn(text, lines.startOf(at), lineEndOf(lines, at, length), c > 0 ? NSUInteger(c) : 1);
+            return indexOfColumn(text, lines.startOf(at), lines.endOf(at, length), c > 0 ? NSUInteger(c) : 1);
         };
         const QScopedValueRollback acted(h->personActed);   // the caret moved by the AI, not the person
         NSRange selection = NSMakeRange(NSNotFound, 0);
@@ -9275,13 +9992,19 @@ QString FilePaneView::agentShow(int line, int column, int endLine, int endColumn
             NSRange mark = selection;
             if (!mark.length) {
                 const NSUInteger at = lines.lineOf(selection.location);
-                mark = NSMakeRange(lines.startOf(at), lineEndOf(lines, at, length) - lines.startOf(at));
+                mark = NSMakeRange(lines.startOf(at), lines.endOf(at, length) - lines.startOf(at));
             }
             if (mark.length)
                 [tv showFindIndicatorForRange:mark];
         }
     }
     return {};
+}
+
+QString FilePaneView::readOnlyReason() const
+{
+    return m_inParts ? QStringLiteral("its lines are too long to show whole")
+                     : QStringLiteral("it is over %1").arg(QLocale::c().formattedDataSize(EditableLimit));
 }
 
 QVariantMap FilePaneView::agentEdit(const QString &text, int fromLine, int toLine, double version)
@@ -9292,8 +10015,7 @@ QVariantMap FilePaneView::agentEdit(const QString &text, int fromLine, int toLin
     if (m_tearingDown || m_kind != QLatin1String("text") || !tv)
         return fail(notTextForAgent());
     if (m_readOnly)
-        return fail(QStringLiteral("the file is open read-only: it is over %1")
-                        .arg(QLocale::c().formattedDataSize(EditableLimit)));
+        return fail(QStringLiteral("the file is open read-only: ") + readOnlyReason());
     if (!tv.editable)
         return fail(QStringLiteral("the text cannot be edited now"));
     if (version >= 0 && version != double(m_textGeneration))
@@ -9348,6 +10070,8 @@ QVariantMap FilePaneView::agentEdit(const QString &text, int fromLine, int toLin
             }
         }
         const bool changed = ![[old substringWithRange:range] isEqualToString:replacement];
+        if (changed && ![h linesFit:@[replacement] in:@[[NSValue valueWithRange:range]]])
+            return fail(QStringLiteral("the text was not changed: its lines would be too long to show whole"));
         if (changed) {
             // A place after the change moves with its text, one in it goes
             // to its end.
@@ -9426,25 +10150,16 @@ QString FilePaneView::agentSave(const QString &path, bool replace)
     if (m_tearingDown || m_kind != QLatin1String("text") || !m_host->textView)
         return notTextForAgent();
     if (m_readOnly)
-        return QStringLiteral("the file is open read-only: it is over %1, so the pane does not save it")
-            .arg(QLocale::c().formattedDataSize(EditableLimit));
-    QString why;
-    if (path.isEmpty()) {
-        if (m_path.isEmpty())
-            return QStringLiteral("it is a new file, not saved anywhere yet: give path");
-        return writeText(m_path, &why, replace) ? QString() : why;
-    }
-    if (!path.startsWith(QLatin1Char('/')))
-        return QStringLiteral("path must be absolute, starting with /");
-    const QString target = QDir::cleanPath(path);
-    const QFileInfo info(target);
-    if (info.isDir())
-        return QStringLiteral("path is a folder: give the file's path");
-    if (!QFileInfo(info.absolutePath()).isDir())
-        return QStringLiteral("the folder %1 is not there").arg(info.absolutePath());
+        return QStringLiteral("the file is open read-only: %1, so the pane does not save it").arg(readOnlyReason());
+    if (path.isEmpty() && m_path.isEmpty())
+        return QStringLiteral("it is a new file, not saved anywhere yet: give path");
+    // Not through a link: the person allows the call by the path in it.
+    const QString target = QDir::cleanPath(path.isEmpty() ? m_path : path);
     const bool own = target == QDir::cleanPath(m_path);
-    if (info.exists() && !own && !replace)
-        return QStringLiteral("a file is there already: give replace true to write over it");
+    std::string problem;
+    if (!FileSave::check(QFile::encodeName(target).toStdString(), replace || own, problem))
+        return QString::fromStdString(problem);
+    QString why;
     return (own ? writeText(m_path, &why, replace) : saveTo(target, &why)) ? QString() : why;
 }
 
@@ -9454,6 +10169,10 @@ QString FilePaneView::agentReload()
         return QStringLiteral("the pane is closing");
     if (m_path.isEmpty())
         return QStringLiteral("it is a new file, with nothing on disk to read");
+    const QString elsewhere = followPath(false);
+    if (!elsewhere.isEmpty())
+        return QStringLiteral("a symbolic link now leads its path to another file, \"%1\", which was not read")
+            .arg(elsewhere);
     reloadFromDisk();
     return {};
 }

@@ -593,7 +593,7 @@ StackView {
             }
 
             StyledCheckBox {
-                text: qsTr("Let Claude Code use the CRT Plus tools without asking")
+                text: qsTr("Let Claude Code use the harmless CRT Plus tools without asking")
                 Layout.fillWidth: true
                 Layout.topMargin: 8
                 onCheckedChanged: appSettings.aiClaudeToolsAllowed = checked
@@ -607,7 +607,7 @@ StackView {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 opacity: 0.6
-                text: qsTr("When ON, setting the AI tools up also adds the rule mcp__crt-plus to Claude Code's user settings, so Claude Code uses these tools without asking you first each time. What they may do still goes by the switches above. Changing this opens a tab that adds or removes that rule, and changes nothing else.")
+                text: qsTr("When ON, Claude Code does not ask you before it uses the tools that list your tabs and panes and read what is in any of them, read and write notes, pass messages between tabs, name, show and arrange tabs and panes, ask you to hand one over, look at the browser, simulator and editor panes it opened or was handed over, and the like. It asks before it uses the others, such as those that open or close a tab, type in one, save a file or click in a web page, unless its own settings allow them or CRT Plus answers its prompts for you (Permission Prompts, above). What the tools may do still goes by the switches above. Setting the AI tools up adds a rule for each harmless tool to Claude Code's user settings. Changing this opens a tab that adds or removes those rules, and changes nothing else.")
             }
 
             Item { height: 20 }

@@ -34,7 +34,8 @@
 //
 // Two programs share this file so that both keep to the same rules: crtplus, for
 // save_file and the AI tools' settings it is set up in, and the app, for
-// BROWSER_SAVE.
+// BROWSER_SAVE and the files in editor panes. crtplus keeps the paths AI tools give
+// for other things to the rule for links too (check_links).
 //
 // Each call answers whether it could, with `problem` saying why not. One
 // thread at a time, not always the same one.
@@ -45,16 +46,32 @@ public:
     FileSave(const FileSave &) = delete;
     FileSave &operator=(const FileSave &) = delete;
 
+    // What a save does when a symbolic link in `path` leads elsewhere: in its
+    // folders, or the file's own name. /tmp, /var and /etc, which macOS makes
+    // links, are no such links, nor is a name that only differs in case or in
+    // how its accents are written.
+    enum class Links {
+        Refuse,   // Not saved, and `problem` names the place it leads to. For a
+                  // path an AI tool gives: the person allows a call by the path
+                  // in it, so that must be where the file goes.
+        Follow    // Saved where it leads. For a path the person chose.
+    };
+
+    // Whether `path`, which is absolute, is the place it says, as Links::Refuse has
+    // it: not when a symbolic link leads it elsewhere, `problem` then naming where.
+    // For a path an AI tool gives to be shown, read or sent, too.
+    static bool check_links(const std::string &path, std::string &problem);
+
     // Whether a file could be saved at `path`, which is absolute: its folder is
     // there and can be written to, and nothing is there by that name, or, with
-    // `replace`, a regular file that can be written to. Writes nothing.
+    // `replace`, a regular file that can be written to. Links::Refuse. Writes nothing.
     static bool check(const std::string &path, bool replace, std::string &problem);
 
-    // check(), then the new file made. One over a file there gets that file's
+    // What check() looks at, then the new file made. One over a file there gets that file's
     // permissions and attributes, and its owner and group where this user may
-    // give them; a symbolic link is followed to it. A new one gets `mode`, less
-    // the umask.
-    bool open(const std::string &path, bool replace, std::string &problem, mode_t mode = 0666);
+    // give them. A new one gets `mode`, less the umask.
+    bool open(const std::string &path, bool replace, std::string &problem, Links links = Links::Refuse,
+              mode_t mode = 0666);
     bool write(const void *data, size_t size, std::string &problem);
     // Ends the writing: all of it is on the disk.
     bool close(std::string &problem);
@@ -71,7 +88,7 @@ public:
 
 private:
     struct Place;
-    static bool find(const std::string &path, bool replace, Place &place, std::string &problem);
+    static bool find(const std::string &path, bool replace, Links links, Place &place, std::string &problem);
     bool take_attributes(std::string &problem);
 
     int m_fd = -1;

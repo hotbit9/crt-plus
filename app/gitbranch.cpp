@@ -37,6 +37,9 @@ constexpr int kMaxEntries = 256;
 
 QByteArray readSmall(const QString &path)
 {
+    // Opening a pipe would wait for a writer, and this is the GUI thread.
+    if (!QFileInfo(path).isFile())
+        return {};
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly))
         return {};

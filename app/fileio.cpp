@@ -1,9 +1,15 @@
 #include "fileio.h"
+#include "Filter.h"
 #include <QStandardPaths>
 
 FileIO::FileIO()
 {
     m_gitDirty.setOnChanged([this](const QString &workTree) { emit gitDirtyChanged(workTree); });
+}
+
+bool FileIO::openPath(const QString &path)
+{
+    return Konsole::FilePathFilter::openPath(path);
 }
 
 // Reject paths outside the user's home directory to prevent misuse

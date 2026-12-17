@@ -160,12 +160,12 @@ QtObject {
     // _offerAIToolsSetup). Set whichever way the person answered, so it is
     // asked once; the button in Settings > AI stays for later.
     property bool aiToolsSetupOffered: false
-    // Whether Claude Code may use the CRT Plus tools without asking each time:
-    // the permission rule mcp__crt-plus in its user settings, which setting the
-    // AI tools up puts in, or with this off takes out (main.qml
-    // aiToolsSetupCommand). A click on its switch in Settings > AI changes the
-    // rule at once (main.qml applyClaudeToolsPermission); this Mac's alone, so
-    // no paired device moves it.
+    // Whether Claude Code may use the CRT Plus tools that do no harm without
+    // asking each time: a permission rule for each of them in its user settings
+    // (the crtplus helper's mcp.cpp says which), which setting the AI tools up
+    // puts in, or with this off takes out (main.qml aiToolsSetupCommand). A click
+    // on its switch in Settings > AI changes the rules at once (main.qml
+    // applyClaudeToolsPermission); this Mac's alone, so no paired device moves it.
     property bool aiClaudeToolsAllowed: true
     // Which questions an AI tool may answer in another tab, and with what:
     // [{ id, question, answer, enabled }, ...], the person's to edit. Only ticked

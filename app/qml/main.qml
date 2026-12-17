@@ -2000,10 +2000,21 @@ QtObject {
 
     function closeTabInWindow(windowId, tabIndex) {
         var target = findWindowById(windowId)
-        if (!target)
+        if (!target || _holdsUnsavedFile(target, tabIndex))
             return
         // Remote: the client that asked has already confirmed with the user.
         target.closeTab(tabIndex, true)
+    }
+
+    /// Whether a file pane of window `win` has changes not saved: in its tab
+    /// at `tabIndex`, or in any tab without it. A remote client's close that
+    /// would throw them away is not carried out, as an AI tool's is not: the
+    /// person there is shown no file pane, and confirmed only the tab's or the
+    /// window's end. The client waits for no answer, and keeps listing them.
+    function _holdsUnsavedFile(win, tabIndex) {
+        return win.filePanesWithTabs().some(function(f) {
+            return f.file.modified && (tabIndex === undefined || f.tabIndex === tabIndex)
+        })
     }
 
     // Move ONE pane into its own tab, addressed by its daemon session id.
@@ -2058,7 +2069,7 @@ QtObject {
 
     function closeWindowById(windowId) {
         var target = findWindowById(windowId)
-        if (!target)
+        if (!target || _holdsUnsavedFile(target))
             return
         // Remote: confirmed on the client, so onClosing must not prompt here.
         target.closeFromRemote()
@@ -2231,14 +2242,14 @@ QtObject {
 
     // ---- Setting up AI tools --------------------------------------------------
 
-    // The window a setup tab, or one changing Claude Code's rule for the tools,
+    // The window a setup tab, or one changing Claude Code's rules for the tools,
     // is opening in, until that tab has a session id or is gone
     // (_openAIToolsTab); null when none is, and once that window has closed.
     property var _aiToolsSetupWindow: null
 
     /// The command that sets the AI tools up, as Settings > AI shows it and
-    /// openAIToolsSetup runs it: with Claude Code's rule for the CRT Plus
-    /// tools, or taking it out, as appSettings.aiClaudeToolsAllowed says.
+    /// openAIToolsSetup runs it: with Claude Code's rules for the CRT Plus
+    /// tools, or taking them out, as appSettings.aiClaudeToolsAllowed says.
     function aiToolsSetupCommand() {
         return "crtplus install-mcp" + (appSettings.aiClaudeToolsAllowed ? "" : " --no-allow-tools")
     }
@@ -2261,11 +2272,11 @@ QtObject {
                                 qsTr("A tab cannot be opened while panes are being rearranged. Try again in a moment."))
     }
 
-    /// Put Claude Code's rule for the CRT Plus tools in, or take it out, as its
-    /// switch in Settings > AI now stands: a tab titled "Claude Code
+    /// Put Claude Code's rules for the CRT Plus tools in, or take them out, as
+    /// their switch in Settings > AI now stands: a tab titled "Claude Code
     /// Permissions" running `crtplus allow-tools on` or `off`, which changes
-    /// that rule alone. A tab for the reasons openAIToolsSetup gives: its login
-    /// shell has the CLAUDE_CONFIG_DIR the setup had, so the rule lands in the
+    /// those rules alone. A tab for the reasons openAIToolsSetup gives: its login
+    /// shell has the CLAUDE_CONFIG_DIR the setup had, so the rules land in the
     /// settings the hooks are in, and what it did stays on screen. Called on a
     /// click of the switch; the tab opens a moment after the last click, going
     /// by where the switch ended up, so two clicks open one tab, and never
@@ -2336,6 +2347,9 @@ QtObject {
         _aiToolsSetupOfferTimer.stop()
         var answer = nativeAlert.ask(qsTr("Set up AI tools?"),
                                      qsTr("Claude Code, Codex, Copilot CLI, Gemini CLI and Antigravity CLI running in a CRT Plus tab can read and write the notes of their tab and window, and open other tabs to run tasks in.")
+                                     + (appSettings.aiClaudeToolsAllowed
+                                        ? "\n\n" + qsTr("Claude Code may then read your tabs, write notes, pass messages between tabs, and name and arrange tabs without asking you. It asks before it opens or closes a tab, types in one, saves a file or clicks in a web page, unless its own settings allow that. A switch in Settings > AI makes it ask every time.")
+                                        : "")
                                      + "\n\n" + qsTr("Set Up Now opens a tab that sets up the ones it finds on this Mac. To do it later, click Set Up AI Tools in Settings > AI."),
                                      qsTr("Set Up Now"), qsTr("Not Now"))
         if (answer < 0) {

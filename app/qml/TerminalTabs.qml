@@ -539,9 +539,9 @@ Item {
     // session, not by position: positions shift as tabs close, and a close that
     // arrives before the new ones would take the wrong tab.
     //
-    // `fromDevice` as closePaneBySessionId's: a person's close asks nothing
-    // here, but an AI tool's never throws away a file pane's changes not
-    // saved, whoever opened that pane.
+    // Nobody is asked here, so whoever wants the close, a person on a paired
+    // device (`fromDevice`) or an AI tool, a file pane's changes not saved are
+    // never thrown away with the tab: it stays open.
     function closeTabBySessionId(sessionId, fromDevice) {
         if (!sessionId || sessionId.length === 0) return
         for (var i = 0; i < tabsModel.count; i++) {
@@ -550,8 +550,9 @@ Item {
             var leaves = rootPane.allLeaves()
             for (var j = 0; j < leaves.length; j++) {
                 if (leaves[j].terminal && leaves[j].terminal.sessionId === sessionId) {
-                    if (!fromDevice && leaves.some(function(l) { return !!l.fileView && l.fileView.modified })) {
-                        sessionManager.refuseCloseUnsaved(sessionId)
+                    if (leaves.some(function(l) { return !!l.fileView && l.fileView.modified })) {
+                        // Only an AI tool waits for an answer.
+                        if (!fromDevice) sessionManager.refuseCloseUnsaved(sessionId)
                         return
                     }
                     closeTab(i, true)       // asked for by a client allowed to: no prompt
@@ -803,8 +804,8 @@ Item {
     /// The panes of the tab at `index` handed over to an AI tool, as
     /// [{ session, ownerTitle }] in pane order: each terminal that `handovers`,
     /// the daemon's list (sessionManager.handovers), names, and each browser,
-    /// simulator, Android or file pane its header marks (SplitPane.handedOver),
-    /// whose session is "". `paneCount` is the tab repeater's count, passed so that
+    /// simulator, Android or file pane its header marks, as SplitPane.handedOver
+    /// gives them. `paneCount` is the tab repeater's count, passed so that
     /// a binding calling this is read again once the tab's panes exist; the
     /// panes, their terminals and session ids are read here, so the binding
     /// follows those as well.
@@ -829,7 +830,7 @@ Item {
 
     /// What the handed-over marker of a tab with these panes says. A browser
     /// or simulator pane (session "") has no Take Back from AI, so the way
-    /// back is told only for a terminal's.
+    /// back is told only for a terminal's or a file's.
     function handoverTooltip(panes) {
         if (!panes || panes.length === 0) return ""
         var owner = panes[0].ownerTitle
@@ -854,11 +855,17 @@ Item {
         tabContextMenu.popup()
     }
 
-    /// Take these panes back from the AI tools they are handed to. The daemon's
-    /// next list says when it is done.
-    function takeBackFromAI(sessionIds) {
-        for (var i = 0; i < sessionIds.length; i++)
-            sessionManager.takeBackTab(sessionIds[i])
+    /// Take these panes back from the AI tools they are handed to, each as
+    /// SplitPane.handedOver names it: a file pane by its fileId, which is the
+    /// person's at once, a terminal by its session, which is once the daemon's
+    /// next list says so.
+    function takeBackFromAI(ids) {
+        var files = _fileLeaves()
+        for (var i = 0; i < ids.length; i++) {
+            var file = files.filter(function(f) { return f.leaf.fileView.fileId === ids[i] })[0]
+            if (file) file.leaf.fileView.takeBack()
+            else sessionManager.takeBackTab(ids[i])
+        }
     }
 
     /// Open a tab named `title` (empty lets it name itself) running `command`
@@ -1329,22 +1336,25 @@ Item {
         return out
     }
 
-    /// Those panes as [{ file, tabId }], `file` each one's fileComponent item,
-    /// with the id of its tab: for AI tools (main.qml _filePanes).
+    /// Those panes as [{ file, tabId, tabIndex }], `file` each one's
+    /// fileComponent item, with the id and the place of its tab: for AI tools
+    /// and a remote client's close (main.qml _filePanes, _holdsUnsavedFile).
     function filePanesWithTabs() {
         return _fileLeaves().map(function(found) {
-            return { file: found.leaf.fileView, tabId: tabsModel.get(found.tabIndex).tabUuid || "" }
+            return { file: found.leaf.fileView, tabId: tabsModel.get(found.tabIndex).tabUuid || "",
+                     tabIndex: found.tabIndex }
         })
     }
 
     /// This window's tabs that hold no terminal pane, only browser, simulator,
     /// Android or file panes, for AI tools (main.qml _paneTabs, PaneTabs.js):
     /// they run no session, so the daemon's tab list leaves them out. Each as
-    /// { tab, index, window, windowTitle, title, panes }: `index` its place in
-    /// the tab bar, as a terminal's tabIndex has it (broadcastAllTabMetadata),
-    /// `window` this window's id as the terminals' METAs give it, `title` what
-    /// the tab bar shows, and `panes` [{ kind, item }], `kind` "file",
-    /// "browser", "simulator" or "android" and `item` the pane's
+    /// { tab, index, window, windowTitle, title, customTitle, panes }: `index`
+    /// its place in the tab bar, as a terminal's tabIndex has it
+    /// (broadcastAllTabMetadata), `window` this window's id as the terminals'
+    /// METAs give it, `title` what the tab bar shows, `customTitle` the name
+    /// the person gave the tab, or "", and `panes` [{ kind, item }], `kind`
+    /// "file", "browser", "simulator" or "android" and `item` the pane's
     /// fileComponent, page, simulatorComponent or androidComponent item.
     function paneTabsForAgent() {
         var out = []
@@ -1367,7 +1377,7 @@ Item {
             out.push({ tab: entry.tabUuid, index: i, window: windowUuid, windowTitle: customWindowTitle,
                        title: displayTitle(entry.customTitle, entry.title, entry.currentDir, entry.foregroundProcess,
                                            entry.foregroundProcessLabel),
-                       panes: panes })
+                       customTitle: entry.customTitle, panes: panes })
         }
         return out
     }
@@ -1417,10 +1427,15 @@ Item {
     /// as closeBrowserForAgent closes a browser pane, with the same outcomes
     /// and "unsaved": it has changes not saved now, and not `discard`, whether
     /// they may be thrown away (FileTools). Looked at here too, as the person
-    /// can type while the close waits for a tab being added.
+    /// can type while the close waits for a tab being added. They can take the
+    /// pane back then too, or open another file in it: no changes are thrown
+    /// away any more.
     function closeFileForAgent(file, discard, done) {
         if (_appending) {
-            _afterAppend = _afterAppend.concat([function() { closeFileForAgent(file, discard, done) }])
+            var holder = file ? file.openedBy : ""
+            _afterAppend = _afterAppend.concat([function() {
+                closeFileForAgent(file, discard && !!file && file.openedBy === holder, done)
+            }])
             return
         }
         var found = file ? _fileLeaves().filter(function(f) { return f.leaf.fileView === file })[0] : null
@@ -2573,8 +2588,8 @@ Item {
         if (!fromRemote && _waitForNotes(doomedPane, null)) return
         if (!fromRemote && !confirmTabNoteLoss(doomedPane)) return
         // Its files with changes not saved: Save, Don't Save or Cancel each.
-        // A remote client's close asks nothing, as for its notes above; an AI
-        // tool's is refused, where they may not go, before it comes here.
+        // A remote client's close and an AI tool's ask nothing: where those
+        // changes may not go, the close is refused before it comes here.
         if (!fromRemote && doomedPane && !doomedPane.confirmUnsavedFiles()) return
         index = _indexOfRootPane(doomedPane)
         if (index < 0) return          // it went away while we were asking
@@ -5843,7 +5858,7 @@ Item {
             text: qsTr("Open with Default App")
             enabled: fileMenu.hasFile
             onTriggered: fileMenu._run(function(v) {
-                Qt.openUrlExternally("file://" + v.path.split("/").map(encodeURIComponent).join("/"))
+                Qt.openUrlExternally(Utils.localFileUrl(v.path))
             })
         }
         MenuItem {

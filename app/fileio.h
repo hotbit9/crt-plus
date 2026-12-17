@@ -52,6 +52,10 @@ public:
         return QGuiApplication::queryKeyboardModifiers() & Qt::MetaModifier;
     }
 
+    /** Opens the file or folder at `path` without running it, as a path in a
+     *  terminal opens (FilePathFilter::openPath). */
+    Q_INVOKABLE bool openPath(const QString &path);
+
     /** The longest start of `text`, a path beginning with / or ~/, that names
      *  a file or folder on disk: cut at the end of `text` or before a space,
      *  less a full stop, comma, colon, semicolon or closing bracket after it.

@@ -37,14 +37,21 @@
 
 /// Whether a work tree has changes, as a shell prompt's `*` says: anything
 /// `git status` lists, a modified, staged, deleted or untracked file or a
-/// changed submodule. Untracked files count unless the repository's
-/// status.showUntrackedFiles says "no".
+/// submodule at another commit (changes inside one show in its own folder).
+/// Untracked files count unless the repository's status.showUntrackedFiles
+/// says "no".
+///
+/// A check runs by itself, in any folder a terminal is in, so nothing the
+/// repository holds may start a program of its choosing: its settings can name
+/// one for a filter, the file monitor or a fetch, and any folder unpacked from
+/// an archive can bring such settings along.
 namespace GitDirty {
 
 enum class Outcome {
     Clean,      // git ran to the end and listed nothing
     Dirty,      // git listed a change
-    Failed,     // git did not start, or ended with an error (no work tree...)
+    Failed,     // git did not start or ended with an error (no work tree...),
+                // or the repository's settings start a program: not looked at
     TimedOut,   // killed when the time allowed was up
     Cancelled,  // killed because the checker is going away
 };
@@ -56,15 +63,18 @@ enum class Outcome {
 QString findGit();
 
 /// The environment git runs in: this process's, without the variables that
-/// point git at another repository, work tree or index, with optional locks
-/// and terminal prompts off. Built on the calling thread.
+/// point git at another repository, work tree, index or settings file, with
+/// optional locks, terminal prompts and fetches off. Built on the calling
+/// thread.
 std::vector<std::string> gitEnvironment();
 
-/// Runs `git -C <workTree> --no-optional-locks status --porcelain`, which
-/// neither takes nor writes the index lock, and says whether it listed
-/// anything. Blocks the calling thread for up to `timeoutMs`. git, with
-/// anything it started (its process group), is killed when the time is up
-/// and when `cancel` is set.
+/// Lists the settings of `workTree`, and when none of the repository's own
+/// starts a program runs `git --no-optional-locks status --porcelain` there,
+/// which neither takes nor writes the index lock, and says whether it listed
+/// anything. A git too old to say whose a setting is (before 2.26) fails.
+/// Blocks the calling thread for up to `timeoutMs`, both runs together. git,
+/// with anything it started (its process group), is killed when the time is
+/// up and when `cancel` is set.
 Outcome check(const QString &git, const QString &workTree, int timeoutMs,
               const std::vector<std::string> &env, const std::atomic_bool *cancel = nullptr);
 

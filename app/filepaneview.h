@@ -37,11 +37,16 @@ Q_FORWARD_DECLARE_OBJC_CLASS(NSData);
 ///   a PDF: PDFKit's view, with page thumbnails and a search field;
 ///   a picture (PNG, JPEG, GIF, animated ones too, HEIC, WebP, TIFF, BMP,
 ///     ICO): fitted, at actual size, or zoomed with a pinch;
-///   SVG and HTML: rendered by WebKit, or their source in the editor;
+///   SVG and HTML: rendered by WebKit, with no scripts and nothing from the
+///     network, or their source in the editor;
 ///   anything else: Quick Look, read-only; one Quick Look cannot show (a
 ///     program, a file of an unknown kind) says so.
 /// A file over EditableLimit opens read-only, and one over OpenLimit not at
-/// all.
+/// all. A text with lines so long that macOS would hold the app up laying
+/// them out is shown with them in parts, read-only: what is shown then is not
+/// the file's text, and is never saved. An edit that would make a text's lines
+/// so long is refused, all of it. A text with hidden characters that can show
+/// it out of order says so.
 ///
 /// The text keeps the encoding it was read in (UTF-8, or UTF-16 or UTF-8
 /// with a byte order mark, which it keeps; else Windows Latin 1) and the line
@@ -58,6 +63,12 @@ Q_FORWARD_DECLARE_OBJC_CLASS(NSData);
 /// an AI tool's edit (agentEdit). A save over what another program wrote
 /// there since the text was last read or saved asks first, unless Keep Mine
 /// was chosen for it: Save Anyway, Reload or Cancel.
+///
+/// The file shown is the one its path led to as it was opened, through symbolic
+/// links or none. Should one put on the way since lead the path to another
+/// file, a bar says so, and what is there is read only by the person's Reload,
+/// which makes the pane theirs (personOpenedFile): an AI tool that has it was
+/// given the file opened, no other.
 ///
 /// The native view is over the whole Qt Quick scene: nothing QML draws covers
 /// it, so while something is drawn over the item set `frozen`, which shows a
@@ -149,6 +160,15 @@ public:
     /// How long after a read-only text was read a change of its file waits to
     /// be read too, in milliseconds.
     static constexpr int LargeReload = 10000;
+    /// How long a PDF or a picture may take to open, in milliseconds: macOS
+    /// looks through the whole of a damaged PDF for its pages, 14 s a
+    /// gigabyte, and takes half a minute for a TIFF of 10,000 pages, which can
+    /// be a file of 1.4 MB. A message says so past it.
+    static constexpr int OpenPatience = 2000;
+    /// A picture whose file is over this, or that takes more decoded, at four
+    /// channels, is not shown: a message says so. The largest photos cameras
+    /// take fit.
+    static constexpr qint64 PictureLimit = 1280 * 1024 * 1024;
 
     explicit FilePaneView(QQuickItem *parent = nullptr);
     ~FilePaneView() override;
@@ -209,6 +229,9 @@ public:
     /// `line` (from 1; 0 leaves it at the top). The file shown before goes,
     /// edits and all: ask first (askToSave).
     Q_INVOKABLE void openFile(const QString &path, int line = 0);
+    /// Where a symbolic link leads `path`, for the file shown; "" when none
+    /// does.
+    Q_INVOKABLE QString linkedTo() const;
     /// An empty text, not saved anywhere yet.
     Q_INVOKABLE void newFile();
     /// The open panel; the file chosen is shown, once the edits of the one
@@ -221,8 +244,9 @@ public:
     /// not written (reloaded, cancelled, or failed: the bar says why).
     Q_INVOKABLE bool save();
     Q_INVOKABLE bool saveAs();
-    /// Reads the file again (reloadFromDisk): a text's edits there to undo
-    /// back to, and kept when the file is gone.
+    /// Reads the file again (reloadFromDisk), wherever its path leads by now
+    /// (followPath): a text's edits there to undo back to, and kept when the
+    /// file is gone.
     Q_INVOKABLE void reload();
     /// The find bar (the editor's, or the PDF's search field); `replace`
     /// with the replace field too.
@@ -300,14 +324,15 @@ public:
     /// the new text is on now.
     Q_INVOKABLE QVariantMap agentEdit(const QString &text, int fromLine, int toLine, double version);
     /// FILE_SAVE: the text written to its file, or to `path` (absolute) when
-    /// given, which is then the file shown, as after Save As; over a file
+    /// given, which is then the file shown, as after Save As, but not through
+    /// a symbolic link: the error names where it leads; over a file
     /// there that is not the one shown, or the one shown when another
     /// program changed it since the text was read or saved, only with
     /// `replace`. Never asks. "" when written, else why not.
     Q_INVOKABLE QString agentSave(const QString &path, bool replace);
     /// FILE_RELOAD: the file read again from disk as a change on disk is
-    /// (reloadFromDisk): for text, an edit Undo takes back. "" when done,
-    /// else why not.
+    /// (reloadFromDisk): for text, an edit Undo takes back. Not another file
+    /// its path leads to by now (followPath). "" when done, else why not.
     Q_INVOKABLE QString agentReload();
     /// FILE_SET: any of `settings`' language, theme, background,
     /// custom_background, zoom, preview, explorer and explorer_root, all
@@ -318,6 +343,9 @@ public:
     // Called by the native views.
     void nativeClicked();
     void nativeTextChanged();
+    /// An edit was not made: it would have made the text's lines too long to
+    /// show whole.
+    void nativeEditRefused();
     void nativeUndoStep(int delta);
     void nativeScrolled();
     void nativeImageZoomed();
@@ -365,6 +393,8 @@ public:
     /// The Tab key's: spaces to the next stop, `indentWidth()` apart, or a tab.
     bool indentsWithSpaces() const { return m_indentSpaces; }
     int indentWidth() const { return m_indentWidth; }
+    /// The editor's text is the file's with its long lines cut in parts.
+    bool shownInParts() const { return m_inParts; }
 
 signals:
     void pathChanged();
@@ -389,6 +419,11 @@ signals:
     /// Open in New Pane): in a file pane of its own, as SplitPane's
     /// _openFileBeside opens one.
     void openBeside(const QString &path);
+    /// The person puts another file in the pane (its explorer, Open, a file
+    /// dropped on it; Reload or Save once its path leads to another), said
+    /// before that file is loaded. Not for one an AI tool or a restored layout
+    /// opens, nor for the file shown, read again.
+    void personOpenedFile();
 
 protected:
     void geometryChange(const QRectF &newGeometry, const QRectF &oldGeometry) override;
@@ -397,7 +432,7 @@ protected:
     QSGNode *updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *data) override;
 
 private:
-    enum class Notice { None, Changed, Deleted, ReadOnly, Message, Error };
+    enum class Notice { None, Changed, Deleted, ReadOnly, Reordered, Message, Error };
 
     void attachToWindow(QQuickWindow *window);
     void reconnectAncestors();
@@ -408,11 +443,18 @@ private:
     void syncKeyboard();
     bool viewHasKeyboard() const;
 
-    void load(const QString &path, bool keepPlace);
+    /// The file at `path`, which leads to `real`: text is read there.
+    void load(const QString &path, const QString &real, bool keepPlace);
+    /// openFile, for the person: personOpenedFile() first.
+    void openForPerson(const QString &path);
     bool loadText(bool keepPlace, QString *why);
     /// Whether the file's text is in the editor, to save or to lose: shown,
     /// or behind its preview.
     bool holdsText() const;
+    /// What the person is told of a text with hidden characters that show
+    /// what is around them in another order than the file has it; empty for
+    /// others.
+    QString reorderedText() const;
     /// The text written to `path`; false, with why in the notice bar and in
     /// `why` when given, when it was not. Over what another program wrote to
     /// the file shown meanwhile only with `replace`: else the person is
@@ -423,12 +465,15 @@ private:
     /// Written to `target`, over any file there (asked about already), which
     /// is the file shown from then on (Save As once its panel is answered).
     bool saveTo(const QString &target, QString *why = nullptr);
-    /// The file shown is at `path` from now on, the text and its edits as
-    /// they are: it was saved there (saveTo), or moved there (followMove).
-    void takePath(const QString &path);
+    /// The file shown is at `path` from now on, which leads to `real`, the
+    /// text and its edits as they are: it was saved there (saveTo), or moved
+    /// there (followMove).
+    void takePath(const QString &path, const QString &real);
     /// Why an AI tool's text action cannot be done in what is shown: it is
     /// not text.
     QString notTextForAgent() const;
+    /// Why the text is read-only, for an AI tool.
+    QString readOnlyReason() const;
     void setModified(bool on);
     void setInfo(const QString &info, const QString &label = QString());
     void updateImageInfo();
@@ -446,6 +491,14 @@ private:
     void watch();
     void unwatch();
     void checkDisk();
+    /// Whether `real`, where the file's path leads now, is another file's
+    /// place: neither where the file was as it was opened nor the very place
+    /// the path says, where a program may have saved over a link.
+    bool isElsewhere(const QString &real) const;
+    /// Has the file read again, or known, where its path leads now. Another
+    /// file's place (isElsewhere) only for the person, whose pane it is then:
+    /// else it is returned, and the file stays the one opened.
+    QString followPath(bool byPerson);
     /// The file read again as it is on disk now, the view kept where it is;
     /// for text, as an edit that Undo takes back, scrolled to what changed
     /// when that is out of view and the person is not busy there. With a
@@ -476,6 +529,9 @@ private:
     void resolveColours();
 
     QString m_path;
+    // Where that led as the file was opened. Text is read there, with no link on
+    // the way; the other kinds are opened by m_path.
+    QString m_realPath;
     QString m_textLoadedFor;   // the file the editor's text was read from
     QString m_quickLookType;
     QString m_kind;
@@ -488,6 +544,7 @@ private:
     QString m_infoLabel;
     bool m_modified = false;
     bool m_readOnly = false;
+    bool m_inParts = false;   // read-only, the text's long lines cut in parts to show it (longLineCuts)
     bool m_canPreview = false;
     bool m_previewShown = true;
     bool m_wordWrap = false;
@@ -522,7 +579,7 @@ private:
     // The file on disk as last read or written: what a change there is told
     // from.
     DiskVersion m_disk;
-    bool m_diskGone = false;
+    bool m_diskGone = false;     // nothing at the path, or another file (checkDisk)
     DiskVersion m_diskNoticed;   // the one the Changed notice is about
     // The one the editor's text was read from or saved as, or Keep Mine was
     // chosen for, which a save may write over, and the digest of the bytes

@@ -26,7 +26,8 @@
 
 class DaemonLauncher {
 public:
-    // Check if daemon is running by trying to connect to its socket
+    // Check if daemon is running by trying to connect to its socket; a
+    // listener of another account is not it
     static bool isDaemonRunning();
 
     // Find daemon binary path

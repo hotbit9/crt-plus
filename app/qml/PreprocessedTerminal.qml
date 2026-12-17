@@ -1477,7 +1477,11 @@ Item{
                         var ht = kterminal.hotSpotTypeAt(rcoord.x, rcoord.y)
                         if (ht === 1 /* Link */) {
                             var linkText = kterminal.hotSpotTextAt(rcoord.x, rcoord.y)
-                            if (linkText !== "") { openTarget = linkText; isLink = true }
+                            if (linkText !== "") {
+                                openTarget = linkText
+                                // Only these open (TerminalDisplay::openLink)
+                                isLink = /^(https?|mailto):/.test(linkText) || linkText.indexOf("://") < 0
+                            }
                         } else if (ht === 3 /* FilePath */) {
                             var fileText = kterminal.hotSpotTextAt(rcoord.x, rcoord.y)
                             if (fileText !== "") {
@@ -1495,11 +1499,12 @@ Item{
                                     // Matched by its look, not found on disk: shown
                                     // only if it is there. The path is the one Open
                                     // Folder opens (actionOpenFolder), or Open File's
-                                    // hotspot (FilePathFilter::HotSpot::activate),
-                                    // less the :line:col hotSpotFilePathAt() adds.
-                                    if (!isRemote)
+                                    // hotspot (FilePathFilter::HotSpot::activate).
+                                    if (!isRemote) {
+                                        var spot = isFolder ? null : _hotSpotFileAt(rcoord.x, rcoord.y)
                                         finderPath = _finderPathOf(isFolder ? _cleanPathText(openTarget)
-                                            : kterminal.hotSpotFilePathAt(rcoord.x, rcoord.y).replace(/:\d+:\d+$/, ""))
+                                                                            : spot ? spot.path : "")
+                                    }
                                 }
                             }
                         }
@@ -1756,10 +1761,10 @@ Item{
         }
 
         // `path` with every character the shell would read specially escaped
-        // with a backslash; line breaks and tabs, which would run or split
-        // the line, are dropped.
+        // with a backslash; control characters are dropped, as typed they are
+        // keys: one ends the line and runs it, another wipes what is before it.
         function escapeShellPath(path) {
-            path = path.replace(/[\n\r\t]/g, '')
+            path = path.replace(/[\x00-\x1f\x7f-\x9f]/g, '')
             return path.replace(/[ !"#$&'()*,;<>?\\[\]^`{|}~]/g, '\\$&');
         }
     }
@@ -2056,14 +2061,23 @@ Item{
         return fg === "ssh" || fg === "mosh" || fg === "telnet" || fg === "rlogin"
     }
 
+    // A path as an argument: one that starts with + or - would be taken for an
+    // option, and vim runs a command given as one
+    function _pathArgument(path) {
+        return /^[+-]/.test(path) ? "./" + path : path
+    }
+
     // Single-quoted for a shell, except a leading ~ or ~/, which stays outside
-    // the quotes so that the shell it is sent to still expands it: ~/'a b'
+    // the quotes so that the shell it is sent to still expands it: ~/'a b'.
+    // A \ is special inside the quotes in fish, and a ! in csh, and a new
+    // terminal expands the $VARIABLEs of its command before any shell reads it:
+    // all three are escaped outside the quotes, as a ' is.
     function _shellQuotePath(path) {
         if (path === "~" || path === "~/")
             return path
         if (path.startsWith("~/"))
-            return "~/'" + path.substring(2).replace(/'/g, "'\\''") + "'"
-        return "'" + path.replace(/'/g, "'\\''") + "'"
+            return "~/'" + path.substring(2).replace(/['\\!$]/g, "'\\$&'") + "'"
+        return "'" + _pathArgument(path).replace(/['\\!$]/g, "'\\$&'") + "'"
     }
 
     // ~ and ~/... as the home folder on this Mac
@@ -2186,6 +2200,14 @@ Item{
         return { program: "ssh", args: args }
     }
 
+    // The path and line of the hotspot under (x, y), null for none. The path
+    // is all of "path:line:column" before the last two: a quoted name can hold
+    // colons, and a part of it taken for the line would reach a shell unquoted.
+    function _hotSpotFileAt(x, y) {
+        var match = kterminal.hotSpotFilePathAt(x, y).match(/^(.+):(\d+):\d+$/)
+        return match ? { path: match[1], line: match[2] } : null
+    }
+
     function _getFileInfo(x, y, pathText) {
         var remote = _isRemoteSession()
         if (!remote) {
@@ -2194,14 +2216,9 @@ Item{
             if (rinfo.path)
                 return { path: rinfo.path, line: String(rinfo.line) }
         }
-        var ht = kterminal.hotSpotTypeAt(x, y)
-        if (ht === 3) {
-            var info = kterminal.hotSpotFilePathAt(x, y)
-            if (info !== "") {
-                var parts = info.split(":")
-                return { path: remote ? parts[0] : _expandHome(parts[0]), line: parts[1] || "1" }
-            }
-        }
+        var spot = _hotSpotFileAt(x, y)
+        if (spot)
+            return { path: remote ? spot.path : _expandHome(spot.path), line: spot.line }
         if (pathText && pathText !== "") {
             var cleaned = _cleanPathText(pathText)
             var suffixMatch = cleaned.match(/^(.+?):(\d+)(?::(\d+))?$/)
@@ -2238,7 +2255,7 @@ Item{
             ksession.sendText(editor + " +" + fi.line + " " + _shellQuotePath(fi.path) + "\n")
         } else {
             var localEditor = profileSettings.remoteEditorCommand || "vim"
-            openInSplitRequested({ shellCommand: localEditor, shellArgs: ["+" + fi.line, fi.path], splitOrientation: splitDir })
+            openInSplitRequested({ shellCommand: localEditor, shellArgs: ["+" + fi.line, _pathArgument(fi.path)], splitOrientation: splitDir })
         }
     }
 
@@ -2247,7 +2264,7 @@ Item{
         if (_isRemoteSession()) {
             ksession.sendText("cd " + _shellQuotePath(folderPath) + "\n")
         } else {
-            Qt.openUrlExternally(Utils.localFileUrl(_localAbsPath(folderPath)))
+            kterminal.openFolder(_localAbsPath(folderPath))
         }
     }
 
@@ -2295,8 +2312,8 @@ Item{
     }
 
     function _openRemoteFile(x, y) {
-        var info = kterminal.hotSpotFilePathAt(x, y)
-        if (info === "") return
+        var spot = _hotSpotFileAt(x, y)
+        if (!spot) return
         // The hotspot regex may match a partial path (e.g. "bitsbytes.jp"
         // looks like a file extension in "/var/.../bitsbytes.jp/dev/cur/").
         // Check the broader text to detect trailing "/" that indicates a directory.
@@ -2305,8 +2322,7 @@ Item{
             ksession.sendText("cd " + _shellQuotePath(fullText) + "\n")
             return
         }
-        var parts = info.split(":")
-        _openRemotePathAndEdit(parts[0], parts[1] || "1")
+        _openRemotePathAndEdit(spot.path, spot.line)
     }
 
     function _openRemotePathText(pathText) {

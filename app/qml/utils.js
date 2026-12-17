@@ -390,7 +390,7 @@ function isLocalHost(host) {
 }
 
 /* The file:// URL of `absPath`, an absolute path, each part percent-encoded,
- * so that spaces, #, ? and % reach Finder intact.
+ * so that spaces, #, ? and % reach macOS intact.
  */
 function localFileUrl(absPath) {
     return "file://" + String(absPath).split("/").map(encodeURIComponent).join("/");

@@ -36,6 +36,7 @@ Q_FORWARD_DECLARE_OBJC_CLASS(WKWebView);
 Q_FORWARD_DECLARE_OBJC_CLASS(WKWebViewConfiguration);
 Q_FORWARD_DECLARE_OBJC_CLASS(WKWindowFeatures);
 Q_FORWARD_DECLARE_OBJC_CLASS(WKNavigation);
+Q_FORWARD_DECLARE_OBJC_CLASS(WKNavigationAction);
 Q_FORWARD_DECLARE_OBJC_CLASS(WKUserContentController);
 
 /// A web page in a pane: a QML item that owns a WKWebView and keeps it over
@@ -103,6 +104,18 @@ Q_FORWARD_DECLARE_OBJC_CLASS(WKUserContentController);
 /// the load would otherwise wait for it; so do a load held back for the block
 /// list, once it goes ahead, and the reloads that switching `contentBlocking`
 /// and BrowserData::clear() make.
+///
+/// The page opens no other app by itself. When it, a frame in it or a window it
+/// opened goes to an address WebKit does not load, as mailto: or an app's own
+/// scheme, by a link, a script, a form, a redirect or a new window, a sheet
+/// asks the person whether the app may open it, naming the site that asks and
+/// the app; it shows when a dialog would, and a load that answers a dialog as
+/// cancelled answers it so too. Once the person has answered, the page cannot
+/// ask again until they click or type in it, or load another. Nothing is asked
+/// or opened for an AI tool's action, whose result says so, and no tool can
+/// answer. Only such an address the item itself is told to load, as `url` is
+/// set to one the person typed, opens at once. A web link stays in the pane
+/// even if an app claims its site.
 ///
 /// The bookmarks manager (bookmarksPageUrl) is a page of the app's own. Its
 /// script runs in a script world of its own, and asks bookmarksHandler for
@@ -417,6 +430,9 @@ public:
     // is an AI tool's doing, which is answered with nothing chosen; its
     // actions are told so.
     bool nativeFileChooserByAi();
+    // Whether the address a frame of the page, or of a window it opened, goes
+    // to is another app's to open; it opens only as the person lets it.
+    bool nativeAppAsked(WKNavigationAction *action);
     // A click or key the person gave the page itself, or a window it opened.
     void nativePersonInput();
     // Whether a frame of the page shows a login field, as its script reports
@@ -612,6 +628,10 @@ private:
     void failActionsForDialog(quint64 dialogSerial, const QList<quint64> &ids);
     void cancelFileChooser();
     bool aiGesture() const;
+    // The question whether the page may open another app (nativeAppAsked).
+    struct AppQuestion;
+    void showAppQuestion();
+    void cancelAppQuestion();
 
     std::map<quint64, std::unique_ptr<PendingAction>> m_actions;
     quint64 m_lastActionId = 0;   // ids are never reused, so a late answer finds nothing
@@ -619,7 +639,7 @@ private:
     // When an AI tool's last action that runs the page's own code ended, and
     // when the person last clicked or typed in the page, or a window it
     // opened (ms, monotonic; -1: never), to tell whose doing a file chooser
-    // the page, or such a window, asks for is.
+    // or another app the page, or such a window, asks for is.
     qint64 m_lastAiGestureMs = -1;
     qint64 m_lastPersonInputMs = -1;
     // Whether the person has since an AI tool's last action began (noteUse).
@@ -628,6 +648,11 @@ private:
     // The page's dialog and file chooser waiting for an answer, or null; owned.
     PageDialog *m_dialog = nullptr;
     FileChooser *m_fileChooser = nullptr;
+    // The question whether the page may open another app, shown or waiting to
+    // be, or null; owned. And whether the page may ask it: not once the person
+    // has answered, until they click or type in the page or load another.
+    AppQuestion *m_appQuestion = nullptr;
+    bool m_mayAskForApp = true;
     // Numbers each dialog, so that work queued for one can tell it still waits.
     quint64 m_lastDialogSerial = 0;
     // Numbers each sheet shown, so that its completion handler can tell it was
@@ -802,5 +827,11 @@ public:
 signals:
     void privateBrowsingChanged();
 };
+
+/// Cuts a view off from its owner, which gives it up. Its page runs on for as
+/// long as anything else holds the view, and WebKit, with no delegate to ask,
+/// opens the app of an address the page goes to by itself (measured): so it
+/// keeps one that refuses. Used by FilePaneView too.
+void retireView(WKWebView *view);
 
 #endif // NATIVEWEBVIEW_H

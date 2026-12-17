@@ -354,7 +354,7 @@ ApplicationWindow {
                   : dialog.current && dialog.current.kind === "simulator"
                   ? qsTr("If you allow it, it may take screenshots of the device there, touch its screen, press its buttons, turn, fold and shake it, boot it, shut it down, show another device in the pane, and, as Settings > AI allows, type and close the pane. The device's apps may be signed in to your accounts.")
                   : dialog.current && dialog.current.kind === "file"
-                  ? qsTr("If you allow it, it may read the file there, with your changes not saved, move the caret, select, change the text, save it, read it again from disk and change how it shows, and, as Settings > AI allows, close the pane, also without the changes not saved.")
+                  ? qsTr("If you allow it, it may read the file there, with your changes not saved, move the caret, select, change the text, save it to this file or another, read the file again from disk and change how it shows, and, as Settings > AI allows, close the pane, also without the changes not saved. It may do so until its own tab closes, you open another file there or you take the pane back.")
                   : qsTr("If you allow it, it may type commands in that tab and run them, start AI tools there, read it and close it, until its own tab closes or you take the tab back.")
         }
 

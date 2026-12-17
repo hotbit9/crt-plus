@@ -320,12 +320,16 @@ Item {
     /// file at `path` from line `line` (1 on; 0 for its start), or a new
     /// file not saved yet for a `path` of "", with properties `props` (a
     /// restored pane's explorer's, the AI tool's that opened it: openedBy
-    /// and openedOrder, see fileComponent) set as it is made.
-    function _createFile(parentItem, path, line, props) {
+    /// and openedOrder, see fileComponent) set as it is made. An AI tool's
+    /// pane is the person's after all when a symbolic link leads `path` to a
+    /// file the tool was not given: any but `linkedTo`, where one led it as
+    /// the pane was saved (captureSplitTree).
+    function _createFile(parentItem, path, line, props, linkedTo) {
         var f = _rootPane()._fileComponent.createObject(parentItem, props || {})
         if (!f) return null
         if (path) f.openFile(path, line || 0)
         else f.newFile()
+        if (f.linkedTo() !== "" && f.linkedTo() !== linkedTo) f.takeBack()
         return f
     }
     readonly property Component _fileComponent: fileComponent
@@ -1606,13 +1610,14 @@ Item {
     // and its card in the tab sidebar show it. A browser, simulator, Android
     // or file pane's is the AI tool that opened it, was handed it or borrows
     // its device (openedBy), while that tool's session runs in a tab
-    // (appRoot.paneHolder); its session is "", as such a pane has no Take
-    // Back from AI.
+    // (appRoot.paneHolder). `session` is what Take Back from AI is given
+    // (TerminalTabs.takeBackFromAI): a file pane's is its fileId, and the
+    // others', which have none, "".
     readonly property var handedOver: {
         var page = browser || simulator || android || fileView
         if (page) {
             var holder = page.openedBy !== "" ? appRoot.paneHolder(page.openedBy) : null
-            return holder ? [{ session: "", ownerTitle: holder.title }] : []
+            return holder ? [{ session: fileView ? fileView.fileId : "", ownerTitle: holder.title }] : []
         }
         var id = terminal ? terminal.sessionId : ""
         var h = sessionManager.handovers
@@ -3447,10 +3452,12 @@ Item {
                     "width": fileView.explorerWidth,
                     "root": fileView.explorerRoot
                 }
-            // An AI tool's pane also keeps whose it is, as a page does.
+            // An AI tool's pane also keeps whose it is, as a page does, and
+            // where a symbolic link leads its path (_createFile).
             if (fileView.openedBy !== "") {
                 doc.openedBy = fileView.openedBy
                 doc.openedOrder = fileView.openedOrder
+                if (fileView.linkedTo() !== "") doc.linkedTo = fileView.linkedTo()
             }
             if (paneName !== "")
                 doc.paneName = paneName
@@ -7308,6 +7315,18 @@ Item {
             readonly property string fileId: terminalTabs._mintWindowUuid()
             property string openedBy: ""
             property int openedOrder: 0
+            // The pane is the person's again: they took it back
+            // (TerminalTabs.takeBackFromAI), or chose another file to show in
+            // it, which the AI tool was not given. Saved now rather than by
+            // the periodic save: a crash before that would bring the pane back
+            // as the tool's.
+            function takeBack() {
+                if (openedBy === "") return
+                openedBy = ""
+                openedOrder = 0
+                Qt.callLater(appRoot.saveSessionState)
+            }
+            onPersonOpenedFile: takeBack()
             // The pane is going with its tab or its own close: an AI tool's
             // ask for it is settled then.
             signal gone()
@@ -9049,7 +9068,8 @@ Item {
                 appRoot._filePanesOpened = leafData.openedOrder
         }
         var line = Number.isInteger(leafData.line) && leafData.line > 0 ? leafData.line : 0
-        var f = _createFile(splitPaneRoot, typeof leafData.path === "string" ? leafData.path : "", line, props)
+        var f = _createFile(splitPaneRoot, typeof leafData.path === "string" ? leafData.path : "", line, props,
+                            leafData.linkedTo)
         fileView = f
         _restoreOwnFrame(leafData)
         _restoreOwnHeight(leafData)

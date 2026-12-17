@@ -228,13 +228,17 @@ Rectangle {
         return noteMarkup(text, noteLinks(text), "all", "")
     }
 
-    /// Opens a link Cmd-clicked on a card: a file or folder as Finder opens
-    /// it; a web address in the browser pane of the card's tab, or a new one
+    /// Opens a link Cmd-clicked on a card: a file or folder as a
+    /// terminal's paths open, never run, as an AI tool may have written the
+    /// note; a web address in the browser pane of the card's tab, or a new one
     /// beside its pane, as a terminal's links open (Settings > Web), and in
     /// the default browser with Option held too.
     function openCardLink(card, href) {
-        var web = /^https?:/i.test(href)
-        if (!web || !appSettings.browserOpensLinks || fileIO.isOptionPressed()) {
+        if (!/^https?:/i.test(href)) {
+            fileIO.openPath(decodeURI(href.replace(/^file:\/\//, "")))
+            return
+        }
+        if (!appSettings.browserOpensLinks || fileIO.isOptionPressed()) {
             Qt.openUrlExternally(href)
             return
         }
@@ -341,7 +345,7 @@ Rectangle {
     function openCardFolder(folder) {
         if (!folder) return
         if (fileIO.isOptionPressed()) tabs.addTabWithWorkDir(folder)
-        else Qt.openUrlExternally(Utils.localFileUrl(folder))
+        else fileIO.openPath(folder)
     }
 
     /// The git branch of a pane's folder, shown before it, with a * while
@@ -751,8 +755,8 @@ Rectangle {
     Menu {
         id: paneMenu
         objectName: "paneMenu"
-        // The pane it is opened for, and its session while that is handed
-        // over to an AI tool, as when it opened.
+        // The pane it is opened for, and what takeBackFromAI takes for it while
+        // it is handed over to an AI tool, as when it opened.
         property Item leaf: null
         property var handedOverSessions: []
         MenuItem { action: closePaneAction }
