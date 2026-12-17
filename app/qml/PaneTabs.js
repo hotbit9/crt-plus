@@ -10,7 +10,7 @@
 // tab list leaves the tab out, and its tab actions and tab close cannot name
 // it. The helper asks here instead when the daemon has no tab by the id it was
 // given. The rules are those the tab would have with sessions, read from its
-// panes: shown only when every pane of it is the requester's, as
+// panes: shown or moved only when every pane of it is the requester's, as
 // TabActions.showTab's "owns the tab"; any window resized, as
 // TabActions.resizeWindow; closed only as the pane tools would close each of
 // its panes (BrowserTools', SimulatorTools' and FileTools' _close).
@@ -55,6 +55,7 @@ function entryOf(tab, requester) {
 ///   showTab(tabId)  as carryOutTabAction's: "ok", "gone", "person busy" or
 ///                  "busy"
 ///   resizeWindow(tabId, width, height)  as carryOutTabAction's
+///   moveTab(tabId, besideId, position)  as carryOutTabAction's
 ///   mayClose, mayCloseAny, closeLabel, closeAnyLabel  the Settings > AI
 ///                  switches the pane tools close by, and their words
 ///   closeTab(tabId, items, done)  TerminalTabs.closePaneTabForAgent
@@ -95,8 +96,8 @@ function carryOut(req, env) {
         _close(req, rest, tab, env)
         return
     }
-    // As a tab with sessions is shown or its window resized (TabActions), in
-    // a browser request's statuses: the tab gone is no such tab.
+    // As a tab with sessions is shown or moved, or its window resized
+    // (TabActions), in a browser request's statuses: the tab gone is no such tab.
     var values = {
         statuses: { ok: s.ok, notYours: s.notHandedOver, tabChanged: s.noPane, noSession: s.noPane,
                     notAllowed: s.notAllowed, failed: s.failed, refused: s.refused },
@@ -104,12 +105,17 @@ function carryOut(req, env) {
     }
     var refuse = function(status, why) { return { status: status, result: { error: why } } }
     var r
-    if (req.action === a.show) {
+    if (req.action === a.show || req.action === a.move) {
         // Never the requester's own tab, which has its terminal in it; its
         // own only when every pane of it is.
         var owns = tab.panes.every(function(p) { return !!req.requester && p.openedBy === req.requester })
-        r = TabActions.showTab({ tabId: tab.tab, facts: owns ? values.facts.ownsTab : 0, args: rest },
-                               { values: values, showTab: env.showTab }, refuse)
+        var its = { tabId: tab.tab, facts: owns ? values.facts.ownsTab : 0, args: rest }
+        if (req.action === a.show) {
+            r = TabActions.showTab(its, { values: values, showTab: env.showTab }, refuse)
+        } else {
+            r = TabActions.moveTab(its, { values: values, moveTab: env.moveTab }, refuse)
+            if (r.status === s.ok) r.result.title = tab.title
+        }
     } else {
         r = TabActions.resizeWindow({ tabId: tab.tab, args: rest },
                                     { values: values, resizeWindow: env.resizeWindow }, refuse)

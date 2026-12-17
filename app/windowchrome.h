@@ -42,6 +42,14 @@ public:
     /// "full screen" or "minimized", when nothing changed.
     Q_INVOKABLE QVariantMap resizeWindow(QWindow *window, int width, int height) const;
 
+    /// The window of CRT Plus a click at `point` on the screen would reach:
+    /// null over another app's, the desktop, the Dock or a dialog.
+    Q_INVOKABLE QWindow *windowAt(const QPointF &point) const;
+
+    /// What the screen at `point` has for windows, beside the menu bar and the
+    /// Dock; the main screen's where there is none.
+    Q_INVOKABLE QRect screenRoomAt(const QPointF &point) const;
+
     /// Whether the person is in the middle of something a window coming to the
     /// front would take from them: a key pressed on the keyboard in the last
     /// few seconds, in any app, a mouse button held down, or a dialog of

@@ -4,6 +4,7 @@
 
 #include "windowchrome.h"
 
+#include <QGuiApplication>
 #include <QScreen>
 #include <QWindow>
 #import <AppKit/AppKit.h>
@@ -82,6 +83,27 @@ QVariantMap WindowChrome::resizeWindow(QWindow *window, int width, int height) c
     done.insert(QStringLiteral("width"), window->width());
     done.insert(QStringLiteral("height"), window->height());
     return done;
+}
+
+QWindow *WindowChrome::windowAt(const QPointF &point) const
+{
+    @autoreleasepool {
+        // AppKit counts up from the bottom of the screen with the menu bar, Qt
+        // down from its top.
+        const NSPoint at = NSMakePoint(point.x(), NSMaxY(NSScreen.screens.firstObject.frame) - point.y());
+        const NSInteger number = [NSWindow windowNumberAtPoint:at belowWindowWithWindowNumber:0];
+        for (QWindow *window : QGuiApplication::topLevelWindows()) {
+            if (window->handle() && nativeWindowOf(window).windowNumber == number)
+                return window;
+        }
+        return nullptr;
+    }
+}
+
+QRect WindowChrome::screenRoomAt(const QPointF &point) const
+{
+    const QScreen *screen = QGuiApplication::screenAt(point.toPoint());
+    return (screen ? screen : QGuiApplication::primaryScreen())->availableGeometry();
 }
 
 bool WindowChrome::personIsBusy() const

@@ -270,13 +270,16 @@ Flickable {
                                     filePanes.cancelDefaultApp()
                                     return
                                 }
-                                filesPage.changingKey = modelData.key
-                                filesPage.changingOn = checked
+                                // Read before changingKey is set: `checked` is
+                                // changingOn from then on.
+                                var on = checked
+                                filesPage.changingOn = on
                                 filesPage.askingIndex = 0
                                 filesPage.askingCount = 0
                                 filesPage.stopping = false
                                 filesPage.defaultMessage = ""
-                                filePanes.setDefaultApp(modelData.key, checked)
+                                filesPage.changingKey = modelData.key
+                                filePanes.setDefaultApp(modelData.key, on)
                             }
                         }
                         Label {

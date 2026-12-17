@@ -77,15 +77,18 @@ QtObject {
     /// time in Unix ms; one put back on the stack, and the copies
     /// _retargetClosedPanes and _retargetClosedWindow make, keep theirs.
     function rememberClosedTab(record) {
-        if (!record.closedId) record.closedId = _mintClosedId()
+        if (!record.closedId) record.closedId = mintUuid()
         if (!record.closedAt) record.closedAt = Date.now()
         var list = _closedTabs.concat([record])
         _closedTabs = list.length > _closedTabsKept ? list.slice(list.length - _closedTabsKept) : list
     }
 
-    /// A new record's closedId: a version 4 uuid, made as
-    /// TerminalTabs._mintWindowUuid makes a window's.
-    function _mintClosedId() {
+    /// A version 4 uuid: a window's or a tab's id, which the daemon keys its
+    /// note by, as positions change and restart; a new record's closedId; or
+    /// the id AI tools know a pane's page, file or screen by. Those last are
+    /// minted by bindings, which must not read the window: a tab moves to
+    /// another, and they would run again.
+    function mintUuid() {
         return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, function(c) {
             var r = Math.random() * 16 | 0
             return (c === "x" ? r : (r & 0x3 | 0x8)).toString(16)
@@ -1131,8 +1134,15 @@ QtObject {
         visible: false
     }
 
+    property TabCarry tabCarry: TabCarry { }
+
     property Component windowComponent: Component {
         TerminalWindow { }
+    }
+
+    // Made here, not in the window whose tab it is: see TabPane.
+    property Component tabPaneComponent: Component {
+        TabPane { }
     }
 
     function _updateDockBadge() {
@@ -1548,7 +1558,7 @@ QtObject {
 
     /// What PaneTabs.carryOut reads and does (its env, as described there):
     /// the browser panes' switches for closing (_browserEnv), every window's
-    /// tabs of panes alone, and such a tab shown or its window resized as
+    /// tabs of panes alone, and such a tab shown, moved or its window resized as
     /// carryOutTabAction does it for a tab with sessions, or the tab closed.
     function _paneTabEnv(answer) {
         var env = _browserEnv(answer)
@@ -1568,6 +1578,7 @@ QtObject {
             var win = windowOf(id)
             return win ? win.resizeForAgent(width, height) : { outcome: "gone" }
         }
+        env.moveTab = moveTabForAgent
         env.closeTab = function(id, items, done) {
             var win = windowOf(id)
             if (win) win.closePaneTabForAgent(id, items, done)
@@ -1806,7 +1817,8 @@ QtObject {
             showTab: function(id) {
                 var win = windowOf(id)
                 return win ? win.showTabForAgent(id) : "gone"
-            }
+            },
+            moveTab: moveTabForAgent
         }
         var r
         try {
@@ -1957,8 +1969,9 @@ QtObject {
     /// gets it back once the new one is shown, and with the app in the
     /// background nothing is activated, which would bring the app forward.
     /// `commandLine`: the window for the launch's -e and --workdir
-    /// (_openCommandLineWindow).
-    function _createWindow(profileString, workDir, inFront, commandLine) {
+    /// (_openCommandLineWindow). `forTab`: the window for a tab of another
+    /// (moveTab), which opens with none, at { x, y, width, height }.
+    function _createWindow(profileString, workDir, inFront, commandLine, forTab) {
         var props = {}
         if (profileString && profileString !== "")
             props.defaultProfileString = profileString
@@ -1967,10 +1980,14 @@ QtObject {
         // At creation: the window's first shell starts while it is built.
         if (commandLine)
             props.commandLineWindow = true
+        if (forTab)
+            props.awaitsTab = true
         var win = windowComponent.createObject(appRoot, props)
 
         // Cascade position from the last window
-        if (windows.length > 0) {
+        if (forTab) {
+            _setGeometry(win, forTab)
+        } else if (windows.length > 0) {
             var lastWin = windows[windows.length - 1]
             win.x = lastWin.x + 30
             win.y = lastWin.y + 30
@@ -1984,11 +2001,114 @@ QtObject {
         win.badgeCountChanged.connect(_updateDockBadge)
         windows = windows.concat([win])
         win.visible = true
+        if (forTab) _setGeometry(win, forTab)       // again: see _restoreWindow
         if (inFront)
             _activateWindowAndFocus(win)
         else if (keyWindow && windows.indexOf(keyWindow) !== -1 && Qt.application.state === Qt.ApplicationActive)
             _activateWindowAndFocus(keyWindow)
         return win
+    }
+
+    function _setGeometry(win, g) {
+        win.x = g.x
+        win.y = g.y
+        win.width = g.width
+        win.height = g.height
+    }
+
+    /// moveTab() for the person, a turn later: what they pressed or dropped
+    /// goes with the tab. While a tab or pane is being added to either window,
+    /// it waits for that.
+    function moveTabForPerson(from, tabId, to, at, place) {
+        var both = to ? [from, to] : [from]
+        function move() {
+            if (both.some(function(w) { return windows.indexOf(w) === -1 || w.waitForAppend(move) })) return
+            moveTab(from, tabId, to, at, place, true)
+        }
+        Qt.callLater(move)
+    }
+
+    /// Puts the tab with id `tabId` of window `from` in window `to`, in row
+    /// `at` (-1: the last), or, with no `to`, in a window of its own, whose top
+    /// left corner goes to `place` ({ x, y }), or near `from`'s with none. Its
+    /// panes go as they are, with all that runs in them (TerminalTabs.giveTab);
+    /// `from` closes when that was its only tab, as nothing but a window: its
+    /// tab is not closed. `inFront`: the tab is selected and its window in
+    /// front; without it, for an AI tool, the person is asked nothing and keeps
+    /// what they have in front: only with the tab they are in do they go along,
+    /// or their next key would reach another tab's shell. The
+    /// outcome: "ok"; "gone", the tab or a window no longer there;
+    /// "alone", the window's only tab and no window to put it in; "busy", not
+    /// now (TerminalTabs.canGiveTab); "kept", the window stays, for its note.
+    function moveTab(from, tabId, to, at, place, inFront) {
+        if (_isQuitting || windows.indexOf(from) === -1 || (to && windows.indexOf(to) === -1) || to === from)
+            return "gone"
+        var row = from.rowForTabUuid(tabId)
+        if (row < 0) return "gone"
+        var only = from.tabCount === 1
+        if (only && !to) return "alone"
+        if (!from.canGiveTab(row) || (to && !to.canTakeTab())) return "busy"
+        if (only) {
+            // Asked in a nested event loop: anything may have gone meanwhile.
+            if (!from.confirmEmptied(inFront)) return "kept"
+            if (windows.indexOf(from) === -1 || windows.indexOf(to) === -1) return "gone"
+            row = from.rowForTabUuid(tabId)
+            if (row < 0) return "gone"
+            only = from.tabCount === 1
+            if (!from.canGiveTab(row) || !to.canTakeTab()) return "busy"
+            if (only) from.deleteOwnNote()
+        }
+        var follow = inFront || (from.isTabShown(row) && _keyboardIsIn(from))
+        var target = to || _createWindow(from.defaultProfileString, "", follow, false, _newWindowPlace(from, place))
+        var given = from.giveTab(row)
+        target.takeTab(given, at, follow)
+        from.tabGiven(given)
+        if (follow) _activateWindowAndFocus(target)
+        if (only) {
+            _retargetClosedWindow(from.windowId, target.windowId)
+            closeWindow(from, target)
+        }
+        // Both windows as they are now, should the app end before the next save.
+        saveSessionState()
+        return "ok"
+    }
+
+    /// moveTab() for an AI tool (TabActions.moveTab): tab `tabId` to the window
+    /// of tab `besideId`, or with "" to one of its own, in place `position`
+    /// counted from 1 (0: the last); in its own window it changes places
+    /// there. Returns { outcome: "ok", windowTitle, index, tabs, emptied },
+    /// `index` its row there, `tabs` how many that window has now and
+    /// `emptied` whether the one it left closed. Other outcomes: moveTab's,
+    /// "person busy", "no window" when none has tab `besideId`, and
+    /// "there already".
+    function moveTabForAgent(tabId, besideId, position) {
+        var holder = function(id) { return windows.filter(function(w) { return w.holdsTab(id) })[0] || null }
+        var from = holder(tabId), to = besideId === "" ? null : holder(besideId)
+        if (!from) return { outcome: "gone" }
+        if (besideId !== "" && !to) return { outcome: "no window" }
+        if (windowChrome.personIsBusy()) return { outcome: "person busy" }
+        var id = from.listedTabId(tabId), emptied = to !== from && from.tabCount === 1
+        var outcome = to === from ? from.placeTabForAgent(id, position - 1)
+                                  : moveTab(from, id, to, position - 1, null, false)
+        if (outcome !== "ok") return { outcome: outcome }
+        var win = holder(id)
+        return { outcome: "ok", windowTitle: win.customWindowTitle, index: win.rowForTabUuid(id),
+                 tabs: win.tabCount, emptied: emptied }
+    }
+
+    // As large as the window the tab is from, or as a new one when that one is
+    // in full screen; whole on the screen it goes to, whose prompt would else
+    // be below its edge.
+    function _newWindowPlace(from, place) {
+        var bar = windowChrome.titleBarHeight()
+        var g = { x: place ? place.x : from.x + 30, y: place ? place.y : from.y + 30,
+                  width: from.fullscreen ? 1024 : from.width, height: from.fullscreen ? 768 + bar : from.height }
+        var room = windowChrome.screenRoomAt(Qt.point(g.x, g.y))
+        g.width = Math.min(g.width, room.width)
+        g.height = Math.min(g.height, room.height)
+        g.x = Math.max(room.x, Math.min(g.x, room.x + room.width - g.width))
+        g.y = Math.max(room.y, Math.min(g.y, room.y + room.height - g.height))
+        return g
     }
 
     function createTabInWindow(windowId, workDir) {
@@ -2490,7 +2610,9 @@ QtObject {
         return !_isQuitting && windows.length > 1 && windows.indexOf(window) !== -1
     }
 
-    function closeWindow(window) {
+    /// `heir`: the window its tab went to (moveTab), which the person goes to
+    /// from this one, when they were in it.
+    function closeWindow(window, heir) {
         var idx = windows.indexOf(window)
         if (idx === -1) return
         // Read before it is hidden: hiding the key window makes another key.
@@ -2520,13 +2642,14 @@ QtObject {
         window.visible = false
         var doomedWindow = window
         Qt.callLater(function() {
+            doomedWindow.destroyPanes()
             doomedWindow.destroy()
         })
 
         if (windows.length === 0) {
             appSettings.close()
         } else {
-            var survivor = windows[Math.min(idx, windows.length - 1)]
+            var survivor = heir || windows[Math.min(idx, windows.length - 1)]
             // appSettings follows the window the person used last, never one
             // that is gone, also when none is activated below.
             if (activeTerminalWindow === window)

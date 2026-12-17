@@ -98,7 +98,10 @@ Your terminal sessions survive app restarts. When you quit CRT Plus, running she
 Rearrange tabs by dragging them, just like macOS Terminal:
 - **Drag** any tab to move it — neighboring tabs slide apart to show the drop position
 - A floating ghost tab follows your cursor during the drag
-- Terminal sessions, profiles, and running processes survive reordering
+- **To another window**: drag a tab, or its card in the tab sidebar, onto the tabs of another window — a line shows where it lands
+- **To its own window**: drop it outside any window, or choose **Window > Move Tab to New Window**
+- **Esc** calls the drag off
+- Terminal sessions, profiles, and running processes survive every move
 - macOS Terminal-style tab bar with pill-shaped tabs, hover highlights, and separators
 - Automatic light/dark mode support
 

@@ -66,6 +66,10 @@ Item {
     // window bar's simulator button is lit while the tab in front has one.
     readonly property bool hasSimulatorPane: isLeaf ? !!simulator || !!android
         : (!!child1 && child1.hasSimulatorPane) || (!!child2 && child2.hasSimulatorPane)
+    // Whether this pane, or one inside it, is a browser pane: the window bar's
+    // browser button is lit while the tab in front has one.
+    readonly property bool hasBrowserPane: isLeaf ? !!browser
+        : (!!child1 && child1.hasBrowserPane) || (!!child2 && child2.hasBrowserPane)
     // Whether this pane, or one inside it, is a file pane: the window bar's
     // file button is lit while the tab in front has one.
     readonly property bool hasFilePane: isLeaf ? !!fileView
@@ -6999,7 +7003,7 @@ Item {
             // Its id, minted once as the page is made: the page goes with its
             // pane through splits, promotions and swaps, so the id does too.
             // The binding reads nothing that changes, so it never runs again.
-            readonly property string browserId: terminalTabs._mintWindowUuid()
+            readonly property string browserId: appRoot.mintUuid()
             // The session of the AI tool that opened it, which alone may act
             // in it, and how many pages AI tools had opened by then, so that
             // the one a tool opened last is found; "" and 0 for a page the
@@ -7312,7 +7316,7 @@ Item {
             // act in it, and how many file panes AI tools had opened by then;
             // "" and 0 for the person's. Saved with the layout
             // (captureSplitTree).
-            readonly property string fileId: terminalTabs._mintWindowUuid()
+            readonly property string fileId: appRoot.mintUuid()
             property string openedBy: ""
             property int openedOrder: 0
             // The pane is the person's again: they took it back
@@ -7501,7 +7505,7 @@ Item {
             // its id, minted once as it is made, which goes with it through
             // splits, promotions and swaps; the binding reads nothing that
             // changes, so it never runs again.
-            readonly property string simulatorId: terminalTabs._mintWindowUuid()
+            readonly property string simulatorId: appRoot.mintUuid()
             // The session of the AI tool that opened it, which alone may act
             // in it, and how many simulator panes AI tools had opened by then,
             // so that the one a tool opened last is found; "" and 0 for one
@@ -8197,7 +8201,7 @@ Item {
             // telling them apart. Its id is minted once as it is made, and
             // goes with it through splits, promotions and swaps.
             readonly property string platform: "android"
-            readonly property string simulatorId: terminalTabs._mintWindowUuid()
+            readonly property string simulatorId: appRoot.mintUuid()
             // The session of the AI tool that opened it, which alone may act
             // in it, and how many simulator panes, of either kind, AI tools
             // had opened by then; "" and 0 for one the person opened. Saved

@@ -946,7 +946,7 @@ Item{
                     profileSettings.composeProfileString())
                 terminalTabs.tabsModel.setProperty(idx, "profileIndex", profileIndex)
                 // If this is the active tab, sync to appSettings too
-                if (tabBar.currentIndex === idx && appRoot.activeTerminalWindow === terminalWindow)
+                if (terminalTabs.currentIndex === idx && appRoot.activeTerminalWindow === terminalWindow)
                     profileSettings.syncToAppSettings()
             }
             // Remote client drag-reordered this session's TAB. Only act when the

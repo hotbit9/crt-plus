@@ -69,6 +69,7 @@ Rectangle {
     // between the sidebar (or the buttons on the left) and the buttons on
     // the right; else moved over as far as it needs, then cut short.
     Text {
+        id: titleText
         readonly property real _left: Math.max(sidebarButton.x + sidebarButton.width,
                                                titleBar._sidebarWidth) + 8
         readonly property real _right: trailingButtons.x - 8
@@ -82,6 +83,19 @@ Rectangle {
         font.weight: Font.DemiBold
         color: titleBar._isDark ? "#F0F0F0" : "#1C1C1E"
         opacity: terminalWindow.active ? 1.0 : 0.5
+    }
+
+    // With one tab there is no tab strip: a tab carried here (TabCarry) goes
+    // to the left or the right of the title.
+    TabCarry.Mark {
+        index: 0
+        count: 1
+        opacity: terminalTabs.count === 1 ? 1 : 0
+        dark: titleBar._isDark
+        width: 3
+        height: 18
+        anchors.verticalCenter: parent.verticalCenter
+        x: after ? titleText.x + titleText.width + 14 : titleText.x - 17
     }
 
     // A button showing an SF Symbol, 28 high and as wide as its symbol plus
@@ -244,9 +258,10 @@ Rectangle {
     // menu splits right with a file pane, a new file or one chosen in the
     // Open panel (New File, Open File…), lit while the tab in front has a
     // file pane; the browser, as Pane > Split Right with Browser, whose
-    // menu, held down, turns Block Ads and Trackers on and off; the
-    // simulator, whose menu splits right with an iOS simulator or an Android
-    // emulator (Pane > Split Right with Simulator or with Android Simulator),
+    // menu, held down, turns Block Ads and Trackers on and off, lit while
+    // the tab in front has a browser pane; the simulator, whose menu splits
+    // right with an iOS simulator or an Android emulator (Pane > Split Right
+    // with Simulator or with Android Simulator),
     // lit while the tab in front has either pane; the expand lock; the split
     // buttons; and the +, as Shell > New Tab. The tab sidebar's top bar has
     // them too, in full screen. `tabs` is the window's TerminalTabs.
@@ -282,6 +297,7 @@ Rectangle {
         BarButton {
             symbol: "globe"
             dark: trailing.dark
+            lit: !!trailing.tabs && trailing.tabs.browserPaneShown
             text: splitBrowserRightAction.text
             shortcutKeys: String(splitBrowserRightAction.shortcut)
             enabled: splitBrowserRightAction.enabled

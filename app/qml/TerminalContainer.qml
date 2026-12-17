@@ -37,6 +37,7 @@ ShaderTerminal {
     property int _savedCols: 0          // Saved terminal cols for scrollback restore
     property double _attachCreatedAt: 0 // Saved original creation time (UNIX seconds) for restore
     property alias windowId: terminal.windowId
+    property alias isWindowFounder: terminal._isWindowFounder
     property alias tabIndex: terminal.tabIndex
     property alias customTitle: terminal.customTitle
     property alias customWindowTitle: terminal.customWindowTitle
@@ -327,12 +328,18 @@ ShaderTerminal {
                 }
             ]
 
+            // In the overlay, not only named as the blur's source: made in no
+            // window, it would hold the terminal in this one for good, also
+            // when its tab is put in another (TabPane).
+            ShaderEffectSource {
+                id: remoteControlSource
+                visible: false
+                sourceItem: mainShader
+                live: remoteControlHost.visible
+            }
             FastBlur {
                 anchors.fill: parent
-                source: ShaderEffectSource {
-                    sourceItem: mainShader
-                    live: remoteControlHost.visible
-                }
+                source: remoteControlSource
                 radius: remoteControlHost.blurRadius
             }
 

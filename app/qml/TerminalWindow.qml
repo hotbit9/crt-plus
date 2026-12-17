@@ -66,6 +66,8 @@ ApplicationWindow {
         if (typeof appRoot !== "undefined" && appRoot)
             appRoot.releaseShellCreation(terminalWindow)
     }
+    // Made for a tab of another window (main.qml moveTab): it opens with none.
+    property bool awaitsTab: false
     property bool _wasRestored: false
     property bool _pendingRestoreRefresh: false
     property bool _closeFromAction: false
@@ -73,6 +75,36 @@ ApplicationWindow {
     // confirmed with the user already; see TerminalTabs.closeTab().
     property bool _closeFromRemote: false
     property alias profileSettings: profileSettings
+    // The actions that the panes' files use: TabPane finds them here.
+    readonly property var paneActions: ({
+        actualPageSizeAction: actualPageSizeAction, closePaneAction: closePaneAction,
+        closeWindowAction: closeWindowAction, copyAction: copyAction,
+        detachPaneAction: detachPaneAction, dimPanesAction: dimPanesAction,
+        expandPaneDownAction: expandPaneDownAction, expandPaneLeftAction: expandPaneLeftAction,
+        expandPaneRightAction: expandPaneRightAction,
+        expandPaneTallAction: expandPaneTallAction, expandPaneUpAction: expandPaneUpAction,
+        expandPaneWholeAction: expandPaneWholeAction,
+        expandPaneWideAction: expandPaneWideAction, movePaneAction: movePaneAction,
+        newFilePaneAction: newFilePaneAction, newTabAction: newTabAction,
+        newWindowAction: newWindowAction, nextPaneAction: nextPaneAction,
+        openFilePaneAction: openFilePaneAction, paneHeaderAction: paneHeaderAction,
+        paneNoteAction: paneNoteAction, pasteAction: pasteAction,
+        previousPaneAction: previousPaneAction, renamePaneAction: renamePaneAction,
+        renameTabAction: renameTabAction, renameWindowAction: renameWindowAction,
+        reopenClosedTabAction: reopenClosedTabAction, resetFrameAction: resetFrameAction,
+        resetPaneNameAction: resetPaneNameAction, rotateSplitAction: rotateSplitAction,
+        showAboutAction: showAboutAction, showsettingsAction: showsettingsAction,
+        splitAndroidDownAction: splitAndroidDownAction,
+        splitAndroidRightAction: splitAndroidRightAction,
+        splitBrowserDownAction: splitBrowserDownAction,
+        splitBrowserRightAction: splitBrowserRightAction,
+        splitHorizontalAction: splitHorizontalAction,
+        splitSimulatorDownAction: splitSimulatorDownAction,
+        splitSimulatorRightAction: splitSimulatorRightAction,
+        splitVerticalAction: splitVerticalAction, swapPanesAction: swapPanesAction,
+        tabNoteAction: tabNoteAction, windowNoteAction: windowNoteAction, zoomIn: zoomIn,
+        zoomOut: zoomOut
+    })
     readonly property int badgeCount: terminalTabs.totalBadgeCount
     readonly property int tabCount: terminalTabs.count
     readonly property int windowId: terminalTabs.windowId
@@ -107,6 +139,47 @@ ApplicationWindow {
     /// closed window put back (main.qml _reopenClosedWindow).
     function setCustomWindowTitle(title) {
         terminalTabs.customWindowTitle = title || ""
+    }
+
+    /// A tab on its way to another window, and one come from another
+    /// (main.qml moveTab): see TerminalTabs.giveTab().
+    function canGiveTab(index) {
+        return terminalTabs.canGiveTab(index)
+    }
+    function giveTab(index) {
+        return terminalTabs.giveTab(index)
+    }
+    function tabGiven(given) {
+        terminalTabs.tabGiven(given)
+    }
+    function waitForAppend(act) {
+        return terminalTabs.waitForAppend(act)
+    }
+    function canTakeTab() {
+        return terminalTabs._canRearrange()
+    }
+    function takeTab(given, at, select) {
+        return terminalTabs.takeTab(given, at, select)
+    }
+    function confirmEmptied(ask) {
+        return terminalTabs.confirmEmptied(ask)
+    }
+    function deleteOwnNote() {
+        terminalTabs.deleteOwnNote()
+    }
+    function rowForTabUuid(tabId) {
+        return terminalTabs.rowForTabUuid(tabId)
+    }
+    function isTabShown(index) {
+        return terminalTabs.currentIndex === index
+    }
+    /// The place among this window's tabs for one carried over it (TabCarry),
+    /// the pointer at `at` on the screen: over the tab strip, the tab sidebar
+    /// or, with one tab and so no strip, the title bar. Elsewhere -1.
+    function tabSlotAt(at) {
+        if (tabCount === 1 && titleBar.contains(titleBar.mapFromGlobal(at.x, at.y)))
+            return at.x < x + width / 2 ? 0 : 1
+        return terminalTabs.slotAt(at)
     }
 
     /// Is one of this window's tabs running that daemon session?
@@ -294,6 +367,16 @@ ApplicationWindow {
         return terminalTabs.holdsTab(tabId)
     }
 
+    /// For main.qml moveTabForAgent: the id of the tab TAB_LIST shows as
+    /// `tabId` (TerminalTabs._rowForListedTab), and a tab of this window put
+    /// in another place of it.
+    function listedTabId(tabId) {
+        return terminalTabs.tabIdAt(terminalTabs._rowForListedTab(tabId))
+    }
+    function placeTabForAgent(tabId, to) {
+        return terminalTabs.placeTabForAgent(tabId, to)
+    }
+
     function profileTarget(tabId, paneId, scope, paneIds) {
         return terminalTabs.profileTarget(tabId, paneId, scope, paneIds)
     }
@@ -357,6 +440,10 @@ ApplicationWindow {
 
     function destroyAllSessions() {
         terminalTabs.destroyAllSessions()
+    }
+
+    function destroyPanes() {
+        terminalTabs.destroyPanes()
     }
 
     function saveAllScrollback(dir) {
@@ -1164,6 +1251,12 @@ ApplicationWindow {
             if (c > 1)
                 terminalTabs.currentIndex = (terminalTabs.currentIndex - 1 + c) % c
         }
+    }
+    Action {
+        id: moveTabAction
+        text: qsTr("Move Tab to New Window")
+        enabled: terminalTabs.count > 1
+        onTriggered: terminalTabs.moveTabToNewWindow(terminalTabs.currentIndex)
     }
     Action {
         id: nextWindowAction

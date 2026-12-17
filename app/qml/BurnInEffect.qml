@@ -64,7 +64,11 @@ Loader {
 
             anchors.fill: parent
 
-            sourceItem: burnInShaderEffect
+            // Not while its tab is put in another window (TabPane): an item
+            // stays in the window of any effect that draws it, so these two,
+            // each drawing the other, and the terminal drawn here with them
+            // would not leave the old one, and the terminal stay blank.
+            sourceItem: changingWindow ? null : burnInShaderEffect
             live: false
             recursive: true
             hideSource: true

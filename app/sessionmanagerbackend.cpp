@@ -33,6 +33,7 @@
 #include <utility>
 
 #include "local_protocol.h"
+#include "tab_move.h"
 
 using namespace Konsole;
 
@@ -779,6 +780,7 @@ QVariantMap SessionManagerBackend::tabActionValues() const
             {QStringLiteral("renamePane"), int(TAB_ACTION_RENAME_PANE)},
             {QStringLiteral("resizeWindow"), int(TAB_ACTION_RESIZE_WINDOW)},
             {QStringLiteral("showTab"), int(TAB_ACTION_SHOW_TAB)},
+            {QStringLiteral("moveTab"), int(TAB_ACTION_MOVE_TAB)},
         }},
         {QStringLiteral("facts"), QVariantMap{
             {QStringLiteral("ownsPane"), int(TAB_ACTION_FACT_OWNS_PANE)},
@@ -917,6 +919,7 @@ QVariantMap SessionManagerBackend::paneTabActions() const
         {QStringLiteral("show"), int(PANE_TAB_SHOW)},
         {QStringLiteral("resize"), int(PANE_TAB_RESIZE)},
         {QStringLiteral("close"), int(PANE_TAB_CLOSE)},
+        {QStringLiteral("move"), int(PANE_TAB_MOVE)},
     };
 }
 

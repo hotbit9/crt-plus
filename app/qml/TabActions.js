@@ -53,6 +53,9 @@ function resizeWindow(req, env, refuse) {
     return refuse(st.failed, "CRT Plus could not resize it")
 }
 
+var personBusy = "the person is typing, holds a mouse button down or has a dialog open; ask again in a few seconds"
+var windowBusy = "CRT Plus is opening a tab or restoring a window there; ask again shortly"
+
 /// Shows the request's tab and brings its window to the front. Only the tab the
 /// AI tool runs in or one that is whole its own: it takes the screen, and the
 /// keyboard with it, from what the person has in front.
@@ -64,12 +67,44 @@ function showTab(req, env, refuse) {
     var outcome = env.showTab(req.tabId)
     if (outcome === "ok") return { status: st.ok, result: {} }
     if (outcome === "gone") return refuse(st.tabChanged, "no window has that tab any more")
-    if (outcome === "person busy")
-        return refuse(st.failed, "the person is typing, holds a mouse button down or has a dialog open; "
-                      + "ask again in a few seconds")
-    if (outcome === "busy")
-        return refuse(st.failed, "CRT Plus is opening a tab or restoring a window there; ask again shortly")
+    if (outcome === "person busy") return refuse(st.failed, personBusy)
+    if (outcome === "busy") return refuse(st.failed, windowBusy)
     return refuse(st.failed, "CRT Plus could not show it")
+}
+
+/// Puts the request's tab in the window of another tab, or in one of its own.
+/// Only a tab showTab would show; the window it goes to may be anyone's, as
+/// resizeWindow's: nothing of what is in it changes.
+function moveTab(req, env, refuse) {
+    var st = env.values.statuses, f = env.values.facts, args = req.args
+    for (var key in args)
+        if (key !== "to_window_of" && key !== "position") return refuse(st.refused, "moving a tab takes no " + key)
+    var beside = "to_window_of" in args ? args.to_window_of : ""
+    if (typeof beside !== "string" || ("to_window_of" in args && beside === ""))
+        return refuse(st.refused, "to_window_of must be a tab's id")
+    var position = "position" in args ? args.position : 0
+    if ("position" in args) {
+        if (typeof position !== "number" || Math.floor(position) !== position || position < 1)
+            return refuse(st.refused, "position must be a whole number from 1")
+        if (beside === "") return refuse(st.refused, "a position needs to_window_of: a new window has no other tab")
+    }
+    if (((req.facts | 0) & (f.ownTab | f.ownsTab)) === 0)
+        return refuse(st.notYours, "that tab is not the AI tool's own")
+    var done = env.moveTab(req.tabId, beside, position)
+    if (done.outcome === "ok")
+        return { status: st.ok, result: { window_title: done.windowTitle, index: done.index, tabs: done.tabs,
+                                          emptied: done.emptied } }
+    if (done.outcome === "gone") return refuse(st.tabChanged, "no window has that tab any more")
+    if (done.outcome === "no window") return refuse(st.failed, "no window has the tab to_window_of names")
+    if (done.outcome === "there already")
+        return refuse(st.failed, "it is in that window already; position gives it another place there")
+    if (done.outcome === "alone") return refuse(st.failed, "it is the only tab of its window already")
+    if (done.outcome === "kept")
+        return refuse(st.failed, "its window has no other tab and a note of its own, which would go with the window; "
+                      + "ask the person")
+    if (done.outcome === "person busy") return refuse(st.failed, personBusy)
+    if (done.outcome === "busy") return refuse(st.failed, windowBusy)
+    return refuse(st.failed, "CRT Plus could not move it")
 }
 
 /// Decides and carries out one request. `action` is the wire's byte; `req`
@@ -85,6 +120,10 @@ function showTab(req, env, refuse) {
 ///                  returns {outcome: "ok", width, height}, or outcome "gone",
 ///                  "full screen" or "minimized"
 ///   showTab(tabId)  returns "ok", "gone", "person busy" or "busy"
+///   moveTab(tabId, besideId, position)  to the window of tab besideId, "" for
+///                  one of its own, in place position from 1, 0 for the last;
+///                  returns {outcome: "ok", windowTitle, index, tabs, emptied},
+///                  or another outcome of main.qml's moveTabForAgent
 /// Returns {status: one of values.statuses, result: an object}.
 function carryOut(action, req, env) {
     var v = env.values, st = v.statuses, facts = req.facts | 0
@@ -92,13 +131,15 @@ function carryOut(action, req, env) {
     var isTab = action === v.actions.renameTab
     var isResize = action === v.actions.resizeWindow
     var isShow = action === v.actions.showTab
-    if (!isTab && !isResize && !isShow && action !== v.actions.renamePane)
+    var isMove = action === v.actions.moveTab
+    if (!isTab && !isResize && !isShow && !isMove && action !== v.actions.renamePane)
         return refuse(st.refused, "this CRT Plus does not know that action")
     var args = req.args
     if (!args || typeof args !== "object" || Array.isArray(args))
         return refuse(st.refused, "args are not a JSON object")
     if (isResize) return resizeWindow(req, env, refuse)
     if (isShow) return showTab(req, env, refuse)
+    if (isMove) return moveTab(req, env, refuse)
     for (var key in args)
         if (key !== "name") return refuse(st.refused, "a rename takes no " + key)
     if (!("name" in args)) return refuse(st.refused, "a rename needs a name")
@@ -131,7 +172,6 @@ function carryOut(action, req, env) {
                                            : "that pane is not in that tab any more")
     if (outcome === "not split")
         return refuse(st.failed, "only a pane of a split tab takes a name of its own; rename_tab names the tab")
-    if (outcome === "busy")
-        return refuse(st.failed, "CRT Plus is opening a tab or restoring a window there; ask again shortly")
+    if (outcome === "busy") return refuse(st.failed, windowBusy)
     return refuse(st.failed, "CRT Plus could not rename it")
 }

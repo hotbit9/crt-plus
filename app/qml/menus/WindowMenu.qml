@@ -44,6 +44,7 @@ MenuBar {
         MenuItem { action: reopenClosedTabAction }
         MenuItem { action: nextTabAction }
         MenuItem { action: previousTabAction }
+        MenuItem { action: moveTabAction }
         MenuSeparator { }
         MenuItem { action: renameTabAction }
         MenuItem {

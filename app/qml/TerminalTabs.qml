@@ -269,6 +269,8 @@ Item {
     property real _dragGhostX: 0
     property real _dragTabWidth: 0
     property string _dragTabTitle: ""
+    // Out of this window, carried (TabCarry): its place here stays empty.
+    property bool _dragOut: false
 
     // Dark mode: by the luma of the window background. The title bar and the
     // tab sidebar's top bar follow it too.
@@ -382,15 +384,28 @@ Item {
         tabBar.currentIndex = sourceIndex
         _dragAnimating = true
         _dragActive = true
+        // For Escape, as Move to does (startPaneMove): the pane shown takes
+        // the keyboard as it comes to the front.
+        dragKeys.forceActiveFocus()
+        Qt.callLater(function() { if (_dragSourceIndex >= 0) dragKeys.forceActiveFocus() })
     }
 
     // Position ghost and find insertion slot by comparing mouse X to tab midpoints.
+    // `at` is the pointer on the screen: out of this window, the tab is carried.
     // Nothing once the drag is called off (_cancelDrag).
-    function _updateDrag(tabBarX) {
+    function _updateDrag(tabBarX, at) {
         if (_dragSourceIndex < 0) return
+        _dragOut = tabCarry.follow(terminalWindow, tabIdAt(_dragSourceIndex), _dragTabTitle, at)
+        if (_dragOut) {
+            _dragSlot = _dragSourceIndex
+            return
+        }
         var ghostPos = tabBar.mapToItem(tabRow, tabBarX - _dragTabWidth / 2, 0)
         _dragGhostX = Math.max(0, Math.min(ghostPos.x, tabRow.width - _dragTabWidth))
+        _dragSlot = _stripSlotAt(tabBarX)
+    }
 
+    function _stripSlotAt(tabBarX) {
         var slot = tabsModel.count
         for (var i = 0; i < tabsModel.count; i++) {
             var item = tabButtonRepeater.itemAt(i)
@@ -400,14 +415,24 @@ Item {
                 break
             }
         }
-        _dragSlot = slot
+        return slot
+    }
+
+    /// The place here for a tab carried over this window (TabCarry), the
+    /// pointer at `at` on the screen, over the sidebar or the strip; else -1.
+    function slotAt(at) {
+        var slot = sidebarLoader.item ? sidebarLoader.item.slotAt(at) : -1
+        if (slot < 0 && tabRow.visible && tabRow.contains(tabRow.mapFromGlobal(at.x, at.y)))
+            slot = _stripSlotAt(tabBar.mapFromGlobal(at.x, at.y).x)
+        return slot
     }
 
     // Commit the reorder. Slot is an insertion point (0..count), so dropping
     // at slot == source or source+1 is a no-op (same position). For forward
     // moves (slot > source), subtract 1 because removing the source shifts
     // subsequent indices left. Called off (_cancelDrag), the release that
-    // ends it moves nothing.
+    // ends it moves nothing. Out of this window, where the tab is carried to
+    // is not here (TabCarry.drop).
     function _endDrag() {
         var from = _dragSourceIndex
         var slot = _dragSlot
@@ -416,8 +441,11 @@ Item {
         _dragAnimating = false
         _dragSourceIndex = -1
         _dragSlot = -1
+        if (dragKeys.activeFocus) terminalWindow.focusActivePaneLater()
 
-        moveTab(from, (slot > from) ? slot - 1 : slot, tabBar)
+        if (_dragOut) tabCarry.drop()
+        else moveTab(from, (slot > from) ? slot - 1 : slot, tabBar)
+        _dragOut = false
         _dragActive = false
     }
 
@@ -431,7 +459,15 @@ Item {
         _dragAnimating = false
         _dragSourceIndex = -1
         _dragSlot = -1
+        if (_dragOut) tabCarry.stop()
+        _dragOut = false
         _dragActive = false
+        if (dragKeys.activeFocus) terminalWindow.focusActivePaneLater()
+    }
+    // The keyboard, while the strip's drag goes on.
+    Item {
+        id: dragKeys
+        Keys.onEscapePressed: tabsRoot._cancelDrag()
     }
 
     // A tab added or closed while the strip's drag goes on, or moved other
@@ -659,7 +695,7 @@ Item {
 
                 // A new tab, so a new tab id: the source tab keeps its own. The
                 // pane's note becomes the new tab's note (TAB_ADOPT, below).
-                var tabId = _mintWindowUuid()
+                var tabId = appRoot.mintUuid()
                 var sources = _savedNoteSources(node)
 
                 // Drop the local view, keep the daemon session running.
@@ -1637,6 +1673,11 @@ Item {
         _runAfterAppend()
     }
 
+    /// Whether a tab or pane is being added here, and `act` waits for that.
+    function waitForAppend(act) {
+        if (_appending) _afterAppend = _afterAppend.concat([act])
+        return _appending
+    }
     function _runAfterAppend() {
         while (_afterAppend.length > 0 && !_appending) {
             var next = _afterAppend[0]
@@ -1693,7 +1734,7 @@ Item {
                                profileString: profile,
                                profileIndex: profIndex,
                                autoAnswer: "inherit",
-                               tabUuid: _mintWindowUuid() })
+                               tabUuid: appRoot.mintUuid() })
         } finally {
             _appending = false
         }
@@ -1730,6 +1771,16 @@ Item {
         for (var i = 0; i < tabsModel.count; i++) {
             var rootPane = tabRepeater.itemAt(i)
             if (rootPane) rootPane.destroyAllSessions()
+        }
+    }
+
+    /// As the window is destroyed, before it: the app made its tabs' root
+    /// panes (TabPane), and they would go on reading a window that is gone.
+    /// Their sessions stay, or end, as they would with the window.
+    function destroyPanes() {
+        for (var i = 0; i < tabsModel.count; i++) {
+            var rootPane = tabRepeater.itemAt(i)
+            if (rootPane) rootPane.destroy()
         }
     }
 
@@ -1780,17 +1831,10 @@ Item {
     // Chosen once, never reassigned by tab reordering or closing the founder.
     property string windowFounderSession: ""
     property bool _windowFounderChosen: false
-
-    // Mints tab ids too: every tabsModel row holds one (`tabUuid`), minted once
-    // when the row is added and saved with the session state, for the same
-    // reason a window needs one -- tab positions change and restart, and the
-    // daemon keys the TAB note by it.
-    function _mintWindowUuid() {
-        return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, function(c) {
-            var r = Math.random() * 16 | 0
-            return (c === "x" ? r : (r & 0x3 | 0x8)).toString(16)
-        })
-    }
+    // A window made for a tab of another (main.qml moveTab) has none: the AI in
+    // that tab, which may have moved it here itself, would own every tab the
+    // person opens beside it. Saved as "none".
+    property bool _noFounder: false
 
     /// One tab as the session state saves it: its row, `entry`, and its
     /// panes, `splitTree`. A closed tab's record starts as one (_closedTabRecord).
@@ -1836,7 +1880,7 @@ Item {
             "activeTabIndex": active,
             "customWindowTitle": customWindowTitle,
             "windowUuid": windowUuid,
-            "windowFounderSession": windowFounderSession,
+            "windowFounderSession": _noFounder ? "none" : windowFounderSession,
             "tabs": tabs
         }
     }
@@ -2250,7 +2294,7 @@ Item {
             strip(node.child2)
         }
         strip(record.splitTree)
-        var tabId = _mintWindowUuid()
+        var tabId = appRoot.mintUuid()
         var shown = currentIndex >= 0 && currentIndex < tabsModel.count ? tabsModel.get(currentIndex).tabUuid : ""
         // No automatic shell in the new tab: restoreFromTree builds its panes
         // (see detachPaneToNewTab). Cleared by the timer, on every path.
@@ -2430,10 +2474,15 @@ Item {
     }
 
     function deleteWindowNotes() {
-        var anchor = _noteTerminal(currentIndex)
-        if (anchor && anchor.hasWindowNote()) anchor.deleteNote(true)
+        deleteOwnNote()
         for (var j = 0; j < tabsModel.count; j++)
             deleteTabNotes(tabRepeater.itemAt(j))
+    }
+
+    /// The window's own note alone.
+    function deleteOwnNote() {
+        var anchor = _noteTerminal(currentIndex)
+        if (anchor && anchor.hasWindowNote()) anchor.deleteNote(true)
     }
 
     // Closes that would ask about notes and wait first for a note the daemon
@@ -2605,6 +2654,9 @@ Item {
         var rootPane = doomedPane
         if (rootPane) {
             rootPane.destroyAllSessions()
+            // With no daemon its shell ended there and then, and the tab with it.
+            index = _indexOfRootPane(rootPane)
+            if (index < 0) return
 
             // Invalidate all connection tokens and mark panes dead BEFORE
             // the model removal triggers the Repeater's destruction cascade.
@@ -2628,6 +2680,16 @@ Item {
             rootPane._alive = false
         }
 
+        _removeRow(index, wasCurrent)
+    }
+
+    /// Row `index`, the one selected if `wasCurrent`, goes: its tab closed, or
+    /// gone to another window. With _structuralSelection set.
+    function _removeRow(index, wasCurrent) {
+        // The window's profile is that tab's, and its row is gone: saved to
+        // the row by its number, it would replace the next tab's
+        // (tabBar.onCurrentIndexChanged).
+        if (wasCurrent) _previousIndex = -1
         tabsModel.remove(index)
         // Membership changed: the cached per-tab counts that fed totalBadgeCount
         // no longer describe the model, and no surviving pane emits anything.
@@ -2685,6 +2747,145 @@ Item {
         broadcastAllTabMetadata()
     }
 
+    // ---- A tab put in another window (main.qml moveTab) ----
+    // giveTab() of the window it leaves, takeTab() of the one it goes to, then
+    // tabGiven() of the first, in one turn. Its root pane goes as it is, with
+    // all that runs in it (TabPane): nothing is closed, attached again or
+    // started. Its row goes along, and what the window keeps of the notes of
+    // the tab and its panes.
+
+    function moveTabToNewWindow(index) {
+        appRoot.moveTabForPerson(terminalWindow, tabIdAt(index), null, -1, null)
+    }
+
+    /// Whether tab `index` can go now: not while a tab or pane is being added
+    /// here (_canRearrange), or one of its panes split, nor while a change of
+    /// the window's note waits for an answer that comes through one of them,
+    /// nor, the only tab, before it is known whether the window has a note
+    /// (confirmEmptied).
+    function canGiveTab(index) {
+        var root = tabRepeater.itemAt(index)
+        if (!root || !_canRearrange() || root._rearrangeBlocked()) return false
+        var anchor = tabsModel.count === 1 ? _noteTerminal(index) : null
+        if (anchor && !anchor.windowNoteKnown()) return false
+        for (var key in _pendingNotes)
+            if (_pendingNotes[key].scope === "w" && _tabIndexForSession(_pendingNotes[key].id) === index)
+                return false
+        return true
+    }
+
+    /// Tab `index`, for the other window's takeTab(). Its row stays until
+    /// tabGiven(), and with it the profile this window shows: a pane that has
+    /// none of its own, such as an editor, shows its window's on the way too.
+    function giveTab(index) {
+        var root = tabRepeater.itemAt(index)
+        _cancelDrag()
+        if (_paneMoveRoot === root) endPaneMove(null)
+        if (paneDimPopup.rootPane === root) paneDimPopup.close()
+        root._settleSlides()
+        // Expanded by this window's lock, not by the person.
+        if (expandLocked) root._retractAll(false)
+        if (index === tabBar.currentIndex) saveCurrentTabProfile(index)
+        var row = {}, entry = tabsModel.get(index)
+        for (var role in entry) row[role] = entry[role]
+        var given = { row: row, pane: root, expanded: !!sidebarExpandedTabs[row.tabUuid],
+                      drafts: {}, pending: {}, windowDraft: null, generation: _draftGeneration }
+
+        var ids = {}, leaves = root.allLeaves()
+        ids[row.tabUuid] = true
+        for (var i = 0; i < leaves.length; i++)
+            if (leaves[i].terminal && leaves[i].terminal.getDaemonSessionId())
+                ids[leaves[i].terminal.getDaemonSessionId()] = true
+        for (var d in _unsavedDrafts) {
+            var bar = d.lastIndexOf("|")
+            if (!ids[d.substring(0, bar)]) continue
+            if (d.substring(bar + 1) === "w") given.windowDraft = _unsavedDrafts[d]
+            else given.drafts[d] = _unsavedDrafts[d]
+            delete _unsavedDrafts[d]
+        }
+        for (var p in _pendingNotes) {
+            if (!ids[_pendingNotes[p].id]) continue
+            given.pending[p] = _pendingNotes[p]
+            delete _pendingNotes[p]
+        }
+
+        root.leaveWindow()
+        return given
+    }
+
+    /// The row of the tab `given`, which another window has taken, goes.
+    function tabGiven(given) {
+        var index = rowForTabUuid(given.row.tabUuid)
+        if (index < 0) return
+        _structuralSelection = true
+        _removeRow(index, index === tabBar.currentIndex)
+        // This window's note stays, its draft reached through a pane still here.
+        var anchor = given.windowDraft ? _noteTerminal(currentIndex) : null
+        if (anchor) {
+            _unsavedDrafts[_draftKey(anchor.getDaemonSessionId(), "w")] = given.windowDraft
+            _refreshNoteBadgeAt(currentIndex)
+        }
+    }
+
+    // The tab takeTab() is adding a row for: the row's place takes its pane
+    // in, and makes none (tabHosts).
+    property var _arriving: null
+
+    /// The tab another window gave, in row `at` (-1: the last), selected with
+    /// `select`. Its row.
+    function takeTab(given, at, select) {
+        var shown = tabsModel.count > 0 ? tabsModel.get(currentIndex).tabUuid : ""
+        // To be shown, it finds its profile here as it comes in, and its panes
+        // that show the window's change nothing.
+        var loaded = (shown === "" || select) && !!given.row.profileString
+        if (loaded) {
+            saveCurrentTabProfile(currentIndex)
+            _isLoadingTabProfile = true
+            _loadWindowProfile(given.row)
+            _isLoadingTabProfile = false
+        }
+        // Added last and then moved, as reopenClosedTab does, the tab in front
+        // staying so and no profile switched on the way.
+        _dragActive = true
+        _arriving = given
+        tabsModel.append(given.row)
+        _arriving = null
+        var last = tabsModel.count - 1
+        var row = at < 0 ? last : Math.min(at, last)
+        if (row < last) tabsModel.move(last, row, 1)
+        var front = shown === "" ? row : rowForTabUuid(shown)
+        tabBar.currentIndex = front
+        // The profile of the tab in front is saved, and the window's another's.
+        _previousIndex = loaded ? -1 : front
+        _dragActive = false
+
+        for (var d in given.drafts) _unsavedDrafts[d] = given.drafts[d]
+        for (var p in given.pending) _pendingNotes[p] = given.pending[p]
+        _draftGeneration = Math.max(_draftGeneration, given.generation)
+        if (given.expanded) {
+            var expanded = Object.assign({}, sidebarExpandedTabs)
+            expanded[given.row.tabUuid] = true
+            sidebarExpandedTabs = expanded
+        }
+        if (shown === "") loadTabProfile(row)
+        else if (select) tabBar.currentIndex = row
+        _updateTotalBadge()
+        _refreshNoteBadgeAt(row)
+        broadcastAllTabMetadata()
+        sendTabPaneMetas(row)
+        if (expandLocked) Qt.callLater(_applyExpandLock)
+        return row
+    }
+
+    /// Before this window's only tab goes to another, and the window closes:
+    /// whether it may. Its note has nowhere to go, and is deleted
+    /// (deleteOwnNote) if the person agrees; without `ask`, for an AI tool, it
+    /// stays. Deletes nothing itself.
+    function confirmEmptied(ask) {
+        var anchor = _noteTerminal(currentIndex)
+        return !anchor || !anchor.hasWindowNote() || (ask && _confirmNoteLoss(1, qsTr("window"), false))
+    }
+
     // Deferred split-tree data for session restore (consumed by _restoreTimer)
     property var _pendingRestore: null
 
@@ -2693,15 +2894,16 @@ Item {
         // any reorder, then remap its session id when it is reattached.
         var first = tabs.length ? tabs[0].splitTree : null
         while (first && first.type !== "leaf") first = first.child1
-        windowFounderSession = savedFounder || (first ? first.sessionId : "") || ""
-        _windowFounderChosen = windowFounderSession !== ""
+        _noFounder = savedFounder === "none"
+        windowFounderSession = _noFounder ? "" : savedFounder || (first ? first.sessionId : "") || ""
+        _windowFounderChosen = _noFounder || windowFounderSession !== ""
         customWindowTitle = windowTitle || ""
         // Adopting the saved uuid is what makes a RESTORED window still find its
         // note. Minting a fresh one here would silently orphan it.
         if (savedWindowUuid)
             windowUuid = savedWindowUuid
         else if (windowUuid === "")
-            windowUuid = _mintWindowUuid()   // state saved before windows had one
+            windowUuid = appRoot.mintUuid()   // state saved before windows had one
 
         // Stage 1: Append all tabs to the model (synchronous — Repeater creates items)
         var used = {}
@@ -2720,12 +2922,12 @@ Item {
                 // the next launch derives the same one and finds the note
                 // already moved.
                 var sources = _savedNoteSources(tabs[i].splitTree)
-                tabId = sources.length > 0 && !used[sources[0]] ? sources[0] : _mintWindowUuid()
+                tabId = sources.length > 0 && !used[sources[0]] ? sources[0] : appRoot.mintUuid()
                 if (sources.length > 0)
                     adoptions.push({tabId: tabId, sources: sources})
             } else {
                 if (used[tabId])
-                    tabId = _mintWindowUuid()
+                    tabId = appRoot.mintUuid()
                 // An adoption still waiting when this was saved (captureState).
                 // The daemon does nothing if it was done.
                 var waiting = tabs[i].adoptSources
@@ -2897,14 +3099,19 @@ Item {
         }
     }
 
+    /// The window's profile is the one of `row`, a row of tabsModel.
+    function _loadWindowProfile(row) {
+        terminalWindow.profileSettings.loadFromString(row.profileString)
+        terminalWindow.profileSettings.currentProfileIndex = row.profileIndex
+    }
+
     function loadTabProfile(index) {
         if (index < 0 || index >= tabsModel.count) return
         var entry = tabsModel.get(index)
         if (!entry.profileString || entry.profileString === "") return
 
         _isLoadingTabProfile = true
-        terminalWindow.profileSettings.loadFromString(entry.profileString)
-        terminalWindow.profileSettings.currentProfileIndex = entry.profileIndex
+        _loadWindowProfile(entry)
 
         // Push to the focused pane (ensures initial load sets the saved profile)
         var root = tabRepeater.itemAt(index)
@@ -2950,6 +3157,20 @@ Item {
 
     ListModel {
         id: tabsModel
+    }
+
+    // The tabs' root panes by row, as a Repeater gives its items: the tab
+    // sidebar takes it for one (TabSidebar panes). Each is in its tab's place
+    // (tabHosts).
+    QtObject {
+        id: tabRepeater
+        readonly property int count: tabHosts.count
+        signal itemAdded(int index, Item item)
+        signal itemRemoved(int index, Item item)
+        function itemAt(index) {
+            var host = tabHosts.itemAt(index)
+            return host ? host.pane : null
+        }
     }
 
     function resetCustomTitle(tabIndex) {
@@ -3249,6 +3470,19 @@ Item {
         return "ok"
     }
 
+    /// An AI tool puts the tab with id `tabId` in row `to` of this window, its
+    /// own already: as a drag of the person's, or past the last as that one.
+    /// Returns "ok", "gone" or "busy", or with `to` -1, no place named,
+    /// "there already".
+    function placeTabForAgent(tabId, to) {
+        var row = rowForTabUuid(tabId)
+        if (row < 0) return "gone"
+        if (to < 0) return "there already"
+        if (!_canRearrange()) return "busy"
+        moveTab(row, to, null)
+        return "ok"
+    }
+
     /// An AI tool names the pane running `paneSessionId` in tab `tabId`
     /// (MSG_TAB_ACTION_REQ), as Rename Pane does: only a pane of a split tab;
     /// an empty name, as Reset Pane Name, any pane. Returns "ok", "gone",
@@ -3460,6 +3694,13 @@ Item {
     readonly property bool simulatorPaneShown: {
         var shown = tabRepeater.count > 0 ? tabRepeater.itemAt(tabBar.currentIndex) : null
         return !!shown && shown.hasSimulatorPane
+    }
+
+    /// Whether the tab in front has a browser pane: the window bar's browser
+    /// button is lit then (TitleBar).
+    readonly property bool browserPaneShown: {
+        var shown = tabRepeater.count > 0 ? tabRepeater.itemAt(tabBar.currentIndex) : null
+        return !!shown && shown.hasBrowserPane
     }
 
     /// Whether the tab in front has a file pane: the window bar's file
@@ -4997,8 +5238,13 @@ Item {
         // between creating a window and the next save orphans a note written in
         // that window (the record survives on disk, nothing claims its uuid).
         if (!terminalWindow._restoreMode && windowUuid === "")
-            windowUuid = _mintWindowUuid()
-        if (!terminalWindow._restoreMode) {
+            windowUuid = appRoot.mintUuid()
+        if (terminalWindow.awaitsTab) {
+            // A tab of another window comes next (takeTab).
+            _windowFounderChosen = true
+            _noFounder = true
+            _initialized = true
+        } else if (!terminalWindow._restoreMode) {
             addTab()
             _previousIndex = 0
             _initialized = true
@@ -6523,6 +6769,11 @@ Item {
             text: qsTr("Close Tab")
             onTriggered: tabsRoot.closeTab(tabContextMenu.tabIndex)
         }
+        MenuItem {
+            text: qsTr("Move Tab to New Window")
+            enabled: tabsModel.count > 1
+            onTriggered: tabsRoot.moveTabToNewWindow(tabContextMenu.tabIndex)
+        }
         MenuSeparator { }
         MenuItem {
             text: qsTr("Rename Tab…")
@@ -6713,6 +6964,16 @@ Item {
                                 },
                                 Translate { x: tabButton._slide }
                             ]
+                            TabCarry.Mark {
+                                index: tabButton.TabBar.index
+                                count: tabsModel.count
+                                dark: tabsRoot.isDark
+                                width: 3
+                                height: parent.height - 8
+                                y: 4
+                                // Clear of the strip's rounded ends.
+                                x: after ? parent.width - 8 : index === 0 ? 5 : -1.5
+                            }
                             property real _slide: 0
                             // The moved tab's over the others while it eases
                             // in. A ListView's items are at 1.
@@ -6948,7 +7209,8 @@ Item {
                                 onPositionChanged: function(mouse) {
                                     if (!(mouse.buttons & Qt.LeftButton)) return
                                     if (!_dragging) {
-                                        if (Math.abs(mouse.x - _pressPos.x) > 10) {
+                                        var p = tabDragArea.mapToItem(null, mouse.x, mouse.y)
+                                        if (Math.abs(mouse.x - _pressPos.x) > 10 || p.y < 0 || p.y >= terminalWindow.height) {
                                             if (_isOverCloseBtn(_pressPos.x, _pressPos.y))
                                                 return
                                             _dragging = true
@@ -6958,9 +7220,10 @@ Item {
                                     }
                                     if (_dragging) {
                                         var tbPos = tabDragArea.mapToItem(tabBar, mouse.x, 0)
-                                        tabsRoot._updateDrag(tbPos.x)
+                                        tabsRoot._updateDrag(tbPos.x, tabDragArea.mapToGlobal(mouse.x, mouse.y))
                                     }
                                 }
+                                onCanceled: tabsRoot._cancelDrag()
 
                                 onReleased: function(mouse) {
                                     if (mouse.button === Qt.RightButton) return
@@ -7045,7 +7308,7 @@ Item {
 
             // Ghost tab (floating pill)
             Rectangle {
-                visible: tabsRoot._dragActive
+                visible: tabsRoot._dragActive && !tabsRoot._dragOut
                 x: tabsRoot._dragGhostX
                 y: 3
                 width: tabsRoot._dragTabWidth
@@ -7078,13 +7341,16 @@ Item {
             currentIndex: tabBar.currentIndex
 
             Repeater {
-                id: tabRepeater
+                id: tabHosts
                 model: tabsModel
-                SplitPane {
-                    initialWorkDir: model.initialWorkDir || ""
-                    initialCommand: model.initialCommand || ""
-                    openedInBackground: model.openedInBackground || false
-                    shouldHaveFocus: terminalWindow.active && StackLayout.isCurrentItem
+                onItemAdded: function(index, item) { tabRepeater.itemAdded(index, item.pane) }
+                onItemRemoved: function(index, item) { tabRepeater.itemRemoved(index, item.pane) }
+                // A tab's place in the window. Its root pane is in it, made by
+                // the app, for it may go on to another window's (TabPane).
+                Item {
+                    id: tabHost
+                    property Item pane: null
+                    readonly property bool isCurrent: StackLayout.isCurrentItem
                     // StackLayout sizes only the current tab and leaves the
                     // others at 0x0, so a tab opened in the background had no
                     // terminal size until it was shown and its program ran at
@@ -7094,84 +7360,94 @@ Item {
                     // it, once the window is not being rebuilt.
                     width: stack.width
                     height: stack.height
-                    inBackgroundTab: !StackLayout.isCurrentItem && !terminalWindow._restoreMode
-                    onShouldHaveFocusChanged: {
-                        if (shouldHaveFocus) {
-                            activateFocused()
-                        }
-                    }
-                    onFocusedTitleChanged: function(title) {
-                        tabsModel.setProperty(index, "title", normalizeTitle(title))
-                    }
-                    onFocusedCurrentDirChanged: function(dir) {
-                        tabsModel.setProperty(index, "currentDir", dir || "")
-                    }
-                    onFocusedForegroundProcessChanged: function(name, label) {
-                        tabsModel.setProperty(index, "foregroundProcess", name)
-                        tabsModel.setProperty(index, "foregroundProcessLabel", label)
-                    }
-                    onFocusedTerminalSizeChanged: function(terminalSize) {
-                        if (index == 0)
-                            tabsRoot.terminalSize = terminalSize
-                    }
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    onTabCloseRequested: tabsRoot.closeTab(index)
-                    // A pane was split off, closed or detached, or panes were
-                    // swapped or a split turned: every pane of the tab may now
-                    // have another index, count or place.
-                    onPaneLayoutChanged: function(sendNow) {
-                        tabsRoot.broadcastAllTabMetadata()
-                        if (sendNow)
-                            tabsRoot.sendTabPaneMetas(index)
-                        // The change put the expanded pane back in its place
-                        // (SplitPane): the expand lock expands its pane again.
-                        if (tabsRoot.expandLocked) Qt.callLater(tabsRoot._applyExpandLock)
+                    Component.onCompleted: {
+                        if (tabsRoot._arriving) {
+                            tabsRoot._arriving.pane.enterWindow(terminalWindow, tabsRoot, tabHost)
+                            return
+                        }
+                        appRoot.tabPaneComponent.createObject(tabHost, {
+                            terminalWindow: terminalWindow, terminalTabs: tabsRoot, tabHost: tabHost,
+                            initialWorkDir: model.initialWorkDir || "",
+                            initialCommand: model.initialCommand || "",
+                            openedInBackground: model.openedInBackground || false
+                        })
                     }
-                    onBadgeCountChanged: {
-                        var count = totalBadgeCount()
-                        tabsModel.setProperty(index, "badgeCount", count)
-                        tabsRoot._updateTotalBadge()
-                    }
-                    onRemoteControlChanged: {
-                        tabsModel.setProperty(index, "remoteControlled", hasRemoteControlled())
-                    }
-                    onNoteStateChanged: {
-                        tabsRoot._refreshNoteBadgeAt(index)
-                        tabsRoot._sweepOrphanedDrafts()
-                        tabsRoot._noteWaitsMayGo()
-                    }
-                    onNoteRejected: function(requestId, status, windowScope, currentText, sessionId) {
-                        tabsRoot._onNoteRejected(requestId, status, windowScope ? "w" : "s", currentText, sessionId)
-                    }
-                    onNoteAccepted: function(requestId, windowScope, sessionId) {
-                        tabsRoot._onNoteAccepted(requestId, windowScope ? "w" : "s", sessionId)
-                    }
-                    onNoteWritesAbandoned: function(requestIds) {
-                        tabsRoot._onNoteWritesAbandoned(requestIds, false)
-                    }
-                    onAutoAnswerPolicyPushed: function(enabled) {
-                        // Receive path: a remote client toggled auto-answer for a
-                        // pane in this tab. KSession already applied it to the local
-                        // detector and the pane's autoAnswerEffective +
-                        // autoAnswerExplicit were set upstream (PreprocessedTerminal
-                        // handler). The daemon already holds the value, so send
-                        // NOTHING here — routing back through setTabAutoAnswer would
-                        // re-send and race: a newer toggle from another client could
-                        // be overwritten by this stale echo (lost update). Just
-                        // reflect it into the model.
-                        //
-                        // Mirror the value into the tab tri-state ONLY for a
-                        // single-leaf tab; a split tab's single tri-state can't
-                        // represent per-pane values, so leave it unchanged (the
-                        // per-pane behavior still holds via autoAnswerEffective).
-                        if (hasMultipleLeaves()) return
-                        tabsModel.setProperty(index, "autoAnswer", enabled ? "on" : "off")
-                        // Keep the single leaf flagged explicit (already set by the
-                        // ksession handler) so a later bulk refresh doesn't stomp it
-                        // if the global flips; a plain refresh resolves the same value.
-                        if (terminal)
-                            terminal.autoAnswerExplicit = true
+                    Connections {
+                        target: tabHost.pane
+                        function onFocusedTitleChanged(title) {
+                            tabsModel.setProperty(index, "title", normalizeTitle(title))
+                        }
+                        function onFocusedCurrentDirChanged(dir) {
+                            tabsModel.setProperty(index, "currentDir", dir || "")
+                        }
+                        function onFocusedForegroundProcessChanged(name, label) {
+                            tabsModel.setProperty(index, "foregroundProcess", name)
+                            tabsModel.setProperty(index, "foregroundProcessLabel", label)
+                        }
+                        function onFocusedTerminalSizeChanged(terminalSize) {
+                            if (index == 0)
+                                tabsRoot.terminalSize = terminalSize
+                        }
+                        function onTabCloseRequested() { tabsRoot.closeTab(index) }
+                        // A pane was split off, closed or detached, or panes were
+                        // swapped or a split turned: every pane of the tab may now
+                        // have another index, count or place.
+                        function onPaneLayoutChanged(sendNow) {
+                            tabsRoot.broadcastAllTabMetadata()
+                            if (sendNow)
+                                tabsRoot.sendTabPaneMetas(index)
+                            // The change put the expanded pane back in its place
+                            // (SplitPane): the expand lock expands its pane again.
+                            if (tabsRoot.expandLocked) Qt.callLater(tabsRoot._applyExpandLock)
+                        }
+                        function onBadgeCountChanged() {
+                            var count = tabHost.pane.totalBadgeCount()
+                            tabsModel.setProperty(index, "badgeCount", count)
+                            tabsRoot._updateTotalBadge()
+                        }
+                        function onRemoteControlChanged() {
+                            tabsModel.setProperty(index, "remoteControlled", tabHost.pane.hasRemoteControlled())
+                        }
+                        function onNoteStateChanged() {
+                            tabsRoot._refreshNoteBadgeAt(index)
+                            tabsRoot._sweepOrphanedDrafts()
+                            tabsRoot._noteWaitsMayGo()
+                        }
+                        function onNoteRejected(requestId, status, windowScope, currentText, sessionId) {
+                            tabsRoot._onNoteRejected(requestId, status, windowScope ? "w" : "s", currentText, sessionId)
+                        }
+                        function onNoteAccepted(requestId, windowScope, sessionId) {
+                            tabsRoot._onNoteAccepted(requestId, windowScope ? "w" : "s", sessionId)
+                        }
+                        function onNoteWritesAbandoned(requestIds) {
+                            tabsRoot._onNoteWritesAbandoned(requestIds, false)
+                        }
+                        function onAutoAnswerPolicyPushed(enabled) {
+                            // Receive path: a remote client toggled auto-answer for a
+                            // pane in this tab. KSession already applied it to the local
+                            // detector and the pane's autoAnswerEffective +
+                            // autoAnswerExplicit were set upstream (PreprocessedTerminal
+                            // handler). The daemon already holds the value, so send
+                            // NOTHING here — routing back through setTabAutoAnswer would
+                            // re-send and race: a newer toggle from another client could
+                            // be overwritten by this stale echo (lost update). Just
+                            // reflect it into the model.
+                            //
+                            // Mirror the value into the tab tri-state ONLY for a
+                            // single-leaf tab; a split tab's single tri-state can't
+                            // represent per-pane values, so leave it unchanged (the
+                            // per-pane behavior still holds via autoAnswerEffective).
+                            var pane = tabHost.pane
+                            if (pane.hasMultipleLeaves()) return
+                            tabsModel.setProperty(index, "autoAnswer", enabled ? "on" : "off")
+                            // Keep the single leaf flagged explicit (already set by the
+                            // ksession handler) so a later bulk refresh doesn't stomp it
+                            // if the global flips; a plain refresh resolves the same value.
+                            if (pane.terminal)
+                                pane.terminal.autoAnswerExplicit = true
+                        }
                     }
                 }
             }

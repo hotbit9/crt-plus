@@ -77,9 +77,10 @@ import "utils.js" as Utils
 Rectangle {
     id: sidebar
 
-    // The window's TerminalTabs, and the Repeater holding its tabs' root panes.
+    // The window's TerminalTabs, and its tabs' root panes, as a Repeater has
+    // its items (TerminalTabs tabRepeater).
     property Item tabs: null
-    property Item panes: null
+    property QtObject panes: null
 
     readonly property real minimumWidth: 180
     readonly property real maximumWidth: 360
@@ -924,6 +925,8 @@ Rectangle {
     // pointer now, in the list's view.
     property real _moveGrab: 0
     property real _movePointer: 0
+    // Out of this window, carried (TabCarry): its row is back in its place.
+    property bool _moveOut: false
     // The rows passed ease out of the way; at the end they are all back in
     // their places at once, as the move lays them out.
     property bool _moveEasing: false
@@ -933,10 +936,9 @@ Rectangle {
     readonly property real _moveSpeed: 12
 
     /// Starts moving `row`'s tab, the pointer `grab` down the row and
-    /// `pointer` down the list's view. False with one tab, or while another
-    /// is moving.
+    /// `pointer` down the list's view. False while another is moving.
     function _startMove(row, grab, pointer) {
-        if (_moveRow || !tabs || list.count < 2) return false
+        if (_moveRow || !tabs) return false
         _moveFrom = row.tabIndex
         _moveTo = row.tabIndex
         _moveGrab = grab
@@ -948,10 +950,28 @@ Rectangle {
         return true
     }
 
-    function _dragMove(pointer) {
+    // `at` is the pointer on the screen.
+    function _dragMove(pointer, at) {
         if (!_moveRow) return
+        _moveOut = tabCarry.follow(terminalWindow, _moveRow.tabUuid, _moveRow.title, at)
         _movePointer = pointer
-        _moveTo = _moveTarget()
+        _moveTo = _moveOut ? _moveFrom : _moveTarget()
+    }
+
+    /// The place among the cards for a tab carried over this window
+    /// (TabCarry), the pointer at `at` on the screen; -1 outside the sidebar.
+    function slotAt(at) {
+        if (!sidebar.contains(sidebar.mapFromGlobal(at.x, at.y))) return -1
+        var y = list.contentItem.mapFromGlobal(at.x, at.y).y
+        // A row far outside the view is not made: above it, or below.
+        var slot = 0
+        for (var i = 0; i < list.count; i++) {
+            var r = list.itemAtIndex(i)
+            if (!r) continue
+            if (y < r.y + r.height / 2) return i
+            slot = i + 1
+        }
+        return slot
     }
 
     /// Ends the move: dropped (`drop`), the tab goes where its row is; else
@@ -961,13 +981,17 @@ Rectangle {
         var r = _moveRow
         if (!r) return
         var from = _moveFrom
-        var to = drop ? _moveTarget() : from
+        var out = _moveOut
+        var to = drop && !out ? _moveTarget() : from
         var shownAt = r.y + r._follow
         _moveEasing = false
         _moveRow = null
         _moveFrom = -1
         _moveTo = -1
+        _moveOut = false
         if (moveKeys.activeFocus) terminalWindow.focusActivePaneLater()
+        if (out && drop) tabCarry.drop()
+        else if (out) tabCarry.stop()
         if (to !== from) tabs.moveTab(from, to, sidebar)
         // Laid out now, the rows in their new places: until then the row's
         // place is its old one.
@@ -1052,7 +1076,7 @@ Rectangle {
     Timer {
         interval: 16
         repeat: true
-        running: !!sidebar._moveRow && sidebar._moveScrollStep() !== 0
+        running: !!sidebar._moveRow && !sidebar._moveOut && sidebar._moveScrollStep() !== 0
         onTriggered: {
             var least = list.originY - list.topMargin
             var most = Math.max(least, list.originY + list.contentHeight + list.bottomMargin - list.height)
@@ -1581,7 +1605,8 @@ Rectangle {
         // the list, with the panes' cards listed under it, to move the tab
         // (sidebar._startMove). Null on a pane's card, which does not move.
         property Item moveItem: null
-        readonly property bool _movable: !!moveItem && list.count > 1
+        // A window's only tab can go to another window.
+        readonly property bool _movable: !!moveItem && (list.count > 1 || appRoot.windows.length > 1)
         readonly property bool _moving: !!moveItem && sidebar._moveRow === moveItem
         // Under the pointer, while no tab is moving: the cards a moved one
         // passes over do not light up.
@@ -1824,7 +1849,8 @@ Rectangle {
                                               card.mapToItem(list, mouse.x, mouse.y).y)
                     if (!moving && _pressField) card._startSelection(_pressField, _pressAt.x, _pressAt.y)
                 }
-                if (card._moving) sidebar._dragMove(card.mapToItem(list, mouse.x, mouse.y).y)
+                if (card._moving) sidebar._dragMove(card.mapToItem(list, mouse.x, mouse.y).y,
+                                                    card.mapToGlobal(mouse.x, mouse.y))
                 else card._extendSelection(mouse.x, mouse.y)
             }
             onClicked: function(mouse) {
@@ -2547,7 +2573,17 @@ Rectangle {
             // every row does when a tab is moved other than here
             // (onTabMoved).
             readonly property bool _moved: sidebar._moveRow === row
-            readonly property real _follow: _moved ? sidebar._movedTop(row) - y : 0
+            readonly property real _follow: _moved && !sidebar._moveOut ? sidebar._movedTop(row) - y : 0
+            opacity: _moved && sidebar._moveOut ? 0.4 : 1
+            TabCarry.Mark {
+                index: row.tabIndex
+                count: list.count
+                dark: sidebar.tabs.isDark
+                width: parent.width
+                height: 3
+                // In the middle of the space between two rows.
+                y: (after ? row.height : -list.spacing) + (list.spacing - height) / 2
+            }
             property real _gap: {
                 var m = sidebar._moveRow
                 if (!m || m === row) return 0
