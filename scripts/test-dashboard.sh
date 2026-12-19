@@ -26,7 +26,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(dirname "$SCRIPT_DIR")"
 HERE="$SCRIPT_DIR/dashboard"
-WITH_STANDIN="work"
+WITH_STANDIN="work links talk visit"
 SECONDS_EACH="${SECONDS_EACH:-10}"
 PICTURES="${PICTURES:-}"
 [ -z "$PICTURES" ] || { mkdir -p "$PICTURES"; PICTURES="$(cd "$PICTURES" && pwd)"; }
@@ -37,6 +37,9 @@ TESTS="turns 30 offscreen
 remotes 30 offscreen
 views 120 cocoa
 work 150 cocoa
+links 120 cocoa
+talk 120 cocoa
+visit 120 cocoa
 send 90 cocoa
 details 90 cocoa
 gone 60 cocoa
@@ -52,6 +55,9 @@ done
 harness_build
 while read -r name limit platform; do
     [ $# = 0 ] || [[ " $* " == *" $name "* ]] || continue
-    harness_run "$name" "$limit" "$platform" PICTURES="$PICTURES" SECONDS_EACH="$SECONDS_EACH"
+    # links has a daemon from before MSG_TAB_LINK, which grants no CAP2_TAB_LINK
+    # (bit 27); the others one that grants every capability.
+    caps2=$((0xFFFFFFFF)); [ "$name" != links ] || caps2=$((0xFFFFFFFF & ~(1 << 27)))
+    harness_run "$name" "$limit" "$platform" PICTURES="$PICTURES" SECONDS_EACH="$SECONDS_EACH" STANDIN_CAPS2="$caps2"
 done <<< "$TESTS"
 harness_end

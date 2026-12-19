@@ -79,7 +79,10 @@ DashboardDriver {
             same(inPage("return [...document.querySelectorAll('#groups .group h3 span')].map(e => e.textContent).join()"),
                  "1 pane · window 1,1 pane · window 1,1 pane · window 1,1 pane · window 2,1 pane · window 2", "each with its window")
             // ---- names are text
-            same(inPage("return [...document.querySelectorAll('#groups .n .t')].some(e => e.textContent.startsWith(" + JSON.stringify(hostile + " — ") + "))"), "1", "a name that is markup, shown as it is, with its folder")
+            // drawn once what the tools' cards became has moved into place
+            until(function() { return inPage("return [...document.querySelectorAll('#groups .n .t')].some(e => e.textContent.startsWith(" + JSON.stringify(hostile + " — ") + "))") === "1" }, "a name that is markup, shown as it is, with its folder")
+        },
+        function() {
             same(inPage("return document.title + ' ' + document.querySelectorAll('img, script, #boo').length"), "Dashboard 0", "and nothing of it became part of the page")
             // The page runs nothing of its own, whatever gets into it, and loads nothing.
             inPage("window.gone = []; document.addEventListener('securitypolicyviolation', e => window.gone.push(e.effectiveDirective)); const i = document.createElement('img'); i.src = 'https://localhost:9/x'; i.setAttribute('onerror', \"document.title = 'ran'\"); document.body.append(i);"

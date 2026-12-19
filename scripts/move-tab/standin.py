@@ -13,8 +13,15 @@
 # <folder>/who.json ({"from": session, "owned": [sessions]}); the sessions a
 # remote client has control of, from <folder>/remote.json ({session: its name});
 # those handed over to an AI tool, from <folder>/handovers.json ({session: its
-# owner's}); and the turns an AI tool's hooks report, from <folder>/turns.json
-# ({session: whether one is under way}).
+# owner's}), told the app as it connects too, as the daemon does; the turns an
+# AI tool's hooks report, from <folder>/turns.json ({session: whether one is
+# under way}); a tab's owner reading it, clearing its badge, from
+# <folder>/reads.json ({session: a count, each new one a read}); and an AI tool
+# naming a pane, from <folder>/names.json ({session: [the tool's session, the
+# name]}); and one tab acting on or writing to another, from
+# <folder>/links.json ({a count: [from, to, kind]}, each new one told once).
+# It grants the app every capability, or those of STANDIN_CAPS2, a number, as
+# a daemon from before one of them would.
 # What the app says goes into <folder>/log, a line a message.
 # Ends when the app goes, or with STANDIN_STAY set, as the daemon keeps its
 # sessions for the next launch, when <folder>/stop is there.
@@ -29,6 +36,9 @@ TAB_LIST_REQ, TAB_LIST_RESP = 0x69, 0x6A
 BROWSER_REQ, BROWSER_RESP, TAB_ACTION_REQ, TAB_ACTION_RESP = 0x9E, 0x9F, 0xA0, 0xA1
 CONTROL_STATUS, RESTORE_CONTROL = 0x3C, 0x3D
 HANDOVER_STATE, TURN = 0x7A, 0xA8
+TAB_READ_RESP, TAB_READ_ACK_REQ = 0x5C, 0x83
+TAB_ACTION_RENAME_PANE = 0x02
+TAB_LINK = 0xB0
 NAMES = {v: k for k, v in list(globals().items()) if k.isupper() and isinstance(v, int)}
 TLV_CAPS2 = 0x02
 NOTE_SET, NOTE_APPEND, NOTE_GET, NOTE_MIGRATE, NOTE_DELETE, NOTE_GC, NOTE_ADOPT = range(1, 8)
@@ -88,27 +98,64 @@ def control(sid, name):
     app.send(CONTROL_STATUS, sid.encode() + struct.pack('<B', name is not None) + s16(name or '') + bytes([name is not None]))
 
 
+def load(name):
+    """What <folder>/<name>.json holds; None when it is not there."""
+    try:
+        with open(os.path.join(folder, name + '.json')) as f: return json.load(f)
+    except (OSError, ValueError): return None
+
+
 def changed(name):
     """What <folder>/<name>.json holds now and held before; None when it is no other."""
-    try:
-        with open(os.path.join(folder, name + '.json')) as f: now = json.load(f)
-    except (OSError, ValueError): return None
+    now = load(name)
+    if now is None: return None
     before, said[name] = said.get(name, {}), now
     return (now, before) if now != before else None
 
 
+def tell_handovers(handovers):
+    app.send(HANDOVER_STATE, struct.pack('<H', len(handovers)) + b''.join(
+        target.encode() + owner.encode() + s16('its owner') for target, owner in handovers.items()))
+
+
 def tell_changes():
+    global next_id
     if change := changed('remote'):
         now, before = change
         for sid in set(before) | set(now):
             if before.get(sid) != now.get(sid): control(sid, now.get(sid))
-    if change := changed('handovers'):
-        app.send(HANDOVER_STATE, struct.pack('<H', len(change[0])) + b''.join(
-            target.encode() + owner.encode() + s16('its owner') for target, owner in change[0].items()))
+    if change := changed('handovers'): tell_handovers(change[0])
     if change := changed('turns'):
         now, before = change
         for sid in now:
             if before.get(sid) != now[sid]: app.send(TURN, sid.encode() + bytes([now[sid]]))
+    if change := changed('reads'):
+        now, before = change
+        for sid in now:
+            if before.get(sid) != now[sid]:
+                app.send(TAB_READ_ACK_REQ, struct.pack('<I', next_id) + sid.encode() + struct.pack('<H', 0))
+                next_id += 1
+    if change := changed('links'):
+        now, before = change
+        for n in now:
+            if n in before: continue
+            sender, to, kind = now[n]
+            app.send(TAB_LINK, sender.encode() + to.encode() + bytes([kind]) + struct.pack('<Q', int(time.time() * 1000)))
+    if change := changed('names'):
+        now, before = change
+        for sid in now:
+            if before.get(sid) == now[sid] or not sessions.get(sid, {}).get('tab'): continue
+            requester, name = now[sid]
+            tab = sessions[sid]['tab']
+            panes = [x['id'] for x in sessions.values() if x['tab'] == tab]
+            owned = {t for t, o in said.get('handovers', {}).items() if o == requester}
+            facts = (1 if sid in owned else 0) | (2 if all(p in owned for p in panes) else 0) \
+                | (4 if sid == requester else 0) | (8 if requester in panes else 0)
+            args = json.dumps({'name': name}).encode()
+            app.send(TAB_ACTION_REQ, struct.pack('<I', next_id) + requester.encode() + sid.encode() + tab.encode()
+                     + bytes([facts, TAB_ACTION_RENAME_PANE]) + struct.pack('<IH', 5000, len(panes))
+                     + ''.join(panes).encode() + struct.pack('<I', len(args)) + args)
+            next_id += 1
 
 
 def set_size(fd, rows, cols): fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
@@ -206,8 +253,10 @@ def from_app(kind, payload):
     r = Reader(payload)
     if kind == HELLO:
         app.send(HELLO_OK, struct.pack('<BII', 3, 0xFFFFFFFF, os.getpid()) + s16(b'') + struct.pack('<HH', 2, 2)
-                 + struct.pack('<BBI', TLV_CAPS2, 4, 0xFFFFFFFF))
+                 + struct.pack('<BBI', TLV_CAPS2, 4, int(os.environ.get('STANDIN_CAPS2', 0xFFFFFFFF))))
         log('HELLO')
+        said['handovers'] = load('handovers') or {}
+        tell_handovers(said['handovers'])
     elif kind in (CREATE, CREATE_SCROLLBACK): create(r, kind == CREATE_SCROLLBACK)
     elif kind == PING: app.send(PONG, payload)
     elif kind == META: meta(r)
@@ -246,6 +295,7 @@ def from_app(kind, payload):
         sid = r.take(36).decode(); s = sessions.get(sid)
         if s and s['alive']:
             app.send(FG_INFO, sid.encode() + struct.pack('<I', program(s)) + s16('zsh') + s16(os.path.expanduser('~')))
+    elif kind == TAB_READ_RESP: log('TAB_READ_RESP', r.u32(), r.u8())
     elif kind in (TAB_ACTION_RESP, BROWSER_RESP):
         request = r.u32()
         asked = waiting.pop(request, None)

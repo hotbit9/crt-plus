@@ -109,7 +109,8 @@ DashboardDriver {
             tellPage({ model: work() })
             until(function() { return cards().split(",").length === 12 }, "all the work")
         },
-        function() { pause(600) },
+        // the cards that came in, in their place
+        function() { pause(1000) },
         function() {
             same(inPage("return [...document.querySelectorAll('#groups .group h3')].map(e => e.textContent).join(' | ')"),
                  "Release 2.1 — ~/src/app5 panes · window 1 | iOS app4 panes · window 1 | Website2 panes · window 2 | Scratch1 pane · window 1", "each tab, its panes, and its window")

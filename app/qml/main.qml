@@ -115,6 +115,9 @@ QtObject {
     /// Something went into a pane or came out of it, for the Dashboards in
     /// sight: { id, d: "i" or "o", text }.
     signal dashboardEvent(var event)
+    /// One tab acted on or wrote to another, for the Dashboards in sight:
+    /// { from, to } (sessionManager.tabLinked).
+    signal dashboardLink(var link)
 
     /// Every window's tabs and their panes, for the Dashboard: { tabs, nodes }
     /// (TerminalTabs.dashboardTabs), `now` in ms.
@@ -1083,6 +1086,9 @@ QtObject {
         }
         function onTabActionRequested(requestId, requester, target, tabId, facts, paneIds, action, timeoutMs, args) {
             appRoot.carryOutTabAction(requestId, target, tabId, facts, paneIds, action, args)
+        }
+        function onTabLinked(from, to) {
+            appRoot.dashboardLink({ from: from, to: to })
         }
         function onPaneArrangeRequested(requestId, op, paneSessionId, otherSessionId, expectedTabId, percent, axis) {
             appRoot.arrangePanesForAgent(requestId, op, paneSessionId, otherSessionId, expectedTabId, percent, axis)

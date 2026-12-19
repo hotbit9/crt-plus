@@ -412,6 +412,12 @@ signals:
     /// their handoverAsked().
     void handoverGrouped(uint groupId, const QVariantList &askIds);
     void handoversChanged();
+    /// The tab `from` acted on or wrote to `to`, now, never with what it said:
+    /// as the daemon tells it (MSG_TAB_LINK); an AI tool's action on a pane
+    /// (MSG_TAB_ACTION_REQ); and, from a daemon that tells no link, the reads
+    /// and the tasks it would tell, as this app sees them: a tab's owner
+    /// reading it (MSG_TAB_READ_ACK_REQ), a tab handed over now.
+    void tabLinked(const QString &from, const QString &to);
     void panesSupportedChanged();
     void noticesSupportedChanged();
     /// A Claude Code turn that hooks report began (`busy`) or ended in
@@ -551,6 +557,9 @@ private:
 
     QVariantMap _handovers;
     QVariantMap _handoverOwners;
+    // The next handover list is the first of a connection: what it holds was
+    // handed over before this app heard, and is no handover made now.
+    bool _handoversUnseen = true;
     QSet<uint> _asksShown;               // handed to QML, not over yet
     QPointer<QWindow> _lastActiveWindow;
 

@@ -37,6 +37,14 @@
 
 using namespace Konsole;
 
+// Whether the daemon tells this app of one tab acting on another
+// (MSG_TAB_LINK): then what it tells of the reads and the tasks among them
+// stands for what this app sees of them, which would tell each twice.
+static bool daemonTellsLinks()
+{
+    return (DaemonClient::instance()->negotiatedCapabilities2() & CAP2_TAB_LINK) != 0;
+}
+
 // A text a tab or an AI tool supplied, as the person is to see it: without the
 // invisible characters that change how the text around them reads --
 // bidirectional overrides, zero-width marks -- which drawing it as plain text
@@ -424,8 +432,22 @@ SessionManagerBackend::SessionManagerBackend(QObject *parent)
     connect(DaemonClient::instance(), &DaemonClient::tabActionRequested,
             this, [this](quint32 requestId, const QString &requester, const QString &target, const QString &tabId,
                          int facts, const QStringList &paneIds, int action, int timeoutMs, const QVariantMap &args) {
+        // The daemon tells no link (MSG_TAB_LINK) for an action: this is it.
+        if (!requester.isEmpty())
+            emit tabLinked(requester, target);
         emit tabActionRequested(requestId, requester, target, tabId, facts, paneIds, action, timeoutMs, args);
     }, Qt::QueuedConnection);
+    // The owner's read of a tab handed over to it, from a daemon that tells no
+    // link: the daemon passes an acknowledging read on only from the tab's
+    // owner, which a handover makes its holder. A plain read says nothing of
+    // who asked: the daemon reads tabs itself too, before it types into one, say.
+    connect(DaemonClient::instance(), &DaemonClient::tabReadRequested,
+            this, [this](quint32, const QString &sessionId, int, bool acknowledge) {
+        const QString owner = _handoverOwners.value(sessionId).toString();
+        if (acknowledge && !owner.isEmpty() && !daemonTellsLinks())
+            emit tabLinked(owner, sessionId);
+    });
+    connect(DaemonClient::instance(), &DaemonClient::tabLinked, this, &SessionManagerBackend::tabLinked);
     // Queued for the same reason. A request this app cannot take as it came is
     // refused here, saying why.
     connect(DaemonClient::instance(), &DaemonClient::profileRequested,
@@ -559,11 +581,23 @@ SessionManagerBackend::SessionManagerBackend(QObject *parent)
             handovers.insert(target, visibleText(row.value(QStringLiteral("ownerTitle")).toString()));
             owners.insert(target, row.value(QStringLiteral("owner")).toString());
         }
+        // A handover new since the last list is one made now, the first list of
+        // a connection holding those made before. From a daemon that tells no
+        // link, it is all this app sees of a tab opened with a task for its
+        // opener, which such a daemon tells (TAB_LINK_TASK).
+        QStringList madeNow;
+        if (!std::exchange(_handoversUnseen, false) && !daemonTellsLinks()) {
+            for (auto it = owners.cbegin(); it != owners.cend(); ++it)
+                if (_handoverOwners.value(it.key()) != it.value())
+                    madeNow.append(it.key());
+        }
         if (handovers != _handovers || owners != _handoverOwners) {
             _handovers = handovers;
             _handoverOwners = owners;
             emit handoversChanged();
         }
+        for (const QString &target : std::as_const(madeNow))
+            emit tabLinked(owners.value(target).toString(), target);
     }, Qt::QueuedConnection);
     connect(DaemonClient::instance(), &DaemonClient::connected,
             this, &SessionManagerBackend::_forgetHandovers, Qt::QueuedConnection);
@@ -1472,6 +1506,7 @@ void SessionManagerBackend::takeBackTab(const QString &sessionId)
 // tabs again when the app connects.
 void SessionManagerBackend::_forgetHandovers()
 {
+    _handoversUnseen = true;
     const QSet<uint> asks = std::exchange(_asksShown, QSet<uint>());
     for (const uint askId : asks)
         emit handoverDone(askId, TAB_HANDOVER_ENDED);

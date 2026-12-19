@@ -226,9 +226,25 @@ enum MsgType : uint8_t {
     MSG_PROMPT_SOURCE           = 0xA9, // Daemon -> app: who typed the prompts Claude Code was given in a session
 
     MSG_DEVICE_RENAME           = 0xAA, // App -> daemon: the name the person gives a paired device on this Mac
+
+    MSG_TAB_LINK                = 0xB0, // Daemon -> app: one tab acted on or wrote to another, not what it said
 };
 
 inline constexpr uint32_t TAB_TURN_LEN = SESSION_ID_LEN + 1;  // 37
+
+// MSG_TAB_LINK: [36B from][36B to][1B kind][8B unix_ms].
+inline constexpr uint32_t TAB_LINK_LEN = SESSION_ID_LEN * 2 + 1 + 8;  // 81
+enum TabLinkKind : uint8_t {
+    TAB_LINK_SEND    = 0x01,  // a line typed in it (send_to_tab, send_to_pane, a queued line)
+    TAB_LINK_KEYS    = 0x02,  // keys pressed in it
+    TAB_LINK_RUN     = 0x03,  // a program started in it
+    TAB_LINK_MESSAGE = 0x04,  // a message put in its inbox (post_message)
+    TAB_LINK_REPORT  = 0x05,  // a message to the tab that opened it (report)
+    TAB_LINK_READ    = 0x06,  // its screen read
+    TAB_LINK_TASK    = 0x07,  // opened with instructions for it
+    TAB_LINK_NOTICE  = 0x08,  // CRT Plus told `to` of `from`: it asks for attention, or went quiet
+};
+inline constexpr uint8_t TAB_LINK_KIND_LAST = TAB_LINK_NOTICE;
 
 // MSG_PROMPT_SOURCE: [36B session_id][1B op][2B count], then each prompt
 // [4B seq][8B unix_ms][1B flags][1B name_len][name][2B text_len][text].
@@ -640,6 +656,9 @@ inline constexpr uint32_t CAP2_APP_NOTICE = (1u << 23);
 
 // Who typed the prompts Claude Code was given in a session: MSG_PROMPT_SOURCE.
 inline constexpr uint32_t CAP2_PROMPT_SOURCE = (1u << 24);
+
+// One tab acting on or writing to another, without what it said: MSG_TAB_LINK.
+inline constexpr uint32_t CAP2_TAB_LINK = (1u << 27);
 
 // MSG_NOTE_PREFS flag: ask before closing a tab, pane or window with a note.
 inline constexpr uint8_t NOTE_PREF_CONFIRM_DELETE = 0x01;

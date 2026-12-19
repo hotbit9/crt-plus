@@ -22,7 +22,8 @@ import "utils.js" as Utils
 //   state    "working", "waiting" (it needs the person), "quiet" or "done"
 //   session  true for a terminal, which the prompt box may send a line to
 // The page is told besides that it opens and closes ({ open }), what goes in
-// and out of panes as it does ({ events }), the details of the pane picked
+// and out of panes as it does ({ events }), one tab acting on or writing to
+// another as it does ({ links }: from, to), the details of the pane picked
 // ({ details }) and the git repository its folder is in ({ git }), how a line
 // sent from it went ({ sent }), and the View menu's zoom ({ zoom }).
 DashboardView {
@@ -105,6 +106,7 @@ DashboardView {
         appRoot.dashboardsShown += _live ? 1 : -1
         if (_live) {
             _seen = ({})
+            _links = []
             _tick()
             // The picked pane's turn may have gone on out of sight, and its
             // changes come or gone (_readGit).
@@ -127,6 +129,11 @@ DashboardView {
     // and when the person last typed there, and when an event of its output
     // was last given, by id.
     property var _seen: ({})
+    // One tab acting on another since the last reading (appRoot.dashboardLink),
+    // told the page after the model read then: a tab handed over as it acts
+    // hangs from its holder only in that model, and told before it, the two
+    // would be drawn as strangers.
+    property var _links: []
     // The pane whose details are shown, "" for none, and its terminal, null
     // for none or a pane of another kind.
     property string _picked: ""
@@ -207,14 +214,20 @@ DashboardView {
         }
         model = built
         if (events.length > 0) tell({ events: events })
+        if (_links.length > 0) {
+            tell({ links: _links })
+            _links = []
+        }
     }
 
     // What an AI tool did in a page, file or device: on its way to the page,
-    // with the rest, only while this Dashboard is in sight.
+    // with the rest; one tab acting on another, with the next reading (_tick).
+    // Only while this Dashboard is in sight.
     Connections {
         target: appRoot
         enabled: dashboard._live
         function onDashboardEvent(event) { dashboard.tell({ events: [event] }) }
+        function onDashboardLink(link) { dashboard._links.push(link) }
     }
 
     // A pane's details, and the git repository its folder is in.

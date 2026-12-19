@@ -23,4 +23,49 @@ Driver {
     function middleOf(selector) { return JSON.parse(inPage("const r = " + selector + ".getBoundingClientRect(); return JSON.stringify([r.x + r.width / 2, r.y + r.height / 2])")) }
     /// The person's click in the middle of what `selector` finds.
     function click(selector) { var at = middleOf(selector); probe.clickDashboard(a, at[0], at[1]) }
+    /// Each dot the page runs along a path from now on, kept for flows(): the
+    /// path it lay on in most frames -- paths leaving one card share their
+    /// first stretch -- and the end it left, as it moved along that path.
+    function watchFlows() {
+        inPage("window.flows = []; const on = new Map();"
+               + " const near = (p, pt) => { const n = p.getTotalLength(); let best = null, q = p.getPointAtLength(0);"
+               + "  for (let i = 1; i <= 100; i++) { const r = p.getPointAtLength(n * i / 100), dx = r.x - q.x, dy = r.y - q.y;"
+               + "   const u = Math.max(0, Math.min(1, ((pt.x - q.x) * dx + (pt.y - q.y) * dy) / (dx * dx + dy * dy || 1)));"
+               + "   const d = Math.hypot(q.x + u * dx - pt.x, q.y + u * dy - pt.y); if (!best || d < best.d) best = { d, f: (i - 1 + u) / 100 }; q = r }"
+               + "  return best };"
+               + " (function look() {"
+               + "  for (const c of document.querySelectorAll('#wires circle')) {"
+               + "   if (!c.hasAttribute('cx')) continue;"
+               + "   const pt = { x: +c.getAttribute('cx'), y: +c.getAttribute('cy') }; let best = null;"
+               + "   for (const p of document.querySelectorAll('#wires path')) { const b = near(p, pt); if (b && (!best || b.d < best.d)) best = Object.assign(b, { p }) }"
+               + "   if (!best) continue;"
+               + "   const key = best.p.classList.contains('link') ? 'link ' + best.p.dataset.from + '>' + best.p.dataset.to : best.p.dataset.up + '>' + best.p.dataset.id;"
+               + "   const k = on.get(c) || { small: c.getAttribute('r') !== '3.4', votes: {}, at: {} }; on.set(c, k);"
+               + "   k.votes[key] = (k.votes[key] || 0) + 1; (k.at[key] = k.at[key] || []).push(best.f) }"
+               + "  for (const [c, k] of on) if (!c.isConnected) {"
+               + "   on.delete(c); const key = Object.keys(k.votes).sort((x, y) => k.votes[y] - k.votes[x])[0], at = k.at[key];"
+               + "   flows.push((k.small ? 'small ' : '') + key + (at[at.length - 1] >= at[0] ? ' from its start' : ' from its end')) }"
+               + "  requestAnimationFrame(look) })(); return 1")
+    }
+    /// The dots that have run their course since watchFlows() or the last
+    /// call, sorted, and forgotten: "<up>><id> from its start" for one from the
+    /// card a path hangs from, "... from its end" for one the other way,
+    /// "link <from>><to> ..." for one on the path of two panes that hang from
+    /// neither, "small ..." for a pane's output or typing; each id as `names`
+    /// ({ id: name }) gives it.
+    function flows(names) {
+        var seen = inPage("const r = window.flows.join(); window.flows = []; return r")
+        return seen.split(",").filter(function(x) { return x }).map(function(x) {
+            return x.replace(/[^ >]+/g, function(word) { return names[word] || word })
+        }).sort().join()
+    }
+    /// Waits until the dots that run their course are `want`, as flows() gives
+    /// them; with this Mac's Reduce Motion (`reduced`), a while with none.
+    function ran(want, what, names, reduced) {
+        var got = [], since = Date.now()
+        until(function() {
+            got = got.concat(flows(names).split(",").filter(function(x) { return x }))
+            return reduced ? got.length === 0 && Date.now() - since >= 1500 : got.sort().join() === want
+        }, what + (reduced ? ", Reduce Motion: no dot" : ": " + want))
+    }
 }

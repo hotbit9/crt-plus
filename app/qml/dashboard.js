@@ -65,7 +65,7 @@ function setModel(m) {
   const was = structure;
   structure = JSON.stringify([TABS.map(t => [t.id, t.win]), N.map(n => [n.id, n.tab, n.kind, n.up])]);
   if (!opened) return;
-  if (structure !== was) redraw();
+  if (structure !== was) morph();
   else patch();
 }
 
@@ -97,7 +97,11 @@ function onEvent(e) {
   if (!e || !byId[e.id] || (e.d !== "i" && e.d !== "o")) return;
   const text = e.d === "i" ? (IN_TEXT[e.text] || ACTION_TEXT[e.text] || String(e.text || "")) : (OUT_TEXT[e.text] || String(e.text || ""));
   note(e.id, e.d, text);
-  spawn(e.id, e.d === "o");
+  // Along a terminal's path to the AI tool it is handed over to, a dot runs
+  // only as something passes between the two (onLink): not as its screen
+  // changes, or the person types there.
+  const n = byId[e.id];
+  if (!isSession(n) || n.up === YOU.id) spawn(e.id, e.d === "o");
   if (e.id === picked && $("drawer").classList.contains("open")) drawLog(e.id);
 }
 
@@ -170,39 +174,110 @@ function rootsOf(tab) { return N.filter(n => n.tab === tab && (!byId[n.up] || by
 const EASE = "cubic-bezier(.45,0,.2,1)", MOVE = 700;
 let shownView = null, animating = 0;
 // Until when what is drawn moves to its place: nothing is drawn again meanwhile.
-// What is to be drawn then: all of it (redraw) once anything else is.
+// What is to be drawn then: all of it (redraw, morph) once anything else is.
 let movingUntil = 0, laterId = 0, later = null;
 function afterMoving(f) {
   const wait = movingUntil - performance.now();
   if (wait <= 0 || !shown) return false;
-  later = later === redraw ? redraw : f;
+  if (!(f === patch && later)) later = f;
   if (!laterId) laterId = setTimeout(() => { laterId = 0; const g = later; later = null; g(); }, wait + 20);
   return true;
 }
-function draw() {
-  const from = shownView; shownView = view;
-  if (from !== view) leave(from);
-  if (from === null || from === view || reduce || !shown) { render(); if (from !== view) arrive(); return; }
+// Where each card is drawn now, by its pane's id.
+function cardRects() { const r = {}; for (const e of document.querySelectorAll("#groups .n")) if (!r[e.dataset.id]) r[e.dataset.id] = e.getBoundingClientRect(); return r; }
+// What is drawn now, as a picture of itself at its zoom, over the canvas, for
+// what leaves to fade out in as what takes its place comes: { layer, ghost,
+// picture }, the layer to be taken away once the ghost has faded.
+function snapshot() {
   const canvas = $("canvas"), dash = document.body;
-  const first = {}; for (const e of document.querySelectorAll("#groups .n")) if (!first[e.dataset.id]) first[e.dataset.id] = e.getBoundingClientRect();
-  // the view that leaves, as a picture of itself, at its zoom, over the canvas
   const picture = $("content").cloneNode(true); picture.removeAttribute("id"); for (const e of picture.querySelectorAll("[id]")) e.removeAttribute("id");
+  // A pane drawn for its links fades with them (wireLinks), which no copy of
+  // it does: it is pictured as faded as it is, not back in full as it goes.
+  const fading = picture.querySelectorAll(".n[data-visit]");
+  $("content").querySelectorAll(".n[data-visit]").forEach((e, i) => { fading[i].style.filter = getComputedStyle(e).filter; });
   picture.style.left = contentLeft - canvas.scrollLeft + "px"; picture.style.top = -canvas.scrollTop + "px";
   const cr = canvas.getBoundingClientRect(), dr = dash.getBoundingClientRect();
   const layer = el("div"); layer.style.cssText = `position:absolute;left:${cr.left - dr.left}px;top:${cr.top - dr.top}px;width:${cr.width}px;height:${cr.height}px;overflow:hidden;pointer-events:none;z-index:0`;
   const ghost = el("div"); ghost.style.cssText = "position:absolute;inset:0";
   ghost.append(picture); layer.append(ghost); dash.append(layer);
+  return { layer, ghost, picture };
+}
+// A card drawn at `b` moves from `a`, where it was, growing or shrinking on
+// the way: in the drawing's own units, which the zoom scales.
+function moveFrom(e, a, b) {
+  e.animate([{ transformOrigin: "0 0", transform: `translate(${(a.left - b.left) / zoom}px,${(a.top - b.top) / zoom}px) scale(${a.width / b.width},${a.height / b.height})` }, { transformOrigin: "0 0", transform: "none" }], { duration: MOVE, easing: EASE });
+}
+// A card that was not there comes in once what stays is on its way.
+function comeIn(e, side) { e.animate([{ opacity: 0, transform: `translate(${side * 60}px,${side ? 0 : 14}px) scale(.96)` }, { opacity: 1, transform: "none" }], { duration: 380, delay: MOVE * .45, easing: EASE, fill: "backwards" }); }
+// The paths follow the cards as they move; nothing is drawn again meanwhile.
+function followMoves() {
+  const start = performance.now(), id = ++animating;
+  movingUntil = start + MOVE + 80;
+  (function follow() { wire(); if (id === animating && shown && performance.now() - start < MOVE + 80) requestAnimationFrame(follow); else wire(); })();
+}
+// The same view drawn again as what is in it changes (setModel): a pane comes
+// or goes, becomes another kind, or hangs from another, as a tab is handed
+// over to an AI tool or taken back; or a pane of another tab comes or goes
+// with its links (visitors). What stays moves from where it was
+// to where it goes; what leaves fades out where it was, a path with it; what
+// comes, a path too, fades in after. A tab's box that is drawn elsewhere or at
+// another size fades from the one to the other; one drawn as it was stays.
+// At once with Reduce Motion, and out of sight.
+function morph() {
+  if (drag) { patchLater = true; return; }
+  if (afterMoving(morph)) return;
+  if (reduce || !shown || shownView !== view) { redraw(); return; }
+  const p = picked, first = cardRects(), had = Object.fromEntries(wires.map(w => [w.n.id, w.n.up]));
+  const boxes = {}; for (const g of document.querySelectorAll("#groups .group[data-tab]")) boxes[g.dataset.tab] = g.getBoundingClientRect();
+  const { layer, ghost, picture } = snapshot();
+  render(); wire();
+  if (p && byId[p]) openDrawer(p);
+  const kept = new Set();
+  for (const e of document.querySelectorAll("#groups .n")) {
+    const id = e.dataset.id, a = first[id];
+    if (!a || kept.has(id)) { comeIn(e, 0); continue; }
+    kept.add(id);
+    const b = e.getBoundingClientRect();
+    if (Math.abs(a.left - b.left) + Math.abs(a.top - b.top) + Math.abs(a.width - b.width) + Math.abs(a.height - b.height) < 1) continue;
+    moveFrom(e, a, b);
+  }
+  const still = new Set();
+  for (const g of document.querySelectorAll("#groups .group[data-tab]")) {
+    const a = boxes[g.dataset.tab], b = g.getBoundingClientRect();
+    if (a && Math.abs(a.left - b.left) + Math.abs(a.top - b.top) + Math.abs(a.width - b.width) + Math.abs(a.height - b.height) < 1) { still.add(g.dataset.tab); continue; }
+    const cs = getComputedStyle(g);
+    g.animate([{ borderColor: "transparent", backgroundColor: "transparent" }, { borderColor: cs.borderColor, backgroundColor: cs.backgroundColor }], { duration: 420, delay: 150, easing: EASE, fill: "backwards" });
+    g.querySelector("h3").animate([{ opacity: 0 }, { opacity: 1 }], { duration: 300, delay: 250, fill: "backwards" });
+  }
+  for (const w of wires) if (had[w.n.id] !== w.n.up) w.p.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 380, delay: MOVE * .45, easing: EASE, fill: "backwards" });
+  // In the picture, only what leaves: a card gone, a path to another, a box
+  // drawn elsewhere now. Not a link's path, which follows its cards (wire).
+  for (const g of picture.querySelectorAll(".group[data-tab]")) if (still.has(g.dataset.tab)) g.style.visibility = "hidden";
+  for (const e of picture.querySelectorAll(".n")) e.style.visibility = kept.has(e.dataset.id) ? "hidden" : "visible";
+  const now = Object.fromEntries(wires.map(w => [w.n.id, w.n.up]));
+  for (const q of picture.querySelectorAll("path")) if (now[q.dataset.id] === q.dataset.up) q.style.visibility = "hidden";
+  for (const c of picture.querySelectorAll("circle,.qbtn,path.link")) c.remove();
+  ghost.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 280, easing: "ease-out", fill: "forwards" }).onfinish = () => layer.remove();
+  // Also when nothing moves: a card drawn again meanwhile (patch) would cut
+  // short one that comes in.
+  followMoves();
+}
+function draw() {
+  const from = shownView; shownView = view;
+  if (from !== view) leave(from);
+  if (from === null || from === view || reduce || !shown) { render(); if (from !== view) arrive(); return; }
+  const first = cardRects();
+  // the view that leaves, as a picture of itself
+  const { layer, ghost } = snapshot();
   render(); arrive();
   const kinds = from === "all" ? "in" : view === "all" ? "out" : "across";
   const order = t => TABS.findIndex(x => x.id === t);
   const side = kinds === "across" ? (order(view) > order(from) ? 1 : -1) : 0;
   const shared = new Set();
   for (const e of document.querySelectorAll("#groups .n")) {
-    const a = first[e.dataset.id]; if (!a || shared.has(e.dataset.id)) { e.animate([{ opacity: 0, transform: `translate(${side * 60}px,${side ? 0 : 14}px) scale(.96)` }, { opacity: 1, transform: "none" }], { duration: 380, delay: MOVE * .45, easing: EASE, fill: "backwards" }); continue; }
+    const a = first[e.dataset.id]; if (!a || shared.has(e.dataset.id)) { comeIn(e, side); continue; }
     shared.add(e.dataset.id);
-    // in the drawing's own units, which the zoom scales
-    const b = e.getBoundingClientRect();
-    e.animate([{ transformOrigin: "0 0", transform: `translate(${(a.left - b.left) / zoom}px,${(a.top - b.top) / zoom}px) scale(${a.width / b.width},${a.height / b.height})` }, { transformOrigin: "0 0", transform: "none" }], { duration: MOVE, easing: EASE });
+    moveFrom(e, a, e.getBoundingClientRect());
   }
   // in the picture, what moves on is hidden: it is drawn once, moving
   for (const e of ghost.querySelectorAll(".n")) if (shared.has(e.dataset.id)) e.style.visibility = "hidden";
@@ -215,9 +290,7 @@ function draw() {
     g.animate([{ borderColor: "transparent", backgroundColor: "transparent" }, { borderColor: cs.borderColor, backgroundColor: cs.backgroundColor }], { duration: 420, delay: 150, easing: EASE, fill: "backwards" });
     g.querySelector("h3").animate([{ opacity: 0 }, { opacity: 1 }], { duration: 300, delay: 250, fill: "backwards" });
   }
-  const start = performance.now(), id = ++animating;
-  movingUntil = start + MOVE + 80;
-  (function follow() { wire(); if (id === animating && shown && performance.now() - start < MOVE + 80) requestAnimationFrame(follow); else wire(); })();
+  followMoves();
 }
 function drawCrumb() {
   const crumb = $("crumb"); crumb.textContent = "";
@@ -263,6 +336,11 @@ function render() {
     wrap.append(top); grp.append(wrap); g.append(grp);
     wrap.append(tree); layoutTree(tree, roots, view, false);
     if (outs.length) { const bot = el("div"); bot.style.cssText = "position:relative;display:flex;gap:20px;justify-content:center"; for (const o of outs) { const e = nodeEl(o, false, true); e.style.position = "relative"; bot.append(e); } wrap.append(bot); }
+    // and the panes of other tabs one of its panes acted on lately, or heard
+    // from, for as long as that lasts (visitors): under all of it, so that
+    // nothing drawn above moves as they come and go
+    const vis = visitors(new Set([...wrap.querySelectorAll(".n")].map(e => e.dataset.id)));
+    if (vis.length) { const foot = el("div"); foot.style.cssText = "position:relative;display:flex;gap:20px;justify-content:center"; for (const v of vis) { const e = nodeEl(v, false, true); e.dataset.visit = "1"; e.style.position = "relative"; foot.append(e); } wrap.append(foot); }
   }
   applyMoved();
   relayout();
@@ -307,6 +385,7 @@ function patch() {
     const n = byId[old.dataset.id]; if (!n || n === YOU || old.sig === JSON.stringify(n)) continue;
     if (n.id === picked) pickedChanged = true;
     const fresh = nodeEl(n, !!old.dataset.small, !!old.dataset.away);
+    if (old.dataset.visit) fresh.dataset.visit = old.dataset.visit;
     fresh.style.cssText = old.style.cssText;
     const focused = document.activeElement === old;
     const height = old.offsetHeight;
@@ -472,15 +551,20 @@ function wire() {
   const old = Object.fromEntries(wires.filter(w => w.p.isConnected).map(w => [w.n.id, w.p])); wires = [];
   const shownCards = {}; for (const e of c.querySelectorAll(".n")) shownCards[e.dataset.id] = shownCards[e.dataset.id] || e;
   for (const n of N) {
-    if (!n.up || !shownCards[n.id] || !shownCards[n.up]) continue;
+    // A pane of another tab drawn for its links (visitors) hangs from nothing
+    // here: whom it hangs from may be, as "you" is.
+    if (!n.up || !shownCards[n.id] || !shownCards[n.up] || shownCards[n.id].dataset.visit) continue;
     const a = center(shownCards[n.up], "bottom", box), b = center(shownCards[n.id], "top", box); const ym = (a.y + b.y) / 2;
     const p = old[n.id] || document.createElementNS(SVG, "path"); delete old[n.id];
+    // whose path it is, for a picture of the drawing to tell it (morph)
+    p.dataset.id = n.id; p.dataset.up = n.up;
     p.setAttribute("d", `M${a.x},${a.y} C${a.x},${ym} ${b.x},${ym} ${b.x},${b.y}`);
     const st = stateOf(n); const cross = byId[n.up].tab && byId[n.up].tab !== n.tab;
     p.setAttribute("class", "wire" + (st === "working" ? " live" : st === "waiting" ? " ask" : "") + (cross ? " cross" : ""));
     if (!p.isConnected) svg.prepend(p); wires.push({ n, p, len: p.getTotalLength() });
   }
   for (const p of Object.values(old)) p.remove();
+  wireLinks();
   placeQuick();
   for (const d of dots) d.w = wires.find(w => w.n.id === d.w.n.id) || d.w;
 }
@@ -490,9 +574,10 @@ function wire() {
 // while the page is out of sight, and none with Reduce Motion.
 let dots = [], frameId = 0, last = 0;
 const DOTS_PER_PATH = 4;
-function spawn(id, out, big) {
+function spawn(id, out, big) { const w = wires.find(x => x.n.id === id); if (w) flow(w, out, big); }
+// One along the path `w` ({ p, len, n }), from its end to its start when `out`.
+function flow(w, out, big) {
   if (reduce || !shown || !opened) return;
-  const w = wires.find(x => x.n.id === id); if (!w) return;
   if (dots.filter(d => d.w === w).length >= DOTS_PER_PATH) return;
   const c = document.createElementNS(SVG, "circle"); c.setAttribute("r", big ? 3.4 : out ? 2.6 : 2.2); c.setAttribute("fill", out ? "rgb(61,220,132)" : "rgb(120,190,255)");
   $("wires").append(c); dots.push({ w, c, t: 0, out, speed: big ? .55 : .35 + Math.random() * .3 });
@@ -508,6 +593,96 @@ function frame(now) {
   if (dots.length && shown) frameId = requestAnimationFrame(frame);
 }
 function clearDots() { for (const d of dots) d.c.remove(); dots = []; if (frameId) { cancelAnimationFrame(frameId); frameId = 0; } }
+
+// ---- one tab acting on or writing to another, as the app tells it ----
+// Between a pane and the one it hangs from, a dot runs along the path already
+// there, from the one that acted. Between any other two, a path of their own
+// does, lit as it happens and fading for LINK_LASTS, then gone: drawn again
+// with the others (wire), in every view that draws both, and taken away at its
+// time by one timer, kept only while a link lasts. A tab's view draws the
+// other pane, of another tab, for as long (visitors). None out of sight, as
+// there are no dots.
+const LINK_LASTS = 20000;
+let linkTimer = 0;
+// { key, from, to, until, fresh, p, len, fade, n }; key: the two ids, sorted,
+// one path for both ways; n, for the dots' lookup, matches no pane.
+let links = [];
+function onLink(l) {
+  if (!l || !shown || !opened || l.from === l.to) return;
+  const a = byId[l.from], b = byId[l.to]; if (!a || !b || a === YOU || b === YOU) return;
+  if (b.up === a.id) return spawn(b.id, false, true);
+  if (a.up === b.id) return spawn(a.id, true, true);
+  const key = [a.id, b.id].sort().join(">");
+  let k = links.find(x => x.key === key);
+  if (!k) { k = { key, n: { id: "link:" + key } }; links.push(k); }
+  Object.assign(k, { from: a.id, to: b.id, until: performance.now() + LINK_LASTS, fresh: true });
+  if (visitorsChanged()) morph(); else wireLinks();
+  if (k.p) flow(k, false, true);
+}
+// The panes of other tabs this tab's view draws for their links: those a pane
+// of this tab acted on, or heard from, as long as the link lasts, but for
+// those drawn in it already (`drawn`, their ids), as the ones its panes hang
+// from are. None in all the work, which draws every pane.
+function visitors(drawn) {
+  const now = performance.now(), out = [];
+  for (const k of links) {
+    const a = byId[k.from], b = byId[k.to];
+    if (k.until <= now || !a || !b || a.up === b.id || b.up === a.id) continue;
+    for (const [here, there] of [[a, b], [b, a]])
+      if (here.tab === view && there.tab !== view && !drawn.has(there.id) && !out.includes(there)) out.push(there);
+  }
+  return out;
+}
+// Whether the panes of other tabs drawn for their links are no longer those
+// that are to be: one has come, or its links are over, or it went.
+function visitorsChanged() {
+  if (!opened || view === "all") return false;
+  const cards = [...document.querySelectorAll("#groups .n")];
+  const drawn = cards.filter(e => e.dataset.visit).map(e => e.dataset.id).join();
+  return visitors(new Set(cards.filter(e => !e.dataset.visit).map(e => e.dataset.id))).map(n => n.id).join() !== drawn;
+}
+// Each link's path, from the card of the one that acted to the other's, as
+// the paths are drawn; one whose cards this view does not draw is kept for
+// its time, for one that does. Those past their time, of a pane gone, or that
+// hang one from the other by now, one handed over to the other since, go.
+function wireLinks() {
+  const now = performance.now(), box = drawnBox();
+  links = links.filter(k => {
+    const ea = shownCard(k.from), eb = shownCard(k.to), a = byId[k.from], b = byId[k.to];
+    const lasts = k.until > now && a && b && a.up !== b.id && b.up !== a.id;
+    if (lasts && ea && eb) {
+      const down = ea.getBoundingClientRect().top <= eb.getBoundingClientRect().top;
+      const a = center(ea, down ? "bottom" : "top", box), b = center(eb, down ? "top" : "bottom", box), ym = (a.y + b.y) / 2;
+      if (!k.p || !k.p.isConnected) { k.p = document.createElementNS(SVG, "path"); k.p.setAttribute("class", "wire link"); $("wires").prepend(k.p); k.fade = null; }
+      k.p.dataset.from = k.from; k.p.dataset.to = k.to;
+      k.p.setAttribute("d", `M${a.x},${a.y} C${a.x},${ym} ${b.x},${ym} ${b.x},${b.y}`);
+      k.len = k.p.getTotalLength();
+      // From where its fading is now: in full when it has just happened.
+      if (!reduce && (k.fresh || !k.fade)) {
+        if (k.fade) k.fade.cancel();
+        const left = k.until - now;
+        k.fade = k.p.animate([{ opacity: left / LINK_LASTS }, { opacity: 0 }], { duration: left, fill: "forwards" });
+      }
+      k.fresh = false;
+      return true;
+    }
+    if (k.p) k.p.remove();
+    return lasts;
+  });
+  // A pane of another tab drawn for its links fades with the last of those
+  // with a pane of this tab, to go with it: from where that one's fading is.
+  for (const e of document.querySelectorAll("#groups .n[data-visit]")) {
+    const id = e.dataset.id;
+    const until = Math.max(0, ...links.filter(k => (k.from === id ? byId[k.to] : k.to === id ? byId[k.from] : null)?.tab === view).map(k => k.until));
+    if (!until || e.until === until) continue;
+    if (e.fade) e.fade.cancel();
+    e.until = until;
+    e.fade = reduce ? null : e.animate([{ filter: `opacity(${(until - now) / LINK_LASTS})` }, { filter: "opacity(0)" }], { duration: until - now, fill: "forwards" });
+  }
+  clearTimeout(linkTimer); linkTimer = 0;
+  if (links.length) linkTimer = setTimeout(() => { linkTimer = 0; if (visitorsChanged()) morph(); else wireLinks(); }, Math.max(0, Math.min(...links.map(k => k.until)) - now) + 20);
+}
+function clearLinks() { for (const k of links) if (k.p) k.p.remove(); links = []; clearTimeout(linkTimer); linkTimer = 0; }
 
 // ---- a prompt sent to a session from its card, without going to its pane ----
 const isSession = n => !!n && n.session === true;
@@ -807,7 +982,7 @@ function setShown(on) {
   shown = on;
   // Out of sight nothing moves: no dots, no pulsing, no drawing each second.
   document.body.classList.toggle("asleep", !on);
-  if (!on) { clearDots(); animating++; }
+  if (!on) { clearDots(); clearLinks(); animating++; if (document.querySelector("#groups .n[data-visit]")) redraw(); }
   else if (opened) setTimeout(wire, 0);
   keepDrawing();
 }
@@ -859,6 +1034,7 @@ window.dashboard = msg => {
   if (opened && msg.view) onView(String(msg.view));
   if (opened && msg.pick && byId[msg.pick]) onView(byId[msg.pick].tab, String(msg.pick));
   if (Array.isArray(msg.events)) for (const e of msg.events) onEvent(e);
+  if (Array.isArray(msg.links)) for (const l of msg.links) onLink(l);
   if (msg.details) onDetails(msg.details);
   if (msg.git) onGit(msg.git);
   if (msg.sent) onSent(msg.sent);
