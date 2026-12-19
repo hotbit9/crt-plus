@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<!--
+Copyright (c) 2026 Alex Fabri
+https://crtplus.fromhelloworld.com
+https://github.com/hotbit9
+
+The Dashboard's page, which DashboardView shows over a window's tabs. It loads
+nothing and runs no script of its own: dashboard.js, run in a script world of
+its own, fills it in.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="color-scheme" content="dark">
+<title>Dashboard</title>
+<style>
+:root{--text:#e6ece8;--dim:#8d978f;--work:61,220,132;--wait:255,176,32;--quiet:140,148,144;--done:96,170,255;--in:120,190,255;--line:70,80,74}
+*{box-sizing:border-box}
+html{background:#070a08}
+button{font:inherit;color:inherit;background:none;border:0;cursor:default;padding:0}
+body{margin:0;height:100vh;color:var(--text);font:13px/1.4 -apple-system,BlinkMacSystemFont,sans-serif;display:flex;flex-direction:column;overflow:hidden;position:relative;background:radial-gradient(rgba(130,160,140,.12) 1px,transparent 1px) 0 0/24px 24px,#070a08;-webkit-user-select:none;user-select:none}
+body>header{flex:none;display:flex;align-items:center;gap:14px;padding:12px 18px;border-bottom:1px solid #141a16}
+.crumb{display:flex;align-items:center;gap:6px;font-weight:600;font-size:15px;min-width:0;white-space:nowrap}
+.crumb>span{overflow:hidden;text-overflow:ellipsis}
+.crumb button{display:flex;align-items:center;gap:6px;font-weight:600;font-size:13px;color:#cfe4ff;background:#13233a;border:1px solid #284468;border-radius:8px;padding:4px 10px 4px 8px}.crumb button:hover{background:#1a3050}
+.counts{margin-left:auto;display:flex;gap:14px}
+.k{display:flex;align-items:center;gap:6px;color:var(--dim);font-variant-numeric:tabular-nums;white-space:nowrap}.k::before{content:"";width:8px;height:8px;border-radius:50%;background:rgb(var(--c))}
+.legend{display:flex;gap:12px;color:var(--dim);font-size:11px;padding:0 18px 8px;margin-top:8px}
+.legend span{display:flex;align-items:center;gap:5px}.legend i{width:8px;height:8px;border-radius:50%}
+.canvas{flex:1;overflow:auto;position:relative;z-index:1}
+/* What the canvas scrolls over: the drawing at its zoom, the window at least
+   (dashboard.js place). */
+.room{position:relative;min-width:100%;min-height:100%}
+.content{position:absolute;left:0;top:0;padding:24px 28px 60px;transform-origin:0 0}
+svg.wires{position:absolute;left:0;top:0;pointer-events:none;overflow:visible;z-index:1}
+.wire{fill:none;stroke:rgba(var(--line),1);stroke-width:1.5}
+.wire.live{stroke:rgba(var(--work),.45)}
+.wire.ask{stroke:rgba(var(--wait),.6);stroke-dasharray:4 4}
+.wire.cross{stroke-dasharray:2 5}
+.empty{color:var(--dim);text-align:center;margin-top:60px}
+/* tab groups */
+.groups{display:flex;flex-wrap:wrap;gap:26px;align-items:flex-start;justify-content:center}
+.group{position:relative;flex:none;border:1px solid #1d2520;border-radius:14px;background:rgba(14,19,16,.75);padding:34px 16px 16px;cursor:default}
+.group:hover{border-color:#2e3a33}
+.group>h3{position:absolute;top:9px;left:14px;right:14px;margin:0;font-size:12px;font-weight:600;color:var(--dim);display:flex;gap:8px;white-space:nowrap}
+.group>h3 b{font-weight:600;overflow:hidden;text-overflow:ellipsis}
+.group>h3 span{margin-left:auto;font-weight:400}
+.group.focus{border:0;background:none;padding:10px 0 0}
+.group.focus>h3{display:none}
+.tree{position:relative;margin:0 auto}
+/* nodes */
+.n{position:absolute;z-index:2;text-align:left;transition:box-shadow .3s,border-color .3s;--c:var(--quiet)}
+.n.working{--c:var(--work)}.n.waiting{--c:var(--wait)}.n.done{--c:var(--done)}
+.n:focus-visible{outline:2px solid #4aa8ff;outline-offset:3px}
+.n.picked{box-shadow:0 0 0 2px #4aa8ff}
+.n .t{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
+.n .m{color:var(--dim);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
+.n .s{display:block;font-size:12px;color:rgb(var(--c));white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.n .s::before{content:"";display:inline-block;width:7px;height:7px;margin-right:6px;border-radius:50%;background:currentColor;vertical-align:1px}
+.n.waiting{animation:ask 2.4s ease-in-out infinite}
+@keyframes ask{50%{box-shadow:0 0 0 5px rgba(var(--wait),.18)}}
+/* a session: a terminal card */
+.n.ai,.n.shell{padding:9px 11px 9px 14px;border:1px solid rgba(var(--c),.55);border-radius:10px;background:linear-gradient(rgba(var(--c),.10),rgba(var(--c),.03)),#0b0f0c}
+.n.ai::after,.n.shell::after{content:"";position:absolute;left:0;top:9px;bottom:9px;width:3px;border-radius:0 3px 3px 0;background:rgb(var(--c))}
+.n.shell{border-style:dashed;background:#0a0d0b}
+.n .glyph{font-size:11px;color:var(--dim);display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.n.shell .glyph{font-family:Menlo,monospace}
+/* helpers */
+.n.web{border:1px solid #3c4a63;border-radius:9px;background:#0c1018;overflow:hidden;padding:0}
+.n.web .chrome{display:flex;align-items:center;gap:4px;padding:5px 7px;background:#161c28;border-bottom:1px solid #26314a}
+.n.web .chrome i{width:6px;height:6px;border-radius:50%;background:#3c4a63}
+.n.web .url{flex:1;margin-left:4px;height:13px;border-radius:7px;background:#0c1018;color:#7f8cab;font-size:9.5px;line-height:13px;padding:0 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.n.web .in{display:block;padding:6px 9px}
+.n.editor{border:1px solid #57503a;border-radius:4px 14px 4px 4px;background:repeating-linear-gradient(#11100b 0 9px,#17150e 9px 10px);padding:8px 10px;clip-path:polygon(0 0,calc(100% - 14px) 0,100% 14px,100% 100%,0 100%)}
+.n.editor::before{content:"";position:absolute;right:0;top:0;width:14px;height:14px;background:linear-gradient(225deg,#070a08 50%,#57503a 50%)}
+.n.editor .lang{display:inline-block;margin-top:4px;padding:0 5px;border-radius:4px;background:#2a2518;color:#d8c58c;font:600 9.5px/15px Menlo,monospace}
+.n.sim{border:2px solid #4a4f5c;border-radius:20px;background:#0d0f14;padding:22px 8px 10px;text-align:center}
+.n.sim::before{content:"";position:absolute;top:7px;left:50%;width:28px;height:7px;margin-left:-14px;border-radius:4px;background:#000;border:1px solid #2a2e38}
+.n.sim .screen{margin:6px auto 0;width:44px;height:58px;border-radius:7px;background:linear-gradient(160deg,#173d2c,#10213b);display:grid;place-items:center;font-size:9px;color:#b8d7c6;overflow:hidden;padding:2px}
+.n.sim .t{text-align:center}.n.sim .m{text-align:center}
+.n.you{border:1px solid #4aa8ff;border-radius:22px;background:#0d1522;padding:8px 16px;font-weight:600;color:#cfe4ff;--c:var(--in)}
+/* a node in another tab, at the edge of a tab's view */
+.n.away{opacity:.75;border-style:dashed}
+.n .tabname{display:block;color:#4aa8ff;font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* overview: small */
+.group:not(.focus) .n .hide-small{display:none}
+/* detail drawer */
+.drawer{position:absolute;top:0;right:0;bottom:0;width:320px;background:#0e1310;border-left:1px solid #1f2924;transform:translateX(100%);display:flex;flex-direction:column;z-index:5;-webkit-user-select:text;user-select:text}
+.drawer.open{transform:none}
+.drawer header{border:0;padding:16px 18px 6px;display:block}
+.drawer h2{margin:0;font-size:16px;padding-right:28px;overflow-wrap:anywhere}
+.drawer .x{position:absolute;right:12px;top:12px;width:24px;height:24px;border-radius:6px;color:var(--dim)}.drawer .x:hover{background:#1c241f}
+.drawer dl{margin:0;padding:6px 18px;display:grid;grid-template-columns:92px 1fr;gap:6px 10px;font-size:12px}
+.drawer .scroll{flex:1;overflow:auto;display:flex;flex-direction:column}
+.drawer .say{margin:0 18px;padding:8px 10px;border-radius:8px;font-size:12px;line-height:1.45;white-space:pre-wrap;max-height:120px;overflow:auto;overflow-wrap:anywhere}
+.drawer .say.you{background:#0d1726;border:1px solid #1d3352}
+.drawer .say.ai{background:#0d1610;border:1px solid #1d3a26}
+.drawer .say small{display:block;color:var(--dim);font-size:10.5px;margin-bottom:3px}
+.drawer .src{margin:4px 18px 0;color:var(--dim);font-size:10.5px}
+.drawer .now{margin:6px 18px 0;font-size:12px;line-height:1.45;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}.drawer .now b{color:rgb(var(--work));font-weight:600}
+.tok{margin:0 18px;display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.tok div{background:#0a0e0b;border:1px solid #1a221d;border-radius:8px;padding:6px 8px}
+.tok b{display:block;font-size:14px;font-variant-numeric:tabular-nums}.tok span{color:var(--dim);font-size:10.5px}
+.ctx{margin:6px 18px 0;height:5px;border-radius:3px;background:#1a221d;overflow:hidden}.ctx i{display:block;height:100%;background:rgb(var(--work))}
+.files{list-style:none;margin:0;padding:0 18px;font-size:12px}
+.files li{display:flex;gap:8px;padding:3px 0;font-family:Menlo,monospace;font-size:11px;overflow-wrap:anywhere}
+.files li em{font-style:normal;flex:none;width:44px;color:var(--dim);font-family:-apple-system,sans-serif}
+.files li em.w{color:#e8c46a}
+.n.dragging{cursor:grabbing;z-index:4;box-shadow:0 8px 24px rgba(0,0,0,.5)}
+.canvas.panning{cursor:grabbing}
+.group.dragging{z-index:3}
+.reset{color:var(--dim);font-size:12px;border:1px solid #2a332d;border-radius:6px;padding:2px 8px;white-space:nowrap}.reset:hover{color:var(--text)}
+.zoom{display:flex;color:var(--dim);font-size:12px;border:1px solid #2a332d;border-radius:6px;white-space:nowrap}
+.zoom button{padding:2px 8px}.zoom button:hover:not(:disabled){color:var(--text)}.zoom button:disabled{opacity:.35}
+.zoom #zfit{min-width:46px;padding:2px 4px;text-align:center;font-variant-numeric:tabular-nums;border:solid #2a332d;border-width:0 1px}
+.qbtn{position:absolute;z-index:4;width:28px;height:28px;border-radius:50%;background:#13233a;border:1px solid #3d6aa3;color:#cfe4ff;font:700 10px/26px Menlo,monospace;text-align:center;box-shadow:0 3px 10px rgba(0,0,0,.5)}
+.qbtn:hover{background:#1d3558}
+.qp{position:fixed;z-index:50;width:340px;background:#0f1612;border:1px solid #2e4a3a;border-radius:12px;box-shadow:0 14px 40px rgba(0,0,0,.6);padding:10px 12px 12px}
+.qp h5{margin:0 0 2px;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.qp .sub{color:var(--dim);font-size:11px;margin-bottom:8px}
+.qp .askn{margin:0 0 8px;padding:6px 8px;border-radius:7px;background:rgba(var(--wait),.12);color:rgb(var(--wait));font-size:12px}
+.qp textarea{width:100%;min-height:58px;max-height:140px;resize:vertical;background:#070a08;color:var(--text);border:1px solid #2a3a30;border-radius:8px;padding:7px 8px;font:12.5px/1.45 Menlo,monospace;outline:none}
+.qp textarea:focus{border-color:#4aa8ff}
+.qp .row{display:flex;align-items:center;gap:8px;margin-top:8px;color:var(--dim);font-size:11px}
+.qp .row button{margin-left:auto;padding:5px 12px;border-radius:7px;background:#1f3a2a;color:#bff0cf;font-weight:600}.qp .row button:disabled{opacity:.4}
+.drawer dt{color:var(--dim)}.drawer dd{margin:0;overflow-wrap:anywhere}
+.drawer dd .dirty{display:block;color:#e8c46a;font-size:11px}
+.drawer h4{margin:14px 18px 6px;font-size:11px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em}
+.flow{margin:0 18px;height:46px;border-radius:8px;background:#0a0e0b;border:1px solid #1a221d;flex:none}
+.log{list-style:none;margin:0;padding:0 18px;font-size:12px;overflow:auto;flex:1}
+.log li{padding:5px 0;border-bottom:1px solid #161d19;display:flex;gap:8px}
+.log li time{color:var(--dim);font-variant-numeric:tabular-nums;flex:none}
+.log li b{font-weight:600;flex:none;width:28px}.log li b.i{color:rgb(var(--in))}.log li b.o{color:rgb(var(--work))}
+.log li span{overflow-wrap:anywhere}.log li .count{font-variant-numeric:tabular-nums}
+.drawer .go{margin:12px 18px 16px;padding:8px;border-radius:8px;background:#1f3a2a;color:#bff0cf;text-align:center;font-weight:600;flex:none}
+.drawer .go:hover{background:#264a35}
+.toast{position:fixed;left:50%;bottom:60px;transform:translateX(-50%);background:#1f3a2a;color:#d6f5e1;padding:8px 14px;border-radius:8px;z-index:60;pointer-events:none}
+/* out of sight: nothing pulses */
+.asleep .n.waiting{animation-play-state:paused}
+@media (prefers-reduced-motion:reduce){.n.waiting{animation:none}}
+</style>
+</head>
+<body aria-label="Dashboard">
+<header>
+  <div class="crumb" id="crumb"></div>
+  <div class="counts" id="counts"></div>
+  <button class="reset" id="reset" title="Put everything back where the dashboard places it">Tidy up</button>
+  <div class="zoom" role="group" aria-label="Zoom">
+    <button id="zout" title="Zoom Out (⌘−)" aria-label="Zoom out">−</button>
+    <button id="zfit" title="Fit everything in the window (⌘0)">100%</button>
+    <button id="zin" title="Zoom In (⌘+)" aria-label="Zoom in">+</button>
+  </div>
+</header>
+<div class="legend"><span><i style="background:rgb(var(--in))"></i>going in</span><span><i style="background:rgb(var(--work))"></i>coming out</span><span>A path still: nothing flows</span></div>
+<div class="canvas" id="canvas"><div class="room" id="room"><div class="content" id="content"><svg class="wires" id="wires"></svg><div class="groups" id="groups"></div></div></div></div>
+<aside class="drawer" id="drawer" aria-label="Details">
+  <button class="x" id="dx" aria-label="Close details">✕</button>
+  <header><h2 id="dh"></h2><div class="m" id="dsub" style="color:var(--dim);font-size:12px"></div></header>
+  <div class="scroll">
+  <dl id="dl"></dl>
+  <div id="git"></div>
+  <div id="talk"></div>
+  <h4>In and out, last minute</h4>
+  <svg class="flow" id="flow" viewBox="0 0 284 46" preserveAspectRatio="none"></svg>
+  <h4>Recent</h4>
+  <ul class="log" id="log" style="flex:none"></ul>
+  </div>
+  <button class="go" id="go">Go to this pane</button>
+</aside>
+</body>
+</html>

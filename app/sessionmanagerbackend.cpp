@@ -552,14 +552,16 @@ SessionManagerBackend::SessionManagerBackend(QObject *parent)
     }, Qt::QueuedConnection);
     connect(DaemonClient::instance(), &DaemonClient::tabHandoverState,
             this, [this](const QVariantList &rows) {
-        QVariantMap handovers;
+        QVariantMap handovers, owners;
         for (const QVariant &v : rows) {
             const QVariantMap row = v.toMap();
-            handovers.insert(row.value(QStringLiteral("target")).toString(),
-                             visibleText(row.value(QStringLiteral("ownerTitle")).toString()));
+            const QString target = row.value(QStringLiteral("target")).toString();
+            handovers.insert(target, visibleText(row.value(QStringLiteral("ownerTitle")).toString()));
+            owners.insert(target, row.value(QStringLiteral("owner")).toString());
         }
-        if (handovers != _handovers) {
+        if (handovers != _handovers || owners != _handoverOwners) {
             _handovers = handovers;
+            _handoverOwners = owners;
             emit handoversChanged();
         }
     }, Qt::QueuedConnection);
@@ -1475,6 +1477,7 @@ void SessionManagerBackend::_forgetHandovers()
         emit handoverDone(askId, TAB_HANDOVER_ENDED);
     if (!_handovers.isEmpty()) {
         _handovers.clear();
+        _handoverOwners.clear();
         emit handoversChanged();
     }
 }

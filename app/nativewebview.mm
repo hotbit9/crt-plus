@@ -420,8 +420,7 @@ static bool isBookmarksScheme(NSURL *url)
     return [url.scheme.lowercaseString isEqualToString:BookmarksScheme];
 }
 
-// A file of the app's resources; empty when it is not there.
-static QByteArray resourceBytes(const QString &path)
+QByteArray resourceBytes(const QString &path)
 {
     QFile f(path);
     return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
@@ -2489,12 +2488,36 @@ static double processCpuSeconds(pid_t pid)
     return double(usage.ri_user_time + usage.ri_system_time) * tick;
 }
 
+// The item's view, made with `config`, and what watches it: all that a browser
+// pane's page and one of the app's own have in common.
+void NativeWebView::makeView(WKWebViewConfiguration *config)
+{
+    setFlag(ItemHasContents, true);
+    m_contentController = [config.userContentController retain];
+    m_webView = [[CRTWebView alloc] initWithFrame:NSMakeRect(0, 0, 100, 100) configuration:config];
+    m_webView->owner = this;
+    // Shown once it is placed over the item in a window.
+    m_webView.hidden = YES;
+    m_bridge = [[CRTWebViewBridge alloc] initWithOwner:this webView:m_webView];
+}
+
+NativeWebView::NativeWebView(WKWebViewConfiguration *config, QQuickItem *parent)
+    : QQuickItem(parent), m_ownPage(true)
+{
+    @autoreleasepool {
+        makeView(config);
+    }
+}
+
+WKWebView *NativeWebView::webView() const
+{
+    return m_webView;
+}
+
 NativeWebView::NativeWebView(QQuickItem *parent)
     : QQuickItem(parent)
 {
     @autoreleasepool {
-        setFlag(ItemHasContents, true);
-
         WKWebViewConfiguration *config = [[[WKWebViewConfiguration alloc] init] autorelease];
         m_canLimit = limitHiddenPages(config.preferences);
         config.applicationNameForUserAgent = userAgentApplicationName();
@@ -2512,32 +2535,28 @@ NativeWebView::NativeWebView(QQuickItem *parent)
             m_private = true;
             ++s_privateViews;
         }
-        m_contentController = [config.userContentController retain];
+        WKUserContentController *controller = config.userContentController;
         WKUserScript *script = [[[WKUserScript alloc] initWithSource:ConsoleScript
                                                        injectionTime:WKUserScriptInjectionTimeAtDocumentStart
                                                     forMainFrameOnly:NO] autorelease];
-        [m_contentController addUserScript:script];
+        [controller addUserScript:script];
         script = [[[WKUserScript alloc] initWithSource:UrlLengthScript
                                          injectionTime:WKUserScriptInjectionTimeAtDocumentStart
                                       forMainFrameOnly:NO] autorelease];
-        [m_contentController addUserScript:script];
+        [controller addUserScript:script];
         [config setURLSchemeHandler:bookmarksScheme() forURLScheme:BookmarksScheme];
 
-        m_webView = [[CRTWebView alloc] initWithFrame:NSMakeRect(0, 0, 100, 100) configuration:config];
-        m_webView->owner = this;
-        // Shown once it is placed over the item in a window.
-        m_webView.hidden = YES;
+        makeView(config);
         m_webView.inspectable = YES;
         // Pinch and smart zoom, as in Safari: off by default on macOS. The
         // gestures go to the view under the pointer, this one, before Qt's
         // view under it sees them; while the page is frozen the view is
         // hidden and takes none.
         m_webView.allowsMagnification = YES;
-        m_bridge = [[CRTWebViewBridge alloc] initWithOwner:this webView:m_webView];
-        [m_contentController addScriptMessageHandler:m_bridge name:ConsoleHandlerName];   // retains m_bridge
-        [m_contentController addScriptMessageHandlerWithReply:m_bridge
-                                                 contentWorld:[WKContentWorld worldWithName:BookmarksWorldName]
-                                                         name:BookmarksHandlerName];   // retains m_bridge
+        [controller addScriptMessageHandler:m_bridge name:ConsoleHandlerName];   // retains m_bridge
+        [controller addScriptMessageHandlerWithReply:m_bridge
+                                        contentWorld:[WKContentWorld worldWithName:BookmarksWorldName]
+                                                name:BookmarksHandlerName];   // retains m_bridge
         m_webView.navigationDelegate = m_bridge;
         m_webView.UIDelegate = m_bridge;
         setLoadDelegate(m_webView, m_bridge);
@@ -7061,6 +7080,10 @@ void NativeWebView::updateActivity()
 {
     if (m_tearingDown)
         return;
+    if (m_ownPage) {
+        ownPageActivity();
+        return;
+    }
     const bool away = pageAway();
     if (!away && m_discardedState) {
         restorePage();   // which comes back here

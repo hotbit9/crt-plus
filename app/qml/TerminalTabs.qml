@@ -23,6 +23,7 @@ import QtQuick.Layouts
 import QtQml.Models
 import QtQuick.Dialogs
 import "ProfileTools.js" as ProfileTools
+import "AiCatalog.js" as AiCatalog
 import "utils.js" as Utils
 import "Components"
 
@@ -166,6 +167,14 @@ Item {
     property Item _fadeFrom: null
     property real _fadeLeft: 1
     function selectTabFaded(index, then) {
+        // Under the Dashboard the tabs are not drawn: nothing to fade. The tab
+        // chosen is shown in it, also the one already in front.
+        if (dashboardShown && !tabFade.active) {
+            currentIndex = index
+            showDashboardView(tabIdAt(index))
+            if (then) then()
+            return
+        }
         var target = tabRepeater.itemAt(index)
         // The picture up, not fading yet: the switch waits for it.
         var drawing = tabFade.active && !tabFadeOut.running
@@ -3687,6 +3696,232 @@ Item {
         if (!leaf._alive || !leaf.isLeaf || _indexOfRootPane(leaf._rootPane()) < 0) return
         if (leaf.split(orientation, { paneKind: "android", avd: avd || "" }))
             broadcastAllTabMetadata()
+    }
+
+    // --- The Dashboard -----------------------------------------------------------
+    //
+    // What every pane of every window does, drawn in place of this window's tabs
+    // while it is open (Dashboard.qml): the window bar's button and View > Show
+    // Dashboard open and close it. A tab the person chooses meanwhile, in the
+    // tab bar, the sidebar (selectTabFaded) or with Next Tab and Previous Tab,
+    // is shown in it, as a pane's card is; a tab put in front otherwise, as by
+    // a tab closed or moved away, changes nothing there. Closed and opened
+    // again, it is as it was left, whatever tab is in front (Dashboard.setOpen).
+
+    property bool dashboardShown: false
+    onDashboardShownChanged: {
+        if (dashboardShown) dashboardLoader.active = true
+        if (dashboardLoader.item) dashboardLoader.item.setOpen(dashboardShown)
+        _fadeDashboard(false)
+        // The keyboard back to the pane in front, once the tabs show again.
+        if (!dashboardShown) terminalWindow.focusActivePaneLater()
+    }
+    // How far in the Dashboard is: 0 closed, 1 open, between as it fades.
+    property real _dashboardIn: 0
+    // Its page fades in over the tabs, drawn under it until it is all in, and
+    // out over them, drawn again at once; a toggle midway turns back from where
+    // it is. A page still loading, which has nothing of its own to show yet,
+    // is waited for, a second at most (`waited`). At once with Reduce Motion,
+    // or out of sight.
+    function _fadeDashboard(waited) {
+        var page = dashboardLoader.item, to = dashboardShown ? 1 : 0
+        dashboardFade.stop()
+        dashboardWait.stop()
+        if (!page || !page.mayEase() || to === _dashboardIn) {
+            _dashboardIn = to
+        } else if (to === 1 && !page.ready && !waited) {
+            dashboardWait.start()
+        } else {
+            dashboardFade.to = to
+            dashboardFade.duration = Math.round((dashboardShown ? 260 : 200) * Math.abs(to - _dashboardIn))
+            dashboardFade.start()
+        }
+    }
+    NumberAnimation {
+        id: dashboardFade
+        target: tabsRoot
+        property: "_dashboardIn"
+        // The page's own (dashboard.js EASE), as its canvas comes and goes.
+        easing.type: Easing.BezierSpline
+        easing.bezierCurve: [.45, 0, .2, 1, 1, 1]
+    }
+    Timer {
+        id: dashboardWait
+        interval: 1000
+        onTriggered: tabsRoot._fadeDashboard(true)
+    }
+    Connections {
+        target: dashboardWait.running ? dashboardLoader.item : null
+        function onReadyChanged() { if (dashboardLoader.item.ready) tabsRoot._fadeDashboard(true) }
+    }
+    function toggleDashboard() {
+        dashboardShown = !dashboardShown
+    }
+    /// The Dashboard while it is shown, else null: the window's Zoom In, Zoom
+    /// Out and Command-0 are its meanwhile (TerminalWindow._focusedPage).
+    readonly property var dashboard: dashboardShown ? dashboardLoader.item : null
+    // What it shows: "all", or a tab's id (Dashboard.view).
+    property string dashboardView: "all"
+    /// Show `view` in the Dashboard, "all" or a tab's id, as the sidebar's
+    /// All work does.
+    function showDashboardView(view) {
+        if (dashboardShown && dashboardLoader.item) dashboardLoader.item.showView(view)
+    }
+    /// The keyboard to the Dashboard, while it is open: false when it is not.
+    function focusDashboard() {
+        if (!dashboardShown || !dashboardLoader.item) return false
+        dashboardLoader.item.focusPage()
+        return true
+    }
+    /// Show pane `leaf`'s details in the Dashboard, in the view of its tab, as
+    /// a click on its card there does: a click on its card in the sidebar.
+    function dashboardPick(leaf) {
+        if (dashboardShown && dashboardLoader.item && leaf) dashboardLoader.item.pick(_dashboardIdOf(leaf))
+    }
+
+    /// How many AI tools of this window need the person: the count on the
+    /// window bar's Dashboard button, for every window, and the panes the
+    /// Dashboard shows as needing them.
+    readonly property int agentsWaiting: {
+        var n = 0
+        for (var i = 0; i < tabRepeater.count; i++) {
+            var rootPane = tabRepeater.itemAt(i)
+            if (rootPane) n += rootPane.allLeaves().filter(_needsPerson).length
+        }
+        return n
+    }
+    // An AI tool there needs the person: one here as SplitPane.agentNeedsPerson
+    // says, or one down a remote login, which its title's mark names, that
+    // asks for attention and does not say it works.
+    function _needsPerson(leaf) {
+        if (leaf.agentNeedsPerson) return true
+        var t = leaf.terminal
+        return !!t && !t.aiRunning && leaf.shownBadgeCount > 0 && isRemoteProcess(t.foregroundProcessName)
+               && AiCatalog.toolOfTitle(t.title) !== "" && AiCatalog.turnOfTitle(t.title) !== 1
+    }
+
+    /// The id a pane has in the Dashboard: its terminal's, or the one its page,
+    /// file or device was given as it was made.
+    function _dashboardIdOf(leaf) {
+        return leaf.terminal ? leaf.terminal.dashboardId
+             : leaf.browser ? leaf.browser.browserId
+             : leaf.fileView ? leaf.fileView.fileId
+             : leaf.simulator ? leaf.simulator.simulatorId
+             : leaf.android ? leaf.android.simulatorId : ""
+    }
+
+    /// The pane with this id in the Dashboard, as { index, tabId, leaf }, its
+    /// tab's index and id; null when no tab here has it.
+    function dashboardLeaf(id) {
+        if (!id) return null
+        for (var i = 0; i < tabRepeater.count; i++) {
+            var rootPane = tabRepeater.itemAt(i)
+            if (!rootPane || !rootPane._alive) continue
+            var leaves = rootPane.allLeaves()
+            for (var j = 0; j < leaves.length; j++)
+                if (leaves[j]._alive && _dashboardIdOf(leaves[j]) === id)
+                    return { index: i, tabId: tabIdAt(i), leaf: leaves[j] }
+        }
+        return null
+    }
+
+    /// This window's tabs and their panes as the Dashboard shows them, the
+    /// window being the `win`th: { tabs: [{ id, name, win }], nodes }, a node
+    /// as Dashboard.qml describes it, with `out` and `in` too for a terminal:
+    /// when its screen last changed (lastOutputMs) and when the person last
+    /// typed there, in ms. A pane is said to work, need the person, be quiet
+    /// or done only as far as its terminal and the AI tool in it tell
+    /// (aiState, agentNeedsPerson); a page, file or device works while it is
+    /// in `helperAt`, which holds those an AI tool acted on lately (main.qml
+    /// dashboardHelperAt).
+    function dashboardTabs(win, helperAt, now) {
+        var tabs = [], nodes = []
+        for (var i = 0; i < tabRepeater.count && i < tabsModel.count; i++) {
+            var rootPane = tabRepeater.itemAt(i)
+            var entry = tabsModel.get(i)
+            if (!rootPane || !rootPane._alive || !entry.tabUuid) continue
+            var name = displayTitle(entry.customTitle, entry.title, entry.currentDir, entry.foregroundProcess,
+                                    entry.foregroundProcessLabel)
+            tabs.push({ id: entry.tabUuid, name: name, win: win })
+            var leaves = rootPane.allLeaves()
+            for (var j = 0; j < leaves.length; j++) {
+                var node = _dashboardNode(leaves[j], leaves.length === 1 || leaves[j].isMainPane ? name : "",
+                                          helperAt, now)
+                if (!node) continue
+                node.tab = entry.tabUuid
+                nodes.push(node)
+            }
+        }
+        return { tabs: tabs, nodes: nodes }
+    }
+    function _dashboardNode(leaf, tabName, helperAt, now) {
+        var id = leaf._alive ? _dashboardIdOf(leaf) : ""
+        if (!id) return null
+        var t = leaf.terminal
+        if (!t) {
+            var opener = leaf.browser ? leaf.browser.openedBy : leaf.fileView ? leaf.fileView.openedBy
+                       : leaf.simulator ? leaf.simulator.openedBy : leaf.android.openedBy
+            var helper = { id: id, up: opener || "you", name: leaf.paneHeaderTitle,
+                           state: helperAt[id] !== undefined ? "working" : "quiet" }
+            if (leaf.browser) {
+                var b = leaf.browser
+                helper.kind = "web"
+                helper.url = b.bookmarksShown ? qsTr("Bookmarks") : Utils.shownUrl(b.address)
+                helper.address = b.bookmarksShown ? "" : String(b.address)
+            } else if (leaf.fileView) {
+                var path = leaf.fileView.path, dot = path.lastIndexOf(".")
+                helper.kind = "editor"
+                helper.lang = dot > path.lastIndexOf("/") + 1 ? path.substring(dot + 1).toUpperCase().substring(0, 6) : ""
+                helper.dir = shortDir(path.substring(0, path.lastIndexOf("/")))
+            } else if (leaf.simulator) {
+                var sim = leaf.simulator
+                helper.kind = "sim"
+                helper.app = sim.frontApp !== "" ? sim.frontApp : sim.homeScreen ? qsTr("Home Screen") : sim.shortStatus
+            } else {
+                helper.kind = "sim"
+                helper.app = leaf.android.shortStatus
+            }
+            return helper
+        }
+        var remote = isRemoteProcess(t.foregroundProcessName)
+        var remoteTool = remote && !t.aiRunning ? AiCatalog.toolOfTitle(t.title) : ""
+        var out = t.lastOutputMs()
+        var node = { id: id, up: sessionManager.handoverOwners[id] || "you", session: true,
+                     name: leaf.paneName || tabName || leaf.paneHeaderTitle,
+                     dir: remote ? (t.foregroundProcessLabel || t.foregroundProcessName) : shortDir(t.currentDir),
+                     out: out, "in": t.lastTypedMs }
+        var turn = AiCatalog.turnOfTitle(t.title)
+        if (t.aiRunning) {
+            node.kind = "ai"
+            node.tool = t.aiTool
+            node.task = t.aiTask
+            // A tool whose title has no mark tells nothing of its work but
+            // what it draws: it works while that goes on.
+            node.state = leaf.agentNeedsPerson ? "waiting"
+                       : t.aiState === "working" || t.aiState === "done" ? t.aiState
+                       : turn === 0 && now - out < 3000 ? "working" : "quiet"
+        } else if (remoteTool !== "") {
+            node.kind = "ai"
+            node.tool = qsTr("%1 over %2").arg(remoteTool).arg(t.foregroundProcessName)
+            node.task = AiCatalog.taskOfTitle(t.title)
+            node.state = _needsPerson(leaf) ? "waiting" : turn === 1 ? "working" : "quiet"
+        } else {
+            node.kind = "shell"
+            node.tool = t.foregroundProcessName
+            node.state = now - out < 5000 ? "working" : "quiet"
+        }
+        return node
+    }
+
+    /// Show the pane with this id in the Dashboard: its tab selected and the
+    /// pane focused, the Dashboard closed. False when no tab here has it.
+    function showDashboardPane(id) {
+        var found = dashboardLeaf(id)
+        if (!found) return false
+        dashboardShown = false
+        var leaf = found.leaf
+        selectTabFaded(found.index, function() { if (leaf._alive) leaf._rootPane().focusPane(leaf) })
+        return true
     }
 
     /// Whether the tab in front has a simulator or Android pane: the window
@@ -7332,6 +7567,34 @@ Item {
             }
         }
 
+        // The Dashboard, over the tabs' place while it is open (dashboardShown)
+        // and as it fades in and out. Made the first time it opens and kept
+        // after, hidden, as the person left it.
+        // Laid out over the tabs with no height, it covers all of their place
+        // from there. With the tabs not drawn, the column has nothing else to
+        // fill it, which would leave its top anywhere: it fills their place.
+        Item {
+            id: dashboardHolder
+            Layout.fillWidth: true
+            Layout.fillHeight: !stack.visible
+            Layout.leftMargin: tabsRoot._besideSidebarMargin
+            transform: Translate { x: tabsRoot._besideSidebarShift }
+            // Over them too in the scene: its page's picture while frozen.
+            z: 1
+            Loader {
+                id: dashboardLoader
+                width: parent.width
+                height: tabsRoot.height - dashboardHolder.y
+                visible: tabsRoot.dashboardShown || tabsRoot._dashboardIn > 0
+                active: false
+                sourceComponent: Dashboard {
+                    tabs: tabsRoot
+                    frozen: tabsRoot.browsersFrozen
+                    nativeOpacity: tabsRoot._dashboardIn
+                }
+            }
+        }
+
         StackLayout {
             id: stack
             Layout.fillWidth: true
@@ -7339,6 +7602,10 @@ Item {
             Layout.leftMargin: tabsRoot._besideSidebarMargin
             transform: Translate { x: tabsRoot._besideSidebarShift }
             currentIndex: tabBar.currentIndex
+            // Under the Dashboard, once it is all in: not drawn, and its pages
+            // and devices not in sight, as a tab behind another's are not. Its
+            // size stays.
+            visible: !tabsRoot.dashboardShown || tabsRoot._dashboardIn < 1
 
             Repeater {
                 id: tabHosts

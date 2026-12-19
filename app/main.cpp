@@ -53,6 +53,7 @@
 #include "sharehelper.h"
 #include "aisessionlookup.h"
 #include "nativewebview.h"
+#include "dashboardview.h"
 #include "filepaneview.h"
 #include "simulatorview.h"
 #include "androidemulator.h"
@@ -317,6 +318,7 @@ int main(int argc, char *argv[])
 
     qmlRegisterType<FontManager>("CoolRetroTerm", 1, 0, "FontManager");
     qmlRegisterType<NativeWebView>("CoolRetroTerm", 1, 0, "NativeWebView");
+    qmlRegisterType<DashboardView>("CoolRetroTerm", 1, 0, "DashboardView");
     qmlRegisterType<FilePaneView>("CoolRetroTerm", 1, 0, "FilePaneView");
     qmlRegisterType<SimulatorView>("CoolRetroTerm", 1, 0, "SimulatorView");
     qmlRegisterType<AndroidEmulatorView>("CoolRetroTerm", 1, 0, "AndroidEmulatorView");

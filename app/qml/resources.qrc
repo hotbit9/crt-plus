@@ -44,14 +44,18 @@
         <file>TabCarry.qml</file>
         <file>BrowserStartPage.qml</file>
         <file>TerminalTabs.qml</file>
+        <file>Dashboard.qml</file>
         <file>TabActions.js</file>
         <file>images/crt256.png</file>
         <file>images/scanlines.png</file>
         <file>browser-blocklist.txt</file>
         <file>bookmarks-page.html</file>
         <file>bookmarks-page.js</file>
+        <file>dashboard.html</file>
+        <file>dashboard.js</file>
         <file>utils.js</file>
         <file>AiCatalog.js</file>
+        <file>LastTurn.js</file>
         <file>ProfileTools.js</file>
         <file>BrowserTools.js</file>
         <file>SimulatorTools.js</file>

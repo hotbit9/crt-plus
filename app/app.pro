@@ -41,8 +41,8 @@ SOURCES += main.cpp \
     hangwatchdog.cpp \
     aisessionlookup.cpp
 
-HEADERS += macutils.h macapps.h badgehelper.h sfsymbolprovider.h nativealert.h windowchrome.h hangwatchdog.h nativewebview.h drophelper.h touchscreenitem.h simulatorview.h sharehelper.h optiongrip.h
-OBJECTIVE_SOURCES += macutils.mm macapps.mm sfsymbolprovider.mm nativealert.mm windowchrome.mm nativewebview.mm drophelper.mm touchscreenitem.mm simulatorview.mm sharehelper.mm optiongrip.mm
+HEADERS += macutils.h macapps.h badgehelper.h sfsymbolprovider.h nativealert.h windowchrome.h hangwatchdog.h nativewebview.h dashboardview.h drophelper.h touchscreenitem.h simulatorview.h sharehelper.h optiongrip.h
+OBJECTIVE_SOURCES += macutils.mm macapps.mm sfsymbolprovider.mm nativealert.mm windowchrome.mm nativewebview.mm dashboardview.mm drophelper.mm touchscreenitem.mm simulatorview.mm sharehelper.mm optiongrip.mm
 LIBS += -framework AppKit -framework Security -framework WebKit -framework IOSurface -framework Metal -framework IOKit
 
 # How a file an AI tool saves is written, which crtplus shares.

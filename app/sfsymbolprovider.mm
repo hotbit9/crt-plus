@@ -29,18 +29,55 @@
 
 namespace {
 
+// `v` on the half point, where a drawn glyph puts every line: at 2x it then
+// covers whole pixels and stays sharp.
+CGFloat snap(CGFloat v)
+{
+    return std::round(v * 2) / 2;
+}
+
+// "crtplus.dashboard", for the Dashboard: a box over two, joined as a tree,
+// as the Dashboard draws who opened what. Drawn on an 18 by 16 grid, as high
+// as SF Symbols' folder (0.84 of the point size), each line on the half point.
+NSImage *dashboardGlyph(int pointSize, NSColor *color)
+{
+    const CGFloat unit = 0.84 * pointSize / 16;
+    const CGFloat line = std::max<CGFloat>(1, snap(1.5 * unit));
+    // By value: the drawing handler calls it once this has returned.
+    const auto at = [unit](CGFloat v) { return snap(v * unit); };
+    return [NSImage imageWithSize:NSMakeSize(at(18), at(16)) flipped:YES drawingHandler:^BOOL(NSRect) {
+        [color set];
+        NSBezierPath *tree = [NSBezierPath bezierPath];
+        tree.lineWidth = line;
+        tree.lineJoinStyle = NSLineJoinStyleRound;
+        const CGFloat radius = at(1);
+        [tree appendBezierPathWithRoundedRect:NSMakeRect(at(6.5), at(1), at(5), at(4)) xRadius:radius yRadius:radius];
+        [tree appendBezierPathWithRoundedRect:NSMakeRect(at(1), at(11), at(5), at(4)) xRadius:radius yRadius:radius];
+        [tree appendBezierPathWithRoundedRect:NSMakeRect(at(12), at(11), at(5), at(4)) xRadius:radius yRadius:radius];
+        [tree moveToPoint:NSMakePoint(at(9), at(5))];
+        [tree lineToPoint:NSMakePoint(at(9), at(8))];
+        [tree moveToPoint:NSMakePoint(at(3.5), at(11))];
+        [tree lineToPoint:NSMakePoint(at(3.5), at(8))];
+        [tree lineToPoint:NSMakePoint(at(14.5), at(8))];
+        [tree lineToPoint:NSMakePoint(at(14.5), at(11))];
+        [tree stroke];
+        return YES;
+    }];
+}
+
 // A glyph SF Symbols lacks, drawn here in the way of its Regular weight at
-// `pointSize`, in `color`; nil for any other name. "crtplus.floppydisk": a
-// 3.5" diskette, for Save (SF Symbols has no floppy disk up to macOS 26):
-// its body, the top right corner cut, the shutter with its window, and the
-// label. As high as SF Symbols' folder is drawn (0.84 of the point size),
-// its stroke as near that one's as keeps it whole pixels: every line on
-// the half point, so at 2x it covers whole pixels and stays sharp.
+// `pointSize`, in `color`; nil for any other name. "crtplus.dashboard" is
+// dashboardGlyph's. "crtplus.floppydisk": a 3.5" diskette, for Save (SF
+// Symbols has no floppy disk up to macOS 26): its body, the top right corner
+// cut, the shutter with its window, and the label. As high as SF Symbols'
+// folder is drawn (0.84 of the point size), its stroke as near that one's as
+// keeps it whole pixels: every line on the half point (snap).
 NSImage *drawnGlyph(const QString &name, int pointSize, NSColor *color)
 {
+    if (name == QLatin1String("crtplus.dashboard"))
+        return dashboardGlyph(pointSize, color);
     if (name != QLatin1String("crtplus.floppydisk"))
         return nil;
-    const auto snap = [](CGFloat v) { return std::round(v * 2) / 2; };
     const CGFloat side = snap(0.84 * pointSize);
     const CGFloat line = std::max<CGFloat>(1, snap(0.075 * pointSize));
     const CGFloat near = line / 2, far = side - line / 2;

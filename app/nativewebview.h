@@ -495,6 +495,19 @@ signals:
     void pageFocused();
 
 protected:
+    /// For an item that shows one page of the app's own (DashboardView), made
+    /// with `config`: nothing that serves a browser pane's page is added to
+    /// it, no console, block list or bookmarks, and it keeps its page while
+    /// away. The derived class sets the view's delegates, loads the page and
+    /// ends both before this goes.
+    NativeWebView(WKWebViewConfiguration *config, QQuickItem *parent);
+    WKWebView *webView() const;
+    /// In front of the person: laid out in a window that is neither hidden,
+    /// minimized nor covered.
+    bool pageShown() const;
+    /// pageShown() may have changed. Called for a page of the app's own alone.
+    virtual void ownPageActivity() {}
+
     void geometryChange(const QRectF &newGeometry, const QRectF &oldGeometry) override;
     void itemChange(ItemChange change, const ItemChangeData &value) override;
     void updatePolish() override;
@@ -519,6 +532,7 @@ private:
     // past the most kept.
     void addConsoleEntry(ConsoleEntry entry);
 
+    void makeView(WKWebViewConfiguration *config);
     void attachToWindow(QQuickWindow *window);
     void reconnectAncestors();
     void scheduleSync();
@@ -526,7 +540,6 @@ private:
     void hideBehindSnapshot();
     // The page shown, away, given up and loaded again (updateActivity).
     bool pageAway() const;
-    bool pageShown() const;
     void updateActivity();
     void setInUse(bool on);
     void updateLimit();
@@ -663,6 +676,8 @@ private:
     int m_pageDialogs = 0;
     bool m_suppressDialogs = false;
 
+    // Whether the page is one of the app's own (the protected constructor).
+    const bool m_ownPage = false;
     CRTWebView *m_webView = nullptr;
     CRTWebViewBridge *m_bridge = nullptr;
     WKUserContentController *m_contentController = nullptr;
@@ -833,5 +848,9 @@ signals:
 /// opens the app of an address the page goes to by itself (measured): so it
 /// keeps one that refuses. Used by FilePaneView too.
 void retireView(WKWebView *view);
+
+/// A file of the app's resources; empty when it is not there. Used by
+/// DashboardView too.
+QByteArray resourceBytes(const QString &path);
 
 #endif // NATIVEWEBVIEW_H

@@ -67,6 +67,18 @@ Split any terminal into multiple panes for side-by-side workflows:
 - Each pane maintains its own independent profile, directory, and process tracking
 - Panes can be split recursively — split any pane further in either direction
 
+### Dashboard
+A bird's-eye view of all the work in CRT Plus, live, over a window's tabs:
+- **Show or hide**: the Dashboard button in the window bar, or **View > Show Dashboard** (Ctrl+Cmd+D)
+- **All work**: every tab of every window, with all its panes: terminals, AI sessions, web, editor and simulator panes, each drawn as what it is, with who opened what
+- **One tab**: click a tab's group, or choose a tab in the tab bar or the sidebar while the Dashboard is open; the panes that opened it, or that it opened, in other tabs show at its edge. **‹ All work**, the sidebar's **All work** or Esc go back
+- **Data in motion**: dots run along a path as data goes into a pane or comes out of it: a session's output, a line typed, an AI tool's clicks, edits and taps in a page, file or device. A quiet pane's path stays still
+- **Details**: click a pane for its state, folder, who opened it and what it uses, with an AI tool's last prompt and answer, tokens and the files it touches, read from the tool's own session file where it keeps one, else from what its pane shows; and what went in and out over the last minute
+- **Send a prompt**: the >_ button on a picked session's card types a prompt, or a command, into it without leaving the Dashboard
+- **Move things**: drag cards and groups, or drag the background to pan; Tidy up puts them back
+- **What needs you**: the count on the button, for every window, also while the Dashboard is closed; Claude Code stops counting once it goes on with its work, though its tab keeps its badge until you look
+- Claude Code, Codex, Gemini CLI, Copilot CLI and Antigravity CLI are known; what one does shows as far as its title, its hooks or its files tell it
+
 ### Clickable File Paths & URLs
 Cmd+click to open file paths, URLs, and directories directly from terminal output:
 - **File paths**: Opens in your editor — auto-detects Cursor, VS Code, Sublime Text, or uses `$VISUAL`/`$EDITOR`

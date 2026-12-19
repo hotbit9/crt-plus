@@ -579,8 +579,11 @@ Rectangle {
         var arrived = _choose(index, leaf)
         tabs.selectTabFaded(index, function() {
             arrived()
-            if (root && leaf && leaf.isLeaf && leaf._alive && leaf._rootPane() === root)
+            if (root && leaf && leaf.isLeaf && leaf._alive && leaf._rootPane() === root) {
                 root.focusPane(leaf, true, true, shown)
+                // Over the tabs, the Dashboard shows what the card is.
+                tabs.dashboardPick(leaf)
+            }
             if (!menu) win.focusActivePaneLater()
             if (then) then()
         })
@@ -2476,6 +2479,43 @@ Rectangle {
         boundsBehavior: Flickable.StopAtBounds
         model: sidebar.tabs ? sidebar.tabs.tabsModel : null
         ScrollBar.vertical: ScrollBar { focusPolicy: Qt.NoFocus }
+        // While the Dashboard is open, first: its view of all the work, which
+        // its ‹ All work and Esc go back to as well; lit while it shows it.
+        header: Item {
+            readonly property bool shown: !!sidebar.tabs && sidebar.tabs.dashboardShown
+            width: ListView.view ? ListView.view.width : 0
+            height: shown ? allWork.height + 8 : 0
+            visible: shown
+            Rectangle {
+                id: allWork
+                readonly property bool dark: !!sidebar.tabs && sidebar.tabs.isDark
+                readonly property bool front: !!sidebar.tabs && sidebar.tabs.dashboardView === "all"
+                width: parent.width
+                height: 34
+                radius: 8
+                color: front ? (dark ? "#1A3050" : "#D3E4FB")
+                     : allWorkMouse.containsMouse ? (dark ? "#16263C" : "#DCE9FB")
+                     : (dark ? "#101B2B" : "#E8F1FD")
+                border.color: dark ? "#284468" : "#B5CDEE"
+                Text {
+                    x: 10
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "\u25A6  " + qsTr("All work")
+                    color: allWork.dark ? "#CFE4FF" : "#1A4C8A"
+                    font.pixelSize: 13
+                    font.weight: Font.DemiBold
+                }
+                MouseArea {
+                    id: allWorkMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    onClicked: sidebar.tabs.showDashboardView("all")
+                }
+                Accessible.role: Accessible.Button
+                Accessible.name: qsTr("All work")
+                Accessible.onPressAction: sidebar.tabs.showDashboardView("all")
+            }
+        }
         // A moved row stays made and drawn wherever the list scrolls, its
         // place in the margins: one laid out outside the view and the margins
         // is not drawn, though moved into the view, and further out it is let

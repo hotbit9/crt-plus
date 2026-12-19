@@ -114,6 +114,7 @@ MenuBar {
         MenuItem { action: sidebarAction }
         MenuItem { action: nextCardAction }
         MenuItem { action: previousCardAction }
+        MenuItem { action: dashboardAction }
         MenuSeparator { }
         MenuItem { action: zoomIn }
         MenuItem { action: zoomOut }

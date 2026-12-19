@@ -24,7 +24,10 @@
 #include <QHash>
 #include <QObject>
 #include <QString>
+#include <QThreadPool>
 #include <QVariantMap>
+
+#include <atomic>
 
 /// Tells which session an AI command-line program running in a terminal is
 /// in, so the note window can show its ID and folder and offer to resume it.
@@ -44,7 +47,8 @@
 class AiSessionLookup : public QObject {
     Q_OBJECT
 public:
-    explicit AiSessionLookup(QObject *parent = nullptr) : QObject(parent) {}
+    explicit AiSessionLookup(QObject *parent = nullptr);
+    ~AiSessionLookup() override;
 
     /// The program the process group `processGroup` runs, as a person would
     /// name it and as crt-sessiond names it: "claude", "zsh" for
@@ -163,6 +167,30 @@ public:
     /// has closed for good.
     Q_INVOKABLE void forgetTabSession(const QString &tabId);
 
+    /// Read what session `sessionId` of `program` -- as sessionOf() gives
+    /// them -- keeps of its last turn, from the file the program writes it
+    /// to, and give it by turnRead() with `requestId`. Read on a thread of its
+    /// own, from the file's end, as Claude Code's grow past a gigabyte; a
+    /// request is dropped once a later one is made. Keys, each only when the
+    /// file tells it:
+    ///   "prompt"        the last prompt, as the person or a tool gave it
+    ///   "answer"        the tool's answer to it; while the tool works on it,
+    ///                   its answer to the prompt before
+    ///   "note"          while it works on it, what it said last on its way
+    ///                   to its answer
+    ///   "read", "written"  the tokens the tool's model took in and gave out
+    ///                   over the turn
+    ///   "context"       the tokens of the conversation at its last step
+    ///   "contextWindow" how many it can hold, when the file says
+    ///   "files"         [{ op: "edited" or "read", path }], the last first;
+    ///                   relative to `folder` when in it
+    /// Gemini CLI's files say nothing of a terminal's session: none is read.
+    Q_INVOKABLE void readTurn(int requestId, const QString &program, const QString &sessionId,
+                              const QString &folder);
+
+signals:
+    void turnRead(int requestId, const QVariantMap &turn);
+
 private:
     struct SavedSession {
         QString program;
@@ -178,6 +206,11 @@ private:
     void forgetSaved(SavedSessions &store, const QString &key);
     void loadSaved();
     bool writeSaved();
+
+    // readTurn()'s thread, and the request it is to read; an older one waiting
+    // is dropped.
+    QThreadPool m_turnReader;
+    std::atomic<int> m_turnWanted{0};
 
     bool m_savedLoaded = false;
     bool m_savedUnwritten = false;  // the last write failed

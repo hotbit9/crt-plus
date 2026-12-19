@@ -39,6 +39,9 @@ class SessionManagerBackend : public QObject {
     /// title of the tab it is handed to: the daemon's list, whole each time,
     /// and empty while no daemon is connected.
     Q_PROPERTY(QVariantMap handovers READ handovers NOTIFY handoversChanged)
+    /// The same tabs, as target session id -> the session id of the AI tool
+    /// each is handed to.
+    Q_PROPERTY(QVariantMap handoverOwners READ handoverOwners NOTIFY handoversChanged)
     /// Whether the daemon granted CAP2_PANES on the last connection: tab ids in
     /// the session metadata, tab notes by tab id, panes opened for AI tools.
     /// Kept through a disconnect, so the notes do not switch models while the
@@ -53,6 +56,7 @@ public:
     explicit SessionManagerBackend(QObject *parent = nullptr);
 
     QVariantMap handovers() const { return _handovers; }
+    QVariantMap handoverOwners() const { return _handoverOwners; }
     bool panesSupported() const { return _panesSupported; }
     bool noticesSupported() const { return _noticesSupported; }
 
@@ -546,6 +550,7 @@ private:
     quint32 _nextTabNoteRequest();
 
     QVariantMap _handovers;
+    QVariantMap _handoverOwners;
     QSet<uint> _asksShown;               // handed to QML, not over yet
     QPointer<QWindow> _lastActiveWindow;
 

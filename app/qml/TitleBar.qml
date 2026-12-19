@@ -186,6 +186,28 @@ Rectangle {
         dark: titleBar._isDark
     }
 
+    // A count over the top right of its button; none at 0.
+    component CountBadge: Rectangle {
+        id: badge
+        property int count: 0
+        property color textColor: "white"
+        visible: count > 0
+        z: 1
+        x: parent.width - 13
+        y: 3
+        height: 12
+        width: Math.max(height, countText.implicitWidth + 6)
+        radius: height / 2
+        Text {
+            id: countText
+            anchors.centerIn: parent
+            text: badge.count > 99 ? "99+" : String(badge.count)
+            color: badge.textColor
+            font.pixelSize: 9
+            font.weight: Font.DemiBold
+        }
+    }
+
     // The bell, with `count` over its top right. The tab sidebar shows one
     // too, in full screen.
     component BellButton: BarButton {
@@ -194,25 +216,9 @@ Rectangle {
         symbol: "bell"
         glyphOpacity: count > 0 ? 1.0 : 0.6
         text: qsTr("Next Tab Asking for Attention")
-
-        // Over the bell's top right.
-        Rectangle {
-            visible: bell.count > 0
-            z: 1
-            x: bell.width - 13
-            y: 3
-            height: 12
-            width: Math.max(height, countText.implicitWidth + 6)
-            radius: height / 2
+        CountBadge {
+            count: bell.count
             color: bell.dark ? "#F2555A" : "#E5484D"
-            Text {
-                id: countText
-                anchors.centerIn: parent
-                text: bell.count > 99 ? "99+" : String(bell.count)
-                color: "white"
-                font.pixelSize: 9
-                font.weight: Font.DemiBold
-            }
         }
     }
 
@@ -261,10 +267,12 @@ Rectangle {
     // menu, held down, turns Block Ads and Trackers on and off, lit while
     // the tab in front has a browser pane; the simulator, whose menu splits
     // right with an iOS simulator or an Android emulator (Pane > Split Right
-    // with Simulator or with Android Simulator),
-    // lit while the tab in front has either pane; the expand lock; the split
-    // buttons; and the +, as Shell > New Tab. The tab sidebar's top bar has
-    // them too, in full screen. `tabs` is the window's TerminalTabs.
+    // with Simulator or with Android Simulator), lit while the tab in front has
+    // either pane; the Dashboard, as View > Show Dashboard (Hide Dashboard),
+    // lit while it is open, with how many AI tools of every window need the
+    // person; the expand lock; the split buttons; and the +, as Shell > New
+    // Tab. The tab sidebar's top bar has them too, in full screen. `tabs` is
+    // the window's TerminalTabs.
     // The + shows no shortcut: New Tab's is a standard key, which
     // String(shortcut) gives as a number.
     component TrailingButtons: Row {
@@ -326,6 +334,25 @@ Rectangle {
                     enabled: splitAndroidRightAction.enabled
                     onTriggered: splitAndroidRightAction.trigger()
                 }
+            }
+        }
+        BarButton {
+            id: dashboardButton
+            readonly property int waiting: appRoot.agentsWaiting
+            symbol: "crtplus.dashboard"
+            dark: trailing.dark
+            lit: !!trailing.tabs && trailing.tabs.dashboardShown
+            text: dashboardAction.text
+            shortcutKeys: String(dashboardAction.shortcut)
+            onClicked: dashboardAction.trigger()
+            Accessible.description: waiting === 0 ? ""
+                                    : waiting === 1 ? qsTr("1 agent needs you") : qsTr("%1 agents need you").arg(waiting)
+            // In the Dashboard's own orange for an AI tool that needs the
+            // person, with the dark text read on it.
+            CountBadge {
+                count: dashboardButton.waiting
+                color: "#FFB020"
+                textColor: "#1B1200"
             }
         }
         ExpandLockButton {

@@ -106,6 +106,7 @@ ApplicationWindow {
         zoomOut: zoomOut
     })
     readonly property int badgeCount: terminalTabs.totalBadgeCount
+    readonly property int agentsWaiting: terminalTabs.agentsWaiting
     readonly property int tabCount: terminalTabs.count
     readonly property int windowId: terminalTabs.windowId
     readonly property string customWindowTitle: terminalTabs.customWindowTitle
@@ -357,10 +358,33 @@ ApplicationWindow {
         if (windowChrome.personIsBusy()) return "person busy"
         var outcome = terminalTabs.selectTabForAgent(tabId)
         if (outcome !== "ok") return outcome
+        _bringToFront()
+        return "ok"
+    }
+    // In front of the others, with the keyboard, out of the Dock if it was
+    // there.
+    function _bringToFront() {
         if (!visible) show()
         else if (visibility === Window.Minimized) visibility = Window.Windowed
         appRoot._activateWindowAndFocus(terminalWindow)
-        return "ok"
+    }
+
+    /// This window's tabs and panes for the Dashboard (TerminalTabs.dashboardTabs).
+    function dashboardTabs(win, helperAt, now) {
+        return terminalTabs.dashboardTabs(win, helperAt, now)
+    }
+    /// The pane with this id in the Dashboard, as { index, tabId, leaf }, or
+    /// null (TerminalTabs.dashboardLeaf).
+    function dashboardLeaf(id) {
+        return terminalTabs.dashboardLeaf(id)
+    }
+    /// A pane chosen in a Dashboard, by its id there: its tab selected, the
+    /// pane focused and this window brought to the front, its Dashboard
+    /// closed. False when it is not this window's.
+    function showDashboardPane(id) {
+        if (!terminalTabs.showDashboardPane(id)) return false
+        _bringToFront()
+        return true
     }
 
     function holdsTab(tabId) {
@@ -496,6 +520,8 @@ ApplicationWindow {
     }
 
     function _focusActivePaneNow() {
+        // Over the tabs, the Dashboard has the keyboard.
+        if (terminalTabs.focusDashboard()) return
         var root = terminalTabs.currentRootSplitPane()
         if (!root) return
         var leaf = root.focusedLeaf()
@@ -839,6 +865,13 @@ ApplicationWindow {
         shortcut: "Ctrl+Meta+S"
         onTriggered: toggleSidebar()
     }
+    // The Dashboard over this window's tabs (TerminalTabs.toggleDashboard), ⌃⌘D.
+    Action {
+        id: dashboardAction
+        text: terminalTabs.dashboardShown ? qsTr("Hide Dashboard") : qsTr("Show Dashboard")
+        shortcut: "Ctrl+Meta+D"
+        onTriggered: terminalTabs.toggleDashboard()
+    }
     // The sidebar's card under or over the one selected, as a click on it
     // selects it (TabSidebar.selectAdjacentCard), only while it is shown.
     Action {
@@ -853,23 +886,26 @@ ApplicationWindow {
         shortcut: "Ctrl+Meta+Up"
         enabled: sidebarShown
     }
-    // Zoom In and Zoom Out: with a browser pane focused, its page's zoom, in
-    // Safari's steps (browserComponent zoomBy), and with a file pane focused,
-    // its file's (FilePaneView.zoomBy); else the terminals' text size, as
-    // ever. Their keys, Command-+ and Command--, are the same for
-    // both, so a terminal keeps them as they were. The pane is looked up as
-    // the key comes: the binding of _menuPane may not have followed a focus
-    // moved in the same turn.
+    // Zoom In and Zoom Out: while the Dashboard is shown, in place of the
+    // tabs, its drawing's (Dashboard.zoomBy); with a browser pane focused,
+    // its page's zoom, in Safari's steps (browserComponent zoomBy), and with
+    // a file pane focused, its file's (FilePaneView.zoomBy); else the
+    // terminals' text size, as ever. Their keys, Command-+ and Command--,
+    // are the same for all, so a terminal keeps them as they were. The pane
+    // is looked up as the key comes: the binding of _menuPane may not have
+    // followed a focus moved in the same turn.
     function _focusedPage() {
+        if (terminalTabs.dashboard) return terminalTabs.dashboard
         var leaf = terminalTabs.paneMenuLeaf(terminalTabs.currentIndex)
         return leaf ? (leaf.browser || leaf.fileView || null) : null
     }
-    readonly property bool _pageFocused: !!(_menuPane && (_menuPane.browser || _menuPane.fileView))
+    readonly property bool _pageFocused: !!(terminalTabs.dashboard || _menuPane && (_menuPane.browser || _menuPane.fileView))
     Action {
         id: zoomIn
         text: qsTr("Zoom In")
         shortcut: StandardKey.ZoomIn
-        enabled: !_pageFocused || !_menuPane.browser || _menuPane.browser.canZoomIn
+        // The Dashboard's page says itself when it can go no further.
+        enabled: !!terminalTabs.dashboard || !_pageFocused || !_menuPane.browser || _menuPane.browser.canZoomIn
         onTriggered: {
             var page = terminalWindow._focusedPage()
             if (page) page.zoomBy(1)
@@ -880,7 +916,7 @@ ApplicationWindow {
         id: zoomOut
         text: qsTr("Zoom Out")
         shortcut: StandardKey.ZoomOut
-        enabled: !_pageFocused || !_menuPane.browser || _menuPane.browser.canZoomOut
+        enabled: !!terminalTabs.dashboard || !_pageFocused || !_menuPane.browser || _menuPane.browser.canZoomOut
         onTriggered: {
             var page = terminalWindow._focusedPage()
             if (page) page.zoomBy(-1)
@@ -889,7 +925,8 @@ ApplicationWindow {
     }
     // Command-= zooms a page in too, as in Safari: Zoom In's standard key is
     // Command-+, which takes Shift on most keyboards. Only while a browser
-    // or file pane is focused: a terminal never had it.
+    // or file pane is focused, or the Dashboard shown: a terminal never had
+    // it.
     QQ.Shortcut {
         sequence: "Meta+="
         enabled: terminalWindow._pageFocused
@@ -898,11 +935,13 @@ ApplicationWindow {
     // The focused browser pane's page at its actual size, as Safari's Actual
     // Size: the zoom back to Settings > Web > Page Zoom's, and the pinch's
     // magnification to none (browserComponent actualSize); or a file pane's
-    // text, picture or page at its own (FilePaneView::actualSize). Command-0
-    // is no other item's; it does nothing while another pane is focused.
+    // text, picture or page at its own (FilePaneView::actualSize); or, while
+    // the Dashboard is shown, all of its drawing in the window
+    // (Dashboard.actualSize). Command-0 is no other item's; it does nothing
+    // while another pane is focused.
     Action {
         id: actualPageSizeAction
-        text: qsTr("Actual Page Size")
+        text: terminalTabs.dashboard ? qsTr("Zoom to Fit") : qsTr("Actual Page Size")
         shortcut: "Meta+0"
         enabled: _pageFocused
         onTriggered: {
@@ -1238,8 +1277,10 @@ ApplicationWindow {
         shortcut: "Meta+Shift+]"
         onTriggered: {
             var c = terminalTabs.count
-            if (c > 1)
+            if (c > 1) {
                 terminalTabs.currentIndex = (terminalTabs.currentIndex + 1) % c
+                terminalTabs.showDashboardView(terminalTabs.tabIdAt(terminalTabs.currentIndex))
+            }
         }
     }
     Action {
@@ -1248,8 +1289,10 @@ ApplicationWindow {
         shortcut: "Meta+Shift+["
         onTriggered: {
             var c = terminalTabs.count
-            if (c > 1)
+            if (c > 1) {
                 terminalTabs.currentIndex = (terminalTabs.currentIndex - 1 + c) % c
+                terminalTabs.showDashboardView(terminalTabs.tabIdAt(terminalTabs.currentIndex))
+            }
         }
     }
     Action {

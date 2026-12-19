@@ -218,27 +218,6 @@ Item {
     // The room a simulator or Android pane's footer (simulatorFooter) takes
     // under its screen; none for any other pane.
     readonly property int simulatorFooterHeight: isLeaf && (!!simulator || !!android) ? 30 : 0
-    /// The "owner/name" of a repository from its remote's url
-    /// ("git@github.com:o/n.git", "https://host/o/n"): the last two parts of
-    /// its path, without ".git"; "" for none.
-    function _repoName(url) {
-        if (!url) return ""
-        var path = url
-        var scheme = path.indexOf("://")
-        if (scheme > 0) {
-            path = path.substring(scheme + 3)
-            var slash = path.indexOf("/")
-            path = slash < 0 ? "" : path.substring(slash + 1)
-        } else {
-            var colon = path.indexOf(":")
-            var firstSlash = path.indexOf("/")
-            if (colon > 0 && (firstSlash < 0 || colon < firstSlash))
-                path = path.substring(colon + 1)
-        }
-        var parts = path.replace(/\/+$/, "").replace(/\.git$/, "").split("/")
-                        .filter(function(p) { return p !== "" })
-        return parts.slice(-2).join("/")
-    }
 
     // Never the tab's name: that one belongs to the tab.
     readonly property string paneHeaderTitle: {
@@ -1628,6 +1607,10 @@ Item {
         return (id && h && h[id] !== undefined) ? [{ session: id, ownerTitle: h[id] }] : []
     }
     readonly property int shownBadgeCount: handedOverToAI ? 0 : paneBadgeCount
+    // An AI tool runs here and asks for the person's attention, as the badge
+    // says, and has not gone on with its work since: what the Dashboard and the
+    // count on its button call needing them. The badge stays until they look.
+    readonly property bool agentNeedsPerson: !!terminal && terminal.aiRunning && shownBadgeCount > 0 && !terminal.aiWentOn
     onHandedOverToAIChanged: if (paneBadgeCount > 0 && _alive) _rootPane().badgeCountChanged()
 
     // M4: the ONE place the badge reaches the wire. paneBadgeCount is a plain
@@ -1643,7 +1626,7 @@ Item {
     function _publishAttention() {
         if (!terminal || !_alive) return
         if (terminal._owningPane !== undefined && terminal._owningPane !== splitPaneRoot) return
-        terminal.setAttentionFlagged(paneBadgeCount > 0)
+        terminal.setAttention(paneBadgeCount)
     }
     // Latches for one auto-answer attention episode so a pane that stays quiet
     // badges at most once; cleared when the marker disappears (episode over) or
@@ -4205,7 +4188,7 @@ Item {
             readonly property QtObject t: splitPaneRoot.terminal
             readonly property string branch: t && t.gitBranch ? t.gitBranch + (t.gitDirty ? "*" : "") : ""
             readonly property string url: branch !== "" ? t.gitRemoteUrl : ""
-            readonly property string repoName: splitPaneRoot._repoName(url)
+            readonly property string repoName: Utils.gitRepoName(url)
             visible: branch !== ""
             anchors.right: paneHeaderGlyphs.left
             anchors.rightMargin: 8

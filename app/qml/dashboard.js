@@ -1,0 +1,868 @@
+// Copyright (c) 2026 Alex Fabri
+// https://crtplus.fromhelloworld.com
+// https://github.com/hotbit9
+
+// The Dashboard's script, which DashboardView runs in a script world of its own
+// over dashboard.html. The app gives it everything through dashboard(message),
+// as Dashboard.qml describes: the model, whether the page is in sight, what goes
+// in and out of panes, a pane's details. Every text in them is put in the page
+// as text alone. It asks the app for things only on the person's own clicks
+// and keys (ask).
+//
+// Out of sight it moves nothing and keeps no timer: dots move along the paths
+// only while there are some, and the open details are drawn again each second
+// only while they are open.
+
+"use strict";
+(() => {
+const $ = id => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const SVG = "http://www.w3.org/2000/svg";
+const motion = matchMedia("(prefers-reduced-motion: reduce)");
+let reduce = motion.matches;
+motion.addEventListener("change", () => { reduce = motion.matches; if (reduce) clearDots(); });
+
+// What the app asks for: only ever on the person's own event.
+function ask(ev, message) {
+  if (!ev || !ev.isTrusted) return;
+  webkit.messageHandlers.crtDashboard.postMessage(JSON.stringify(message));
+}
+
+// ---- the work: every tab of every window, every pane in it ----
+const KINDS = { ai: 1, shell: 1, web: 1, editor: 1, sim: 1 };
+const YOU = { id: "you", kind: "you", name: "You" };
+let TABS = [], N = [YOU], byId = { you: YOU }, tabById = {};
+let structure = "";
+let details = {}, gits = {};
+const kids = id => N.filter(n => n.up === id);
+const stateOf = n => n.state || "quiet";
+const tabName = id => (tabById[id] || { name: "" }).name;
+const windows = () => new Set(TABS.map(t => t.win)).size;
+
+function setModel(m) {
+  const tabs = Array.isArray(m.tabs) ? m.tabs : [];
+  TABS = tabs.filter(t => t && t.id).map(t => ({ id: String(t.id), name: String(t.name || ""), win: t.win | 0 }));
+  tabById = Object.fromEntries(TABS.map(t => [t.id, t]));
+  const nodes = (Array.isArray(m.nodes) ? m.nodes : []).filter(n => n && n.id && n.id !== "you" && tabById[n.tab] && KINDS[n.kind]);
+  N = [YOU].concat(nodes.map(n => Object.assign({}, n, { id: String(n.id), up: n.up ? String(n.up) : "you" })));
+  byId = Object.fromEntries(N.map(n => [n.id, n]));
+  // Who opened whom never comes round to itself; were it to, that pane is
+  // drawn as the person's.
+  for (const n of N) {
+    const seen = new Set([n.id]);
+    for (let u = byId[n.up]; u && u !== YOU; u = byId[u.up]) {
+      if (seen.has(u.id)) { n.up = "you"; break; }
+      seen.add(u.id);
+    }
+  }
+  for (const id of Object.keys(log)) if (!byId[id]) { delete log[id]; delete flowHist[id]; }
+  for (const id of Object.keys(details)) if (!byId[id]) delete details[id];
+  for (const id of Object.keys(gits)) if (!byId[id]) delete gits[id];
+  for (const v of Object.keys(zooms)) if (v !== "all" && !tabById[v]) delete zooms[v];
+  for (const v of Object.keys(scrolls)) if (v !== "all" && !tabById[v]) delete scrolls[v];
+  if (view !== "all" && !tabById[view]) { view = "all"; picked = null; closeDrawer(); }
+  if (picked && !byId[picked]) closeDrawer();
+  const was = structure;
+  structure = JSON.stringify([TABS.map(t => [t.id, t.win]), N.map(n => [n.id, n.tab, n.kind, n.up])]);
+  if (!opened) return;
+  if (structure !== was) redraw();
+  else patch();
+}
+
+// ---- in and out, as noted while the Dashboard is open ----
+const log = {}, flowHist = {};
+const IN_TEXT = { typed: "A line typed" };
+const OUT_TEXT = { output: "Output", done: "Done", "not done": "Not done" };
+// An AI tool's action in a page, file or device, by its name in the app.
+const ACTION_TEXT = {
+  navigate: "Go to a page", read: "Read it", click: "Click", type: "Type", press: "Keys", wait: "Wait",
+  eval: "Run a script", console: "Read the console", screenshot: "Take a picture", scroll: "Scroll",
+  viewport: "Size the page", select: "Choose", close: "Close", dialog: "Answer a dialog", upload: "Upload",
+  link: "Open a link", save: "Save", tap: "Tap", swipe: "Swipe", longPress: "Long press",
+  appearance: "Light or dark", device: "Rotate or fold", show: "Show", audioInput: "Microphone",
+  settings: "Settings", performance: "Performance", app: "An app", load: "Load", edit: "Edit",
+  reload: "Load again", set: "Set its text"
+};
+function note(id, dir, text) {
+  const list = log[id] = log[id] || [];
+  const top = list[0];
+  // A session that keeps drawing: one line, counted, not one a second.
+  if (top && top.dir === dir && top.text === text && Date.now() - top.t < 10000) { top.t = Date.now(); top.count++; }
+  else { list.unshift({ t: Date.now(), dir, text, count: 1 }); list.length = Math.min(list.length, 30); }
+  const hist = flowHist[id] = flowHist[id] || [];
+  hist.push({ t: Date.now(), dir });
+  while (hist.length && Date.now() - hist[0].t > 60000) hist.shift();
+}
+function onEvent(e) {
+  if (!e || !byId[e.id] || (e.d !== "i" && e.d !== "o")) return;
+  const text = e.d === "i" ? (IN_TEXT[e.text] || ACTION_TEXT[e.text] || String(e.text || "")) : (OUT_TEXT[e.text] || String(e.text || ""));
+  note(e.id, e.d, text);
+  spawn(e.id, e.d === "o");
+  if (e.id === picked && $("drawer").classList.contains("open")) drawLog(e.id);
+}
+
+let view = "all", picked = null, shown = false, opened = false;
+
+// ---- layout: a tree per tab, top-down ----
+const SIZE = { ai: [200, 74], shell: [160, 52], web: [156, 64], editor: [132, 62], sim: [92, 128], you: [80, 36] };
+const SMALL = { ai: [164, 54], shell: [130, 44], web: [140, 52], editor: [120, 52], sim: [84, 96], you: [80, 36] };
+const STATE_TEXT = { working: "Working", waiting: "Needs you", quiet: "Quiet", done: "Done" };
+function nodeEl(n, small, away) {
+  const st = stateOf(n);
+  const b = el("button", "n " + n.kind + " " + st + (away ? " away" : "") + (picked === n.id ? " picked" : ""));
+  b.dataset.id = n.id;
+  // What it was drawn from, to tell whether it must be drawn again (patch).
+  b.sig = JSON.stringify(n);
+  if (small) b.dataset.small = "1";
+  if (away) b.dataset.away = "1";
+  const [w, h] = (small ? SMALL : SIZE)[n.kind]; b.style.width = w + "px"; b.style.minHeight = h + "px";
+  const stateText = STATE_TEXT[st];
+  if (away) b.append(el("span", "tabname", "in " + tabName(n.tab)));
+  if (n.kind === "ai" || n.kind === "shell") {
+    b.append(el("span", "t", n.name), el("span", "glyph", n.kind === "shell" ? ">_ " + (n.tool || "") : n.tool || ""));
+    if (n.task) b.append(el("span", "m hide-small", n.task));
+    b.append(el("span", "s", stateText));
+  } else if (n.kind === "web") {
+    const c = el("span", "chrome"); c.append(el("i"), el("i"), el("i"), el("span", "url", n.url || ""));
+    const i = el("span", "in"); i.append(el("span", "t", n.name), el("span", "s", st === "working" ? "In use" : "Idle"));
+    b.append(c, i);
+  } else if (n.kind === "editor") {
+    b.append(el("span", "t", n.name));
+    if (n.lang) b.append(el("span", "lang", n.lang));
+    b.append(el("span", "s", st === "working" ? "Being edited" : "Idle"));
+  } else if (n.kind === "sim") {
+    b.append(el("span", "t", n.name), el("span", "screen", n.app || ""));
+  } else b.textContent = "You";
+  b.setAttribute("aria-label", n.name + ", " + (n.tool || n.kind) + ", " + stateText);
+  if (n.kind !== "you") b.onclick = ev => {
+    ev.stopPropagation();
+    // A pane in another tab, at the edge of this one's: that tab, with it.
+    if (away) pickTab(ev, n.tab, n.id);
+    else openDrawer(n.id, ev);
+  };
+  return b;
+}
+// Lays out `roots` and what hangs from them inside `tab`, into `box`, sized to fit them.
+function layoutTree(box, roots, tab, small) {
+  const S = small ? SMALL : SIZE, gx = small ? 14 : 22, gy = small ? 34 : 50;
+  const place = [];
+  const inTab = id => kids(id).filter(k => k.tab === tab);
+  function width(n) { const ks = inTab(n.id); const own = S[n.kind][0]; if (!ks.length) return own; const s = ks.reduce((a, k) => a + width(k), 0) + gx * (ks.length - 1); return Math.max(own, s); }
+  const rowH = [];
+  function put(n, x, depth) {
+    const w = width(n); const e = nodeEl(n, small); box.append(e); const h = e.offsetHeight;
+    place.push({ e, x: x + (w - S[n.kind][0]) / 2, depth }); rowH[depth] = Math.max(rowH[depth] || 0, h);
+    const ks = inTab(n.id); const sw = ks.reduce((a, k) => a + width(k), 0) + gx * (ks.length - 1);
+    let cx = x + (w - sw) / 2; for (const k of ks) { put(k, cx, depth + 1); cx += width(k) + gx; }
+  }
+  let x = 0; for (const r of roots) { put(r, x, 0); x += width(r) + gx * 2; }
+  const tops = [0]; for (let d = 1; d <= rowH.length; d++) tops[d] = tops[d - 1] + rowH[d - 1] + gy;
+  for (const p of place) { p.e.style.left = p.x + "px"; p.e.style.top = tops[p.depth] + "px"; }
+  box.style.width = Math.max(x - gx * 2, 0) + "px"; box.style.height = Math.max(tops[rowH.length] - gy, 0) + "px";
+}
+function rootsOf(tab) { return N.filter(n => n.tab === tab && (!byId[n.up] || byId[n.up].tab !== tab)); }
+
+// ---- going from one view to another, animated ----
+// What is in both views moves from where it was to where it goes and grows or
+// shrinks on the way; what leaves fades out where it was, sliding away when
+// one tab gives way to another; what comes fades in after. The paths follow
+// the boxes as they move.
+const EASE = "cubic-bezier(.45,0,.2,1)", MOVE = 700;
+let shownView = null, animating = 0;
+// Until when what is drawn moves to its place: nothing is drawn again meanwhile.
+// What is to be drawn then: all of it (redraw) once anything else is.
+let movingUntil = 0, laterId = 0, later = null;
+function afterMoving(f) {
+  const wait = movingUntil - performance.now();
+  if (wait <= 0 || !shown) return false;
+  later = later === redraw ? redraw : f;
+  if (!laterId) laterId = setTimeout(() => { laterId = 0; const g = later; later = null; g(); }, wait + 20);
+  return true;
+}
+function draw() {
+  const from = shownView; shownView = view;
+  if (from !== view) leave(from);
+  if (from === null || from === view || reduce || !shown) { render(); if (from !== view) arrive(); return; }
+  const canvas = $("canvas"), dash = document.body;
+  const first = {}; for (const e of document.querySelectorAll("#groups .n")) if (!first[e.dataset.id]) first[e.dataset.id] = e.getBoundingClientRect();
+  // the view that leaves, as a picture of itself, at its zoom, over the canvas
+  const picture = $("content").cloneNode(true); picture.removeAttribute("id"); for (const e of picture.querySelectorAll("[id]")) e.removeAttribute("id");
+  picture.style.left = contentLeft - canvas.scrollLeft + "px"; picture.style.top = -canvas.scrollTop + "px";
+  const cr = canvas.getBoundingClientRect(), dr = dash.getBoundingClientRect();
+  const layer = el("div"); layer.style.cssText = `position:absolute;left:${cr.left - dr.left}px;top:${cr.top - dr.top}px;width:${cr.width}px;height:${cr.height}px;overflow:hidden;pointer-events:none;z-index:0`;
+  const ghost = el("div"); ghost.style.cssText = "position:absolute;inset:0";
+  ghost.append(picture); layer.append(ghost); dash.append(layer);
+  render(); arrive();
+  const kinds = from === "all" ? "in" : view === "all" ? "out" : "across";
+  const order = t => TABS.findIndex(x => x.id === t);
+  const side = kinds === "across" ? (order(view) > order(from) ? 1 : -1) : 0;
+  const shared = new Set();
+  for (const e of document.querySelectorAll("#groups .n")) {
+    const a = first[e.dataset.id]; if (!a || shared.has(e.dataset.id)) { e.animate([{ opacity: 0, transform: `translate(${side * 60}px,${side ? 0 : 14}px) scale(.96)` }, { opacity: 1, transform: "none" }], { duration: 380, delay: MOVE * .45, easing: EASE, fill: "backwards" }); continue; }
+    shared.add(e.dataset.id);
+    // in the drawing's own units, which the zoom scales
+    const b = e.getBoundingClientRect();
+    e.animate([{ transformOrigin: "0 0", transform: `translate(${(a.left - b.left) / zoom}px,${(a.top - b.top) / zoom}px) scale(${a.width / b.width},${a.height / b.height})` }, { transformOrigin: "0 0", transform: "none" }], { duration: MOVE, easing: EASE });
+  }
+  // in the picture, what moves on is hidden: it is drawn once, moving
+  for (const e of ghost.querySelectorAll(".n")) if (shared.has(e.dataset.id)) e.style.visibility = "hidden";
+  ghost.querySelector("svg").style.opacity = "0";
+  ghost.animate([{ opacity: 1, transform: "none" }, { opacity: 0, transform: kinds === "across" ? `translateX(${-side * 80}px)` : kinds === "in" ? "scale(1.04)" : "scale(.97)" }], { duration: 240, easing: "ease-out", fill: "forwards" }).onfinish = () => layer.remove();
+  // the groups of All work come in around what grows back into them
+  // (its box and name only: what grows back inside it is seen all the way)
+  if (kinds === "out") for (const g of document.querySelectorAll("#groups .group")) {
+    const cs = getComputedStyle(g);
+    g.animate([{ borderColor: "transparent", backgroundColor: "transparent" }, { borderColor: cs.borderColor, backgroundColor: cs.backgroundColor }], { duration: 420, delay: 150, easing: EASE, fill: "backwards" });
+    g.querySelector("h3").animate([{ opacity: 0 }, { opacity: 1 }], { duration: 300, delay: 250, fill: "backwards" });
+  }
+  const start = performance.now(), id = ++animating;
+  movingUntil = start + MOVE + 80;
+  (function follow() { wire(); if (id === animating && shown && performance.now() - start < MOVE + 80) requestAnimationFrame(follow); else wire(); })();
+}
+function drawCrumb() {
+  const crumb = $("crumb"); crumb.textContent = "";
+  if (view === "all") { crumb.append(el("span", null, "All work")); return; }
+  const all = el("button", null, "‹  All work"); all.title = "Back to all tabs (Esc)";
+  all.onclick = ev => goAll(ev);
+  const t = tabById[view];
+  crumb.append(all, el("span", null, t.name + (windows() > 1 ? " · window " + t.win : "")));
+}
+function drawCounts() {
+  const counts = $("counts"); counts.textContent = "";
+  const scope = N.filter(n => (n.kind === "ai" || n.kind === "shell") && (view === "all" || n.tab === view));
+  for (const [s, word, c] of [["working", "working", "work"], ["waiting", "need you", "wait"], ["quiet", "quiet", "quiet"]]) {
+    const k = scope.filter(n => stateOf(n) === s).length; const e = el("span", "k", k + " " + (s === "waiting" && k === 1 ? "needs you" : word)); e.style.setProperty("--c", "var(--" + c + ")"); counts.append(e);
+  }
+}
+function render() {
+  const g = $("groups"); g.textContent = "";
+  $("wires").textContent = ""; wires = []; dots = [];
+  zoom = zooms[view] || 1;
+  drawCrumb(); drawCounts();
+  const several = windows() > 1;
+  if (!TABS.length) g.append(el("div", "empty", "No tab is open."));
+  else if (view === "all") {
+    for (const t of TABS) {
+      const grp = el("div", "group"); grp.dataset.tab = t.id;
+      const h = el("h3"); const ps = N.filter(n => n.tab === t.id);
+      h.append(el("b", null, t.name), el("span", null, ps.length + (ps.length === 1 ? " pane" : " panes") + (several ? " · window " + t.win : "")));
+      grp.append(h);
+      const tree = el("div", "tree"); grp.append(tree); g.append(grp); layoutTree(tree, rootsOf(t.id), t.id, true);
+      fitHeading(grp);
+      grp.onclick = ev => { if (justDragged) return; setView(ev, t.id); };
+    }
+  } else {
+    const grp = el("div", "group focus"); const tree = el("div", "tree");
+    // who opened this tab's first panes, when it is in another tab, and what its panes opened elsewhere
+    const roots = rootsOf(view);
+    const ups = [...new Set(roots.map(r => byId[r.up] ? r.up : "you"))];
+    const outs = N.filter(n => n.tab !== view && byId[n.up] && byId[n.up].tab === view);
+    const wrap = el("div"); wrap.style.cssText = "display:flex;flex-direction:column;align-items:center;gap:50px";
+    const top = el("div"); top.style.cssText = "position:relative;display:flex;gap:20px;justify-content:center";
+    for (const u of ups.length ? ups : ["you"]) { const e = nodeEl(byId[u], false, u !== "you"); e.style.position = "relative"; top.append(e); }
+    wrap.append(top); grp.append(wrap); g.append(grp);
+    wrap.append(tree); layoutTree(tree, roots, view, false);
+    if (outs.length) { const bot = el("div"); bot.style.cssText = "position:relative;display:flex;gap:20px;justify-content:center"; for (const o of outs) { const e = nodeEl(o, false, true); e.style.position = "relative"; bot.append(e); } wrap.append(bot); }
+  }
+  applyMoved();
+  relayout();
+  setTimeout(wire, 0);
+}
+// A group is at least as wide as its heading with up to 120px of the tab's
+// name: the panes and window beside it never cut a short name to a letter.
+function fitHeading(grp) {
+  const h = grp.querySelector("h3"), [name, count] = h.children;
+  grp.style.minWidth = grp.offsetWidth - h.clientWidth + Math.min(name.scrollWidth, 120) + parseFloat(getComputedStyle(h).columnGap) + count.scrollWidth + "px";
+}
+// How wide what is drawn is, whatever the window: its widest group, or the
+// widest row of a tab's view, each card as wide as it is made.
+function natural() {
+  const g = $("groups"), wrap = g.querySelector(".focus>div");
+  if (!wrap) return Math.max(0, ...[...g.querySelectorAll(".group")].map(e => e.offsetWidth));
+  const across = row => [...row.children].reduce((a, e) => a + parseFloat(e.style.width), 0) + parseFloat(getComputedStyle(row).columnGap) * (row.children.length - 1);
+  return Math.max(...[...wrap.children].map(row => row.classList.contains("tree") ? row.offsetWidth : across(row)));
+}
+// Laid out as wide as the window, or as what is drawn when that is wider (a
+// tab too wide is drawn whole, to be panned to), then placed at the zoom.
+function relayout() {
+  const c = $("content"), cs = getComputedStyle(c);
+  c.style.width = Math.max($("canvas").clientWidth, natural() + parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight)) + "px";
+  measure(); place();
+}
+// What changed is only what panes say of themselves: each card is drawn again
+// where it is, and the paths with them. A card that grows or shrinks moves the
+// ones under it: all of it is laid out again.
+function patch() {
+  if (drag) { patchLater = true; return; }
+  if (afterMoving(patch)) return;
+  drawCrumb(); drawCounts();
+  let renamed = false;
+  for (const h of document.querySelectorAll("#groups .group[data-tab]>h3 b")) {
+    const name = tabName(h.closest(".group").dataset.tab);
+    if (h.textContent !== name) { h.textContent = name; fitHeading(h.closest(".group")); renamed = true; }
+  }
+  if (renamed) relayout();
+  let pickedChanged = false;
+  for (const old of document.querySelectorAll("#groups .n")) {
+    const n = byId[old.dataset.id]; if (!n || n === YOU || old.sig === JSON.stringify(n)) continue;
+    if (n.id === picked) pickedChanged = true;
+    const fresh = nodeEl(n, !!old.dataset.small, !!old.dataset.away);
+    fresh.style.cssText = old.style.cssText;
+    const focused = document.activeElement === old;
+    const height = old.offsetHeight;
+    old.replaceWith(fresh);
+    if (focused) fresh.focus();
+    if (fresh.offsetHeight !== height) { redraw(); return; }
+  }
+  wire();
+  if (pickedChanged && $("drawer").classList.contains("open")) fillDrawer(picked);
+}
+let patchLater = false;
+function redraw() {
+  if (drag) { patchLater = true; return; }
+  if (afterMoving(redraw)) return;
+  const p = picked; render();
+  if (p && byId[p]) openDrawer(p);
+}
+
+// ---- moving things by dragging them ----
+// Where the person dragged each thing, per view; the dashboard keeps it.
+const moved = {};
+const key = e => view + "|" + (e.dataset.id || ("g:" + e.dataset.tab));
+function applyMoved() { for (const e of document.querySelectorAll("#groups .n,#groups .group")) { const m = moved[key(e)]; e.style.translate = m ? m.x + "px " + m.y + "px" : ""; } }
+let drag = null, justDragged = false;
+$("canvas").addEventListener("pointerdown", ev => {
+  if (ev.button !== 0) return;
+  const t = ev.target.closest(".n") || (ev.target.closest(".group>h3") && ev.target.closest(".group"));
+  const c = $("canvas");
+  if (t && !t.classList.contains("you")) { const m = moved[key(t)] || { x: 0, y: 0 }; drag = { t, sx: ev.clientX, sy: ev.clientY, ox: m.x, oy: m.y, on: false }; }
+  else if (!t) drag = { pan: true, sx: ev.clientX, sy: ev.clientY, ox: c.scrollLeft, oy: c.scrollTop, on: false };
+});
+addEventListener("pointermove", ev => {
+  if (!drag) return; const dx = ev.clientX - drag.sx, dy = ev.clientY - drag.sy;
+  if (!drag.on && Math.hypot(dx, dy) < 5) return;
+  if (!drag.on) { drag.on = true; if (drag.pan) $("canvas").classList.add("panning"); else drag.t.classList.add("dragging"); }
+  if (drag.pan) { $("canvas").scrollLeft = drag.ox - dx; $("canvas").scrollTop = drag.oy - dy; return; }
+  const m = moved[key(drag.t)] = { x: drag.ox + dx / zoom, y: drag.oy + dy / zoom }; drag.t.style.translate = m.x + "px " + m.y + "px"; wire();
+});
+function endDrag() {
+  if (!drag) return; justDragged = drag.on; $("canvas").classList.remove("panning"); if (drag.t) drag.t.classList.remove("dragging");
+  if (drag.on && drag.t) { measure(); place(); }
+  drag = null;
+  setTimeout(() => justDragged = false, 0);
+  if (patchLater) { patchLater = false; redraw(); }
+}
+addEventListener("pointerup", endDrag); addEventListener("pointercancel", endDrag);
+// A drag ends in a click: it opens nothing.
+$("canvas").addEventListener("click", ev => { if (justDragged) { ev.stopPropagation(); ev.preventDefault(); } }, true);
+$("reset").onclick = () => { for (const k of Object.keys(moved)) if (k.startsWith(view + "|")) delete moved[k]; applyMoved(); measure(); place(); wire(); };
+
+// ---- zoom ----
+// Each view keeps its zoom while the page lives; one never zoomed is drawn at
+// 100%, the size the cards are made for. What is drawn is laid out at 100%
+// (content) and scaled; the room it is in is as big as it is at that scale,
+// so the canvas scrolls over all of it.
+const STEPS = [.5, .67, .75, .8, .9, 1, 1.1, 1.25, 1.5, 1.75, 2];
+const MIN = STEPS[0], MAX = STEPS[STEPS.length - 1];
+const zooms = {};
+let zoom = 1, zooming = 0, aim = 1, contentLeft = 0;
+// The laid-out width, and how far right and down what is drawn reaches, cards
+// dragged past the edges with it: in the drawing's own units.
+let extent = { laid: 0, w: 0, h: 0 };
+function measure() {
+  const content = $("content"), c = content.getBoundingClientRect(), cs = getComputedStyle(content);
+  const right = parseFloat(cs.paddingRight), bottom = parseFloat(cs.paddingBottom);
+  // the scale it is drawn at now: render sets the zoom before it is placed
+  const k = c.width / content.offsetWidth;
+  let w = content.offsetWidth, h = content.offsetHeight;
+  for (const e of content.querySelectorAll("#groups .n,#groups .group")) {
+    const r = e.getBoundingClientRect();
+    w = Math.max(w, (r.right - c.left) / k + right); h = Math.max(h, (r.bottom - c.top) / k + bottom);
+  }
+  extent = { laid: content.offsetWidth, w, h };
+}
+function place() {
+  const cw = $("canvas").clientWidth, { laid, w, h } = extent;
+  // In the middle while narrower than the window; further left only as far as
+  // what was dragged out to the right needs to be seen.
+  contentLeft = Math.max(0, Math.min((cw - laid * zoom) / 2, cw - w * zoom));
+  const content = $("content"); content.style.left = contentLeft + "px"; content.style.transform = `scale(${zoom})`;
+  $("room").style.width = contentLeft + w * zoom + "px"; $("room").style.height = h * zoom + "px";
+  const pct = Math.round(zoom * 100) + "%";
+  $("zfit").textContent = pct; $("zfit").setAttribute("aria-label", "Fit to window, zoom " + pct);
+  $("zout").disabled = zoom <= MIN; $("zin").disabled = zoom >= MAX;
+}
+// To `z`, the point (px, py) of the canvas staying where it is.
+function zoomTo(z, px, py) {
+  const c = $("canvas"), lx = (c.scrollLeft + px - contentLeft) / zoom, ly = (c.scrollTop + py) / zoom;
+  zoom = zooms[view] = Math.min(MAX, Math.max(MIN, z)); place();
+  c.scrollLeft = lx * zoom + contentLeft - px; c.scrollTop = ly * zoom - py;
+}
+// From the keys, the buttons and fit: about the middle of the canvas, in a
+// short move, or at once with Reduce Motion.
+function zoomFrom(z) {
+  cancelAnimationFrame(zooming); zooming = 0;
+  const c = $("canvas"), px = c.clientWidth / 2, py = c.clientHeight / 2, from = zoom, v = view;
+  aim = Math.min(MAX, Math.max(MIN, z));
+  if (reduce || !shown) { zoomTo(aim, px, py); return; }
+  const start = performance.now();
+  (function step(now) {
+    if (view !== v) { zooming = 0; return; }
+    const t = Math.min(1, (now - start) / 180);
+    zoomTo(t < 1 ? from + (aim - from) * (1 - (1 - t) ** 3) : aim, px, py);
+    zooming = t < 1 ? requestAnimationFrame(step) : 0;
+  })(start);
+}
+// The next step in or out, from where a move under way goes.
+function zoomStep(d) {
+  const from = zooming ? aim : zoom;
+  const z = d > 0 ? STEPS.find(s => s > from + .005) : STEPS.findLast(s => s < from - .005);
+  if (z) zoomFrom(z);
+}
+// All of it in the window: never past 100%, never under the smallest zoom.
+function fit() { const c = $("canvas"); zoomFrom(Math.min(1, c.clientWidth / extent.w, c.clientHeight / extent.h)); }
+// A view comes in at its top, with its middle in the middle of the window.
+function home() { const c = $("canvas"); c.scrollTop = 0; c.scrollLeft = (c.scrollWidth - c.clientWidth) / 2; }
+// Where each view was left, by view, when the person moved it from its home
+// (pan, zoom, scroll). One not moved from there, or not seen yet, comes in at
+// its home, which is where the window, as wide as it is then, puts it.
+const scrolls = {};
+function leave(v) {
+  if (v !== "all" && !tabById[v]) return;
+  const c = $("canvas"), at = { x: c.scrollLeft, y: c.scrollTop };
+  if (Math.abs(at.x - (c.scrollWidth - c.clientWidth) / 2) <= 1 && at.y <= 1) delete scrolls[v];
+  else scrolls[v] = at;
+}
+function arrive() {
+  const at = scrolls[view], c = $("canvas");
+  if (!at) { home(); return; }
+  c.scrollLeft = at.x; c.scrollTop = at.y;
+}
+$("zin").onclick = () => zoomStep(1);
+$("zout").onclick = () => zoomStep(-1);
+$("zfit").onclick = fit;
+// A pinch on the trackpad, as WebKit's gesture events (the view does not
+// magnify the page itself), and Control with the scroll wheel: about the
+// pointer, as it goes.
+const canvasPoint = e => { const r = $("canvas").getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+let pinchFrom = 1;
+$("canvas").addEventListener("gesturestart", e => { e.preventDefault(); cancelAnimationFrame(zooming); zooming = 0; pinchFrom = zoom; });
+$("canvas").addEventListener("gesturechange", e => { e.preventDefault(); zoomTo(pinchFrom * e.scale, ...canvasPoint(e)); });
+$("canvas").addEventListener("gestureend", e => e.preventDefault());
+$("canvas").addEventListener("wheel", e => {
+  if (!e.ctrlKey) return;
+  e.preventDefault(); cancelAnimationFrame(zooming); zooming = 0;
+  zoomTo(zoom * Math.exp(-Math.max(-25, Math.min(25, e.deltaY)) / 100), ...canvasPoint(e));
+}, { passive: false });
+
+// ---- paths between what is drawn ----
+let wires = [];
+// What is drawn as the window shows it, and the scale it is shown at: its zoom,
+// times the canvas's own as it comes in (swing), which the paths and the
+// prompt's button, drawn inside it in its own units, are put where the cards
+// are by.
+function drawnBox() { const c = $("content"), b = c.getBoundingClientRect(); return { b, k: b.width / c.offsetWidth || zoom }; }
+function center(e, side, box) { const r = e.getBoundingClientRect(); return { x: (r.left - box.b.left + r.width / 2) / box.k, y: ((side === "top" ? r.top : r.bottom) - box.b.top) / box.k }; }
+function wire() {
+  const svg = $("wires"), c = $("content"), box = drawnBox();
+  // As big as what is drawn, itself left out: as it was, it would keep the page
+  // as wide as before a window narrowed, scrolling sideways into nothing.
+  svg.setAttribute("width", 0); svg.setAttribute("height", 0);
+  svg.setAttribute("width", c.scrollWidth); svg.setAttribute("height", c.scrollHeight);
+  const old = Object.fromEntries(wires.filter(w => w.p.isConnected).map(w => [w.n.id, w.p])); wires = [];
+  const shownCards = {}; for (const e of c.querySelectorAll(".n")) shownCards[e.dataset.id] = shownCards[e.dataset.id] || e;
+  for (const n of N) {
+    if (!n.up || !shownCards[n.id] || !shownCards[n.up]) continue;
+    const a = center(shownCards[n.up], "bottom", box), b = center(shownCards[n.id], "top", box); const ym = (a.y + b.y) / 2;
+    const p = old[n.id] || document.createElementNS(SVG, "path"); delete old[n.id];
+    p.setAttribute("d", `M${a.x},${a.y} C${a.x},${ym} ${b.x},${ym} ${b.x},${b.y}`);
+    const st = stateOf(n); const cross = byId[n.up].tab && byId[n.up].tab !== n.tab;
+    p.setAttribute("class", "wire" + (st === "working" ? " live" : st === "waiting" ? " ask" : "") + (cross ? " cross" : ""));
+    if (!p.isConnected) svg.prepend(p); wires.push({ n, p, len: p.getTotalLength() });
+  }
+  for (const p of Object.values(old)) p.remove();
+  placeQuick();
+  for (const d of dots) d.w = wires.find(w => w.n.id === d.w.n.id) || d.w;
+}
+
+// ---- data flowing: dots in (toward the pane) and out (back up) ----
+// One for each event the app gives, on the path into the pane it is of; none
+// while the page is out of sight, and none with Reduce Motion.
+let dots = [], frameId = 0, last = 0;
+const DOTS_PER_PATH = 4;
+function spawn(id, out, big) {
+  if (reduce || !shown || !opened) return;
+  const w = wires.find(x => x.n.id === id); if (!w) return;
+  if (dots.filter(d => d.w === w).length >= DOTS_PER_PATH) return;
+  const c = document.createElementNS(SVG, "circle"); c.setAttribute("r", big ? 3.4 : out ? 2.6 : 2.2); c.setAttribute("fill", out ? "rgb(61,220,132)" : "rgb(120,190,255)");
+  $("wires").append(c); dots.push({ w, c, t: 0, out, speed: big ? .55 : .35 + Math.random() * .3 });
+  if (!frameId) { last = performance.now(); frameId = requestAnimationFrame(frame); }
+}
+function frame(now) {
+  frameId = 0;
+  const dt = Math.min((now - last) / 1000, .1); last = now;
+  dots = dots.filter(d => {
+    d.t += dt * d.speed * (140 / Math.max(d.w.len, 60)); if (d.t >= 1 || !d.w.p.isConnected) { d.c.remove(); return false; }
+    const pt = d.w.p.getPointAtLength(d.w.len * (d.out ? 1 - d.t : d.t)); d.c.setAttribute("cx", pt.x); d.c.setAttribute("cy", pt.y); return true;
+  });
+  if (dots.length && shown) frameId = requestAnimationFrame(frame);
+}
+function clearDots() { for (const d of dots) d.c.remove(); dots = []; if (frameId) { cancelAnimationFrame(frameId); frameId = 0; } }
+
+// ---- a prompt sent to a session from its card, without going to its pane ----
+const isSession = n => !!n && n.session === true;
+function shownCard(id) { for (const e of document.querySelectorAll("#groups .n")) if (e.dataset.id === id) return e; return null; }
+// The button sits on the top right corner of the picked session's card.
+function placeQuick() {
+  const old = $("qbtn"); const n = byId[picked]; const card = n && isSession(n) && shownCard(picked);
+  if (!card) { if (old) old.remove(); return; }
+  const b = old || el("button", "qbtn", ">_"); b.id = "qbtn";
+  const what = n.kind === "shell" ? "a command" : "a prompt";
+  b.title = "Send " + what + " to " + n.name; b.setAttribute("aria-label", "Send " + what + " to " + n.name);
+  const box = drawnBox(), r = card.getBoundingClientRect();
+  b.style.left = (r.right - box.b.left) / box.k - 16 + "px"; b.style.top = (r.top - box.b.top) / box.k - 12 + "px";
+  b.onclick = ev => { ev.stopPropagation(); openPrompt(picked); };
+  if (!old) { $("content").append(b); if (!reduce) b.animate([{ transform: "scale(.4)", opacity: 0 }, { transform: "none", opacity: 1 }], { duration: 220, easing: EASE }); }
+}
+function closePrompt() { const p = $("qp"); if (!p) return; p.id = ""; if (reduce || !shown) { p.remove(); return; } p.animate([{ opacity: 1 }, { opacity: 0, transform: "translateY(-4px) scale(.98)" }], { duration: 140 }).onfinish = () => p.remove(); }
+// What was sent and not answered yet, by pane.
+const sending = {};
+// Under its card, or over it with no room under it, in the page and clear of
+// the details; where the card is once the canvas has come all the way in, its
+// own scale as it comes and goes (swing), about its middle, taken out.
+function placePrompt(p, card) {
+  const c = $("canvas"), cb = c.getBoundingClientRect(), k = cb.width / c.offsetWidth || 1, r = card.getBoundingClientRect();
+  const mx = cb.left + cb.width / 2, my = cb.top + cb.height / 2;
+  const left = mx + (r.left - mx) / k, top = my + (r.top - my) / k, bottom = my + (r.bottom - my) / k;
+  const d = document.body.getBoundingClientRect();
+  const x = Math.min(Math.max(left - d.left, 12), d.width - p.offsetWidth - 12 - ($("drawer").classList.contains("open") ? 320 : 0));
+  let y = bottom - d.top + 10; if (y + p.offsetHeight > d.height - 12) y = top - d.top - p.offsetHeight - 10;
+  p.style.left = (d.left + x) + "px"; p.style.top = (d.top + y) + "px";
+}
+function openPrompt(id) {
+  closePrompt(); const n = byId[id], card = shownCard(id); if (!card) return;
+  const p = el("div", "qp"); p.id = "qp"; p.dataset.id = id; p.setAttribute("role", "dialog"); p.setAttribute("aria-label", "Prompt for " + n.name);
+  p.append(el("h5", null, "Send to " + n.name), el("div", "sub", (n.tool || "") + " in " + tabName(n.tab)));
+  if (stateOf(n) === "waiting") p.append(el("div", "askn", "It is asking for an answer. What you send answers it."));
+  const ta = el("textarea"); ta.placeholder = n.kind === "shell" ? "A command" : "A prompt"; ta.maxLength = 4000; p.append(ta);
+  const row = el("div", "row"); row.append(el("span", null, "Return sends · Esc closes"));
+  const go = el("button", null, "Send"); go.disabled = true; row.append(go); p.append(row);
+  ta.oninput = () => go.disabled = !ta.value.trim();
+  const send = ev => { const t = ta.value.trim(); if (!t) return; sending[id] = t; ask(ev, { do: "send", id, text: t }); closePrompt(); };
+  go.onclick = send;
+  ta.onkeydown = e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(e); } else if (e.key === "Escape") { e.stopPropagation(); closePrompt(); } };
+  p.onclick = e => e.stopPropagation(); p.onpointerdown = e => e.stopPropagation();
+  // Above everything, so no card or path covers it.
+  document.body.append(p);
+  placePrompt(p, card);
+  if (!reduce) p.animate([{ opacity: 0, transform: "translateY(-6px) scale(.97)" }, { opacity: 1, transform: "none" }], { duration: 200, easing: EASE });
+  ta.focus();
+}
+function onSent(s) {
+  const text = sending[s.id]; delete sending[s.id];
+  const n = byId[s.id];
+  if (!n || text === undefined) return;
+  if (!s.ok) { toast("Not sent: " + n.name + " is gone"); return; }
+  note(s.id, "i", (n.kind === "shell" ? "Command: " : "Prompt: ") + text);
+  // the line goes in along its path
+  spawn(s.id, false, true);
+  const card = shownCard(s.id); if (card && !reduce) card.animate([{ boxShadow: "0 0 0 0 rgba(120,190,255,.7)" }, { boxShadow: "0 0 0 10px rgba(120,190,255,0)" }], { duration: 700, easing: "ease-out" });
+  if (picked === s.id) drawLog(s.id);
+  toast("Sent to " + n.name);
+}
+
+// ---- details of one thing ----
+const KIND_NAME = { ai: "AI session", shell: "Terminal", web: "Web pane", editor: "Editor pane", sim: "Simulator pane" };
+function fillDrawer(id) {
+  const n = byId[id];
+  $("dh").textContent = n.name;
+  // An AI session is called by the tool that runs in it; the program a
+  // terminal runs is a row of its own.
+  const what = n.kind === "ai" && n.tool ? n.tool : KIND_NAME[n.kind];
+  $("dsub").textContent = what + " in " + tabName(n.tab);
+  const dl = $("dl"); dl.textContent = "";
+  const st = stateOf(n); const up = byId[n.up];
+  const rows = [["State", STATE_TEXT[st]]];
+  if (n.tool && n.tool !== what) rows.push(["Program", n.tool]); if (n.task) rows.push(["Task", n.task]);
+  if (n.address) rows.push(["Address", n.address]); else if (n.url) rows.push(["Address", n.url]);
+  if (n.kind === "editor") rows.push(["File", n.name + (n.lang ? " (" + n.lang + ")" : "")]);
+  if (n.dir) rows.push(["Folder", n.dir]);
+  if (n.app) rows.push(["App", n.app]);
+  rows.push(["Opened by", up ? (up === YOU ? "You" : up.name + (up.tab !== n.tab ? " (in " + tabName(up.tab) + ")" : "")) : "—"]);
+  const k = kids(id); if (k.length) rows.push(["Uses", k.map(x => x.name).join(", ")]);
+  for (const [a, b] of rows) dl.append(el("dt", null, a), el("dd", null, b));
+  drawGit(id);
+  drawTalk(id);
+  drawFlow(id); drawLog(id);
+}
+// Who gave the last prompt: as what the daemon typed ahead of it says, else
+// the person, when they opened the pane. A prompt in a pane an AI tool opened
+// that the daemon did not mark may be the person's or the opening one: it is
+// said to be from neither.
+function fromText(n, from) {
+  const up = byId[n.up];
+  if (from === "opener") return up && up !== YOU ? "From " + up.name : "From the pane that opened it";
+  if (from === "tab") return "From an AI tool in another tab";
+  if (from === "pane") return "From an AI tool in another pane";
+  if (from === "outside") return "From a tool outside the tabs";
+  if (from === "message") return "CRT Plus, of a message";
+  return up === YOU ? "From you" : "";
+}
+function drawTalk(id) {
+  const n = byId[id], d = details[id], talk = $("talk"); talk.textContent = "";
+  if (!d) return;
+  const head = t => talk.append(el("h4", null, t));
+  if (d.prompt) { head("Last prompt"); const p = el("div", "say you"); const f = fromText(n, d.promptFrom); if (f) p.append(el("small", null, f)); p.append(document.createTextNode(d.prompt)); talk.append(p); }
+  // What the tool said last on its way to an answer, while it works on the
+  // prompt; its last answer stays the one before until then.
+  if (d.note) { const p = el("div", "now"); p.append(el("b", null, "Now:"), document.createTextNode(" " + d.note)); talk.append(p); }
+  if (d.answer) { head("Last answer"); const p = el("div", "say ai"); p.append(el("small", null, n.tool || "")); p.append(document.createTextNode(d.answer)); talk.append(p); }
+  if (d.read !== undefined || d.written !== undefined) {
+    head("Tokens"); const t = el("div", "tok");
+    const pct = d.contextWindow > 0 && d.context !== undefined ? Math.min(100, Math.round(d.context / d.contextWindow * 100)) : null;
+    const cells = [[d.read, "read"], [d.written, "written"]];
+    if (pct !== null) cells.push([pct + "%", "context used"]); else if (d.context !== undefined) cells.push([d.context, "in context"]);
+    for (const [v, l] of cells) { if (v === undefined) continue; const c = el("div"); c.append(el("b", null, typeof v === "number" ? v.toLocaleString() : v), el("span", null, l)); t.append(c); }
+    talk.append(t);
+    if (pct !== null) { const c = el("div", "ctx"); const i = el("i"); i.style.width = pct + "%"; c.append(i); talk.append(c); }
+  }
+  if (Array.isArray(d.files) && d.files.length) {
+    head("Files it touches"); const ul = el("ul", "files");
+    for (const f of d.files) { const li = el("li"); li.append(el("em", f.op === "edited" ? "w" : "", f.op === "edited" ? "edited" : "read"), el("span", null, f.path)); ul.append(li); }
+    talk.append(ul);
+  }
+  // Where each of those was read: the tool's own file of the session, or the
+  // text its pane shows. Said in this order: the app's map of them comes by
+  // field name.
+  const used = Object.values(d.source || {});
+  const from = [["transcript", "its transcript"], ["history", "the text in its pane"]].filter(([s]) => used.includes(s));
+  if (from.length) talk.append(el("div", "src", "Read from " + from.map(([, words]) => words).join(" and ")));
+}
+// The git repository the pane's folder is in: its branch, said to have changes
+// not committed while it has, and where its remote is; nothing for a folder in
+// none.
+function drawGit(id) {
+  const g = gits[id], box = $("git"); box.textContent = "";
+  if (!g || !g.branch) return;
+  const dl = el("dl"), branch = el("dd", null, g.branch);
+  if (g.dirty) branch.append(el("small", "dirty", "changes not committed"));
+  dl.append(el("dt", null, "Branch"), branch);
+  if (g.remote) dl.append(el("dt", null, "Remote"), el("dd", null, g.remote));
+  box.append(el("h4", null, "Git"), dl);
+}
+function onGit(g) {
+  if (!g || !byId[g.id]) return;
+  gits[g.id] = g;
+  if (picked === g.id && $("drawer").classList.contains("open")) drawGit(g.id);
+}
+// The details of a pane, told as they change: faded in as another turn shows
+// in them, not as one goes on.
+function onDetails(d) {
+  if (!d || !byId[d.id]) return;
+  const was = details[d.id];
+  details[d.id] = d;
+  if (picked === d.id && $("drawer").classList.contains("open")) {
+    drawTalk(d.id);
+    if (!reduce && shown && (!was || was.prompt !== d.prompt)) $("talk").animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200 });
+  }
+}
+// The picked pane's log, newest first, a row for each line of it (note).
+// The rows stay as it goes on: the same thing again changes only the time and
+// count of its row, which glow a moment; something new comes in at the top as
+// the rows under it slide down to make room. Drawn anew, as it is, for another
+// pane and as the details open (logOf).
+let logOf = null;
+const clock = t => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+function logRow(e) {
+  const li = el("li"), text = el("span", null, e.text);
+  text.append(el("span", "count"));
+  li.append(el("time"), el("b", e.dir, e.dir === "i" ? "in" : "out"), text);
+  li.entry = e;
+  return li;
+}
+// Writes the row's time and count as its line has them now; returns the
+// parts whose text changed.
+function fillRow(li) {
+  const e = li.entry, time = li.firstChild, count = li.querySelector(".count"), changed = [];
+  if (li.t !== e.t) {
+    li.t = e.t; const s = clock(e.t);
+    if (time.textContent !== s) { time.textContent = s; changed.push(time); }
+  }
+  const c = e.count > 1 ? " ×" + e.count : "";
+  if (count.textContent !== c) { count.textContent = c; changed.push(count); }
+  return changed;
+}
+// In the colour of its way, in or out, back to its own. Another glow under
+// way gives way first: the colour it ends at is the part's own.
+function glow(part, dir) {
+  for (const a of part.getAnimations()) a.cancel();
+  part.animate([{ color: dir === "i" ? "rgb(120,190,255)" : "rgb(61,220,132)" }, { color: getComputedStyle(part).color }], { duration: 700, easing: "ease-out" });
+}
+function drawLog(id) {
+  const ul = $("log"), lines = (log[id] || []).slice(0, 14), again = logOf === id;
+  logOf = id;
+  if (!again) ul.textContent = "";
+  const rows = new Map([...ul.children].filter(li => li.entry).map(li => [li.entry, li]));
+  const ease = again && !reduce && shown;
+  // Where the rows there are now were, for them to slide from as new ones come in above.
+  const tops = ease && lines.some(e => !rows.has(e)) ? new Map([...rows.values()].map(li => [li, li.getBoundingClientRect().top])) : null;
+  for (const li of [...ul.children]) if (li.entry ? !lines.includes(li.entry) : lines.length) li.remove();
+  if (!lines.length) {
+    if (!ul.children.length) ul.append(el("li", null, "Nothing has flowed in or out since the dashboard opened."));
+    return;
+  }
+  const fresh = [];
+  lines.forEach((e, i) => {
+    let li = rows.get(e);
+    if (!li) fresh.push(li = logRow(e));
+    if (ul.children[i] !== li) ul.insertBefore(li, ul.children[i] || null);
+    const changed = fillRow(li);
+    if (ease && rows.has(e)) for (const part of changed) glow(part, e.dir);
+  });
+  if (!tops) return;
+  for (const li of fresh) li.animate([{ opacity: 0, transform: "translateY(-6px)", background: "rgba(61,220,132,.12)" }, { opacity: 1, transform: "none", background: "transparent" }], { duration: 400, easing: EASE });
+  for (const [li, top] of tops) {
+    const d = li.isConnected ? top - li.getBoundingClientRect().top : 0;
+    if (d) li.animate([{ transform: `translateY(${d}px)` }, { transform: "none" }], { duration: 400, easing: EASE });
+  }
+}
+function drawFlow(id) {
+  const svg = $("flow"); svg.textContent = ""; const now = Date.now(), h = (flowHist[id] || []).filter(e => now - e.t < 60000);
+  const bins = 30, ins = new Array(bins).fill(0), outs = new Array(bins).fill(0);
+  for (const e of h) { const b = Math.min(bins - 1, Math.floor((60000 - (now - e.t)) / 2000)); (e.dir === "i" ? ins : outs)[b]++; }
+  const max = Math.max(1, ...ins, ...outs);
+  for (let i = 0; i < bins; i++) {
+    const x = i * 284 / bins + 1, w = 284 / bins - 2;
+    const o = document.createElementNS(SVG, "rect"); o.setAttribute("x", x); o.setAttribute("width", w); o.setAttribute("y", 23 - outs[i] / max * 21); o.setAttribute("height", outs[i] / max * 21); o.setAttribute("fill", "rgba(61,220,132,.8)"); svg.append(o);
+    const n = document.createElementNS(SVG, "rect"); n.setAttribute("x", x); n.setAttribute("width", w); n.setAttribute("y", 23); n.setAttribute("height", ins[i] / max * 21); n.setAttribute("fill", "rgba(120,190,255,.8)"); svg.append(n);
+  }
+}
+let closing = null, tick = 0;
+// The open details' flow of the last minute drawn again each second, as it
+// moves on; their log is drawn as a line is added to it (onEvent, onSent).
+function keepDrawing() {
+  const on = shown && !!picked && $("drawer").classList.contains("open");
+  if (on && !tick) tick = setInterval(() => { if (picked) drawFlow(picked); }, 1000);
+  else if (!on && tick) { clearInterval(tick); tick = 0; }
+}
+// The details of `id`: asked for of the app on the person's click (ev); from
+// the app's own pick, they are already being read.
+function openDrawer(id, ev) {
+  const was = $("drawer").classList.contains("open") && !closing ? $("drawer").dataset.id : null; picked = id;
+  $("drawer").dataset.id = id;
+  for (const e of document.querySelectorAll(".n")) e.classList.toggle("picked", e.dataset.id === id);
+  if (was !== id) { closePrompt(); if (ev) ask(ev, { do: "pick", id }); }
+  setTimeout(placeQuick, 0);
+  fillDrawer(id);
+  const d = $("drawer");
+  if (closing) { closing.cancel(); closing = null; }
+  if (!reduce && shown && !was) { d.classList.add("open"); d.animate([{ transform: "translateX(48px)", opacity: 0 }, { transform: "none", opacity: 1 }], { duration: 280, easing: EASE }); }
+  else if (!reduce && shown && was !== id) {
+    // Another thing picked while it is open: what it says changes in place.
+    for (const p of [d.querySelector("header"), d.querySelector(".scroll")]) p.animate([{ opacity: 0, transform: "translateY(8px)" }, { opacity: 1, transform: "none" }], { duration: 260, easing: EASE });
+  }
+  d.classList.add("open");
+  keepDrawing();
+}
+// Closed by the person (ev), the app is told.
+function closeDrawer(ev) {
+  const d = $("drawer"); const had = !!picked; picked = null; for (const e of document.querySelectorAll(".n.picked")) e.classList.remove("picked");
+  placeQuick(); closePrompt(); logOf = null;
+  if (had && ev) ask(ev, { do: "unpick" });
+  keepDrawing();
+  if (!d.classList.contains("open") || closing) return;
+  if (reduce || !shown) { d.classList.remove("open"); return; }
+  closing = d.animate([{ transform: "none", opacity: 1 }, { transform: "translateX(48px)", opacity: 0 }], { duration: 200, easing: "ease-in" });
+  closing.onfinish = () => { d.classList.remove("open"); closing = null; };
+}
+$("dx").onclick = ev => closeDrawer(ev);
+$("go").onclick = ev => { if (picked) ask(ev, { do: "go", id: picked }); };
+$("canvas").onclick = ev => closeDrawer(ev);
+function toast(t) { const e = el("div", "toast", t); document.body.append(e); setTimeout(() => e.remove(), 1800); }
+
+// ---- views ----
+// The person goes to a view: the app is told, which selects a tab of its own
+// window as the tab bar does.
+function setView(ev, tab) {
+  if (view === tab) return;
+  view = tab; picked = null; closeDrawer(); draw();
+  ask(ev, { do: "view", view: tab });
+}
+function goAll(ev) { setView(ev, "all"); }
+function pickTab(ev, tab, id) {
+  if (view !== tab) { view = tab; picked = null; closeDrawer(); draw(); ask(ev, { do: "view", view: tab }); }
+  if (id) openDrawer(id, ev);
+}
+addEventListener("keydown", e => {
+  if (e.key !== "Escape") return;
+  if ($("qp")) { closePrompt(); return; }
+  if ($("drawer").classList.contains("open")) closeDrawer(e);
+  else if (view !== "all") goAll(e);
+});
+addEventListener("resize", () => setTimeout(() => { relayout(); wire(); }, 0));
+
+// ---- from the app ----
+function setShown(on) {
+  if (on === shown) return;
+  shown = on;
+  // Out of sight nothing moves: no dots, no pulsing, no drawing each second.
+  document.body.classList.toggle("asleep", !on);
+  if (!on) { clearDots(); animating++; }
+  else if (opened) setTimeout(wire, 0);
+  keepDrawing();
+}
+// Opened the first time, all the work, from its top. Opened again, as it was
+// left: the view it showed at its zoom, scrolled where it was, the cards where
+// they were moved, the details it showed, and the prompt with what was typed
+// in it, under its card wherever that is now, with the keyboard. The model
+// given just before has let go of a pane gone meanwhile, its details and
+// prompt with it, and of a tab, whose view gives way to all the work, as that
+// was left (setModel).
+function onOpen() {
+  clearDots();
+  if (!opened) { opened = true; view = "all"; }
+  if (shownView !== view) { leave(shownView); shownView = view; render(); arrive(); }
+  else if (picked) openDrawer(picked);
+  const p = $("qp"), card = p && shownCard(p.dataset.id);
+  if (card) { placePrompt(p, card); p.querySelector("textarea").focus(); }
+  else closePrompt();
+  swing(true);
+}
+// The canvas comes in as the Dashboard opens, and goes as it closes, kept gone
+// until it opens again, while the app fades the whole page in and out over the
+// tabs; a toggle midway turns back from where it is. In sight or not yet: the
+// app tells the page it is open before it tells it it is shown.
+const SHUT = { opacity: 0, transform: "scale(.985)" }, OPEN = { opacity: 1, transform: "none" };
+let door = null;
+function swing(open) {
+  const c = $("canvas"), now = door && getComputedStyle(c);
+  const from = now ? { opacity: now.opacity, transform: now.transform } : open ? SHUT : OPEN;
+  if (door) door.cancel();
+  door = null;
+  const far = Math.abs((open ? 1 : 0) - from.opacity);
+  if (reduce || !far) return;
+  const d = door = c.animate([from, open ? OPEN : SHUT], { duration: (open ? 260 : 200) * far, easing: EASE, fill: "forwards" });
+  if (open) d.onfinish = () => { if (door === d) { d.cancel(); door = null; } };
+}
+// A view chosen in the app, as in its tab bar or sidebar; with a pane to pick.
+function onView(tab, id) {
+  if (tab !== "all" && !tabById[tab]) return;
+  if (view !== tab) { view = tab; picked = null; closeDrawer(); draw(); }
+  if (id && byId[id]) openDrawer(id);
+}
+window.dashboard = msg => {
+  if (!msg || typeof msg !== "object") return;
+  if ("shown" in msg) setShown(!!msg.shown);
+  if (msg.model) setModel(msg.model);
+  if (msg.open === true) onOpen();
+  else if (msg.open === false) swing(false);
+  if (opened && msg.view) onView(String(msg.view));
+  if (opened && msg.pick && byId[msg.pick]) onView(byId[msg.pick].tab, String(msg.pick));
+  if (Array.isArray(msg.events)) for (const e of msg.events) onEvent(e);
+  if (msg.details) onDetails(msg.details);
+  if (msg.git) onGit(msg.git);
+  if (msg.sent) onSent(msg.sent);
+  if (opened && msg.zoom === "fit") fit();
+  else if (opened && (msg.zoom === "in" || msg.zoom === "out")) zoomStep(msg.zoom === "in" ? 1 : -1);
+};
+})();

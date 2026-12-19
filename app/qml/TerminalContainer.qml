@@ -199,16 +199,29 @@ ShaderTerminal {
     // ...and as it is held now, without a look at the pane's process. Set
     // on a new pane, a closed tab's put back (SplitPane._restoreLeaf).
     property alias aiSession: terminal.aiSession
+    // The AI tool of this pane, for the Dashboard: whether one runs, its name,
+    // what it works on and does, and whether it works again after it asked for
+    // attention.
+    readonly property alias aiRunning: terminal.aiRunning
+    readonly property alias aiTool: terminal.aiTool
+    readonly property alias aiTask: terminal.aiTask
+    readonly property alias aiState: terminal.aiState
+    readonly property alias aiWentOn: terminal.aiWentOn
     // Whether anything has been typed into this pane yet (PreprocessedTerminal.typedInto).
     readonly property alias typedInto: terminal.typedInto
+    readonly property alias lastTypedMs: terminal.lastTypedMs
+    // When its screen last changed (TerminalDisplay::lastOutputMs).
+    function lastOutputMs() { return terminal.lastOutputMs() }
+    function sendPrompt(text) { terminal.sendPrompt(text) }
+    function recentText(lines) { return terminal.recentText(lines) }
     function aiRunningNow() {
         terminal.refreshAiSession()
         return terminal.aiRunning
     }
     // Whether an AI program was in the foreground at the last look, and when the
-    // session last drew anything (PreprocessedTerminal.lastActivityMs).
+    // session last drew anything (TerminalDisplay::lastOutputMs).
     function aiActivity() {
-        return { running: terminal.aiRunning, lastOutputMs: terminal.lastActivityMs }
+        return { running: terminal.aiRunning, lastOutputMs: terminal.lastOutputMs() }
     }
     // Offer its question about a new AI session, if it has one (PreprocessedTerminal.aiSessionChange).
     function offerAiSessionChange() { terminal.offerAiSessionChange() }
@@ -224,12 +237,16 @@ ShaderTerminal {
     function restoreSessionControl() { terminal.restoreSessionControl() }
     function captureScrollback() { return terminal.captureScrollback() }
     readonly property alias sessionId: terminal.sessionId
+    // Its id in the Dashboard: the session's, by which the daemon names who is
+    // handed over to whom, or one of its own while it has no session there.
+    readonly property string dashboardId: sessionId || _ownDashboardId
+    readonly property string _ownDashboardId: appRoot.mintUuid()
     function captureRenderedScrollbackForPersist() { return terminal.captureRenderedScrollbackForPersist() }
     function screenLines() { return terminal.screenLines() }
     function screenColumns() { return terminal.screenColumns() }
     function scrollbackDirty() { return terminal.scrollbackDirty() }
     function clearScrollbackDirty() { terminal.clearScrollbackDirty() }
-    function setAttentionFlagged(flagged) { terminal.setAttentionFlagged(flagged) }
+    function setAttention(count) { terminal.setAttention(count) }
     // --- Notes ---
     signal noteStateChanged()
     signal noteRejected(int requestId, int status, bool windowScope, string currentText, string sessionId)

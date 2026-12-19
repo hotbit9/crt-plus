@@ -95,6 +95,81 @@ QtObject {
         })
     }
 
+    // --- The Dashboard (Dashboard.qml) ----------------------------------------
+
+    /// How many AI tools of every window need the person: the count on every
+    /// window's Dashboard button.
+    readonly property int agentsWaiting: {
+        var n = 0
+        for (var w = 0; w < windows.length; w++) n += windows[w].agentsWaiting
+        return n
+    }
+    /// How many Dashboards are open and in sight: what AI tools do in pages,
+    /// files and devices is noted for them only meanwhile.
+    property int dashboardsShown: 0
+    /// When an AI tool last acted on a page, file or device, by its id in the
+    /// Dashboard, in ms: it shows as at work for _dashboardHelperWorks after,
+    /// and dashboardModel lets go of it then.
+    property var dashboardHelperAt: ({})
+    readonly property int _dashboardHelperWorks: 10000
+    /// Something went into a pane or came out of it, for the Dashboards in
+    /// sight: { id, d: "i" or "o", text }.
+    signal dashboardEvent(var event)
+
+    /// Every window's tabs and their panes, for the Dashboard: { tabs, nodes }
+    /// (TerminalTabs.dashboardTabs), `now` in ms.
+    function dashboardModel(now) {
+        for (var id in dashboardHelperAt)
+            if (now - dashboardHelperAt[id] >= _dashboardHelperWorks) delete dashboardHelperAt[id]
+        var tabs = [], nodes = []
+        for (var w = 0; w < windows.length; w++) {
+            var part = windows[w].dashboardTabs(w + 1, dashboardHelperAt, now)
+            tabs = tabs.concat(part.tabs)
+            nodes = nodes.concat(part.nodes)
+        }
+        return { tabs: tabs, nodes: nodes }
+    }
+    /// The pane with this id in the Dashboard, in whichever window, as
+    /// { index, tabId, leaf } (TerminalTabs.dashboardLeaf); null when none
+    /// has it.
+    function dashboardLeaf(id) {
+        for (var w = 0; w < windows.length; w++) {
+            var found = windows[w].dashboardLeaf(id)
+            if (found) return found
+        }
+        return null
+    }
+    /// Go to the pane with this id in the Dashboard: its window in front, its
+    /// tab selected and the pane focused.
+    function showDashboardPane(id) {
+        for (var w = 0; w < windows.length; w++)
+            if (windows[w].showDashboardPane(id)) return true
+        return false
+    }
+    // AiSessionLookup.readTurn's request ids, one count for every Dashboard.
+    property int _turnRequests: 0
+    function nextTurnRequest() {
+        return ++_turnRequests
+    }
+    // The id of the page, file or device an AI tool's request is for, as a
+    // Dashboard shows it: of the pane `tools` (BrowserTools, SimulatorTools or
+    // FileTools) finds the request means, or "" for none.
+    function _dashboardHelperOf(tools, env, requester, paneId) {
+        var resolved = tools.resolve(env.panes(), requester, env.tabOf(requester), paneId)
+        if (!resolved.pane) return ""
+        return resolved.pane.browser || resolved.pane.simulator || resolved.pane.file || ""
+    }
+    // The actions that are on no pane the AI tool names, or on none at all:
+    // opening one, listing them, asking for one, and lending a device.
+    readonly property var _dashboardPanelessActions: ["open", "list", "ask", "borrow", "shareReply",
+                                                      "shareStatus", "return"]
+    // The name `action` has in `actions`, an env's (env.actions); "" for none.
+    function _actionName(actions, action) {
+        for (var name in actions)
+            if (actions[name] === action) return name
+        return ""
+    }
+
     /// The leaf nodes of `node`, a closed tab's split tree, in order.
     function _closedLeaves(node) {
         if (!node) return []
@@ -1377,16 +1452,32 @@ QtObject {
     /// at once, rather than at the daemon's deadline, and the error still
     /// reported.
     function carryOutBrowserRequest(requestId, requester, browserId, action, timeoutMs, args) {
+        // The pane a Dashboard in sight shows it going into, and its answer
+        // coming out of.
+        var shownIn = "", env = null
         var answer = BrowserTools.answerOnce(function(status, result) {
             sessionManager.answerBrowser(requestId, status, result)
+            if (shownIn !== "") {
+                dashboardHelperAt[shownIn] = Date.now()
+                dashboardEvent({ id: shownIn, d: "o", text: status === env.statuses.ok ? "done" : "not done" })
+            }
         })
         var simulator = SimulatorTools.isAction(sessionManager.simulatorActions(), action)
         var file = !simulator && FileTools.isAction(sessionManager.fileActions(), action)
         var paneTab = !simulator && !file && PaneTabs.isAction(sessionManager.paneTabActions(), action)
-        var env = simulator ? _simulatorEnv(answer) : file ? _fileEnv(answer) : paneTab ? _paneTabEnv(answer)
+        env = simulator ? _simulatorEnv(answer) : file ? _fileEnv(answer) : paneTab ? _paneTabEnv(answer)
                 : _browserEnv(answer)
         var req = { requester: requester, browserId: browserId || "", action: action, timeoutMs: timeoutMs,
                     args: args || {} }
+        var actionName = dashboardsShown > 0 && !paneTab ? _actionName(env.actions, action) : ""
+        if (actionName !== "" && _dashboardPanelessActions.indexOf(actionName) < 0) {
+            shownIn = _dashboardHelperOf(simulator ? SimulatorTools : file ? FileTools : BrowserTools, env,
+                                         requester, req.browserId)
+            if (shownIn !== "") {
+                dashboardHelperAt[shownIn] = Date.now()
+                dashboardEvent({ id: shownIn, d: "i", text: actionName })
+            }
+        }
         try {
             if (simulator) SimulatorTools.carryOut(req, env)
             else if (file) FileTools.carryOut(req, env)

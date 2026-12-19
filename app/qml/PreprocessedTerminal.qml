@@ -189,10 +189,9 @@ Item{
     property var aiSession: ({})
     // Whether an AI program is in the foreground, as of the last look.
     property bool aiRunning: false
-    // When the session last drew anything, in ms since the epoch (0: not since
-    // the pane was made). Simulator Sharing reads an AI tool that drew nothing
-    // for a while as idle (SimulatorSharing.js).
-    property double lastActivityMs: 0
+    // When the person last typed here, a drop as well (typedInto), in ms
+    // since the epoch; 0 not since the pane was made. For the Dashboard.
+    property double lastTypedMs: 0
     // The daemon session aiSession was last kept under, "" before it was.
     property string _aiSessionKeptUnder: ""
     // Set once the pane's session has ended: nothing is kept for it after.
@@ -203,7 +202,38 @@ Item{
     onAiRunningChanged: {
         ksession.setSkipRepaintedHistory(aiRunning)
         _publishAiSession()
+        if (!aiRunning) _aiHookTurn = 0
+        aiTask = aiRunning ? AiCatalog.taskOfTitle(title) : ""
     }
+    // The name of the AI tool last seen in the foreground. It stays once the
+    // tool has quit, for the Dashboard.
+    property string aiTool: ""
+    // What that tool works on, in the words of its title (AiCatalog.taskOfTitle).
+    property string aiTask: ""
+    // What it does now, as far as it tells: "working"; "done", the turn its
+    // hooks reported having ended; "quiet", not working or telling nothing; ""
+    // with no AI tool in the foreground. The mark in its title comes before its
+    // hooks: a tool that waits in the middle of a turn, for an answer, shows it
+    // there alone.
+    readonly property string aiState: {
+        if (!aiRunning) return ""
+        var turn = AiCatalog.turnOfTitle(title)
+        if (turn === 1 || (turn === 0 && _aiHookTurn === 1)) return "working"
+        return _aiHookTurn === -1 ? "done" : "quiet"
+    }
+    // Whether it works again after it asked for attention: the mark in its title
+    // says that it works, and began to after the badge of its pane was last
+    // raised (setAttention). Told only of a tool whose mark rests while it waits
+    // for an answer. Its hooks do not count here: they report a turn as under way
+    // while it waits for an answer too.
+    property bool aiWentOn: false
+    readonly property bool _aiMarkWorks: aiRunning && AiCatalog.turnOfTitle(title) === 1
+    on_AiMarkWorksChanged: aiWentOn = _aiMarkWorks && AiCatalog.restsToAsk(aiTool)
+    // That badge, as setAttention was last told it.
+    property int _attention: 0
+    // The turn its hooks report: 1 under way, -1 ended, 0 none reported yet.
+    // Claude Code alone reports them.
+    property int _aiHookTurn: 0
     // Whether anything has been typed into this pane on this Mac since it was
     // built: a key, a paste, a scroll sent as arrow keys (termKeyPressed), or
     // a drop. Never cleared. A pane Reopen Closed Tab puts back resumes its AI
@@ -300,6 +330,7 @@ Item{
     function restoreSessionControl() { ksession.restoreSessionControl() }
     onTitleChanged: {
         currentDir = ksession.currentDir
+        if (AiCatalog.turnOfTitle(title) !== 0) aiTask = AiCatalog.taskOfTitle(title)
         // Push escape-sequence title changes immediately rather than waiting
         // for the 2s poll — Claude CLI and similar tools update the title
         // continuously and remote clients should track it in real time.
@@ -391,6 +422,9 @@ Item{
     Connections {
         target: sessionManager
         function onPanesSupportedChanged() { Qt.callLater(_sendMeta) }
+        function onSessionTurn(session, busy) { if (session === ksession.sessionId) _aiHookTurn = busy ? 1 : -1 }
+        // The daemon tells the turns under way again, after this.
+        function onDaemonConnected() { if (_aiHookTurn === 1) _aiHookTurn = 0 }
     }
     // The frame's colour for remote clients, sent in the META: as TerminalFrame
     // draws it (frameTint, which follows the frame colour, solidFrameColor,
@@ -859,11 +893,11 @@ Item{
                 terminalContainer.sessionFinished()
             }
             onBellRequest: terminalContainer.bellRequested()
-            onActivity: {
-                terminalContainer.lastActivityMs = Date.now()
-                terminalContainer.activityDetected()
+            onActivity: terminalContainer.activityDetected()
+            onTermKeyPressed: {
+                terminalContainer.typedInto = true
+                terminalContainer.lastTypedMs = Date.now()
             }
-            onTermKeyPressed: terminalContainer.typedInto = true
             onSessionReplaced: terminalContainer.sessionReplaced()
             onAttentionAcknowledged: terminalContainer.attentionAcknowledged()
             onNoteChanged: terminalContainer.noteStateChanged()
@@ -1732,6 +1766,7 @@ Item{
             for (var i = 0; i < paths.length; i++)
                 escaped.push(escapeShellPath(paths[i]))
             terminalContainer.typedInto = true
+            terminalContainer.lastTypedMs = Date.now()
             var text = escaped.join(" ") + " "
             kterminal.followTyping(text)
             ksession.sendText(text)
@@ -1832,6 +1867,12 @@ Item{
         var group = ksession.foregroundProcessGroup()
         var program = aiSessions.programOf(group)
         var ai = AiCatalog.aiOfProcess(program)
+        // Another AI tool than at the last look: that one has quit, also when it
+        // did since then.
+        if (ai && ai.name !== aiTool) {
+            aiRunning = false
+            aiTool = ai.name
+        }
         aiRunning = ai !== null
         var found = ai ? aiSessions.sessionOf(group, program) : ({})
         var session = found.sessionId
@@ -2041,6 +2082,49 @@ Item{
         ksession.sendText(line + "\n")
     }
 
+    /// Give `text` to the program in front as a paste of it would, then press
+    /// Return: the Dashboard's prompt box, which the person sends. As a paste,
+    /// a line break in it does not send what comes before it (bracketed, while
+    /// the program asks for that), and of the control characters only tabs and
+    /// line breaks go, as TerminalDisplay::emitSelection lets them. Return
+    /// comes a moment later, as crt-sessiond's sends press it: an AI tool that
+    /// gets it with the paste takes it as part of the text.
+    function sendPrompt(text) {
+        text = text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, "")
+                   .replace(/\r\n/g, "\n").replace(/\n/g, "\r")
+        if (text === "") return
+        if (kterminal.bracketedPasteMode()) text = "\u001b[200~" + text + "\u001b[201~"
+        // The Return of the one before first, should it still wait.
+        if (_promptReturn.running) {
+            _promptReturn.stop()
+            ksession.sendText("\r")
+        }
+        // Not lastTypedMs: the Dashboard notes this line as sent from it.
+        terminalContainer.typedInto = true
+        ksession.sendText(text)
+        _promptReturn.restart()
+    }
+    Timer {
+        id: _promptReturn
+        interval: 400
+        onTriggered: ksession.sendText("\r")
+    }
+
+    /// When the program here last changed what the pane shows, in ms since
+    /// the epoch (TerminalDisplay::lastOutputMs): read by the Dashboard and by
+    /// Simulator Sharing, which takes an AI tool that drew nothing for a while
+    /// as idle; also while the pane is not drawn.
+    function lastOutputMs() {
+        return kterminal.lastOutputMs()
+    }
+
+    /// The last `lines` rows of what the pane shows, the screen and the history
+    /// above it, as plain text (KSession::getRecentPlainText): read once, when
+    /// the Dashboard shows the pane's details.
+    function recentText(lines) {
+        return ksession.getRecentPlainText(lines)
+    }
+
     function getDaemonCreatedAt() { return ksession.daemonCreatedAt() }
     function hasActiveProcess() { return ksession.hasActiveProcess }
     function closeSession() {
@@ -2053,8 +2137,14 @@ Item{
     function screenColumns() { return ksession.screenColumns() }
     function scrollbackDirty() { return ksession.scrollbackDirty() }
     function clearScrollbackDirty() { ksession.clearScrollbackDirty() }
-    // Attention badge -> remote clients. See KSession::setAttentionFlagged.
-    function setAttentionFlagged(flagged) { ksession.setAttentionFlagged(flagged) }
+    // The attention badge of its pane, as a count: for remote clients, which are
+    // told whether there is one (KSession::setAttentionFlagged), and for aiWentOn.
+    // Told again as the terminal moves to another pane, which raises no badge.
+    function setAttention(count) {
+        if (count > _attention) aiWentOn = false
+        _attention = count
+        ksession.setAttentionFlagged(count > 0)
+    }
 
     function _isRemoteSession() {
         var fg = terminalContainer.foregroundProcessName

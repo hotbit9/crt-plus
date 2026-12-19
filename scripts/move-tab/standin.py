@@ -2,7 +2,7 @@
 # Copyright (c) 2026 Alex Fabri
 # https://crtplus.fromhelloworld.com -- hotbit9 on GitHub
 #
-# A stand-in for the daemon, for scripts/test-move-tab.sh alone: the app's own
+# A stand-in for the daemon, for the tests of harness.sh alone: the app's own
 # would be the one that runs the sessions of whoever runs the test.
 #   standin.py <folder>
 #
@@ -11,7 +11,10 @@
 # list made of what the app said of them, notes, and the requests of AI tools
 # passed on to the app. Who asks, and what is theirs, comes from
 # <folder>/who.json ({"from": session, "owned": [sessions]}); the sessions a
-# remote client has control of, from <folder>/remote.json ({session: its name}).
+# remote client has control of, from <folder>/remote.json ({session: its name});
+# those handed over to an AI tool, from <folder>/handovers.json ({session: its
+# owner's}); and the turns an AI tool's hooks report, from <folder>/turns.json
+# ({session: whether one is under way}).
 # What the app says goes into <folder>/log, a line a message.
 # Ends when the app goes, or with STANDIN_STAY set, as the daemon keeps its
 # sessions for the next launch, when <folder>/stop is there.
@@ -25,6 +28,7 @@ META, CREATE_SCROLLBACK, NOTE, NOTE_STATE = 0x27, 0x41, 0x55, 0x56
 TAB_LIST_REQ, TAB_LIST_RESP = 0x69, 0x6A
 BROWSER_REQ, BROWSER_RESP, TAB_ACTION_REQ, TAB_ACTION_RESP = 0x9E, 0x9F, 0xA0, 0xA1
 CONTROL_STATUS, RESTORE_CONTROL = 0x3C, 0x3D
+HANDOVER_STATE, TURN = 0x7A, 0xA8
 NAMES = {v: k for k, v in list(globals().items()) if k.isupper() and isinstance(v, int)}
 TLV_CAPS2 = 0x02
 NOTE_SET, NOTE_APPEND, NOTE_GET, NOTE_MIGRATE, NOTE_DELETE, NOTE_GC, NOTE_ADOPT = range(1, 8)
@@ -37,7 +41,7 @@ log_file = open(os.path.join(folder, 'log'), 'w', buffering=1)
 sessions, by_fd, notes, waiting = {}, {}, {}, {}
 app = None
 next_id = 1
-controlled = {}
+said = {}
 
 
 def log(*parts): log_file.write(' '.join(str(p) for p in parts) + '\n')
@@ -84,14 +88,27 @@ def control(sid, name):
     app.send(CONTROL_STATUS, sid.encode() + struct.pack('<B', name is not None) + s16(name or '') + bytes([name is not None]))
 
 
-def controls():
-    global controlled
+def changed(name):
+    """What <folder>/<name>.json holds now and held before; None when it is no other."""
     try:
-        with open(os.path.join(folder, 'remote.json')) as f: now = json.load(f)
-    except (OSError, ValueError): return
-    for sid in set(controlled) | set(now):
-        if controlled.get(sid) != now.get(sid): control(sid, now.get(sid))
-    controlled = now
+        with open(os.path.join(folder, name + '.json')) as f: now = json.load(f)
+    except (OSError, ValueError): return None
+    before, said[name] = said.get(name, {}), now
+    return (now, before) if now != before else None
+
+
+def tell_changes():
+    if change := changed('remote'):
+        now, before = change
+        for sid in set(before) | set(now):
+            if before.get(sid) != now.get(sid): control(sid, now.get(sid))
+    if change := changed('handovers'):
+        app.send(HANDOVER_STATE, struct.pack('<H', len(change[0])) + b''.join(
+            target.encode() + owner.encode() + s16('its owner') for target, owner in change[0].items()))
+    if change := changed('turns'):
+        now, before = change
+        for sid in now:
+            if before.get(sid) != now[sid]: app.send(TURN, sid.encode() + bytes([now[sid]]))
 
 
 def set_size(fd, rows, cols): fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
@@ -119,7 +136,19 @@ def create(r, scrollback):
     sel.register(fd, selectors.EVENT_READ, s)
     log('CREATE', sid, rows, cols)
     app.send(CREATE_OK, sid.encode() + struct.pack('<Q', int(time.time())))
-    app.send(FG_UPDATE, sid.encode() + struct.pack('<I', pid))
+    tell_program(s)
+
+
+def program(s):
+    """The process group in the foreground of the session's terminal."""
+    try: return os.tcgetpgrp(s['fd'])
+    except OSError: return s['pid']
+
+
+def tell_program(s):
+    if s['alive'] and s.get('program') != program(s):
+        s['program'] = program(s)
+        app.send(FG_UPDATE, s['id'].encode() + struct.pack('<I', s['program']))
 
 
 def note_key(sid, scope):
@@ -216,9 +245,7 @@ def from_app(kind, payload):
     elif kind == FG_QUERY:
         sid = r.take(36).decode(); s = sessions.get(sid)
         if s and s['alive']:
-            try: pid = os.tcgetpgrp(s['fd'])
-            except OSError: pid = s['pid']
-            app.send(FG_INFO, sid.encode() + struct.pack('<I', pid) + s16('zsh') + s16(os.path.expanduser('~')))
+            app.send(FG_INFO, sid.encode() + struct.pack('<I', program(s)) + s16('zsh') + s16(os.path.expanduser('~')))
     elif kind in (TAB_ACTION_RESP, BROWSER_RESP):
         request = r.u32()
         asked = waiting.pop(request, None)
@@ -301,7 +328,9 @@ deadline = time.time() + float(os.environ.get('STANDIN_LIMIT', '180'))
 try:
     running = True
     while running and time.time() < deadline and not os.path.exists(os.path.join(folder, 'stop')):
-        if app: controls()
+        if app:
+            tell_changes()
+            for s in sessions.values(): tell_program(s)
         for key, events in sel.select(0.1):
             what = key.data
             if isinstance(what, str):

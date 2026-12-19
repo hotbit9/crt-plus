@@ -369,6 +369,53 @@ function urlHost(url) {
     return m ? m[1].toLowerCase() : "";
 }
 
+/* A git remote's `url` taken apart, for gitRemoteName and gitRepoName:
+ * { host, path }. The host in lower case, without a user, password or port;
+ * "" for a remote on this computer, a path or a file:// url. The path
+ * without a query or fragment, "/" at its end or ".git". A remote helper's
+ * "<transport>::<address>" is read as its address, the transport's name
+ * being what git allows one (is_urlschemechar in its url.c).
+ */
+function gitRemote(url) {
+    var u = String(url || "").trim().replace(/^[a-z0-9][a-z0-9+.-]*::/i, ""), host = "", path = u;
+    var scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(u);
+    if (scheme) {
+        var rest = u.substring(scheme[0].length).replace(/[?#].*$/, "");
+        var slash = rest.indexOf("/");
+        var authority = slash < 0 ? rest : rest.substring(0, slash);
+        path = slash < 0 ? "" : rest.substring(slash);
+        if (scheme[1].toLowerCase() !== "file")
+            host = authority.substring(authority.lastIndexOf("@") + 1).replace(/:\d*$/, "");
+    } else {
+        // scp-like: [user@]host:path, a colon before any slash.
+        var colon = u.indexOf(":"), firstSlash = u.indexOf("/");
+        if (colon > 0 && (firstSlash < 0 || colon < firstSlash)) {
+            host = u.substring(u.lastIndexOf("@", colon) + 1, colon);
+            path = u.substring(colon + 1);
+        }
+    }
+    return { host: host.toLowerCase(), path: path.replace(/\/+$/, "").replace(/\.git$/i, "") };
+}
+
+/* The repository a git remote's `url` names, as "host/owner/name", as the
+ * Dashboard's details show it: "github.com/o/n" for "git@github.com:o/n.git"
+ * and for "https://me:pw@GitHub.com:443/o/n/?x#y"; a remote on this computer
+ * as its path; "" for none.
+ */
+function gitRemoteName(url) {
+    var remote = gitRemote(url);
+    if (remote.host === "") return remote.path;
+    var path = remote.path.replace(/^\/+/, "");
+    return remote.host + (path !== "" ? "/" + path : "");
+}
+
+/* The same repository as "owner/name", as a pane's header shows it: the last
+ * two parts of its path, "o/n" for both of those; "" for none.
+ */
+function gitRepoName(url) {
+    return gitRemote(url).path.split("/").filter(function(p) { return p !== ""; }).slice(-2).join("/");
+}
+
 /* `url` as a browser's address field shows it: without "https://", "www."
  * and a lone trailing "/", "example.com" for "https://www.example.com/".
  */

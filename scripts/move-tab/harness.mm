@@ -3,10 +3,10 @@
 // https://github.com/hotbit9
 //
 // Loads the app's real main.qml with the app's own objects and the real
-// terminal plugin, and runs one of the tests beside this file (QML) against it,
-// for scripts/test-move-tab.sh. Nothing of main.cpp that touches the Mac is
-// here: no daemon is launched or reached but the one at MOVETAB_SOCKET, HOME is
-// a scratch folder, no window is seen and no dialog comes up.
+// terminal plugin, and runs one test (QML, with Driver.qml) against it, for
+// harness.sh. Nothing of main.cpp that touches the Mac is here: no daemon is
+// launched or reached but the one at MOVETAB_SOCKET, HOME is a scratch folder,
+// no window is seen and no dialog comes up.
 //   harness <import folder> <main.qml> <test.qml>
 #include <QtQml/QQmlApplicationEngine>
 #include <QQmlContext>
@@ -49,6 +49,7 @@
 #include "sharehelper.h"
 #include "aisessionlookup.h"
 #include "nativewebview.h"
+#include "dashboardview.h"
 #include "filepaneview.h"
 #include "simulatorview.h"
 #include "androidemulator.h"
@@ -56,7 +57,10 @@
 #include "devicecontrol.h"
 #include "androidemulatorview.h"
 #import <AppKit/AppKit.h>
+#import <WebKit/WebKit.h>
 #import <objc/runtime.h>
+#include <libproc.h>
+#include <mach/mach_time.h>
 #include <qpa/qwindowsysteminterface.h>
 
 // The app's launcher registers and restarts the daemon: none of it here.
@@ -158,6 +162,11 @@ public:
     Q_INVOKABLE void setBackdrop(QWindow *, const QRectF &, bool, bool, const QVariantList & = {}) const {}
     bool busy = false;
 };
+
+// The harness's windows: which the app shows, and which another one covers.
+static char kShown, kCovered;
+// Reduce Motion, as the harness says, not as the Mac it runs on is set.
+static bool g_reduceMotion = false;
 
 class Probe : public QObject {
     Q_OBJECT
@@ -320,6 +329,127 @@ public:
                  atStart:NO];
     }
     Q_INVOKABLE void undoInEditor(QQuickWindow *window) const { [editorOf(window).undoManager undo]; endEvent(); }
+
+    // ---- the Dashboard's page (dashboardview.mm)
+    static WKWebView *dashboardOf(QQuickWindow *window)
+    {
+        for (NSView *v in reinterpret_cast<NSView *>(window->winId()).subviews)
+            if ([v isKindOfClass:WKWebView.class]
+                && [NSStringFromClass([(id)((WKWebView *)v).navigationDelegate class]) isEqualToString:@"CRTDashboardDelegate"])
+                return (WKWebView *)v;
+        return nil;
+    }
+    // What `script`, the body of a function, gives in the page, as JSON: in the
+    // app's script world there, or in the page's own.
+    Q_INVOKABLE QString inDashboard(QQuickWindow *window, const QString &script, bool pagesOwn = false) const
+    {
+        QEventLoop wait;
+        __block QString out;
+        QEventLoop *const done = &wait;
+        [dashboardOf(window) callAsyncJavaScript:script.toNSString() arguments:nil inFrame:nil
+                                  inContentWorld:pagesOwn ? WKContentWorld.pageWorld : [WKContentWorld worldWithName:@"CRTPlusDashboard"]
+                               completionHandler:^(id result, NSError *error) {
+            out = error ? QStringLiteral("error: ") + QString::fromNSString(error.userInfo[@"WKJavaScriptExceptionMessage"] ?: error.description)
+                        : QString::fromNSString([result description]);
+            QMetaObject::invokeMethod(done, &QEventLoop::quit, Qt::QueuedConnection);
+        }];
+        QTimer::singleShot(5000, &wait, &QEventLoop::quit);
+        wait.exec();
+        return out;
+    }
+    // The person's mouse at a point of the page.
+    static NSEvent *mouseInDashboard(WKWebView *page, NSEventType type, qreal x, qreal y)
+    {
+        const NSPoint at = [page convertPoint:NSMakePoint(x, page.flipped ? y : page.bounds.size.height - y) toView:nil];
+        return [NSEvent mouseEventWithType:type location:at modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
+                              windowNumber:page.window.windowNumber context:nil eventNumber:0 clickCount:1
+                                  pressure:type == NSEventTypeLeftMouseUp ? 0 : 1];
+    }
+    // A click of the person's at a point of the page.
+    Q_INVOKABLE void clickDashboard(QQuickWindow *window, qreal x, qreal y) const
+    {
+        WKWebView *page = dashboardOf(window);
+        [page mouseDown:mouseInDashboard(page, NSEventTypeLeftMouseDown, x, y)];
+        [page mouseUp:mouseInDashboard(page, NSEventTypeLeftMouseUp, x, y)];
+    }
+    // A drag of the person's in the page, from (x, y) by (dx, dy).
+    Q_INVOKABLE void dragDashboard(QQuickWindow *window, qreal x, qreal y, qreal dx, qreal dy) const
+    {
+        WKWebView *page = dashboardOf(window);
+        [page mouseDown:mouseInDashboard(page, NSEventTypeLeftMouseDown, x, y)];
+        for (int i = 1; i <= 10; ++i)
+            [page mouseDragged:mouseInDashboard(page, NSEventTypeLeftMouseDragged, x + dx * i / 10, y + dy * i / 10)];
+        [page mouseUp:mouseInDashboard(page, NSEventTypeLeftMouseUp, x + dx, y + dy)];
+    }
+    // A key of the person's, pressed in the page.
+    Q_INVOKABLE void keyInDashboard(QQuickWindow *window, const QString &text, int code) const
+    {
+        WKWebView *page = dashboardOf(window);
+        [page.window makeFirstResponder:page];
+        for (NSEventType type : {NSEventTypeKeyDown, NSEventTypeKeyUp}) {
+            NSEvent *e = [NSEvent keyEventWithType:type location:NSZeroPoint modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
+                                      windowNumber:page.window.windowNumber context:nil characters:text.toNSString()
+                       charactersIgnoringModifiers:text.toNSString() isARepeat:NO keyCode:ushort(code)];
+            if (type == NSEventTypeKeyDown) [page keyDown:e];
+            else [page keyUp:e];
+        }
+    }
+    // The page as it is drawn, into a PNG file.
+    Q_INVOKABLE bool pictureOfDashboard(QQuickWindow *window, const QString &path) const
+    {
+        QEventLoop wait;
+        __block bool written = false;
+        QEventLoop *const done = &wait;
+        [dashboardOf(window) takeSnapshotWithConfiguration:nil completionHandler:^(NSImage *image, NSError *) {
+            NSBitmapImageRep *rep = image ? [NSBitmapImageRep imageRepWithData:image.TIFFRepresentation] : nil;
+            written = [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:path.toNSString() atomically:YES];
+            QMetaObject::invokeMethod(done, &QEventLoop::quit, Qt::QueuedConnection);
+        }];
+        QTimer::singleShot(5000, &wait, &QEventLoop::quit);
+        wait.exec();
+        return written;
+    }
+    // As when another window covers this one, or no longer does.
+    Q_INVOKABLE void cover(QQuickWindow *window, bool on) const
+    {
+        NSWindow *w = reinterpret_cast<NSView *>(window->winId()).window;
+        objc_setAssociatedObject(w, &kCovered, on ? @YES : nil, OBJC_ASSOCIATION_RETAIN);
+        [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidChangeOcclusionStateNotification object:w];
+    }
+    // How opaque the Dashboard's page is drawn, and whether it is over every
+    // other native view of its window.
+    Q_INVOKABLE qreal alphaOfDashboard(QQuickWindow *window) const { return dashboardOf(window).alphaValue; }
+    Q_INVOKABLE bool dashboardInFront(QQuickWindow *window) const
+    {
+        WKWebView *page = dashboardOf(window);
+        return page && page.superview.subviews.lastObject == page;
+    }
+    // As when the person turns Reduce Motion on in System Settings, or off:
+    // for the app's own code, not for WebKit's pages.
+    Q_INVOKABLE void reduceMotion(bool on) const { g_reduceMotion = on; }
+    // The process of the Dashboard's page, one of this program's own; 0 for none.
+    Q_INVOKABLE int dashboardProcess(QQuickWindow *window) const { return [[dashboardOf(window) valueForKey:@"_webProcessIdentifier"] intValue]; }
+    // That process ended, as in a crash.
+    Q_INVOKABLE bool endDashboardProcess(QQuickWindow *window) const
+    {
+        const int pid = dashboardProcess(window);
+        return pid > 0 && ::kill(pid, SIGKILL) == 0;
+    }
+    // The CPU time used so far, in ms: by this program, by the process of the
+    // Dashboard's page and by the one that draws WebKit's pages.
+    Q_INVOKABLE QVariantMap useOfDashboard(QQuickWindow *window) const
+    {
+        const auto used = [](pid_t pid) -> double {
+            rusage_info_v0 usage;
+            if (pid <= 0 || proc_pid_rusage(pid, RUSAGE_INFO_V0, reinterpret_cast<rusage_info_t *>(&usage)) != 0) return -1;
+            mach_timebase_info_data_t base;
+            mach_timebase_info(&base);
+            return double(usage.ri_user_time + usage.ri_system_time) * base.numer / base.denom / 1e6;
+        };
+        return {{"app", used(getpid())}, {"page", used(dashboardProcess(window))},
+                {"drawing", used([[dashboardOf(window) valueForKey:@"_gpuProcessIdentifier"] intValue])}};
+    }
+
     // How many bytes of two pictures differ; -1 for two sizes.
     Q_INVOKABLE int differ(const QByteArray &a, const QByteArray &b) const
     {
@@ -344,6 +474,16 @@ public:
                       kind == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
         QCoreApplication::sendEvent(window, &e);
     }
+    // The keys of an Action's or a Shortcut's `shortcut`, a sequence's text or
+    // a standard key, pressed in `window` as the menu bar's are: Qt's
+    // shortcuts see them first. True when one took them.
+    Q_INVOKABLE bool shortcut(QQuickWindow *window, const QVariant &keys) const
+    {
+        const QKeySequence sequence = keys.typeId() == QMetaType::QString ? QKeySequence(keys.toString())
+            : QKeySequence::keyBindings(QKeySequence::StandardKey(keys.toInt())).value(0);
+        if (sequence.isEmpty()) return false;
+        return QWindowSystemInterface::handleShortcutEvent(window, 0, sequence[0].key(), sequence[0].keyboardModifiers(), 0, 0, 0);
+    }
     Q_INVOKABLE void key(QQuickWindow *window, int key) const
     {
         QKeyEvent down(QEvent::KeyPress, key, Qt::NoModifier), up(QEvent::KeyRelease, key, Qt::NoModifier);
@@ -354,7 +494,6 @@ public:
 
 // The harness's windows on the Mac's screen are drawn (Qt draws what is
 // exposed) but never seen, clicked or brought to the front of another app's.
-static char kShown;
 static void hideOnScreen(NSWindow *window)
 {
     objc_setAssociatedObject(window, &kShown, @YES, OBJC_ASSOCIATION_RETAIN);
@@ -398,7 +537,7 @@ static void keepWindowsUnseen()
     };
     answer(@selector(isVisible), ^BOOL(NSWindow *w) { return objc_getAssociatedObject(w, &kShown) != nil; });
     answer(@selector(occlusionState), ^NSWindowOcclusionState(NSWindow *w) {
-        return objc_getAssociatedObject(w, &kShown) ? NSWindowOcclusionStateVisible : 0;
+        return objc_getAssociatedObject(w, &kShown) && !objc_getAssociatedObject(w, &kCovered) ? NSWindowOcclusionStateVisible : 0;
     });
     IMP wasScreen = method_getImplementation(class_getInstanceMethod(NSWindow.class, @selector(screen)));
     answer(@selector(screen), ^NSScreen *(NSWindow *w) {
@@ -502,12 +641,15 @@ int main(int argc, char *argv[])
     }));
     if (native)
         keepWindowsUnseen();
+    method_setImplementation(class_getInstanceMethod(NSWorkspace.class, @selector(accessibilityDisplayShouldReduceMotion)),
+                             imp_implementationWithBlock(^BOOL(NSWorkspace *) { return g_reduceMotion; }));
     qputenv("QML_DISABLE_DISK_CACHE", "1");
 
     QQmlApplicationEngine engine;
     engine.setOfflineStoragePath(QDir::homePath() + QStringLiteral("/OfflineStorage"));
     qmlRegisterType<FontManager>("CoolRetroTerm", 1, 0, "FontManager");
     qmlRegisterType<NativeWebView>("CoolRetroTerm", 1, 0, "NativeWebView");
+    qmlRegisterType<DashboardView>("CoolRetroTerm", 1, 0, "DashboardView");
     qmlRegisterType<FilePaneView>("CoolRetroTerm", 1, 0, "FilePaneView");
     qmlRegisterType<SimulatorView>("CoolRetroTerm", 1, 0, "SimulatorView");
     qmlRegisterType<AndroidEmulatorView>("CoolRetroTerm", 1, 0, "AndroidEmulatorView");
