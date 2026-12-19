@@ -4054,6 +4054,14 @@ Item {
         // the app's windows (appRoot.closeWindow): a shell that finishes then
         // closes nothing, and must not prompt or be kept after the window.
         if (appRoot.windows.indexOf(terminalWindow) === -1) return
+        // A pane being closed, or one in a part of the tab being closed,
+        // ends its shells as it goes (removeChild, destroyAllSessions), and a
+        // shell with no daemon ends there and then, inside that close. Closed
+        // again from in it, the sibling would be put in its parent's place
+        // twice, the second time from the wrapper the first had emptied: the
+        // pane that stays would show nothing, and the closed one be kept twice
+        // for Reopen Closed Tab.
+        for (var p = pane; p; p = p.parentSplitPane) if (!p._alive) return
         var root = _rootPane()
         if (pane === root && pane.isLeaf) {
             root.tabCloseRequested()

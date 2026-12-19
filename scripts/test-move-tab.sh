@@ -25,7 +25,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(dirname "$SCRIPT_DIR")"
 HERE="$SCRIPT_DIR/move-tab"
-WITH_STANDIN="tool remote reopen relaunch"
+WITH_STANDIN="tool remote reopen relaunch closepane-daemon"
 HELPER="${HELPER:-$REPO/crtplus}"
 PROFILES="${PROFILES:-1,3,9}"
 
@@ -44,6 +44,8 @@ strip 60 offscreen cocoa
 sidebar 60 offscreen cocoa
 contextmenu 60 offscreen
 closing 60 offscreen
+closepane 90 cocoa
+closepane-daemon 90 cocoa
 agent 60 offscreen cocoa
 tool 120 cocoa
 windows 60 offscreen
