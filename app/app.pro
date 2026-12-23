@@ -45,6 +45,11 @@ HEADERS += macutils.h macapps.h badgehelper.h sfsymbolprovider.h nativealert.h w
 OBJECTIVE_SOURCES += macutils.mm macapps.mm sfsymbolprovider.mm nativealert.mm windowchrome.mm nativewebview.mm dashboardview.mm drophelper.mm touchscreenitem.mm simulatorview.mm sharehelper.mm optiongrip.mm
 LIBS += -framework AppKit -framework Security -framework WebKit -framework IOSurface -framework Metal -framework IOKit
 
+# The app's text fields given each press with the time the Mac gave it
+# (keepTextClickTimes).
+HEADERS += clicktimes.h
+SOURCES += clicktimes.cpp
+
 # How a file an AI tool saves is written, which crtplus shares.
 HEADERS += ../shared/file_save.h
 SOURCES += ../shared/file_save.cpp
@@ -86,6 +91,27 @@ LIBS += -framework AudioToolbox -framework CoreAudio -framework AVFoundation
 # screen: settings, host priority, boot options, apps, load (simctl, adb).
 HEADERS += devicecontrol.h
 SOURCES += devicecontrol.cpp
+
+# Dictation and reading aloud (SpeechService, the `speech` of QML): Speech's
+# recognizer on AVAudioEngine's input, AVSpeechSynthesizer, and NaturalLanguage
+# for the language a reply is in, to say it in a voice of that language;
+# Accessibility to open System Settings where Personal Voice is allowed.
+HEADERS += speechservice.h
+SOURCES += speechservice.cpp
+OBJECTIVE_SOURCES += applespeech.mm
+LIBS += -framework Speech -framework NaturalLanguage -framework Accessibility
+
+# A code block's keywords, strings and comments in a Chat View's card, in
+# tones of its text's color (CodeHighlighter, RepliesView's CodePart).
+HEADERS += codehighlighter.h
+SOURCES += codehighlighter.cpp
+
+# Mermaid diagrams in a Chat View's card (MermaidRenderer, `diagrams` in
+# QML): drawn by mermaid.js in one offscreen WKWebView for the whole app and
+# shown as pictures. mermaid 13.0.0, MIT; its license and notices beside it.
+HEADERS += mermaidrenderer.h
+OBJECTIVE_SOURCES += mermaidrenderer.mm
+RESOURCES += mermaid/mermaid.qrc
 
 # Swift: the system translation popover. swiftc compiles each file to one
 # object for the app's architecture, SDK and minimum macOS, linked with the rest.
@@ -180,8 +206,12 @@ QMAKE_POST_LINK += /usr/libexec/PlistBuddy -c \"Delete :NSServices\" \"$$PLIST\"
     /usr/libexec/PlistBuddy -c \"Add :NSServices:1:NSSendFileTypes array\" \"$$PLIST\" && \
     /usr/libexec/PlistBuddy -c \"Add :NSServices:1:NSSendFileTypes:0 string public.folder\" \"$$PLIST\" && \
     /usr/libexec/PlistBuddy -c \"Add :NSServices:1:NSRequiredContext dict\" \"$$PLIST\" ;
-# Microphone usage description (allows child CLI tools to request mic access)
-QMAKE_POST_LINK += /usr/libexec/PlistBuddy -c \"Set :NSMicrophoneUsageDescription 'Allow command-line tools running in CRT Plus (such as voice-enabled assistants) to access the microphone.'\" \"$$PLIST\" 2>/dev/null || /usr/libexec/PlistBuddy -c \"Add :NSMicrophoneUsageDescription string 'Allow command-line tools running in CRT Plus (such as voice-enabled assistants) to access the microphone.'\" \"$$PLIST\" ;
+# Microphone usage description: dictation into a prompt box (SpeechService), and
+# the command-line tools run in a tab, which ask under the app's name.
+QMAKE_POST_LINK += /usr/libexec/PlistBuddy -c \"Set :NSMicrophoneUsageDescription 'CRT Plus uses the microphone when you dictate a prompt, and lets command-line tools running in it (such as voice-enabled assistants) use it.'\" \"$$PLIST\" 2>/dev/null || /usr/libexec/PlistBuddy -c \"Add :NSMicrophoneUsageDescription string 'CRT Plus uses the microphone when you dictate a prompt, and lets command-line tools running in it (such as voice-enabled assistants) use it.'\" \"$$PLIST\" ;
+# Speech recognition usage description: without it, asking for speech
+# recognition ends the app.
+QMAKE_POST_LINK += /usr/libexec/PlistBuddy -c \"Set :NSSpeechRecognitionUsageDescription 'CRT Plus turns what you dictate into text. It does so on this Mac, and sends your voice to Apple only for a language this Mac cannot recognize, when you allow it.'\" \"$$PLIST\" 2>/dev/null || /usr/libexec/PlistBuddy -c \"Add :NSSpeechRecognitionUsageDescription string 'CRT Plus turns what you dictate into text. It does so on this Mac, and sends your voice to Apple only for a language this Mac cannot recognize, when you allow it.'\" \"$$PLIST\" ;
 # Version keys
 QMAKE_POST_LINK += /usr/libexec/PlistBuddy -c \"Set :CFBundleShortVersionString '$$APP_VERSION'\" \"$$PLIST\" 2>/dev/null || /usr/libexec/PlistBuddy -c \"Add :CFBundleShortVersionString string '$$APP_VERSION'\" \"$$PLIST\" ;
 QMAKE_POST_LINK += /usr/libexec/PlistBuddy -c \"Set :CFBundleVersion '$$APP_BUILD'\" \"$$PLIST\" 2>/dev/null || /usr/libexec/PlistBuddy -c \"Add :CFBundleVersion string '$$APP_BUILD'\" \"$$PLIST\" ;

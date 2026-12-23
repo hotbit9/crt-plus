@@ -72,6 +72,7 @@ Menu {
         hasSelection = kterminal.hasSelection()
         _reloadAutoAnswerPhrases()
         _reloadAutoAnswerPolicy()
+        profilesMenu.refresh()
     }
 
     // Tri-state for THIS pane's tab. Seeded explicitly on every open rather than
@@ -362,6 +363,10 @@ Menu {
         MenuItem { action: renamePaneAction }
         MenuItem { action: resetPaneNameAction }
         MenuItem { action: paneNoteAction }
+        MenuItem {
+            text: qsTr("Clear History…")
+            onTriggered: terminalTabs.clearPaneHistory(terminalContainer)
+        }
         MenuSeparator {}
         MenuItem { action: detachPaneAction }
         MenuItem { action: closePaneAction }
@@ -439,42 +444,10 @@ Menu {
             }
         }
     }
-    Menu {
-        palette: contextmenu.palette
+    ProfilesMenu {
         id: profilesMenu
-        title: qsTr("Profiles")
-        Repeater {
-            model: appSettings.profilesList
-            MenuItem {
-                id: profileItem
-                required property int index
-                required property string obj_string
-                text: appSettings.profilesList.get(index).text
-                checkable: true
-                checked: index === terminalWindow.profileSettings.currentProfileIndex
-                enabled: obj_string !== ""
-                // A profile's name, an AI tool's among them, is plain text,
-                // which the style's own label would read as markup. Laid out
-                // as that label is: after the check mark, in the same colors.
-                contentItem: Text {
-                    readonly property real indicatorPadding: profileItem.indicator
-                                                             ? profileItem.indicator.width + profileItem.spacing : 0
-                    leftPadding: !profileItem.mirrored ? indicatorPadding : 0
-                    rightPadding: profileItem.mirrored ? indicatorPadding : 0
-                    text: profileItem.text
-                    font: profileItem.font
-                    textFormat: Text.PlainText
-                    elide: Text.ElideRight
-                    verticalAlignment: Text.AlignVCenter
-                    color: profileItem.down || profileItem.highlighted ? profileItem.palette.highlightedText
-                                                                       : profileItem.palette.text
-                }
-                onTriggered: {
-                    terminalWindow.profileSettings.currentProfileIndex = index
-                    terminalTabs.loadProfileForCurrentTab(obj_string)
-                }
-            }
-        }
+        palette: contextmenu.palette
+        profile: profileSettings
     }
     MenuItem { action: showAboutAction }
 

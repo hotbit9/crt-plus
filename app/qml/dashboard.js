@@ -67,6 +67,7 @@ function setModel(m) {
   if (!opened) return;
   if (structure !== was) morph();
   else patch();
+  const p = $("qp"); if (p) gatePrompt(p);
 }
 
 // ---- in and out, as noted while the Dashboard is open ----
@@ -138,6 +139,7 @@ function nodeEl(n, small, away) {
     b.append(el("span", "t", n.name), el("span", "screen", n.app || ""));
   } else b.textContent = "You";
   b.setAttribute("aria-label", n.name + ", " + (n.tool || n.kind) + ", " + stateText);
+  paint(b, n);
   if (n.kind !== "you") b.onclick = ev => {
     ev.stopPropagation();
     // A pane in another tab, at the edge of this one's: that tab, with it.
@@ -146,6 +148,20 @@ function nodeEl(n, small, away) {
   };
   return b;
 }
+// A card in its pane's profile's colors (Dashboard._colorsOf), as CSS
+// variables of its own (dashboard.html .n.prof): only colors that are
+// "#rrggbb", its status's "r,g,b", all of them or none, the card then drawn
+// in the page's own.
+const CARD_COLORS = { bg: "--pbg", fg: "--pfg", dim: "--pdim", edge: "--pedge", tint: "--ptint", away: "--paway" };
+const HEX = /^#[0-9a-f]{6}$/i, RGB = /^\d{1,3},\d{1,3},\d{1,3}$/;
+function paint(b, n) {
+  const c = n.colors;
+  if (n.kind === "you" || !c || typeof c !== "object" || !RGB.test(c.state) || !Object.keys(CARD_COLORS).every(k => HEX.test(c[k]))) return;
+  for (const k in CARD_COLORS) b.style.setProperty(CARD_COLORS[k], c[k]);
+  b.style.setProperty("--c", c.state);
+  b.classList.add("prof");
+}
+function unpaint(b) { for (const k in CARD_COLORS) b.style.removeProperty(CARD_COLORS[k]); b.style.removeProperty("--c"); }
 // Lays out `roots` and what hangs from them inside `tab`, into `box`, sized to fit them.
 function layoutTree(box, roots, tab, small) {
   const S = small ? SMALL : SIZE, gx = small ? 14 : 22, gy = small ? 34 : 50;
@@ -204,16 +220,16 @@ function snapshot() {
 }
 // A card drawn at `b` moves from `a`, where it was, growing or shrinking on
 // the way: in the drawing's own units, which the zoom scales.
-function moveFrom(e, a, b) {
-  e.animate([{ transformOrigin: "0 0", transform: `translate(${(a.left - b.left) / zoom}px,${(a.top - b.top) / zoom}px) scale(${a.width / b.width},${a.height / b.height})` }, { transformOrigin: "0 0", transform: "none" }], { duration: MOVE, easing: EASE });
+function moveFrom(e, a, b, ms = MOVE) {
+  e.animate([{ transformOrigin: "0 0", transform: `translate(${(a.left - b.left) / zoom}px,${(a.top - b.top) / zoom}px) scale(${a.width / b.width},${a.height / b.height})` }, { transformOrigin: "0 0", transform: "none" }], { duration: ms, easing: EASE });
 }
 // A card that was not there comes in once what stays is on its way.
 function comeIn(e, side) { e.animate([{ opacity: 0, transform: `translate(${side * 60}px,${side ? 0 : 14}px) scale(.96)` }, { opacity: 1, transform: "none" }], { duration: 380, delay: MOVE * .45, easing: EASE, fill: "backwards" }); }
 // The paths follow the cards as they move; nothing is drawn again meanwhile.
-function followMoves() {
+function followMoves(ms = MOVE) {
   const start = performance.now(), id = ++animating;
-  movingUntil = start + MOVE + 80;
-  (function follow() { wire(); if (id === animating && shown && performance.now() - start < MOVE + 80) requestAnimationFrame(follow); else wire(); })();
+  movingUntil = start + ms + 80;
+  (function follow() { wire(); if (id === animating && shown && performance.now() - start < ms + 80) requestAnimationFrame(follow); else wire(); })();
 }
 // The same view drawn again as what is in it changes (setModel): a pane comes
 // or goes, becomes another kind, or hangs from another, as a tab is handed
@@ -360,12 +376,25 @@ function natural() {
   const across = row => [...row.children].reduce((a, e) => a + parseFloat(e.style.width), 0) + parseFloat(getComputedStyle(row).columnGap) * (row.children.length - 1);
   return Math.max(...[...wrap.children].map(row => row.classList.contains("tree") ? row.offsetWidth : across(row)));
 }
-// Laid out as wide as the window, or as what is drawn when that is wider (a
-// tab too wide is drawn whole, to be panned to), then placed at the zoom.
+// Laid out as wide as the window, less the details while they are open over
+// some of it (narrowed), or as what is drawn when that is wider (a tab too
+// wide is drawn whole, to be panned to), then placed at the zoom. Laid out so,
+// it is under the open details, as they come or as a card comes: from then
+// on, until they go, it is laid out in what they leave.
 function relayout() {
   const c = $("content"), cs = getComputedStyle(c);
-  c.style.width = Math.max($("canvas").clientWidth, natural() + parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight)) + "px";
-  measure(); place();
+  const lay = () => { c.style.width = Math.max($("canvas").clientWidth - narrowed, natural() + parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight)) + "px"; measure(); place(); };
+  lay();
+  if (covered && !narrowed && underDetails()) { narrowed = covered; lay(); }
+}
+// What moves as a piece: a tab's box with its cards in it, and a card in
+// none, as a tab's view has them.
+function pieces() { return [...document.querySelectorAll("#groups .group:not(.focus)"), ...[...document.querySelectorAll("#groups .n")].filter(e => !e.closest(".group:not(.focus)"))]; }
+// Whether any of it is where the open details are, scrolled up or down out of
+// sight too: in the canvas's own units, as it is scaled as it comes and goes.
+function underDetails() {
+  const c = $("canvas"), cb = c.getBoundingClientRect(), k = cb.width / c.offsetWidth || 1, edge = c.clientWidth - covered;
+  return pieces().some(e => { const r = e.getBoundingClientRect(); return (r.right - cb.left) / k > edge && (r.left - cb.left) / k < c.clientWidth; });
 }
 // What changed is only what panes say of themselves: each card is drawn again
 // where it is, and the paths with them. A card that grows or shrinks moves the
@@ -387,6 +416,7 @@ function patch() {
     const fresh = nodeEl(n, !!old.dataset.small, !!old.dataset.away);
     if (old.dataset.visit) fresh.dataset.visit = old.dataset.visit;
     fresh.style.cssText = old.style.cssText;
+    unpaint(fresh); paint(fresh, n);
     const focused = document.activeElement === old;
     const height = old.offsetHeight;
     old.replaceWith(fresh);
@@ -412,6 +442,7 @@ function applyMoved() { for (const e of document.querySelectorAll("#groups .n,#g
 let drag = null, justDragged = false;
 $("canvas").addEventListener("pointerdown", ev => {
   if (ev.button !== 0) return;
+  cancelAnimationFrame(panning); panning = 0;
   const t = ev.target.closest(".n") || (ev.target.closest(".group>h3") && ev.target.closest(".group"));
   const c = $("canvas");
   if (t && !t.classList.contains("you")) { const m = moved[key(t)] || { x: 0, y: 0 }; drag = { t, sx: ev.clientX, sy: ev.clientY, ox: m.x, oy: m.y, on: false }; }
@@ -448,6 +479,13 @@ let zoom = 1, zooming = 0, aim = 1, contentLeft = 0;
 // The laid-out width, and how far right and down what is drawn reaches, cards
 // dragged past the edges with it: in the drawing's own units.
 let extent = { laid: 0, w: 0, h: 0 };
+// How much of the canvas, on its right, the details cover while they are
+// open (setCovered); and how much of it what is drawn is laid out and placed
+// out of: as much once they are over some of it (relayout), else none, so that
+// a card picked in sight of them moves nothing under the pointer. Where what
+// is drawn reaches under them, the room is as much wider, so that the canvas
+// scrolls far enough to bring any card clear of them.
+let covered = 0, narrowed = 0;
 function measure() {
   const content = $("content"), c = content.getBoundingClientRect(), cs = getComputedStyle(content);
   const right = parseFloat(cs.paddingRight), bottom = parseFloat(cs.paddingBottom);
@@ -461,14 +499,20 @@ function measure() {
   extent = { laid: content.offsetWidth, w, h };
 }
 function place() {
-  const cw = $("canvas").clientWidth, { laid, w, h } = extent;
+  const full = $("canvas").clientWidth, cw = full - narrowed, { laid, w, h } = extent;
   // In the middle while narrower than the window; further left only as far as
   // what was dragged out to the right needs to be seen.
   contentLeft = Math.max(0, Math.min((cw - laid * zoom) / 2, cw - w * zoom));
   const content = $("content"); content.style.left = contentLeft + "px"; content.style.transform = `scale(${zoom})`;
-  $("room").style.width = contentLeft + w * zoom + "px"; $("room").style.height = h * zoom + "px";
+  const reach = contentLeft + w * zoom;
+  $("room").style.width = reach + (reach > full - covered ? covered : 0) + "px"; $("room").style.height = h * zoom + "px";
   const pct = Math.round(zoom * 100) + "%";
-  $("zfit").textContent = pct; $("zfit").setAttribute("aria-label", "Fit to window, zoom " + pct);
+  // Its text node changed in place, and only when it differs: a zoom's frames
+  // come here, and the node under the mouse replaced between a press and its
+  // release loses the click.
+  const fitText = $("zfit").firstChild;
+  if (fitText.data !== pct) fitText.data = pct;
+  $("zfit").setAttribute("aria-label", "Fit to window, zoom " + pct);
   $("zout").disabled = zoom <= MIN; $("zin").disabled = zoom >= MAX;
 }
 // To `z`, the point (px, py) of the canvas staying where it is.
@@ -481,7 +525,7 @@ function zoomTo(z, px, py) {
 // short move, or at once with Reduce Motion.
 function zoomFrom(z) {
   cancelAnimationFrame(zooming); zooming = 0;
-  const c = $("canvas"), px = c.clientWidth / 2, py = c.clientHeight / 2, from = zoom, v = view;
+  const c = $("canvas"), px = (c.clientWidth - covered) / 2, py = c.clientHeight / 2, from = zoom, v = view;
   aim = Math.min(MAX, Math.max(MIN, z));
   if (reduce || !shown) { zoomTo(aim, px, py); return; }
   const start = performance.now();
@@ -499,7 +543,7 @@ function zoomStep(d) {
   if (z) zoomFrom(z);
 }
 // All of it in the window: never past 100%, never under the smallest zoom.
-function fit() { const c = $("canvas"); zoomFrom(Math.min(1, c.clientWidth / extent.w, c.clientHeight / extent.h)); }
+function fit() { const c = $("canvas"); zoomFrom(Math.min(1, (c.clientWidth - covered) / extent.w, c.clientHeight / extent.h)); }
 // A view comes in at its top, with its middle in the middle of the window.
 function home() { const c = $("canvas"); c.scrollTop = 0; c.scrollLeft = (c.scrollWidth - c.clientWidth) / 2; }
 // Where each view was left, by view, when the person moved it from its home
@@ -516,6 +560,51 @@ function arrive() {
   const at = scrolls[view], c = $("canvas");
   if (!at) { home(); return; }
   c.scrollLeft = at.x; c.scrollTop = at.y;
+}
+// The details come (px, their width) or go (0). Coming over some of what is
+// drawn, they have it move, over `ms` or at once, to where it goes in what
+// they leave of the canvas (relayout), the card picked brought all into sight
+// on the way, and back as they go; coming over none of it, they move nothing.
+// Not while another view is about to be drawn (onView, onOpen, setModel),
+// which lays itself out as they find it.
+function setCovered(px, ms) {
+  if (covered === px) return;
+  covered = px;
+  if (!px) narrowed = 0;
+  // the header's counts and buttons, clear of them
+  const head = document.querySelector("body>header");
+  head.style.transition = ms && !reduce && shown ? `padding-right ${ms}ms ${EASE}` : "";
+  head.style.paddingRight = px ? px + parseFloat(getComputedStyle(head).paddingLeft) + "px" : "";
+  if (!opened || shownView !== view) return;
+  const moving = pieces(), first = ms && !reduce && shown ? moving.map(e => e.getBoundingClientRect()) : null;
+  relayout();
+  if (picked) bringIntoView(picked, true);
+  if (!first) { wire(); return; }
+  moving.forEach((e, i) => { const a = first[i], b = e.getBoundingClientRect(); if (Math.abs(a.left - b.left) + Math.abs(a.top - b.top) >= 1) moveFrom(e, a, b, ms); });
+  followMoves(ms);
+}
+// The canvas panned, in a short move or at once, so that the card of `id` is
+// all in what the details leave of it, if it is not.
+let panning = 0;
+function bringIntoView(id, atOnce) {
+  const card = shownCard(id); if (!card) return;
+  cancelAnimationFrame(panning); panning = 0;
+  // in the canvas's own units: it is scaled as it comes and goes (swing)
+  const c = $("canvas"), cb = c.getBoundingClientRect(), k = cb.width / c.offsetWidth || 1, r = card.getBoundingClientRect(), m = 16;
+  const left = (r.left - cb.left) / k, right = (r.right - cb.left) / k, top = (r.top - cb.top) / k, bottom = (r.bottom - cb.top) / k;
+  const seen = c.clientWidth - covered, high = c.clientHeight;
+  // a margin's way past the edge it is over, the left and top first
+  let dx = right > seen ? right + m - seen : 0; if (left - dx < 0) dx = left - m;
+  let dy = bottom > high ? bottom + m - high : 0; if (top - dy < 0) dy = top - m;
+  if (!dx && !dy) return;
+  const fx = c.scrollLeft, fy = c.scrollTop, tx = fx + dx, ty = fy + dy;
+  if (atOnce || reduce || !shown) { c.scrollLeft = tx; c.scrollTop = ty; return; }
+  const start = performance.now();
+  (function step(now) {
+    const t = Math.min(1, (now - start) / 240), e = 1 - (1 - t) ** 3;
+    c.scrollLeft = fx + (tx - fx) * e; c.scrollTop = fy + (ty - fy) * e;
+    panning = t < 1 ? requestAnimationFrame(step) : 0;
+  })(start);
 }
 $("zin").onclick = () => zoomStep(1);
 $("zout").onclick = () => zoomStep(-1);
@@ -714,21 +803,47 @@ function placePrompt(p, card) {
   let y = bottom - d.top + 10; if (y + p.offsetHeight > d.height - 12) y = top - d.top - p.offsetHeight - 10;
   p.style.left = (d.left + x) + "px"; p.style.top = (d.top + y) + "px";
 }
-function openPrompt(id) {
+// Whether the box has something to send, and may: not while its AI tool's
+// question waits on its screen (gatePrompt).
+function canSend(p) {
+  const n = byId[p.dataset.id];
+  return !!n && !n.asking && !!p.querySelector("textarea").value.trim();
+}
+// While its AI tool's question waits on its screen (asking), the box takes
+// nothing and sends nothing: out of sight, the prompt and its Return would
+// answer the question there. What was typed stays, for once it is answered.
+// As it opens, and with each model after (setModel).
+function gatePrompt(p) {
+  const n = byId[p.dataset.id]; if (!n) return;
+  const ta = p.querySelector("textarea");
+  ta.readOnly = !!n.asking;
+  p.querySelector(".row button").disabled = !canSend(p);
+  const says = n.asking ? "Answer " + (n.tool || "its tool") + "'s question in the terminal first"
+             : stateOf(n) === "waiting" ? "It is asking for an answer. What you send answers it." : "";
+  const note = p.querySelector(".askn");
+  if ((note ? note.textContent : "") === says) return;
+  if (!says) note.remove();
+  else if (note) note.textContent = says;
+  else ta.before(el("div", "askn", says));
+  // Its height changed: over its card, it moves.
+  const card = shownCard(p.dataset.id); if (card) placePrompt(p, card);
+}
+// `text`, when given, in it as it opens.
+function openPrompt(id, text) {
   closePrompt(); const n = byId[id], card = shownCard(id); if (!card) return;
   const p = el("div", "qp"); p.id = "qp"; p.dataset.id = id; p.setAttribute("role", "dialog"); p.setAttribute("aria-label", "Prompt for " + n.name);
   p.append(el("h5", null, "Send to " + n.name), el("div", "sub", (n.tool || "") + " in " + tabName(n.tab)));
-  if (stateOf(n) === "waiting") p.append(el("div", "askn", "It is asking for an answer. What you send answers it."));
-  const ta = el("textarea"); ta.placeholder = n.kind === "shell" ? "A command" : "A prompt"; ta.maxLength = 4000; p.append(ta);
+  const ta = el("textarea"); ta.placeholder = n.kind === "shell" ? "A command" : "A prompt"; ta.maxLength = 4000; if (text) ta.value = text; p.append(ta);
   const row = el("div", "row"); row.append(el("span", null, "Return sends · Esc closes"));
-  const go = el("button", null, "Send"); go.disabled = true; row.append(go); p.append(row);
-  ta.oninput = () => go.disabled = !ta.value.trim();
-  const send = ev => { const t = ta.value.trim(); if (!t) return; sending[id] = t; ask(ev, { do: "send", id, text: t }); closePrompt(); };
+  const go = el("button", null, "Send"); row.append(go); p.append(row);
+  ta.oninput = () => go.disabled = !canSend(p);
+  const send = ev => { if (!canSend(p)) return; const t = ta.value.trim(); sending[id] = t; ask(ev, { do: "send", id, text: t }); closePrompt(); };
   go.onclick = send;
   ta.onkeydown = e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(e); } else if (e.key === "Escape") { e.stopPropagation(); closePrompt(); } };
   p.onclick = e => e.stopPropagation(); p.onpointerdown = e => e.stopPropagation();
   // Above everything, so no card or path covers it.
   document.body.append(p);
+  gatePrompt(p);
   placePrompt(p, card);
   if (!reduce) p.animate([{ opacity: 0, transform: "translateY(-6px) scale(.97)" }, { opacity: 1, transform: "none" }], { duration: 200, easing: EASE });
   ta.focus();
@@ -737,6 +852,14 @@ function onSent(s) {
   const text = sending[s.id]; delete sending[s.id];
   const n = byId[s.id];
   if (!n || text === undefined) return;
+  // Held back by the app, a question having come meanwhile, which the model
+  // given just before says (Dashboard.qml): the box again, with what was typed
+  // in it, saying so.
+  if (s.asking) {
+    openPrompt(s.id, text);
+    if (!$("qp")) toast("Not sent: " + n.name + " asks a question in its terminal");
+    return;
+  }
   if (!s.ok) { toast("Not sent: " + n.name + " is gone"); return; }
   note(s.id, "i", (n.kind === "shell" ? "Command: " : "Prompt: ") + text);
   // the line goes in along its path
@@ -789,8 +912,11 @@ function drawTalk(id) {
   const head = t => talk.append(el("h4", null, t));
   if (d.prompt) { head("Last prompt"); const p = el("div", "say you"); const f = fromText(n, d.promptFrom); if (f) p.append(el("small", null, f)); p.append(document.createTextNode(d.prompt)); talk.append(p); }
   // What the tool said last on its way to an answer, while it works on the
-  // prompt; its last answer stays the one before until then.
-  if (d.note) { const p = el("div", "now"); p.append(el("b", null, "Now:"), document.createTextNode(" " + d.note)); talk.append(p); }
+  // prompt; its last answer stays the one before until then. While a question
+  // of its waits on its screen (asking), that is where it is, as Chat View's
+  // Now line says.
+  const now = n && n.asking ? (n.tool || "It") + " is paused at a question" : d.note;
+  if (now) { const p = el("div", "now"); p.append(el("b", null, "Now:"), document.createTextNode(" " + now)); talk.append(p); }
   if (d.answer) { head("Last answer"); const p = el("div", "say ai"); p.append(el("small", null, n.tool || "")); p.append(document.createTextNode(d.answer)); talk.append(p); }
   if (d.read !== undefined || d.written !== undefined) {
     head("Tokens"); const t = el("div", "tok");
@@ -913,6 +1039,9 @@ function drawFlow(id) {
   }
 }
 let closing = null, tick = 0;
+// How long the details take to come in and to go, and what is drawn with them
+// (setCovered).
+const DRAWER_IN = 280, DRAWER_OUT = 200;
 // The open details' flow of the last minute drawn again each second, as it
 // moves on; their log is drawn as a line is added to it (onEvent, onSent).
 function keepDrawing() {
@@ -931,7 +1060,11 @@ function openDrawer(id, ev) {
   fillDrawer(id);
   const d = $("drawer");
   if (closing) { closing.cancel(); closing = null; }
-  if (!reduce && shown && !was) { d.classList.add("open"); d.animate([{ transform: "translateX(48px)", opacity: 0 }, { transform: "none", opacity: 1 }], { duration: 280, easing: EASE }); }
+  // What is drawn makes room for them as they come, the card picked brought
+  // into sight with it; one picked while they are open, by itself.
+  if (!covered) setCovered(d.offsetWidth, !was ? DRAWER_IN : 0);
+  else if (was !== id) bringIntoView(id, !shown);
+  if (!reduce && shown && !was) { d.classList.add("open"); d.animate([{ transform: "translateX(48px)", opacity: 0 }, { transform: "none", opacity: 1 }], { duration: DRAWER_IN, easing: EASE }); }
   else if (!reduce && shown && was !== id) {
     // Another thing picked while it is open: what it says changes in place.
     for (const p of [d.querySelector("header"), d.querySelector(".scroll")]) p.animate([{ opacity: 0, transform: "translateY(8px)" }, { opacity: 1, transform: "none" }], { duration: 260, easing: EASE });
@@ -939,21 +1072,52 @@ function openDrawer(id, ev) {
   d.classList.add("open");
   keepDrawing();
 }
-// Closed by the person (ev), the app is told.
-function closeDrawer(ev) {
+// Closed by the person (ev), the app is told. At once (atOnce) as the
+// Dashboard opens, where it was not seen open: one still easing out, as the
+// model let go of its pane just before, is cut short too.
+function closeDrawer(ev, atOnce) {
   const d = $("drawer"); const had = !!picked; picked = null; for (const e of document.querySelectorAll(".n.picked")) e.classList.remove("picked");
   placeQuick(); closePrompt(); logOf = null;
   if (had && ev) ask(ev, { do: "unpick" });
   keepDrawing();
-  if (!d.classList.contains("open") || closing) return;
-  if (reduce || !shown) { d.classList.remove("open"); return; }
-  closing = d.animate([{ transform: "none", opacity: 1 }, { transform: "translateX(48px)", opacity: 0 }], { duration: 200, easing: "ease-in" });
+  if (!d.classList.contains("open")) return;
+  if (atOnce) { if (closing) { closing.cancel(); closing = null; } d.classList.remove("open"); setCovered(0); return; }
+  if (closing) return;
+  if (reduce || !shown) { d.classList.remove("open"); setCovered(0); return; }
+  setCovered(0, DRAWER_OUT);
+  closing = d.animate([{ transform: "none", opacity: 1 }, { transform: "translateX(48px)", opacity: 0 }], { duration: DRAWER_OUT, easing: "ease-in" });
   closing.onfinish = () => { d.classList.remove("open"); closing = null; };
 }
 $("dx").onclick = ev => closeDrawer(ev);
 $("go").onclick = ev => { if (picked) ask(ev, { do: "go", id: picked }); };
 $("canvas").onclick = ev => closeDrawer(ev);
 function toast(t) { const e = el("div", "toast", t); document.body.append(e); setTimeout(() => e.remove(), 1800); }
+
+// ---- the menu ----
+// A right click or a Control-click anywhere in the page opens the app's menu
+// (DashboardView), never WebKit's, whose Reload, AutoFill and the rest are of
+// no use here: over a pane's card, to go to it, as the details' button does;
+// over text picked in the details, to copy it; in the prompt box, to cut, copy
+// and paste. The app checks the card is one of the model's.
+addEventListener("contextmenu", ev => {
+  ev.preventDefault();
+  const t = ev.target instanceof Element ? ev.target : null;
+  const card = t && t.closest(".n");
+  const id = card && card.dataset.id !== YOU.id ? card.dataset.id || "" : "";
+  const field = t && t.closest("textarea");
+  let selected = false;
+  if (field) selected = field.selectionStart !== field.selectionEnd;
+  else {
+    // Only over what is picked, as WebKit's own menu has it.
+    const s = getSelection();
+    if (s.rangeCount && !s.isCollapsed && s.toString().trim())
+      selected = [...s.getRangeAt(0).getClientRects()].some(r => ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom);
+  }
+  ask(ev, { do: "menu", id, editable: !!field, selected, x: ev.clientX, y: ev.clientY });
+}, true);
+// A Control-click is the Mac's right click: it opens the menu and nothing else.
+// WebKit still sends its click once the page has kept its own menu away.
+addEventListener("click", ev => { if (ev.ctrlKey) { ev.stopPropagation(); ev.preventDefault(); } }, true);
 
 // ---- views ----
 // The person goes to a view: the app is told, which selects a tab of its own
@@ -986,18 +1150,37 @@ function setShown(on) {
   else if (opened) setTimeout(wire, 0);
   keepDrawing();
 }
-// Opened the first time, all the work, from its top. Opened again, as it was
-// left: the view it showed at its zoom, scrolled where it was, the cards where
-// they were moved, the details it showed, and the prompt with what was typed
-// in it, under its card wherever that is now, with the keyboard. The model
-// given just before has let go of a pane gone meanwhile, its details and
-// prompt with it, and of a tab, whose view gives way to all the work, as that
-// was left (setModel).
-function onOpen() {
+// Opened in the view `tab` ("all" or a tab's id) with the pane `id` picked,
+// its details shown, or none for "": the tab in front and the pane focused
+// there, as the app opens it (Dashboard.setOpen), or the view and pane it
+// showed, at a page loaded again (onPageLoaded); drawn so at once rather than
+// eased over from the view it was left in. A pane or tab not in the model
+// given just before is none, a tab all the work. Each view is as it was left:
+// at its zoom, scrolled where it was, the cards where they were moved; and the
+// prompt with what was typed in it, under its card wherever that is now, with
+// the keyboard, while that card is in the view and is still the one picked.
+// The model has let go of a pane gone meanwhile, its details and prompt with
+// it (setModel).
+function onOpen(tab, id) {
   clearDots();
   if (!opened) { opened = true; view = "all"; }
-  if (shownView !== view) { leave(shownView); shownView = view; render(); arrive(); }
-  else if (picked) openDrawer(picked);
+  if (id && byId[id]) tab = byId[id].tab; else id = null;
+  if (tab !== "all" && !tabById[tab]) tab = "all";
+  // The pane still picked in another view keeps its details, and so its
+  // prompt: closing them would close the prompt, and opening them again
+  // from closed would too (openDrawer).
+  if (view !== tab) { view = tab; if (!id || id !== picked) { picked = null; closeDrawer(null, true); } }
+  else if (!id) closeDrawer(null, true);
+  if (shownView !== view) {
+    leave(shownView); shownView = view;
+    // Details kept open from the view left: this one laid out as they find
+    // it, not as they found that one (setCovered).
+    const kept = covered; covered = narrowed = 0;
+    render(); arrive();
+    if (kept) setCovered(kept, 0);
+  }
+  // its card in sight also where its details stayed open (above)
+  if (id) { openDrawer(id); bringIntoView(id, true); }
   const p = $("qp"), card = p && shownCard(p.dataset.id);
   if (card) { placePrompt(p, card); p.querySelector("textarea").focus(); }
   else closePrompt();
@@ -1029,10 +1212,10 @@ window.dashboard = msg => {
   if (!msg || typeof msg !== "object") return;
   if ("shown" in msg) setShown(!!msg.shown);
   if (msg.model) setModel(msg.model);
-  if (msg.open === true) onOpen();
+  if (msg.open === true) onOpen(String(msg.view), msg.pick ? String(msg.pick) : null);
   else if (msg.open === false) swing(false);
-  if (opened && msg.view) onView(String(msg.view));
-  if (opened && msg.pick && byId[msg.pick]) onView(byId[msg.pick].tab, String(msg.pick));
+  if (opened && msg.view && msg.open !== true) onView(String(msg.view));
+  if (opened && msg.pick && msg.open !== true && byId[msg.pick]) onView(byId[msg.pick].tab, String(msg.pick));
   if (Array.isArray(msg.events)) for (const e of msg.events) onEvent(e);
   if (Array.isArray(msg.links)) for (const l of msg.links) onLink(l);
   if (msg.details) onDetails(msg.details);

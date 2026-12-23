@@ -90,6 +90,8 @@ ApplicationWindow {
         openFilePaneAction: openFilePaneAction, paneHeaderAction: paneHeaderAction,
         paneNoteAction: paneNoteAction, pasteAction: pasteAction,
         previousPaneAction: previousPaneAction, renamePaneAction: renamePaneAction,
+        repliesOnlyAction: repliesOnlyAction, readRepliesAloudAction: readRepliesAloudAction,
+        repliesLookActions: [repliesLookOwnAction, repliesLookColorsAction, repliesLookFontAction],
         renameTabAction: renameTabAction, renameWindowAction: renameWindowAction,
         reopenClosedTabAction: reopenClosedTabAction, resetFrameAction: resetFrameAction,
         resetPaneNameAction: resetPaneNameAction, rotateSplitAction: rotateSplitAction,
@@ -470,8 +472,8 @@ ApplicationWindow {
         terminalTabs.destroyPanes()
     }
 
-    function saveAllScrollback(dir) {
-        terminalTabs.saveAllScrollback(dir)
+    function saveAllScrollback(dir, layoutSaved) {
+        terminalTabs.saveAllScrollback(dir, layoutSaved)
     }
 
     function isWorthSaving() {
@@ -694,12 +696,12 @@ ApplicationWindow {
             return terminalTabs.sidebarIsDark
         return Utils.isDark(profileSettings.backgroundColor)
     }
-    // The rooms shortened panes leave (TerminalTabs.heightRoomRects), drawn in
-    // the sidebar's background: the blurred desktop goes under them too while
-    // Sidebar Opacity lets it show. Under a see-through terminal it is under
+    // The rooms panes leave as they move their own edges
+    // (TerminalTabs.paneRoomRects), drawn in the sidebar's background: the
+    // blurred desktop goes under them too while Sidebar Opacity lets it show. Under a see-through terminal it is under
     // all of the window already.
     readonly property var _roomBlurRects: !_terminalSeeThrough && appSettings.sidebarOpacity < 1
-                                          ? terminalTabs.heightRoomRects : []
+                                          ? terminalTabs.paneRoomRects : []
     function _updateBackdrop() {
         // Gone while the app quits.
         if (windowChrome)
@@ -889,17 +891,20 @@ ApplicationWindow {
     // Zoom In and Zoom Out: while the Dashboard is shown, in place of the
     // tabs, its drawing's (Dashboard.zoomBy); with a browser pane focused,
     // its page's zoom, in Safari's steps (browserComponent zoomBy), and with
-    // a file pane focused, its file's (FilePaneView.zoomBy); else the
-    // terminals' text size, as ever. Their keys, Command-+ and Command--,
-    // are the same for all, so a terminal keeps them as they were. The pane
-    // is looked up as the key comes: the binding of _menuPane may not have
-    // followed a focus moved in the same turn.
+    // a file pane focused, its file's (FilePaneView.zoomBy); with a terminal
+    // pane focused that shows its AI tool's replies instead, their text's
+    // (RepliesView.zoomBy); else the terminals' text size, as ever. Their
+    // keys, Command-+ and Command--, are the same for all, so a terminal
+    // keeps them as they were. The pane is looked up as the key comes: the
+    // binding of _menuPane may not have followed a focus moved in the same
+    // turn.
     function _focusedPage() {
         if (terminalTabs.dashboard) return terminalTabs.dashboard
         var leaf = terminalTabs.paneMenuLeaf(terminalTabs.currentIndex)
-        return leaf ? (leaf.browser || leaf.fileView || null) : null
+        return leaf ? (leaf.browser || leaf.fileView || _repliesOf(leaf)) : null
     }
-    readonly property bool _pageFocused: !!(terminalTabs.dashboard || _menuPane && (_menuPane.browser || _menuPane.fileView))
+    function _repliesOf(leaf) { return leaf && leaf.terminal && leaf.terminal.repliesShown ? leaf.terminal.repliesView : null }
+    readonly property bool _pageFocused: !!(terminalTabs.dashboard || _menuPane && (_menuPane.browser || _menuPane.fileView || _repliesOf(_menuPane)))
     Action {
         id: zoomIn
         text: qsTr("Zoom In")
@@ -909,7 +914,10 @@ ApplicationWindow {
         onTriggered: {
             var page = terminalWindow._focusedPage()
             if (page) page.zoomBy(1)
-            else appSettings.incrementScaling()
+            else {
+                appSettings.incrementScaling()
+                terminalTabs.terminalZoomed()
+            }
         }
     }
     Action {
@@ -920,13 +928,16 @@ ApplicationWindow {
         onTriggered: {
             var page = terminalWindow._focusedPage()
             if (page) page.zoomBy(-1)
-            else appSettings.decrementScaling()
+            else {
+                appSettings.decrementScaling()
+                terminalTabs.terminalZoomed()
+            }
         }
     }
     // Command-= zooms a page in too, as in Safari: Zoom In's standard key is
     // Command-+, which takes Shift on most keyboards. Only while a browser
-    // or file pane is focused, or the Dashboard shown: a terminal never had
-    // it.
+    // or file pane is focused, or replies shown, or the Dashboard: a
+    // terminal never had it.
     QQ.Shortcut {
         sequence: "Meta+="
         enabled: terminalWindow._pageFocused
@@ -937,11 +948,13 @@ ApplicationWindow {
     // magnification to none (browserComponent actualSize); or a file pane's
     // text, picture or page at its own (FilePaneView::actualSize); or, while
     // the Dashboard is shown, all of its drawing in the window
-    // (Dashboard.actualSize). Command-0 is no other item's; it does nothing
-    // while another pane is focused.
+    // (Dashboard.actualSize); or replies shown instead of a terminal, at its
+    // text's size (RepliesView.actualSize). Command-0 is no other item's; it
+    // does nothing while another pane is focused.
     Action {
         id: actualPageSizeAction
-        text: terminalTabs.dashboard ? qsTr("Zoom to Fit") : qsTr("Actual Page Size")
+        text: terminalTabs.dashboard ? qsTr("Zoom to Fit")
+            : _repliesOf(_menuPane) ? qsTr("Actual Text Size") : qsTr("Actual Page Size")
         shortcut: "Meta+0"
         enabled: _pageFocused
         onTriggered: {
@@ -1142,8 +1155,62 @@ ApplicationWindow {
             checked = Qt.binding(function() { return _menuPaneInSplit && _menuPane.paneHeaderShown })
         }
     }
+    // The focused pane's Chat View (TerminalContainer.repliesOnly), as its
+    // header's glyph turns it: a tab's only pane's too, whose header may be
+    // hidden. Only while an AI tool whose replies are read runs there.
+    readonly property bool _menuRepliesShown: !!_menuPane && !!_menuPane.terminal && _menuPane.terminal.repliesShown
+    Action {
+        id: repliesOnlyAction
+        text: qsTr("Chat View")
+        checkable: true
+        checked: _menuRepliesShown
+        enabled: !!_menuPane && !!_menuPane.terminal && _menuPane.terminal.repliesEligible
+        // ⌃⌘R (Meta is ⌘: AA_MacDontSwapCtrlAndMeta, main.cpp), from the
+        // terminal or the view's prompt box; a terminal types no key with ⌘
+        // held, so none goes in where it is off.
+        shortcut: "Ctrl+Meta+R"
+        // As paneHeaderAction: the new value, then the binding again.
+        onTriggered: {
+            _menuPane.terminal.repliesOnly = checked
+            checked = Qt.binding(function() { return _menuRepliesShown })
+        }
+    }
+    // How the focused pane's Chat View looks (Pane > Chat View Look,
+    // TerminalContainer.repliesLook): the pane's own from then on, Settings >
+    // Chat's being the look of a pane that picked none. The one shown stays
+    // ticked, picked again too.
+    readonly property string _menuRepliesLook: !!_menuPane && !!_menuPane.terminal ? _menuPane.terminal.repliesLookShown : ""
+    component RepliesLookAction: Action {
+        required property string look
+        checkable: true
+        checked: _menuRepliesLook === look
+        enabled: !!_menuPane && !!_menuPane.terminal
+        onTriggered: {
+            _menuPane.terminal.repliesLook = look
+            checked = Qt.binding(function() { return _menuRepliesLook === look })
+        }
+    }
+    RepliesLookAction { id: repliesLookOwnAction; look: "crtPlus"; text: qsTr("Standard") }
+    RepliesLookAction { id: repliesLookColorsAction; look: "profileColors"; text: qsTr("Profile Colors") }
+    RepliesLookAction { id: repliesLookFontAction; look: "profileFont"; text: qsTr("Profile Colors and Font") }
+    // The focused pane's replies read aloud as they come while its Chat
+    // View shows (TerminalContainer.repliesAloud), as the view's
+    // speaker button turns it; the switch is the pane's, whatever it shows.
+    readonly property bool _menuRepliesAloud: !!_menuPane && !!_menuPane.terminal && _menuPane.terminal.repliesAloud
+    Action {
+        id: readRepliesAloudAction
+        text: qsTr("Read Chat Aloud")
+        checkable: true
+        checked: _menuRepliesAloud
+        enabled: !!_menuPane && !!_menuPane.terminal && _menuPane.terminal.repliesEligible
+        onTriggered: {
+            _menuPane.terminal.repliesAloud = checked
+            checked = Qt.binding(function() { return _menuRepliesAloud })
+        }
+    }
     // The focused pane's frame back at its profile's Size and Radius
-    // (Settings' for a browser or simulator pane), from ones of its own: a
+    // (Settings' for a browser or simulator pane, and Settings > Chat's for
+    // the frame round the Chat View while it shows), from ones of its own: a
     // tab's only pane's too (SplitPane.hasOwnFrame).
     Action {
         id: resetFrameAction
@@ -1236,6 +1303,12 @@ ApplicationWindow {
         text: qsTr("Reset Pane Name")
         enabled: _menuPaneInSplit && _menuPane.paneName !== ""
         onTriggered: terminalTabs.resetPaneName()
+    }
+    Action {
+        id: clearHistoryAction
+        text: qsTr("Clear History…")
+        enabled: !!(_menuPane && _menuPane.terminal)
+        onTriggered: terminalTabs.clearPaneHistory()
     }
     Action {
         id: paneNoteAction

@@ -2646,11 +2646,14 @@ QtObject {
         var state = {"version": 1, "timestamp": Date.now(), "windows": []}
         for (var i = 0; i < windows.length; i++) {
             var win = windows[i]
-            state.windows.push(win._holdsShellCreation && win._restoringFrom ? win._restoringFrom
-                                                                             : win.captureWindowState())
+            state.windows.push(_buildingFrom(win) || win.captureWindowState())
         }
         return state
     }
+
+    /// The layout a launch restore is still building `win` from, saved as
+    /// its own until it is built (captureAllState); null after.
+    function _buildingFrom(win) { return win._holdsShellCreation && win._restoringFrom ? win._restoringFrom : null }
 
     // Called by C++ (aboutToQuit, and SIGTERM or SIGINT before its quit is asked
     // about) and by closeWindow() for last window.
@@ -2667,10 +2670,12 @@ QtObject {
         _saveAllScrollback()
     }
 
+    /// After the layout is saved: a window saved as the layout it is built
+    /// from (_buildingFrom) does not name its panes by their session ids now.
     function _saveAllScrollback() {
         var dir = scrollbackHelper.scrollbackDir()
         for (var w = 0; w < windows.length; w++) {
-            windows[w].saveAllScrollback(dir)
+            windows[w].saveAllScrollback(dir, !_buildingFrom(windows[w]))
         }
     }
 

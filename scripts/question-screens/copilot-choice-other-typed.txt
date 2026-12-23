@@ -1,0 +1,56 @@
+ [Current]  Sessions   Issues   Pull requests   Gists
+
+╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                                                                                                                            │
+│  ╭─╮╭─╮                             │  Getting started                                                                                                                                     │
+│  ╰─╯╰─╯  Copilot v1.0.129 uses AI.  │  Use the tabs above to explore your sessions and pull requests                                                                                       │
+│  █ ▘▝ █  Check for mistakes.        │  /model — Switch models across providers, or use Copilot Fusion                                                                                      │
+│   ▔▔▔▔                              │                                                                                                                                                      │
+│                                                                                                                                                                                            │
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+ ● MCP Servers reloaded: 2 servers connected
+
+ ❯ [CRT Plus: instruction from the tab that opened this one] UI test, do nothing else: use your ask_user tool once to ask "Which color should the test use?" with choices Red, Green,    10:32
+   Blue and freeform text allowed. After my answer or a cancel, reply only "ok".
+
+ ● Copilot Fusion selected MAI Code 2 Flash because it was the best choice out of the models available in your plan.
+
+ ○ Asking user Which color should the test use?                                                                                                                                            25s
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Copilot needs information.
+ Which color should the test use?
+
+ Color:
+   Red
+   Green
+   Blue
+ ❯ Other (type your answer below)
+
+ ↑/↓ select · enter accept · ctrl+d decline · esc cancel
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ abc
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+Cursor: row 54, column 6

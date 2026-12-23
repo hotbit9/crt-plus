@@ -56,6 +56,14 @@ public:
     /// CRT Plus's own waiting for an answer.
     Q_INVOKABLE bool personIsBusy() const;
 
+    /// While `on`, a native menu opened as a context menu, as Qt opens a
+    /// Menu's popup(), gets none of what AppKit adds to one: AutoFill
+    /// (Contact…, Passwords…, Credit Card…), which it offers over any view
+    /// that takes text, as the view of each of Qt's windows does, and
+    /// Services. For a menu of the app's own choices, opened between
+    /// plainMenus(true) and plainMenus(false); the menu stays so after.
+    Q_INVOKABLE void plainMenus(bool on) const;
+
     /// What shows behind the window's content wherever the content is not
     /// opaque: the desktop behind the window, blurred, dark or light, in
     /// `blurRect` (points from the window's top left, the title bar counted),

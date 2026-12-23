@@ -7,21 +7,22 @@
 
 #import <AppKit/AppKit.h>
 
-#include <QRectF>
+#include <QVariantList>
 
 class QQuickItem;
 
-// Option-dragging a pane's top or bottom edge (SplitPane's heightGrip) from
-// over a native view that covers part of the pane: a browser pane's page
+// Option-dragging a pane's own edges (SplitPane's edgeGrip) from over a
+// native view that covers part of the pane: a browser pane's page
 // (NativeWebView's CRTWebView), a file pane's view (FilePaneView's host).
 // AppKit gives such a view the presses over it before Qt Quick sees them, and
 // Qt's hover need not follow the pointer over it. So the view is told where
-// the halves that have it are (the item's optionGripArea), and there, while
-// Option alone is held and no button is, shows the resize cursor itself and
-// hands the left press with Option alone to Qt's view, its drags and release
-// with it, leaving the keyboard where it is. Right and other buttons, scrolls
-// and gestures stay the view's, as everything is without Option, and
-// everywhere while the area is empty. One CRTOptionGrip per view, which it
+// the quarters that have it are and where the pane is drawn (the item's
+// optionGripAreas), and there, while Option alone is held and no button is,
+// shows the resize cursor for the edge nearest itself, as Qt shows it,
+// and hands the left press with Option alone to Qt's view, its drags and
+// release with it, leaving the keyboard where it is. Right and other buttons,
+// scrolls and gestures stay the view's, as everything is without Option, and
+// everywhere while there are no areas. One CRTOptionGrip per view, which it
 // calls from its hitTest:, mouseDown:, mouseDragged:, mouseUp:,
 // acceptsFirstResponder and viewDidMoveToWindow.
 
@@ -34,10 +35,15 @@ void tellTrackingAreasOfPointer(NSView *view);
 
 /// What a CRTOptionGrip asks of the view it works for.
 @protocol CRTOptionGripView <NSObject>
-/// The item showing the view, null once it is going; the area, in the
-/// item, where Option alone is the scene's (its optionGripArea).
+/// The item showing the view, null once it is going; the areas, in the
+/// item, where Option alone is the scene's (its optionGripAreas): each a
+/// QVariantMap of a "rect" (QRectF), the "pane" (QRectF) where the pane is
+/// drawn, which picks the cursor's ways, 1 up and down, 2 left and right, or
+/// both (SplitPane._gripZone); and its "dragAxes" while pressed: the way its
+/// drag picked once it has, else the cursor's ways where it was pressed, 0
+/// for the others.
 - (QQuickItem *)gripItem;
-- (QRectF)gripArea;
+- (QVariantList)gripAreas;
 /// The view is not hidden, only out of the window (syncNativeFrame).
 - (BOOL)gripOffWindow;
 /// The resize cursor is gone with the pointer at `point`, in Qt's view, over

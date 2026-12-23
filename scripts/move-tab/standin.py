@@ -24,7 +24,9 @@
 # a daemon from before one of them would.
 # What the app says goes into <folder>/log, a line a message.
 # Ends when the app goes, or with STANDIN_STAY set, as the daemon keeps its
-# sessions for the next launch, when <folder>/stop is there.
+# sessions for the next launch, when <folder>/stop is there. The app going with
+# <folder>/restart there ends every session and forgets it, as a daemon started
+# again between two launches does; the file is taken away.
 import errno, fcntl, json, os, pty, selectors, signal, socket, struct, sys, termios, time, uuid
 
 CREATE, CREATE_OK, ATTACH, ATTACH_OK, REPLAY_DATA, REPLAY_END = 0x01, 0x02, 0x03, 0x04, 0x05, 0x06
@@ -412,6 +414,11 @@ try:
                     if what is app:
                         log('app gone'); app = None
                         for s in sessions.values(): s['attached'] = False
+                        if os.path.exists(os.path.join(folder, 'restart')):
+                            os.unlink(os.path.join(folder, 'restart'))
+                            for s in sessions.values(): end(s)
+                            sessions.clear()
+                            log('restarted')
                         running = 'STANDIN_STAY' in os.environ
                     continue
                 what.got += data

@@ -74,7 +74,7 @@ Q_FORWARD_DECLARE_OBJC_CLASS(NSData);
 /// it, so while something is drawn over the item set `frozen`, which shows a
 /// still picture of it in the scene instead. It follows the item's effective
 /// visibility, `nativeOpacity` dims it, and Option alone held over
-/// `optionGripArea` hands the pointer to the scene, as a page does.
+/// `optionGripAreas` hands the pointer to the scene, as a page does.
 ///
 /// Keyboard: the view has the keyboard only while this item has QML active
 /// focus. A click in it emits `pageFocused`; the pane answers with
@@ -135,7 +135,7 @@ class FilePaneView : public QQuickItem
     Q_PROPERTY(bool frozen READ frozen WRITE setFrozen NOTIFY frozenChanged)
     Q_PROPERTY(qreal nativeOpacity READ nativeOpacity WRITE setNativeOpacity NOTIFY nativeOpacityChanged)
     /// Where Option alone is the scene's, in the item (NativeWebView's).
-    Q_PROPERTY(QRectF optionGripArea READ optionGripArea WRITE setOptionGripArea NOTIFY optionGripAreaChanged)
+    Q_PROPERTY(QVariantList optionGripAreas READ optionGripAreas WRITE setOptionGripAreas NOTIFY optionGripAreasChanged)
     /// The native view's corners, cut as the pane's are.
     Q_PROPERTY(qreal cornerRadius READ cornerRadius WRITE setCornerRadius NOTIFY cornerRadiusChanged)
     /// A PDF's page thumbnails beside it (in a pane wide enough).
@@ -212,8 +212,8 @@ public:
     void setFrozen(bool on);
     qreal nativeOpacity() const { return m_nativeOpacity; }
     void setNativeOpacity(qreal opacity);
-    QRectF optionGripArea() const { return m_optionGripArea; }
-    void setOptionGripArea(const QRectF &area);
+    QVariantList optionGripAreas() const { return m_optionGripAreas; }
+    void setOptionGripAreas(const QVariantList &areas);
     qreal cornerRadius() const { return m_cornerRadius; }
     void setCornerRadius(qreal radius);
     bool sidebarShown() const { return m_sidebarShown; }
@@ -256,6 +256,11 @@ public:
     /// The caret to line `line` (1 on) of the text shown, its edits kept: a
     /// path clicked again with a line, in a file this pane already shows.
     Q_INVOKABLE void showLine(int line);
+    /// The caret to the text's place at `scenePos` (the window's scene), as
+    /// a click there puts it: an Option-click, which the pane's edge holds
+    /// until it is known to be no drag (SplitPane's edgeGrip). False where
+    /// no text is shown.
+    Q_INVOKABLE bool placeCaretAt(QPointF scenePos);
     /// JSON or XML, indented; the text unchanged and the bar saying where,
     /// when it does not parse.
     Q_INVOKABLE void formatText();
@@ -405,7 +410,7 @@ signals:
     void appearanceChanged();
     void frozenChanged();
     void nativeOpacityChanged();
-    void optionGripAreaChanged();
+    void optionGripAreasChanged();
     void cornerRadiusChanged();
     void sidebarShownChanged();
     void explorerChanged();
@@ -622,7 +627,7 @@ private:
     CRTFilePaneHost *m_host = nullptr;
     QList<QMetaObject::Connection> m_windowConnections;
     QList<QMetaObject::Connection> m_ancestorConnections;
-    QRectF m_optionGripArea;
+    QVariantList m_optionGripAreas;
     QSizeF m_shownSize;
     qreal m_nativeOpacity = 1;
     qreal m_cornerRadius = 0;

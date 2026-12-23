@@ -40,6 +40,11 @@ Item{
     property int _savedRows: 0          // Saved terminal rows for scrollback restore
     property int _savedCols: 0          // Saved terminal cols for scrollback restore
     property double _attachCreatedAt: 0 // Saved original creation time (UNIX seconds) for restore
+    // The saved scrollback (.enc) this pane's rows were put back from, under
+    // the session id the daemon lost (startSession). It goes only once the
+    // rows are saved under the new id and a layout naming that id is too
+    // (scrollbackSaved): the app ending in between loses nothing.
+    property string _restoredFrom: ""
     property bool sessionSizeActive: true
     property bool backgroundSizeActive: false
     property int windowId: 0
@@ -147,7 +152,7 @@ Item{
         // unconditionally — independent of the daemon push below, which needs a
         // bound session uuid.
         //
-        // This ARMS INJECTION: with it on, a matched box makes KSession send "1"
+        // This ARMS INJECTION: with it on, a matched box makes KSession send Enter
         // into this session's PTY. (It once only logged, hence the old
         // "LOG-ONLY / no input is ever sent" note here, which was left behind when
         // injection landed.) The daemon-side recognizer is the log-only one.
@@ -480,6 +485,8 @@ Item{
             terminalContainer._readGitBranch()
             refreshAiSession()
             offerAiSessionChange()
+            if (aiRunning) questionOnScreen()
+            else questionWaiting = false
 
             // Push composed display title for poll-driven inputs: currentDir,
             // foregroundProcessName, and foregroundProcessLabel have no NOTIFY
@@ -1313,17 +1320,26 @@ Item{
                         terminalContainer._pendingNoteMigrationFrom = terminalContainer._attachSessionId
                     else if (terminalContainer._pendingNoteMigrationFrom.split(",").indexOf(terminalContainer._attachSessionId) < 0)
                         terminalContainer._pendingNoteMigrationFrom += "," + terminalContainer._attachSessionId
-                    // Daemon session gone -- try restoring saved scrollback
-                    var encPath = scrollbackHelper.scrollbackDir() + "/" + terminalContainer._attachSessionId + ".enc"
+                    // Daemon session gone -- try restoring saved scrollback.
+                    // A file whose rows are not put back stays: one that
+                    // could not be read (its key unread or another, the
+                    // file damaged) or with no saved size to put them back
+                    // at. The 7-day cleanup takes it (cleanupStaleFiles).
+                    var encName = terminalContainer._attachSessionId + ".enc"
+                    var encPath = scrollbackHelper.scrollbackDir() + "/" + encName
                     var savedRows = terminalContainer._savedRows
                     var savedCols = terminalContainer._savedCols
-                    if (savedRows > 0 && savedCols > 0) {
-                        var scrollData = scrollbackHelper.loadDecrypted(encPath)
+                    if (scrollbackHelper.fileExists(encPath)) {
+                        var sized = savedRows > 0 && savedCols > 0
+                        var scrollData = sized ? scrollbackHelper.loadDecrypted(encPath) : null
                         if (scrollData && scrollData.byteLength > 0) {
                             ksession.feedScrollback(scrollData, savedRows, savedCols)
+                            terminalContainer._restoredFrom = encPath
+                        } else {
+                            console.warn("Saved history not put back, its file kept: " + encName
+                                         + (sized ? " (could not be read)" : " (no saved size)"))
                         }
                     }
-                    scrollbackHelper.removeFile(encPath)
                     // Daemon restarted between launches: the recreated session
                     // (via CREATE_WITH_SCROLLBACK) must keep its ORIGINAL creation
                     // time so ordering and uptime reflect true age, not now. 0
@@ -1332,9 +1348,15 @@ Item{
                         ksession.setRestoreCreatedAt(terminalContainer._attachCreatedAt)
                     _startShellWhenAllowed()
                 } else {
-                    // Daemon alive -- clean up stale scrollback file
-                    var cleanPath = scrollbackHelper.scrollbackDir() + "/" + terminalContainer._attachSessionId + ".enc"
-                    scrollbackHelper.removeFile(cleanPath)
+                    // Daemon alive. Its replay can begin after what the .enc
+                    // holds: when it was started again since, the .enc's rows
+                    // went back into the pane alone, and its ring keeps 8 MB.
+                    // Those rows go before the replay; the file stays until the
+                    // next save writes it over, so a quit before then keeps them.
+                    var keptPath = scrollbackHelper.scrollbackDir() + "/" + terminalContainer._attachSessionId + ".enc"
+                    var keptData = scrollbackHelper.loadDecrypted(keptPath)
+                    if (keptData && keptData.byteLength > 0)
+                        ksession.keepOlderScrollback(keptData)
                 }
             } else {
                 _startShellWhenAllowed()
@@ -1683,9 +1705,9 @@ Item{
                            (y - cc.height * (1+distortion) * distortion) * (kterminal.totalHeight))
         }
     }
-    /// A left-button press with Option alone on the lower or upper half of
-    /// the pane, which the pane held until it knew it was no drag of an edge
-    /// (SplitPane heightGrip), given now as the mouse area above would have
+    /// A left-button press with Option alone on a quarter of the pane, which
+    /// the pane held until it knew it was no drag of an edge (SplitPane
+    /// edgeGrip), given now as the mouse area above would have
     /// had it: `kind` "press", "doubleClick", "move" or "release", at `point`
     /// in this item. A press is given as the click ends, so an Option-click
     /// moves the shell's cursor (TerminalDisplay) on the release.
@@ -2134,9 +2156,69 @@ Item{
     function captureScrollback() { return ksession.captureScrollback() }
     function captureRenderedScrollbackForPersist() { return ksession.captureRenderedScrollbackForPersist() }
     function screenLines() { return ksession.screenLines() }
+    /// The screen with its faint and reverse text and the cursor
+    /// (KSession::styledScreen): for reading the draft in an AI tool's prompt.
+    function styledScreen() { return ksession.styledScreen() }
+    /// Whether a question of the program's, a list of options to choose
+    /// from, waits on the screen (KSession::questionOnScreen).
+    function questionOnScreen() {
+        var asked = ksession.questionOnScreen()
+        questionWaiting = aiRunning && asked
+        return asked
+    }
+    /// That question as a person is shown it to answer it
+    /// (KSession::questionAsked).
+    function questionAsked() {
+        var question = ksession.questionAsked()
+        questionWaiting = aiRunning && !!question.asked
+        return question
+    }
+    /// Whether a question of the AI tool here waits, as the last read of the
+    /// screen found: by questionOnScreen() or questionAsked(), and on the
+    /// poll below while one runs, so that the window bar's count of the
+    /// tools that need the person has it with no view of the pane open.
+    property bool questionWaiting: false
+    /// The key Up or Down sends as the program asked (KSession::arrowKey).
+    function arrowKey(up) { return ksession.arrowKey(up) }
+    /// Keys answering that question (KSession::sendQuestionKeys): false when
+    /// not sent.
+    function sendQuestionKeys(keys) {
+        if (!ksession.sendQuestionKeys(keys)) return false
+        terminalContainer.typedInto = true
+        return true
+    }
     function screenColumns() { return ksession.screenColumns() }
-    function scrollbackDirty() { return ksession.scrollbackDirty() }
+    // Rows put back from a saved scrollback are not the session's output,
+    // which alone marks it unsaved (Session::feedRenderedScrollback marks
+    // nothing): they count as unsaved until saved under its id
+    // (scrollbackSaved), so that the first layout naming that id comes with
+    // its file even before the shell prints anything.
+    function scrollbackDirty() { return ksession.scrollbackDirty() || _restoredFrom !== "" }
     function clearScrollbackDirty() { ksession.clearScrollbackDirty() }
+    /// Clear History: the lines above the screen go, with every copy a
+    /// relaunch or an attach would bring back: the daemon's (which must be
+    /// able to clear it, canClearHistory) and the saved files. The screen
+    /// stays and the program goes on. False, changing nothing, when it cannot.
+    function canClearHistory() { return ksession.canClearHistory() }
+    function clearHistory() {
+        if (!ksession.clearHistoryKeepingScreen()) return false
+        var dir = scrollbackHelper.scrollbackDir()
+        for (var path of [ksession.sessionId !== "" ? dir + "/" + ksession.sessionId + ".enc" : "", _restoredFrom])
+            if (path !== "" && scrollbackHelper.fileExists(path)) scrollbackHelper.removeFile(path)
+        _restoredFrom = ""
+        return true
+    }
+    /// After a save of the session state whose layout names the pane by its
+    /// session id now (TerminalTabs._saveScrollbackForPane), the scrollback
+    /// saved to `dir`: once there is a file of that id, the rows put back are
+    /// in it, and the one they came from can go.
+    function scrollbackSaved(dir) {
+        if (_restoredFrom === "" || ksession.sessionId === "") return
+        var path = dir + "/" + ksession.sessionId + ".enc"
+        if (path === _restoredFrom || !scrollbackHelper.fileExists(path)) return
+        scrollbackHelper.removeFile(_restoredFrom)
+        _restoredFrom = ""
+    }
     // The attention badge of its pane, as a count: for remote clients, which are
     // told whether there is one (KSession::setAttentionFlagged), and for aiWentOn.
     // Told again as the terminal moves to another pane, which raises no badge.
@@ -2344,9 +2426,15 @@ Item{
             var editor = profileSettings.remoteEditorCommand || "vim"
             ksession.sendText(editor + " +" + fi.line + " " + _shellQuotePath(fi.path) + "\n")
         } else {
-            var localEditor = profileSettings.remoteEditorCommand || "vim"
-            openInSplitRequested({ shellCommand: localEditor, shellArgs: ["+" + fi.line, _pathArgument(fi.path)], splitOrientation: splitDir })
+            openFileInSplit(fi.path, fi.line, splitDir)
         }
+    }
+
+    // Opens the file `path` on this Mac at `line` in a new split pane, in the
+    // profile's editor: Open File in New Pane, here and in the Chat View.
+    function openFileInSplit(path, line, orientation) {
+        var localEditor = profileSettings.remoteEditorCommand || "vim"
+        openInSplitRequested({ shellCommand: localEditor, shellArgs: ["+" + line, _pathArgument(path)], splitOrientation: orientation })
     }
 
     function actionOpenFolder(folderPath) {

@@ -6,6 +6,7 @@
 
 #include "dashboardview.h"
 
+#include <QCoreApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPointer>
@@ -57,6 +58,12 @@ static WKContentWorld *scriptWorld()
 {
     if (owner)
         owner->nativeAsked(message);
+}
+
+- (void)goToPane:(NSMenuItem *)item
+{
+    if (owner && [item.representedObject isKindOfClass:[NSString class]])
+        owner->nativeGo(QString::fromNSString(item.representedObject));
 }
 @end
 
@@ -331,8 +338,68 @@ void DashboardView::nativeAsked(WKScriptMessage *message)
             return;
         request.insert(QStringLiteral("id"), id);
         request.insert(QStringLiteral("text"), text);
+    } else if (what == QLatin1String("menu")) {
+        showMenu(id, page.value(QStringLiteral("editable")).toBool(), page.value(QStringLiteral("selected")).toBool(),
+                 page.value(QStringLiteral("x")).toDouble(), page.value(QStringLiteral("y")).toDouble());
+        return;
     } else if (what != QLatin1String("unpick")) {
         return;
     }
     emit asked(request);
+}
+
+void DashboardView::nativeGo(const QString &paneId)
+{
+    // The model may have changed while the menu was open.
+    if (m_ids.contains(paneId))
+        emit asked({{QStringLiteral("do"), QStringLiteral("go")}, {QStringLiteral("id"), paneId}});
+}
+
+// The app's menu where the page had a right click or a Control-click, at (x, y)
+// in its CSS pixels: the page keeps WebKit's own from showing (dashboard.js),
+// whose Reload, AutoFill and the rest are of no use here. Go to This Pane over
+// one of the model's cards, as the details' button; Copy over text picked, and
+// in the prompt box Cut, Copy and Paste, sent to the view as its Edit menu
+// sends them. None of them: no menu.
+void DashboardView::showMenu(const QString &paneId, bool editable, bool selected, qreal x, qreal y)
+{
+    @autoreleasepool {
+        WKWebView *view = webView();
+        NSMenu *menu = [[[NSMenu alloc] initWithTitle:@""] autorelease];
+        menu.autoenablesItems = NO;
+        const auto add = [menu](const char *title, SEL action, NSObject *target, bool enabled) {
+            NSMenuItem *item = [menu addItemWithTitle:QCoreApplication::translate("DashboardView", title).toNSString()
+                                               action:action keyEquivalent:@""];
+            item.target = target;
+            item.enabled = enabled;
+            return item;
+        };
+        if (m_ids.contains(paneId))
+            add(QT_TRANSLATE_NOOP("DashboardView", "Go to This Pane"), @selector(goToPane:), m_delegate, true)
+                .representedObject = paneId.toNSString();
+        if (editable || selected) {
+            if (menu.numberOfItems)
+                [menu addItem:[NSMenuItem separatorItem]];
+            if (editable)
+                add(QT_TRANSLATE_NOOP("DashboardView", "Cut"), @selector(cut:), view, selected);
+            add(QT_TRANSLATE_NOOP("DashboardView", "Copy"), @selector(copy:), view, selected);
+            if (editable)
+                add(QT_TRANSLATE_NOOP("DashboardView", "Paste"), @selector(paste:), view,
+                    [NSPasteboard.generalPasteboard canReadObjectForClasses:@[NSString.class] options:nil]);
+        }
+        if (!menu.numberOfItems || !view.window)
+            return;
+        const CGFloat zoom = view.pageZoom > 0 ? view.pageZoom : 1;
+        const NSPoint at = NSMakePoint(x * zoom, view.flipped ? y * zoom : NSHeight(view.bounds) - y * zoom);
+        // After the page's message is handled, not inside it: the menu runs its
+        // own loop until the person is done with it. The menu, the view and the
+        // delegate, targets its items do not keep, are kept as long, should the
+        // Dashboard go meanwhile; the delegate's owner is cleared then.
+        CRTDashboardDelegate *delegate = [m_delegate retain];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (view.window)
+                [menu popUpMenuPositioningItem:nil atLocation:at inView:view];
+            [delegate release];
+        });
+    }
 }

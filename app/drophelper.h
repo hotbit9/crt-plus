@@ -10,9 +10,10 @@
 
 /// Files from a drag that brings no file path: a picture alone (an image
 /// dragged out of a browser), or a promise to write the file once it is
-/// dropped (the screenshot thumbnail, Photos, Mail). Each is written to a new
-/// folder of its own in the temporary folder, and its path handed back, so a
-/// terminal can type it as it types a dragged file's path.
+/// dropped (the screenshot thumbnail, Photos, Mail); and a picture pasted.
+/// Each is written to a new folder of its own in the temporary folder, only
+/// the person's, and its path handed back, so a terminal can type it as it
+/// types a dragged file's path.
 class DropHelper : public QObject {
     Q_OBJECT
 public:
@@ -24,6 +25,16 @@ public:
     /// for a picture and later for promised files. Returns 0 when there is
     /// nothing to write.
     Q_INVOKABLE int receiveDroppedFiles();
+
+    /// A picture alone on the clipboard (a screenshot copied, an image copied
+    /// out of a browser), written as a dropped one is; its path. "" when the
+    /// clipboard holds text, which goes in as text, or no picture, or it could
+    /// not be written.
+    Q_INVOKABLE QString writePastedPicture();
+
+    /// Whether `path` is a file of a picture an AI tool takes as one: PNG,
+    /// JPEG, GIF or WebP, by its name.
+    Q_INVOKABLE bool isPicture(const QString &path) const;
 
 signals:
     /// The files of request `id`, written; `paths` is empty when none could be.

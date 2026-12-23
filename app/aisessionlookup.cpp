@@ -23,6 +23,7 @@
 #include <QDate>
 #include <QDateTime>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -62,9 +63,12 @@
 //                ~/.gemini/antigravity-cli/presence/<id>.lock open once the
 //                first message is sent. The file stays after it exits, so only
 //                a file held open counts.
-// A Codex session the CLI runs in its shared background server
-// (codex app-server) belongs to that server's process, not to the terminal's,
-// and is not found.
+// A Codex CLI that runs its sessions in the shared background server
+// ("codex app-server", measured with the CLI 0.172 on the server 0.179) holds
+// nothing of them: the server holds the lock and the session file, and none
+// of the files it or the CLI writes was found to say which of its clients a
+// session is for. Such a session is told by its session file instead
+// (codexServerSession()).
 
 namespace {
 
@@ -420,20 +424,183 @@ QString codexRolloutFile(const QString &id)
     return QString();
 }
 
-// The folder the Codex session file `path` of session `id` records, from its
-// first line: {"type":"session_meta","payload":{"id":..., "cwd":...}}.
-QString codexRolloutFolder(const QString &path, const QString &id)
+// What the Codex session file `path` of session `id` says of it on its first
+// line, {"type":"session_meta","payload":{"id":..., "cwd":..., ...}}: that
+// payload, or an empty object when the line is not that session's.
+QJsonObject codexRolloutMeta(const QString &path, const QString &id)
 {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly))
-        return QString();
+        return {};
     const QJsonObject record = QJsonDocument::fromJson(file.readLine(kMaxRolloutHeaderBytes)).object();
     if (record.value(QStringLiteral("type")).toString() != QLatin1String("session_meta"))
-        return QString();
+        return {};
     const QJsonObject payload = record.value(QStringLiteral("payload")).toObject();
     if (payload.value(QStringLiteral("id")).toString() != id)
+        return {};
+    return payload;
+}
+
+// The folder the Codex session file `path` of session `id` records.
+QString codexRolloutFolder(const QString &path, const QString &id)
+{
+    return codexRolloutMeta(path, id).value(QStringLiteral("cwd")).toString();
+}
+
+// A process named "codex" of the person's, outside the group looked at.
+struct CodexProcess {
+    pid_t pid;
+    quint64 startUsec;  // 0 when unknown
+    QString cwd;        // empty when unknown
+};
+
+// The person's processes named "codex" outside `group`: the shared servers
+// ("codex app-server ...") in `servers`, the others in `others` but for those
+// a process of the group or a server started, which are helpers of theirs,
+// not a CLI the person runs. Named so by their executable, not by their first
+// argument, as Codex's native one is, also when its npm script runs it.
+void codexProcessesOutside(const std::vector<GroupProcess> &group, std::vector<pid_t> &servers,
+                           std::vector<CodexProcess> &others)
+{
+    const int bytes = proc_listpids(PROC_ALL_PIDS, 0, nullptr, 0);
+    if (bytes <= 0)
+        return;
+    // Room for a few started between the two calls.
+    std::vector<pid_t> pids(size_t(bytes) / sizeof(pid_t) + 64);
+    const int got = proc_listpids(PROC_ALL_PIDS, 0, pids.data(), int(pids.size() * sizeof(pid_t)));
+    const int count = got > 0 ? std::min(got / int(sizeof(pid_t)), int(pids.size())) : 0;
+
+    QSet<pid_t> inGroup;
+    for (const GroupProcess &process : group)
+        inGroup.insert(process.pid);
+    const uid_t me = getuid();
+    std::vector<std::pair<CodexProcess, pid_t>> clients;  // with its parent
+    for (int i = 0; i < count; ++i) {
+        const pid_t pid = pids[i];
+        if (pid <= 0 || inGroup.contains(pid))
+            continue;
+        struct proc_bsdinfo info;
+        if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof(info)) != int(sizeof(info)))
+            continue;
+        // pbi_comm need not end in a NUL.
+        if (info.pbi_uid != me
+                || QByteArray(info.pbi_comm, qstrnlen(info.pbi_comm, sizeof(info.pbi_comm))) != "codex")
+            continue;
+        if (processArguments(pid).value(1) == QLatin1String("app-server")) {
+            servers.push_back(pid);
+            continue;
+        }
+        const quint64 start = quint64(info.pbi_start_tvsec) * 1000000ULL + quint64(info.pbi_start_tvusec);
+        clients.push_back({{pid, start, processCwd(pid)}, pid_t(info.pbi_ppid)});
+    }
+    for (const auto &client : clients) {
+        if (!inGroup.contains(client.second)
+                && std::find(servers.begin(), servers.end(), client.second) == servers.end())
+            others.push_back(client.first);
+    }
+}
+
+// The session that "codex resume <id>" in `arguments` names, if any.
+QString codexResumedId(const QStringList &arguments)
+{
+    const qsizetype resume = arguments.indexOf(QLatin1String("resume"), 1);
+    if (resume < 0)
         return QString();
-    return payload.value(QStringLiteral("cwd")).toString();
+    for (qsizetype i = resume + 1; i < arguments.size(); ++i) {
+        if (isUuid(arguments.at(i)))
+            return arguments.at(i);
+    }
+    return QString();
+}
+
+// The session of a Codex CLI in `group` that the shared server runs for it,
+// or an empty map. Of the sessions a server holds the lock of, one is the
+// CLI's when its command line resumes it by its ID; or when its session file
+// says it is a session the person started in a CLI ("codex-tui", not a
+// subagent's, the desktop app's, nor one another program started through the
+// server), in the CLI's folder, and its lock was made after the CLI started,
+// with no other Codex process in that folder started by then: any such one
+// could have made it as well, and is not told from this one. Of several,
+// the one whose lock was made last, which the CLI went to last (/new,
+// /resume). A session is found only once its file is written, with its first
+// message, as before it there is nothing to tell it by, nor to read.
+QVariantMap codexServerSession(const std::vector<GroupProcess> &group)
+{
+    if (group.empty())
+        return {};
+    const QString locks = QFileInfo(QDir::homePath() + QStringLiteral("/.codex/thread-writer-locks"))
+                              .canonicalFilePath();
+    if (locks.isEmpty())
+        return {};
+    std::vector<pid_t> servers;
+    std::vector<CodexProcess> others;
+    codexProcessesOutside(group, servers, others);
+    if (servers.empty())
+        return {};
+
+    // The CLI is the group's oldest process, as in heldSession(); its folder
+    // is the kernel's, with no link in it.
+    const GroupProcess &cli = group.front();
+    const QString cliFolder = processCwd(cli.pid);
+    QString resumed;
+    for (const GroupProcess &process : group) {
+        resumed = codexResumedId(processArguments(process.pid));
+        if (!resumed.isEmpty())
+            break;
+    }
+    if (cliFolder.isEmpty() && resumed.isEmpty())
+        return {};
+
+    QString foundId, foundFolder;
+    QDateTime foundBorn;
+    for (const pid_t server : servers) {
+        for (const QString &file : openFilesIn(server, locks)) {
+            const QString id = idOfLockFile(file);
+            if (id.isEmpty())
+                continue;
+            const QFileInfo lock(locks + QLatin1Char('/') + file);
+            const QDateTime born = lock.birthTime().isValid() ? lock.birthTime() : lock.lastModified();
+            if (!born.isValid())
+                continue;
+            // What the process list tells first, then the session file, which
+            // a server running many sessions makes many of.
+            if (id != resumed) {
+                const quint64 bornUsec = quint64(born.toMSecsSinceEpoch()) * 1000ULL;
+                if (cliFolder.isEmpty() || cli.startUsec == 0 || bornUsec < cli.startUsec)
+                    continue;
+                // Another one in the CLI's folder, or one whose folder or start
+                // cannot be read, started by then.
+                const bool another = std::any_of(others.begin(), others.end(), [&](const CodexProcess &other) {
+                    return other.startUsec <= bornUsec && (other.cwd.isEmpty() || other.cwd == cliFolder);
+                });
+                if (another)
+                    continue;
+            }
+            const QString rollout = codexRolloutFile(id);
+            if (rollout.isEmpty())
+                continue;
+            const QJsonObject meta = codexRolloutMeta(rollout, id);
+            const QString folder = meta.value(QStringLiteral("cwd")).toString();
+            if (id != resumed) {
+                const QString realFolder = QFileInfo(folder).canonicalFilePath();
+                const QString threadSource = meta.value(QStringLiteral("thread_source")).toString();
+                if (meta.value(QStringLiteral("originator")).toString() != QLatin1String("codex-tui")
+                        || (!threadSource.isEmpty() && threadSource != QLatin1String("user"))
+                        || meta.value(QStringLiteral("source")).isObject()  // {"subagent": ...}
+                        || (realFolder.isEmpty() ? folder : realFolder) != cliFolder)
+                    continue;
+            }
+            if (foundId.isEmpty() || born > foundBorn) {
+                foundId = id;
+                foundFolder = folder;
+                foundBorn = born;
+            }
+        }
+    }
+    if (foundId.isEmpty())
+        return {};
+    return sessionMap(QStringLiteral("codex"), foundId, foundFolder.isEmpty() ? cliFolder : foundFolder,
+                      resumeCommandOf(QStringLiteral("codex"), foundId));
 }
 
 QVariantMap codexSession(const std::vector<GroupProcess> &group)
@@ -441,7 +608,7 @@ QVariantMap codexSession(const std::vector<GroupProcess> &group)
     const HeldSession held = heldSession(group, QStringLiteral(".codex/thread-writer-locks"),
                                          [](const QString &file, pid_t) { return idOfLockFile(file); });
     if (held.id.isEmpty())
-        return {};
+        return codexServerSession(group);
     const QString rollout = codexRolloutFile(held.id);
     QString folder = rollout.isEmpty() ? QString() : codexRolloutFolder(rollout, held.id);
     if (folder.isEmpty())
@@ -963,22 +1130,47 @@ bool AiSessionLookup::writeSaved()
 //                "stop_sequence", "refusal") when it was done. A user record
 //                with no origin whose text starts "[Request interrupted" says
 //                the person stopped the turn. Records of the tools it runs as
-//                agents of its own are isSidechain.
-//   Codex        its rollout file (codexRolloutFile). The prompt is the
+//                agents of its own are isSidechain. A user record of another
+//                origin ("task-notification": a task it left running ended;
+//                "peer": another agent's message) wakes it after it answered:
+//                it answers that too, in the same turn. A prompt sent while
+//                it works waits in its queue: a "queue-operation" record
+//                "enqueue" with its words (with none while it compacts: its
+//                prompt's record, at the end of the compact, names it by
+//                "sentAtMs", the enqueue's time), then "dequeue" (the first one
+//                waiting, as a turn ends, its "user" record next) or "remove"
+//                with the same words (taken in between two of its calls, an
+//                "attachment" record "queued_command" next, with the words as
+//                its "prompt" and the origin "human"); "popAll" as the person
+//                takes them all back to edit. Its own notes wait there too.
+//                From 2.1.296 on (to 2.1.353, measured) a record of its
+//                model's says "thinkingDisplay": "updates": its reasoning
+//                comes as empty "thinking" blocks, and its notes to the
+//                person as thinking blocks with words, drawn on its screen as
+//                text is (often its answer to a prompt taken in while it
+//                works). Another display ("summarized", with
+//                showThinkingSummaries) puts a summary of its reasoning there.
+//   Codex      its rollout file (codexRolloutFile). The prompt is the
 //                "user" message whose content_item_metadata gives it the
 //                provenance "user" (AGENTS.md comes as a user message too);
 //                the answer is task_complete's last_agent_message, or a
 //                message in the phase "final_answer", what it says on the way
 //                a message in the phase "commentary"; turn_aborted ends a
-//                turn stopped. token_count events carry the session's running
-//                totals and its context window. Edits are patches inside the
-//                input of its tool calls.
+//                turn stopped. A turn begins with task_started, its prompt
+//                after it; a prompt sent while it works (0.179) comes inside
+//                the turn, after a tool's output, with none before it: the
+//                first commentary after it answers it. last_agent_message is
+//                the final_answer's text again, without the tags of
+//                directives it may end with. token_count events carry the
+//                session's running totals and its context window. Edits are
+//                patches inside the input of its tool calls.
 //   Copilot CLI  ~/.copilot/session-state/<id>/events.jsonl: user.message,
 //                assistant.message, its answer in the phase "final_answer",
 //                one that calls tools with toolRequests (assistant.turn_end
 //                follows each, not only the last); abort, the person stopped
-//                the turn; and session.usage_record for each call of its
-//                model, with the most its prompt may hold.
+//                the turn; session.usage_record for each call of its model,
+//                with the most its prompt may hold; and system.notification,
+//                a shell it left running ended, which it answers too.
 //   Antigravity  ~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/
 //                transcript.jsonl: USER_INPUT, the prompt inside
 //                <USER_REQUEST>; PLANNER_RESPONSE, its words, tokens and
@@ -993,10 +1185,115 @@ constexpr qint64 kTurnMaxBytes = 32 * 1024 * 1024;
 // The longest prompt, answer or note given, and the most files.
 constexpr qsizetype kTurnTextMax = 4000;
 constexpr qsizetype kTurnFilesMax = 40;
+// The most turns readTurns() gives before the last, and the longest prompt or
+// answer in them: a view of the turns shows an answer whole, as far as it can.
+constexpr qsizetype kTurnsEarlierMax = 50;
+constexpr qsizetype kTurnsTextMax = 20000;
+// The most replies kept of a turn, the last ones (57 measured in one turn of
+// Claude Code's woken again and again by its tasks).
+constexpr qsizetype kTurnRepliesMax = 100;
+// The most prompts given as waiting in a tool's queue, the first ones.
+constexpr qsizetype kTurnQueuedMax = 20;
+// The most slash commands kept, the last ones, and the longest of what one
+// wrote back.
+constexpr qsizetype kTurnCommandsMax = 20;
+constexpr qsizetype kTurnCommandOutputMax = 4000;
 
 struct Turn {
+    // Where the record being read starts in the file, in bytes; and the time
+    // it gives, as written (lineTime() reads it).
+    qint64 lineAt = -1;
+    QString lineStamp;
     bool hasPrompt = false;
     QString prompt;
+    // Where the turn's prompt is in the file, and its time (ms since the
+    // epoch, -1 for a record that gives none); and whether the turn has
+    // ended: answered, or stopped.
+    qint64 at = -1;
+    qint64 when = -1;
+    bool ended = false;
+    // Of Claude Code's record of the person's that began the turn: the uuid
+    // of the record before it in the conversation ("parentUuid"), and its
+    // place among the turns ("turnPosition", not written by older versions);
+    // and whether anything of the model's has been written since.
+    QString promptParent;
+    QJsonObject promptPlace;
+    bool begun = false;
+    // The person's prompts the tool gave back unanswered, and so never took
+    // (retake(), takenBack): where each was in the file, its time and words.
+    struct Withdrawn {
+        qint64 at;
+        qint64 when;
+        QString prompt;
+    };
+    QList<Withdrawn> withdrawn;
+    // Where the person's prompts are in the file that the app saw given back
+    // before the file could tell (AiSessionLookup::takeBackPrompt), read as
+    // never sent; and the last of them read, held until what comes after it
+    // says whether the tool took it after all (takeHeld(), dropHeld()).
+    QList<qint64> takenBack;
+    struct Held {
+        qint64 at;
+        qint64 when;
+        QString prompt;
+        QString parent;
+        QJsonObject place;
+    };
+    bool holding = false;
+    Held held;
+    // The turn's replies, the oldest first, each named by where it is in the
+    // file. More than one when something came in the background after the
+    // tool answered (`woken`, until its next reply), which it answered too;
+    // each such reply says so.
+    struct Reply {
+        qint64 at;
+        qint64 when;
+        QString text;
+        bool woken;
+    };
+    QList<Reply> replies;
+    bool woken = false;
+    // The turn's prompt was taken in while the tool worked, and the tool has
+    // said nothing since: the first words it says, also on its way, answer it
+    // (answerMidTurn()).
+    bool awaitsAnswer = false;
+    // When something woke the tool after the turn had ended, the first time
+    // since it did (-1 for none): it works again from then, with no prompt,
+    // and maybe a while with no word either (Claude Code over its tools).
+    qint64 wokenWhen = -1;
+    // The turns before it, the oldest first: up to kTurnsEarlierMax.
+    struct Past {
+        qint64 at;
+        qint64 when;
+        QString prompt;
+        QList<Reply> replies;
+        bool ended;
+    };
+    QList<Past> earlier;
+    // What waits in the tool's queue as the file ends, the first first: the
+    // words of each, as the person's prompts and the tool's own notes went
+    // in, and when it went in (ms since the epoch, -1 for none). Of the file,
+    // not of a turn: begin() keeps it.
+    struct Waiting {
+        QString words;
+        qint64 since;
+    };
+    QList<Waiting> queued;
+    // A "dequeue" read whose record of what it took has not come yet: it
+    // names none itself (takeDequeued()).
+    bool dequeued = false;
+    // Claude Code's slash commands that it ran itself, not its model, the
+    // last kTurnCommandsMax: where each is in the file and its time, its line
+    // as given, and what it wrote back once it did, `outAt` where (-1
+    // before). Of the file too.
+    struct Command {
+        qint64 at;
+        qint64 when;
+        QString line;
+        QString output;
+        qint64 outAt;
+    };
+    QList<Command> commands;
     // The tool's last answer: the one of the turn before until this turn
     // gives its own. And what it said last on its way to it, while the turn
     // goes on: words that came with a call of a tool, or that the tool marks
@@ -1012,10 +1309,61 @@ struct Turn {
     // The files, the last touched last: path, edited.
     QList<QPair<QString, bool>> files;
 
+    // The time of the record being read, in ms since the epoch: -1 when it
+    // gives none.
+    qint64 lineTime() const
+    {
+        const QDateTime time = QDateTime::fromString(lineStamp, Qt::ISODateWithMs);
+        return time.isValid() ? time.toMSecsSinceEpoch() : -1;
+    }
+    // What the dequeue read last took, as the record after it names it: one
+    // of its words, else the one that went in when it says it was sent
+    // (another agent's message, which it words its own way); the first
+    // waiting with neither, or with no record after it. Not always the
+    // first: Claude Code was measured to take a note of its own that went in
+    // after another before it, the other taken later ("remove"), which taking
+    // the first would have left waiting here for good, the person's next
+    // prompt with it once that was taken in its place.
+    void takeDequeued(const QString &words, qint64 sentAt)
+    {
+        if (!dequeued)
+            return;
+        dequeued = false;
+        if (queued.isEmpty())
+            return;
+        const QString named = words.trimmed();
+        qsizetype taken = -1;
+        for (qsizetype i = 0; i < queued.size() && taken < 0 && !named.isEmpty(); i++)
+            if (queued.at(i).words.trimmed() == named)
+                taken = i;
+        for (qsizetype i = 0; i < queued.size() && taken < 0 && sentAt > 0; i++)
+            if (queued.at(i).since == sentAt)
+                taken = i;
+        queued.removeAt(qMax<qsizetype>(0, taken));
+    }
     void begin(const QString &text)
     {
+        beginAt(text, lineAt, lineTime());
+    }
+    void beginAt(const QString &text, qint64 promptAt, qint64 promptWhen)
+    {
+        if (hasPrompt) {
+            earlier.append({at, when, prompt, replies, ended});
+            if (earlier.size() > kTurnsEarlierMax)
+                earlier.removeFirst();
+        }
         hasPrompt = true;
         prompt = text.trimmed();
+        at = promptAt;
+        when = promptWhen;
+        ended = false;
+        promptParent.clear();
+        promptPlace = QJsonObject();
+        begun = false;
+        replies.clear();
+        woken = false;
+        awaitsAnswer = false;
+        wokenWhen = -1;
         note.clear();
         calls.clear();
         read = written = 0;
@@ -1039,6 +1387,24 @@ struct Turn {
         }
         files.append({path, edited});
     }
+    void command(const QString &line)
+    {
+        if (line.isEmpty())
+            return;
+        commands.append({lineAt, lineTime(), line, QString(), -1});
+        if (commands.size() > kTurnCommandsMax)
+            commands.removeFirst();
+    }
+    // What the last command wrote back: its own, once, the next of its kind
+    // in the file, which a command run while the model works can leave a
+    // while for (a dialog of its own, closed later).
+    void commandSaid(const QString &text)
+    {
+        if (commands.isEmpty() || commands.last().outAt >= 0)
+            return;
+        commands.last().output = text.left(kTurnCommandOutputMax);
+        commands.last().outAt = lineAt;
+    }
     void call(const QString &id, qint64 in, qint64 out)
     {
         calls.insert(id, {in, out});
@@ -1049,10 +1415,120 @@ struct Turn {
             return;
         if (final) {
             answer = text;
+            replies.append({lineAt, lineTime(), text, woken && !replies.isEmpty()});
+            if (replies.size() > kTurnRepliesMax)
+                replies.removeFirst();
+            woken = false;
+            awaitsAnswer = false;
+            wokenWhen = -1;
             note.clear();
+            ended = true;
         } else {
+            // Words on its way: the turn goes on, also after it seemed to
+            // have ended.
             note = text;
+            ended = false;
         }
+    }
+    // The first words after a prompt taken in while the tool works: its
+    // reply, the turn going on, not a note that the next one replaces.
+    void answerMidTurn(const QString &text)
+    {
+        if (text.isEmpty())
+            return;
+        answer = text;
+        replies.append({lineAt, lineTime(), text, false});
+        if (replies.size() > kTurnRepliesMax)
+            replies.removeFirst();
+        woken = false;
+        awaitsAnswer = false;
+        note.clear();
+    }
+    // The turn's last reply given again as the turn ends: in its place, as
+    // the same reply, or the turn's reply when it has none.
+    void restate(const QString &text)
+    {
+        if (text.isEmpty())
+            return;
+        if (replies.isEmpty()) {
+            say(text, true);
+            return;
+        }
+        replies.last().text = answer = text;
+        note.clear();
+        ended = true;
+        wokenWhen = -1;
+    }
+    // The turn has ended with nothing more to say: done, or stopped by the
+    // person.
+    void stop()
+    {
+        note.clear();
+        ended = true;
+        awaitsAnswer = false;
+        wokenWhen = -1;
+    }
+    // Whether the person's prompt read now, of `parent` and `place`, is one
+    // the tool gave back that is sent again, edited or not, in place of the
+    // turn's: Claude Code puts a prompt stopped before it wrote anything for
+    // it back into its own prompt, writing nothing, and the next one sent goes
+    // where that one was, of the same parent and place; the first of a
+    // conversation, of the same place, its parent the last record of the one
+    // given back (measured, 2.1.354). A prompt taken from its queue, or sent
+    // right after another, has the one before as its parent, and a place of
+    // its own.
+    bool givesAgain(const QString &parent, const QJsonObject &place) const
+    {
+        return hasPrompt && !ended && !begun && !awaitsAnswer
+               && ((!parent.isEmpty() && parent == promptParent) || (!place.isEmpty() && place == promptPlace));
+    }
+    // The prompt sent again in place of the turn's.
+    void retake(const QString &text)
+    {
+        withdrawn.append({at, when, prompt});
+        if (withdrawn.size() > kTurnsEarlierMax)
+            withdrawn.removeFirst();
+        prompt = text.trimmed();
+        at = lineAt;
+        when = lineTime();
+    }
+    // The person's prompt read now is one the app saw given back
+    // (takenBack): no turn of its own unless what comes next says so.
+    void hold(const QString &text, const QString &parent, const QJsonObject &place)
+    {
+        holding = true;
+        held = {lineAt, lineTime(), text.trimmed(), parent, place};
+    }
+    // The tool took the prompt held after all: it wrote something of its
+    // model's, or was stopped, in its turn. Seen given back by mistake (the
+    // same words typed into the tool's prompt while it worked).
+    void takeHeld()
+    {
+        if (!holding)
+            return;
+        holding = false;
+        beginAt(held.prompt, held.at, held.when);
+        promptParent = held.parent;
+        promptPlace = held.place;
+    }
+    // Another prompt of the person's, or the end of what is read, before any
+    // of that: the one held was given back.
+    void dropHeld()
+    {
+        if (!holding)
+            return;
+        holding = false;
+        withdrawn.append({held.at, held.when, held.prompt});
+        if (withdrawn.size() > kTurnsEarlierMax)
+            withdrawn.removeFirst();
+    }
+    // Something not of the person's came in: a task of the tool's that ended
+    // in the background, another agent's message.
+    void wake()
+    {
+        if (ended && wokenWhen < 0)
+            wokenWhen = lineTime();
+        woken = true;
     }
 };
 
@@ -1077,6 +1553,36 @@ qint64 number(const QJsonObject &o, const char *key)
     return qint64(o.value(QLatin1String(key)).toDouble());
 }
 
+// A slash command's record in Claude Code's file, "<command-name>/effort
+// </command-name> ... <command-args>max</command-args>": its line as given,
+// "/effort max".
+QString claudeCommandLine(const QString &text)
+{
+    static const QRegularExpression name(QStringLiteral("<command-name>\\s*(.*?)\\s*</command-name>"),
+                                         QRegularExpression::DotMatchesEverythingOption);
+    static const QRegularExpression args(QStringLiteral("<command-args>(.*?)</command-args>"),
+                                         QRegularExpression::DotMatchesEverythingOption);
+    QString line = name.match(text).captured(1);
+    if (line.isEmpty())
+        return line;
+    if (!line.startsWith(QLatin1Char('/')))
+        line.prepend(QLatin1Char('/'));
+    const QString given = args.match(text).captured(1).trimmed();
+    return given.isEmpty() ? line : line + QLatin1Char(' ') + given;
+}
+
+// What a slash command wrote back: the text inside its tags, without the
+// terminal's color codes it keeps ("\x1b[2mCompacted ...").
+QString claudeCommandOutput(const QString &text)
+{
+    static const QRegularExpression tags(QStringLiteral("</?local-command-std(?:out|err)>"));
+    static const QRegularExpression escapes(QStringLiteral("\x1b\\[[0-9;?]*[ -/]*[@-~]"));
+    QString out = text;
+    out.remove(tags);
+    out.remove(escapes);
+    return out.trimmed();
+}
+
 void claudeRecord(const QJsonObject &r, Turn &turn)
 {
     if (r.value(QStringLiteral("isSidechain")).toBool())
@@ -1084,27 +1590,126 @@ void claudeRecord(const QJsonObject &r, Turn &turn)
     const QString type = r.value(QStringLiteral("type")).toString();
     const QJsonObject message = r.value(QStringLiteral("message")).toObject();
     const QJsonValue content = message.value(QStringLiteral("content"));
-    if (type == QLatin1String("user")) {
-        if (r.value(QStringLiteral("isMeta")).toBool() || r.value(QStringLiteral("isCompactSummary")).toBool())
+    if (type == QLatin1String("queue-operation")) {
+        // A dequeue or a remove whose enqueue came before what is read finds
+        // nothing to take, or takes one of the same words. A dequeue takes
+        // what the person's record after it names (takeDequeued()).
+        const QString operation = r.value(QStringLiteral("operation")).toString();
+        const QString words = r.value(QStringLiteral("content")).toString();
+        if (operation != QLatin1String("enqueue"))
+            turn.takeDequeued(QString(), -1);
+        if (operation == QLatin1String("enqueue")) {
+            turn.queued.append({words, turn.lineTime()});
+        } else if (operation == QLatin1String("dequeue")) {
+            turn.dequeued = true;
+        } else if (operation == QLatin1String("remove")) {
+            for (qsizetype i = 0; i < turn.queued.size(); i++) {
+                if (turn.queued.at(i).words == words) {
+                    turn.queued.removeAt(i);
+                    break;
+                }
+            }
+        } else if (operation == QLatin1String("popAll")) {
+            turn.queued.clear();
+        }
+        return;
+    }
+    if (type == QLatin1String("attachment")) {
+        // A prompt of the person's taken from the queue while the tool works,
+        // which it goes on to answer: a turn of its own, as one that waited
+        // for the end of the turn before is.
+        const QJsonObject attachment = r.value(QStringLiteral("attachment")).toObject();
+        if (attachment.value(QStringLiteral("type")).toString() == QLatin1String("queued_command")
+                && attachment.value(QStringLiteral("origin")).toObject().value(QStringLiteral("kind")).toString()
+                       == QLatin1String("human")) {
+            const QString text = textOf(attachment.value(QStringLiteral("prompt")));
+            if (!text.trimmed().isEmpty()) {
+                turn.takeHeld();
+                turn.begin(text);
+                turn.awaitsAnswer = true;
+            }
+        }
+        return;
+    }
+    if (type == QLatin1String("system")) {
+        // A slash command it ran itself, or what it wrote back, as a record
+        // of the program's own, its text its own "content", not a message's.
+        // Some commands are written so, others as records of the person's
+        // (below), by the same versions; a command's line and what it wrote
+        // back can be one of each.
+        if (r.value(QStringLiteral("subtype")).toString() != QLatin1String("local_command"))
             return;
+        const QString text = r.value(QStringLiteral("content")).toString();
+        if (text.contains(QLatin1String("<command-name>")))
+            turn.command(claudeCommandLine(text));
+        else if (text.startsWith(QLatin1String("<local-command-stdout>"))
+                 || text.startsWith(QLatin1String("<local-command-stderr>")))
+            turn.commandSaid(claudeCommandOutput(text));
+        return;
+    }
+    if (type == QLatin1String("user")) {
+        bool toolResult = false;
         const QJsonArray blocks = content.toArray();
         for (const QJsonValue &block : blocks)
-            if (block.toObject().value(QStringLiteral("type")).toString() == QLatin1String("tool_result"))
-                return;
+            toolResult = toolResult
+                         || block.toObject().value(QStringLiteral("type")).toString() == QLatin1String("tool_result");
+        // What a dequeue just before took, the person's or not: this one
+        // ("sentAtMs" when it went in, for one taken from the queue), not a
+        // tool's result.
+        const QString text = toolResult ? QString() : textOf(content);
+        if (!toolResult) {
+            const QJsonValue sentAt = r.value(QStringLiteral("sentAtMs"));
+            turn.takeDequeued(text, sentAt.isDouble() ? qint64(sentAt.toDouble()) : -1);
+        }
         const QString origin = r.value(QStringLiteral("origin")).toObject().value(QStringLiteral("kind")).toString();
-        const QString text = textOf(content);
+        // Not the person's: what wakes the model after it answered (another
+        // agent's message comes as isMeta too).
+        if (!origin.isEmpty() && origin != QLatin1String("human")) {
+            turn.wake();
+            return;
+        }
+        if (r.value(QStringLiteral("isMeta")).toBool() || r.value(QStringLiteral("isCompactSummary")).toBool()
+                || toolResult)
+            return;
+        // A slash command it ran itself, then what it wrote back, each a
+        // record of its own: no turn of its model's.
+        if (origin.isEmpty() && text.contains(QLatin1String("<command-name>"))) {
+            turn.command(claudeCommandLine(text));
+            return;
+        }
+        if (origin.isEmpty() && (text.startsWith(QLatin1String("<local-command-stdout>"))
+                                 || text.startsWith(QLatin1String("<local-command-stderr>")))) {
+            turn.commandSaid(claudeCommandOutput(text));
+            return;
+        }
         // The program's own note that the person stopped the turn.
         if (origin.isEmpty() && text.startsWith(QLatin1String("[Request interrupted"))) {
-            turn.note.clear();
+            turn.takeHeld();
+            turn.stop();
             return;
         }
         if (origin == QLatin1String("human")
-                || (origin.isEmpty() && !text.trimmed().isEmpty() && !text.trimmed().startsWith(QLatin1Char('<'))))
-            turn.begin(text);
+                || (origin.isEmpty() && !text.trimmed().isEmpty() && !text.trimmed().startsWith(QLatin1Char('<')))) {
+            const QString parent = r.value(QStringLiteral("parentUuid")).toString();
+            const QJsonObject place = r.value(QStringLiteral("turnPosition")).toObject();
+            turn.dropHeld();
+            if (turn.takenBack.contains(turn.lineAt)) {
+                turn.hold(text, parent, place);
+                return;
+            }
+            if (turn.givesAgain(parent, place))
+                turn.retake(text);
+            else
+                turn.begin(text);
+            turn.promptParent = parent;
+            turn.promptPlace = place;
+        }
         return;
     }
     if (type != QLatin1String("assistant"))
         return;
+    turn.takeHeld();
+    turn.begun = true;
     const QJsonObject usage = message.value(QStringLiteral("usage")).toObject();
     if (!usage.isEmpty()) {
         const qint64 in = number(usage, "input_tokens") + number(usage, "cache_read_input_tokens")
@@ -1114,19 +1719,33 @@ void claudeRecord(const QJsonObject &r, Turn &turn)
         turn.context = in + out;
     }
     // Words the model said before it called a tool (stop_reason "tool_use")
-    // are on its way to its answer; any others are its answer, those of a
-    // reply cut short too, which has no stop_reason. Done with no words of
-    // its own, it has nothing on its way any more.
+    // are on its way to its answer, except the first after a prompt taken in
+    // while it works, which answer that prompt; any others are its answer,
+    // those of a reply cut short too, which has no stop_reason. Done with no
+    // words of its own, it has nothing on its way any more.
     const QString stop = message.value(QStringLiteral("stop_reason")).toString();
     const bool onItsWay = stop == QLatin1String("tool_use");
     if (!stop.isEmpty() && !onItsWay)
-        turn.note.clear();
+        turn.stop();
+    // Under the display "updates", a thinking block with words is a note to
+    // the person, drawn as text is: one such answers a prompt taken in while
+    // the tool works. Its reasoning comes empty. Under any other display, or
+    // none, a block's words can be that reasoning, summed up or whole: never
+    // shown.
+    const bool updates = r.value(QStringLiteral("thinkingDisplay")).toString() == QLatin1String("updates");
     const QJsonArray blocks = content.toArray();
     for (const QJsonValue &value : blocks) {
         const QJsonObject block = value.toObject();
         const QString kind = block.value(QStringLiteral("type")).toString();
         if (kind == QLatin1String("text")) {
-            turn.say(block.value(QStringLiteral("text")).toString().trimmed(), !onItsWay);
+            const QString text = block.value(QStringLiteral("text")).toString().trimmed();
+            if (onItsWay && turn.awaitsAnswer)
+                turn.answerMidTurn(text);
+            else
+                turn.say(text, !onItsWay);
+        } else if (kind == QLatin1String("thinking")) {
+            if (updates && turn.awaitsAnswer)
+                turn.answerMidTurn(block.value(QStringLiteral("thinking")).toString().trimmed());
         } else if (kind == QLatin1String("tool_use")) {
             const QString name = block.value(QStringLiteral("name")).toString();
             const QJsonObject input = block.value(QStringLiteral("input")).toObject();
@@ -1146,7 +1765,8 @@ struct CodexTotals {
     qint64 in = -1, out = -1;
 };
 
-void codexRecord(const QJsonObject &r, Turn &turn, CodexTotals &last, CodexTotals &atPrompt)
+// `started`: a task_started read, and no prompt since.
+void codexRecord(const QJsonObject &r, Turn &turn, CodexTotals &last, CodexTotals &atPrompt, bool &started)
 {
     const QString type = r.value(QStringLiteral("type")).toString();
     const QJsonObject payload = r.value(QStringLiteral("payload")).toObject();
@@ -1165,20 +1785,31 @@ void codexRecord(const QJsonObject &r, Turn &turn, CodexTotals &last, CodexTotal
                     parts << content.at(i).toObject().value(QStringLiteral("text")).toString();
             }
             if (!parts.isEmpty()) {
+                // Taken in while it works. Not after a task_started: a turn
+                // that never ended (Codex quit as it worked), then resumed.
+                const bool midTurn = turn.hasPrompt && !turn.ended && !started;
+                started = false;
                 turn.begin(parts.join(QLatin1Char('\n')));
+                turn.awaitsAnswer = midTurn;
                 atPrompt = last;
                 turn.counted = last.in >= 0;
             }
         } else if (role == QLatin1String("assistant")) {
             const QString phase = payload.value(QStringLiteral("phase")).toString();
-            if (phase == QLatin1String("final_answer") || phase == QLatin1String("commentary"))
-                turn.say(textOf(content).trimmed(), phase == QLatin1String("final_answer"));
+            const QString text = textOf(content).trimmed();
+            if (phase == QLatin1String("commentary") && turn.awaitsAnswer)
+                turn.answerMidTurn(text);
+            else if (phase == QLatin1String("final_answer") || phase == QLatin1String("commentary"))
+                turn.say(text, phase == QLatin1String("final_answer"));
         }
+    } else if (type == QLatin1String("event_msg") && kind == QLatin1String("task_started")) {
+        started = true;
     } else if (type == QLatin1String("event_msg")
                && (kind == QLatin1String("task_complete") || kind == QLatin1String("turn_aborted"))) {
-        // The turn has ended, done or stopped by the person.
-        turn.say(payload.value(QStringLiteral("last_agent_message")).toString().trimmed(), true);
-        turn.note.clear();
+        // The turn has ended, done or stopped by the person: its answer as
+        // the person reads it, a reply of its own only in a turn with none.
+        turn.restate(payload.value(QStringLiteral("last_agent_message")).toString().trimmed());
+        turn.stop();
     } else if (type == QLatin1String("event_msg") && kind == QLatin1String("token_count")) {
         const QJsonObject info = payload.value(QStringLiteral("info")).toObject();
         if (info.isEmpty())
@@ -1220,7 +1851,9 @@ void copilotRecord(const QJsonObject &r, Turn &turn)
         turn.say(data.value(QStringLiteral("content")).toString().trimmed(),
                  phase == QLatin1String("final_answer") || (phase.isEmpty() && !calls));
     } else if (type == QLatin1String("abort")) {
-        turn.note.clear();
+        turn.stop();
+    } else if (type == QLatin1String("system.notification")) {
+        turn.wake();
     } else if (type == QLatin1String("session.usage_record")) {
         const QJsonObject usage = data.value(QStringLiteral("usage")).toObject();
         const qint64 in = number(usage, "inputTokens");   // with the cached ones
@@ -1301,14 +1934,18 @@ QString turnFileOf(const QString &program, const QString &id)
     return QFileInfo(path).isFile() ? path : QString();
 }
 
-// Read the turn from the last `bytes` of `file`: its whole lines.
-Turn readTurnFrom(QFile &file, const QString &program, qint64 bytes, bool *fromStart)
+// Read the turn from the last `bytes` of `file`: its whole lines; Claude
+// Code's prompts at `takenBack` as given back (Turn::takenBack).
+Turn readTurnFrom(QFile &file, const QString &program, qint64 bytes, bool *fromStart,
+                  const QList<qint64> &takenBack)
 {
     const qint64 size = file.size();
     const qint64 start = qMax<qint64>(0, size - bytes);
     *fromStart = start == 0;
     Turn turn;
+    turn.takenBack = takenBack;
     CodexTotals last, atPrompt;
+    bool started = false;
     if (*fromStart) last = atPrompt = CodexTotals{0, 0};
     if (!file.seek(start))
         return turn;
@@ -1324,18 +1961,26 @@ Turn readTurnFrom(QFile &file, const QString &program, qint64 bytes, bool *fromS
         if (end < 0)
             end = data.size();   // a line still being written: fromJson refuses it
         const QJsonObject r = QJsonDocument::fromJson(data.mid(from, end - from)).object();
+        turn.lineAt = start + from;
         from = end + 1;
         if (r.isEmpty())
             continue;
+        // Each tool's record says when it was written ("2026-12-17T09:44:36Z",
+        // or with ms), Antigravity CLI's by another name.
+        turn.lineStamp = r.value(program == QLatin1String("agy") ? QStringLiteral("created_at")
+                                                                 : QStringLiteral("timestamp")).toString();
         if (program == QLatin1String("claude"))
             claudeRecord(r, turn);
         else if (program == QLatin1String("codex"))
-            codexRecord(r, turn, last, atPrompt);
+            codexRecord(r, turn, last, atPrompt, started);
         else if (program == QLatin1String("copilot"))
             copilotRecord(r, turn);
         else
             antigravityRecord(r, turn);
     }
+    // A dequeue whose record of what it took is still to be written.
+    turn.takeDequeued(QString(), -1);
+    turn.dropHeld();
     if (program != QLatin1String("codex") && turn.counted) {
         for (const auto &call : std::as_const(turn.calls)) {
             turn.read += call.first;
@@ -1374,7 +2019,242 @@ QVariantMap turnMap(const Turn &turn, const QString &folder)
     }
     if (!files.isEmpty())
         out.insert(QStringLiteral("files"), files);
+    if (!turn.queued.isEmpty()) {
+        QStringList queued;
+        QVariantList queuedAt;
+        for (qsizetype i = 0; i < turn.queued.size() && i < kTurnQueuedMax; i++) {
+            queued << turn.queued.at(i).words.left(kTurnsTextMax);
+            queuedAt << double(turn.queued.at(i).since);
+        }
+        out.insert(QStringLiteral("queued"), queued);
+        out.insert(QStringLiteral("queuedAt"), queuedAt);
+    }
     return out;
+}
+
+// readTurns()'s "turns": the last turn and up to `earlier` before it.
+QVariantList turnsList(const Turn &turn, int earlier)
+{
+    QVariantList out;
+    if (!turn.hasPrompt)
+        return out;
+    const auto cut = [](const QString &text) {
+        return text.size() > kTurnsTextMax ? text.left(kTurnsTextMax) + QStringLiteral("\u2026") : text;
+    };
+    const auto item = [&cut](qint64 at, qint64 when, const QString &prompt, const QList<Turn::Reply> &replies,
+                             bool ended) {
+        QVariantList said;
+        for (const Turn::Reply &reply : replies)
+            said.append(QVariantMap{{QStringLiteral("at"), double(reply.at)}, {QStringLiteral("when"), double(reply.when)},
+                                    {QStringLiteral("text"), cut(reply.text)}, {QStringLiteral("woken"), reply.woken}});
+        return QVariantMap{{QStringLiteral("at"), double(at)}, {QStringLiteral("when"), double(when)},
+                           {QStringLiteral("prompt"), cut(prompt)}, {QStringLiteral("replies"), said},
+                           {QStringLiteral("ended"), ended}};
+    };
+    for (qsizetype i = qMax<qsizetype>(0, turn.earlier.size() - earlier); i < turn.earlier.size(); i++) {
+        const Turn::Past &past = turn.earlier.at(i);
+        out.append(item(past.at, past.when, past.prompt, past.replies, past.ended));
+    }
+    QVariantMap last = item(turn.at, turn.when, turn.prompt, turn.replies, turn.ended);
+    last.insert(QStringLiteral("wokenWhen"), double(turn.wokenWhen));
+    out.append(last);
+    return out;
+}
+
+// readTurns()'s "withdrawn": the prompts given back read, the oldest first.
+QVariantList withdrawnList(const Turn &turn)
+{
+    QVariantList out;
+    for (const Turn::Withdrawn &gone : turn.withdrawn)
+        out.append(QVariantMap{{QStringLiteral("at"), double(gone.at)}, {QStringLiteral("when"), double(gone.when)},
+                               {QStringLiteral("prompt"), gone.prompt.left(kTurnsTextMax)}});
+    return out;
+}
+
+// readTurns()'s "commands": those since the first turn turnsList() gives, or
+// all those read when it gives every turn read, which no turn left out comes
+// between.
+QVariantList commandsList(const Turn &turn, int earlier)
+{
+    qint64 since = -1;
+    if (turn.hasPrompt) {
+        const qsizetype first = qMax<qsizetype>(0, turn.earlier.size() - earlier);
+        if (first > 0)
+            since = first < turn.earlier.size() ? turn.earlier.at(first).at : turn.at;
+    }
+    QVariantList out;
+    for (const Turn::Command &command : turn.commands) {
+        if (command.at < since)
+            continue;
+        out.append(QVariantMap{{QStringLiteral("at"), double(command.at)}, {QStringLiteral("when"), double(command.when)},
+                               {QStringLiteral("line"), command.line},
+                               {QStringLiteral("output"), command.output},
+                               {QStringLiteral("outAt"), double(command.outAt)}});
+    }
+    return out;
+}
+
+// ---- listCommands()
+
+// The most commands listed, the most of a file read for what heads it, and
+// the most of a command's description kept.
+constexpr qsizetype kCommandsMax = 400;
+constexpr qint64 kCommandHeadBytes = 16 * 1024;
+constexpr qsizetype kCommandAboutMax = 300;
+
+// What heads a command's or a skill's Markdown file, between two "---"
+// lines: its plain "key: value" lines, a value folded over the indented lines
+// under it (">", "|"); and "" for the first line of what follows, its
+// description when it gives none.
+QHash<QString, QString> commandHead(const QString &path)
+{
+    QHash<QString, QString> head;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return head;
+    const QStringList lines = QString::fromUtf8(file.read(kCommandHeadBytes)).split(QLatin1Char('\n'));
+    qsizetype i = 0;
+    if (!lines.isEmpty() && lines.first().trimmed() == QLatin1String("---")) {
+        QString key;
+        for (i = 1; i < lines.size(); i++) {
+            const QString line = lines.at(i);
+            if (line.trimmed() == QLatin1String("---")) {
+                i++;
+                break;
+            }
+            if (!key.isEmpty() && (line.startsWith(QLatin1Char(' ')) || line.startsWith(QLatin1Char('\t')))) {
+                QString &value = head[key];
+                value = value.isEmpty() ? line.trimmed() : value + QLatin1Char(' ') + line.trimmed();
+                continue;
+            }
+            const qsizetype colon = line.indexOf(QLatin1Char(':'));
+            if (colon <= 0 || line.startsWith(QLatin1Char(' '))) {
+                key.clear();
+                continue;
+            }
+            key = line.left(colon).trimmed();
+            QString value = line.mid(colon + 1).trimmed();
+            if (value == QLatin1String(">") || value == QLatin1String("|") || value == QLatin1String(">-")
+                    || value == QLatin1String("|-"))
+                value.clear();
+            if (value.size() >= 2 && (value.startsWith(QLatin1Char('"')) || value.startsWith(QLatin1Char('\'')))
+                    && value.endsWith(value.front()))
+                value = value.mid(1, value.size() - 2);
+            head.insert(key, value);
+        }
+    }
+    for (; i < lines.size(); i++) {
+        QString line = lines.at(i).trimmed();
+        while (line.startsWith(QLatin1Char('#')))
+            line = line.mid(1).trimmed();
+        if (!line.isEmpty()) {
+            head.insert(QString(), line);
+            break;
+        }
+    }
+    return head;
+}
+
+struct CommandList {
+    QVariantList list;
+    QSet<QString> names;
+
+    void add(const QString &name, const QHash<QString, QString> &head, const QString &from)
+    {
+        if (name.isEmpty() || names.contains(name) || list.size() >= kCommandsMax)
+            return;
+        names.insert(name);
+        const QString about = head.value(QStringLiteral("description"), head.value(QString()));
+        list.append(QVariantMap{{QStringLiteral("name"), name},
+                                {QStringLiteral("hint"), head.value(QStringLiteral("argument-hint"))},
+                                {QStringLiteral("about"), about.left(kCommandAboutMax)},
+                                {QStringLiteral("from"), from}});
+    }
+    // The Markdown files under `dir`, each a command named by its path in it,
+    // a folder's "/" a ":", after `prefix`.
+    void addCommandFiles(const QString &dir, const QString &prefix, const QString &from)
+    {
+        const QDir base(dir);
+        if (!base.exists())
+            return;
+        QDirIterator it(dir, {QStringLiteral("*.md")}, QDir::Files, QDirIterator::Subdirectories);
+        QStringList paths;
+        while (it.hasNext() && paths.size() < kCommandsMax)
+            paths << it.next();
+        paths.sort();
+        for (const QString &path : std::as_const(paths)) {
+            QString name = base.relativeFilePath(path);
+            name.chop(3);
+            add(prefix + name.replace(QLatin1Char('/'), QLatin1Char(':')), commandHead(path), from);
+        }
+    }
+    // The skills in `dir`, each a folder with its SKILL.md, named by its
+    // "name", else the folder's, after `prefix`; not one the person may not
+    // give (user-invocable: false).
+    void addSkills(const QString &dir, const QString &prefix, const QString &from)
+    {
+        const QStringList folders = QDir(dir).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+        for (const QString &folder : folders) {
+            const QString path = dir + QLatin1Char('/') + folder + QStringLiteral("/SKILL.md");
+            if (!QFileInfo(path).isFile())
+                continue;
+            const QHash<QString, QString> head = commandHead(path);
+            if (head.value(QStringLiteral("user-invocable")).toLower() == QLatin1String("false"))
+                continue;
+            const QString name = head.value(QStringLiteral("name"));
+            add(prefix + (name.isEmpty() ? folder : name), head, from);
+        }
+    }
+};
+
+QJsonObject jsonFile(const QString &path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll()).object() : QJsonObject();
+}
+
+// Claude Code's: the project's first, as it takes them over the person's of
+// the same name; then its plugins' that are turned on, each named after its
+// plugin ("/codex:rescue").
+QVariantList claudeCommands(const QString &folder)
+{
+    const QString home = QDir::homePath();
+    CommandList commands;
+    if (!folder.isEmpty() && QDir(folder) != QDir(home)) {
+        commands.addCommandFiles(folder + QStringLiteral("/.claude/commands"), QString(), QStringLiteral("project"));
+        commands.addSkills(folder + QStringLiteral("/.claude/skills"), QString(), QStringLiteral("project"));
+    }
+    commands.addCommandFiles(home + QStringLiteral("/.claude/commands"), QString(), QStringLiteral("personal"));
+    commands.addSkills(home + QStringLiteral("/.claude/skills"), QString(), QStringLiteral("personal"));
+    const QJsonObject enabled = jsonFile(home + QStringLiteral("/.claude/settings.json"))
+                                    .value(QStringLiteral("enabledPlugins")).toObject();
+    const QJsonObject installed = jsonFile(home + QStringLiteral("/.claude/plugins/installed_plugins.json"))
+                                      .value(QStringLiteral("plugins")).toObject();
+    for (auto it = installed.begin(); it != installed.end(); ++it) {
+        if (!enabled.value(it.key()).toBool())
+            continue;
+        const QJsonArray installs = it.value().toArray();
+        if (installs.isEmpty())
+            continue;
+        const QString path = installs.last().toObject().value(QStringLiteral("installPath")).toString();
+        if (path.isEmpty())
+            continue;
+        QString plugin = jsonFile(path + QStringLiteral("/.claude-plugin/plugin.json")).value(QStringLiteral("name")).toString();
+        if (plugin.isEmpty())
+            plugin = it.key().section(QLatin1Char('@'), 0, 0);
+        commands.addCommandFiles(path + QStringLiteral("/commands"), plugin + QLatin1Char(':'), plugin);
+        commands.addSkills(path + QStringLiteral("/skills"), plugin + QLatin1Char(':'), plugin);
+    }
+    return commands.list;
+}
+
+// Codex's: its saved prompts, given as /prompts:<name>.
+QVariantList codexCommands()
+{
+    CommandList commands;
+    commands.addCommandFiles(QDir::homePath() + QStringLiteral("/.codex/prompts"), QStringLiteral("prompts:"),
+                             QStringLiteral("personal"));
+    return commands.list;
 }
 
 } // namespace
@@ -1394,21 +2274,88 @@ AiSessionLookup::~AiSessionLookup()
 void AiSessionLookup::readTurn(int requestId, const QString &program, const QString &sessionId,
                                const QString &folder)
 {
-    m_turnWanted = requestId;
-    m_turnReader.start([this, requestId, program, sessionId, folder] {
-        if (m_turnWanted != requestId)
+    startTurnRead(requestId, QString(), program, sessionId, folder, -1);
+}
+
+void AiSessionLookup::readTurns(int requestId, const QString &reader, const QString &program,
+                                const QString &sessionId, const QString &folder, int earlier)
+{
+    startTurnRead(requestId, reader, program, sessionId, folder, qBound(0, earlier, int(kTurnsEarlierMax)));
+}
+
+void AiSessionLookup::takeBackPrompt(const QString &program, const QString &sessionId, double at)
+{
+    if (program != QLatin1String("claude") || sessionId.isEmpty() || !(at >= 0))
+        return;
+    QMutexLocker lock(&m_takenBackLock);
+    QList<qint64> &taken = m_takenBack[sessionId];
+    if (!taken.contains(qint64(at)))
+        taken.append(qint64(at));
+    if (taken.size() > kTurnsEarlierMax)
+        taken.removeFirst();
+}
+
+void AiSessionLookup::listCommands(int requestId, const QString &program, const QString &folder)
+{
+    m_turnReader.start([this, requestId, program, folder] {
+        const QVariantList commands = program == QLatin1String("claude") ? claudeCommands(folder)
+                                      : program == QLatin1String("codex") ? codexCommands()
+                                                                           : QVariantList();
+        QMetaObject::invokeMethod(this, [this, requestId, commands] {
+            emit commandsListed(requestId, commands);
+        }, Qt::QueuedConnection);
+    });
+}
+
+bool AiSessionLookup::turnWanted(const QString &reader, int requestId)
+{
+    QMutexLocker lock(&m_turnWantedLock);
+    return m_turnWanted.value(reader) == requestId;
+}
+
+void AiSessionLookup::startTurnRead(int requestId, const QString &reader, const QString &program,
+                                    const QString &sessionId, const QString &folder, int earlier)
+{
+    {
+        QMutexLocker lock(&m_turnWantedLock);
+        m_turnWanted.insert(reader, requestId);
+    }
+    m_turnReader.start([this, requestId, reader, program, sessionId, folder, earlier] {
+        if (!turnWanted(reader, requestId))
             return;
         QVariantMap turn;
         QFile file(turnFileOf(program, sessionId));
         if (!file.fileName().isEmpty() && file.open(QIODevice::ReadOnly)) {
+            QList<qint64> takenBack;
+            if (program == QLatin1String("claude")) {
+                QMutexLocker lock(&m_takenBackLock);
+                takenBack = m_takenBack.value(sessionId);
+            }
             Turn read;
             bool fromStart = false;
+            // Back far enough for the last prompt, and for the `earlier`
+            // ones before it.
             for (qint64 bytes = kTurnFirstBytes; ; bytes = qMin(bytes * 4, kTurnMaxBytes)) {
-                read = readTurnFrom(file, program, bytes, &fromStart);
-                if (read.hasPrompt || fromStart || bytes >= kTurnMaxBytes || m_turnWanted != requestId)
+                read = readTurnFrom(file, program, bytes, &fromStart, takenBack);
+                if ((read.hasPrompt && read.earlier.size() >= earlier) || fromStart || bytes >= kTurnMaxBytes
+                        || !turnWanted(reader, requestId))
                     break;
             }
             turn = turnMap(read, folder);
+            if (program == QLatin1String("claude") && read.hasPrompt) {
+                turn.insert(QStringLiteral("promptAt"), double(read.at));
+                turn.insert(QStringLiteral("untouched"), !read.ended && !read.begun && !read.awaitsAnswer);
+            }
+            if (earlier >= 0) {
+                turn.insert(QStringLiteral("turns"), turnsList(read, earlier));
+                turn.insert(QStringLiteral("commands"), commandsList(read, earlier));
+                turn.insert(QStringLiteral("withdrawn"), withdrawnList(read));
+            }
+        }
+        {
+            QMutexLocker lock(&m_turnWantedLock);
+            if (m_turnWanted.value(reader) == requestId)
+                m_turnWanted.remove(reader);
         }
         QMetaObject::invokeMethod(this, [this, requestId, turn] {
             emit turnRead(requestId, turn);

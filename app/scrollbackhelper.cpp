@@ -21,6 +21,8 @@
 #include "scrollbackhelper.h"
 #include "scrollbackcrypto.h"
 
+#include <QFileInfo>
+
 ScrollbackHelper::ScrollbackHelper(QObject *parent)
     : QObject(parent)
 {
@@ -39,6 +41,11 @@ QByteArray ScrollbackHelper::loadDecrypted(const QString &path)
 bool ScrollbackHelper::removeFile(const QString &path)
 {
     return ScrollbackCrypto::removeFile(path);
+}
+
+bool ScrollbackHelper::fileExists(const QString &path)
+{
+    return QFileInfo::exists(path);
 }
 
 QString ScrollbackHelper::scrollbackDir()

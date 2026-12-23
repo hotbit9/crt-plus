@@ -34,8 +34,8 @@ public:
 
 private:
     static QByteArray getOrCreateKey();
-    static bool keychainStore(const QByteArray &key);
-    static QByteArray keychainLoad();
+    static qint32 keychainAdd(const QByteArray &key);
+    static QByteArray keychainLoad(qint32 *status);
 };
 
 #endif // SCROLLBACKCRYPTO_H

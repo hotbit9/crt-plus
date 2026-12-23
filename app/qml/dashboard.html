@@ -21,10 +21,21 @@ html{background:#070a08}
 button{font:inherit;color:inherit;background:none;border:0;cursor:default;padding:0}
 body{margin:0;height:100vh;color:var(--text);font:13px/1.4 -apple-system,BlinkMacSystemFont,sans-serif;display:flex;flex-direction:column;overflow:hidden;position:relative;background:radial-gradient(rgba(130,160,140,.12) 1px,transparent 1px) 0 0/24px 24px,#070a08;-webkit-user-select:none;user-select:none}
 body>header{flex:none;display:flex;align-items:center;gap:14px;padding:12px 18px;border-bottom:1px solid #141a16}
-.crumb{display:flex;align-items:center;gap:6px;font-weight:600;font-size:15px;min-width:0;white-space:nowrap}
-.crumb>span{overflow:hidden;text-overflow:ellipsis}
+/* The title takes what room the rest leaves, shortened first, never the back
+   button, down to a few of its characters (about six) and its "…"; then the
+   counts wrap; only once they wrap no more does it give those few up. The
+   back button and the title are the header's own items (the crumb draws no
+   box), the title's few characters what it asks for (its basis), not a
+   minimum the header could go no lower than, pushing a button under the
+   details. The counts shrink first, theirs a thousandfold; the title's stays
+   1, as a factor under 1 left alone takes only that share of what is
+   missing. */
+.crumb{display:contents;font-weight:600;font-size:15px;white-space:nowrap}
+.crumb>span{flex:1 1 6ch;min-width:0;max-width:max-content;overflow:hidden;text-overflow:ellipsis}
+/* 6px from the back button, as in a crumb of its own, not the header's 14 */
+.crumb>button+span{margin-left:-8px}
 .crumb button{display:flex;align-items:center;gap:6px;font-weight:600;font-size:13px;color:#cfe4ff;background:#13233a;border:1px solid #284468;border-radius:8px;padding:4px 10px 4px 8px}.crumb button:hover{background:#1a3050}
-.counts{margin-left:auto;display:flex;gap:14px}
+.counts{margin-left:auto;flex-shrink:1000;display:flex;flex-wrap:wrap;justify-content:flex-end;gap:2px 14px}
 .k{display:flex;align-items:center;gap:6px;color:var(--dim);font-variant-numeric:tabular-nums;white-space:nowrap}.k::before{content:"";width:8px;height:8px;border-radius:50%;background:rgb(var(--c))}
 .legend{display:flex;gap:12px;color:var(--dim);font-size:11px;padding:0 18px 8px;margin-top:8px}
 .legend span{display:flex;align-items:center;gap:5px}.legend i{width:8px;height:8px;border-radius:50%}
@@ -42,12 +53,12 @@ svg.wires{position:absolute;left:0;top:0;pointer-events:none;overflow:visible;z-
 .empty{color:var(--dim);text-align:center;margin-top:60px}
 /* tab groups */
 .groups{display:flex;flex-wrap:wrap;gap:26px;align-items:flex-start;justify-content:center}
-.group{position:relative;flex:none;border:1px solid #1d2520;border-radius:14px;background:rgba(14,19,16,.75);padding:34px 16px 16px;cursor:default}
-.group:hover{border-color:#2e3a33}
+.group{position:relative;flex:none;border:1px solid #3a4a40;border-radius:14px;--ground:#19231d;background:var(--ground);padding:34px 16px 16px;cursor:default}
+.group:hover{border-color:#52665a}
 .group>h3{position:absolute;top:9px;left:14px;right:14px;margin:0;font-size:12px;font-weight:600;color:var(--dim);display:flex;gap:8px;white-space:nowrap}
 .group>h3 b{font-weight:600;overflow:hidden;text-overflow:ellipsis}
 .group>h3 span{margin-left:auto;font-weight:400}
-.group.focus{border:0;background:none;padding:10px 0 0}
+.group.focus{--ground:#070a08;border:0;background:none;padding:10px 0 0}
 .group.focus>h3{display:none}
 .tree{position:relative;margin:0 auto}
 /* nodes */
@@ -73,13 +84,30 @@ svg.wires{position:absolute;left:0;top:0;pointer-events:none;overflow:visible;z-
 .n.web .url{flex:1;margin-left:4px;height:13px;border-radius:7px;background:#0c1018;color:#7f8cab;font-size:9.5px;line-height:13px;padding:0 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .n.web .in{display:block;padding:6px 9px}
 .n.editor{border:1px solid #57503a;border-radius:4px 14px 4px 4px;background:repeating-linear-gradient(#11100b 0 9px,#17150e 9px 10px);padding:8px 10px;clip-path:polygon(0 0,calc(100% - 14px) 0,100% 14px,100% 100%,0 100%)}
-.n.editor::before{content:"";position:absolute;right:0;top:0;width:14px;height:14px;background:linear-gradient(225deg,#070a08 50%,#57503a 50%)}
+.n.editor::before{content:"";position:absolute;right:0;top:0;width:14px;height:14px;background:linear-gradient(225deg,var(--ground) 50%,#57503a 50%)}
 .n.editor .lang{display:inline-block;margin-top:4px;padding:0 5px;border-radius:4px;background:#2a2518;color:#d8c58c;font:600 9.5px/15px Menlo,monospace}
 .n.sim{border:2px solid #4a4f5c;border-radius:20px;background:#0d0f14;padding:22px 8px 10px;text-align:center}
 .n.sim::before{content:"";position:absolute;top:7px;left:50%;width:28px;height:7px;margin-left:-14px;border-radius:4px;background:#000;border:1px solid #2a2e38}
 .n.sim .screen{margin:6px auto 0;width:44px;height:58px;border-radius:7px;background:linear-gradient(160deg,#173d2c,#10213b);display:grid;place-items:center;font-size:9px;color:#b8d7c6;overflow:hidden;padding:2px}
 .n.sim .t{text-align:center}.n.sim .m{text-align:center}
 .n.you{border:1px solid #4aa8ff;border-radius:22px;background:#0d1522;padding:8px 16px;font-weight:600;color:#cfe4ff;--c:var(--in)}
+/* A card in its pane's profile's colors (dashboard.js paint): its
+   background, its text, the dim text and the edge mixed from the two, its
+   status (--c) readable on it. Plain, without the tint of its status under
+   its text or a fade for another tab's, so that its text reads at the
+   contrast worked out for it. */
+.n.prof{color:var(--pfg)}
+.n.prof .m,.n.prof .glyph{color:var(--pdim)}
+.n.prof .tabname{color:var(--paway)}
+.n.prof.ai,.n.prof.shell,.n.prof.sim{background:var(--pbg)}
+.n.prof.web,.n.prof.editor{background:var(--pbg);border-color:var(--pedge)}
+.n.prof.sim{border-color:var(--pedge)}
+.n.prof.web .chrome{background:var(--ptint);border-bottom-color:var(--pedge)}
+.n.prof.web .chrome i{background:var(--pedge)}
+.n.prof.web .url{background:var(--pbg);color:var(--pdim)}
+.n.prof.editor::before{background:linear-gradient(225deg,var(--ground) 50%,var(--pedge) 50%)}
+.n.prof.editor .lang{background:var(--pbg);box-shadow:inset 0 0 0 1px var(--pedge);color:var(--pfg)}
+.n.prof.away{opacity:1}
 /* a node in another tab, at the edge of a tab's view */
 .n.away{opacity:.75;border-style:dashed}
 .n .tabname{display:block;color:#4aa8ff;font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

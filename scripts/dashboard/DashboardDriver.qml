@@ -12,6 +12,22 @@ Driver {
     function dash(win) { return all(win.contentItem, function(i) { return i.setOpen !== undefined && i.showView !== undefined }, true)[0] || null }
     /// `win`'s Dashboard button, in its window bar.
     function button(win) { return all(win.contentItem.parent, function(i) { return i.symbol === "crtplus.dashboard" && i.lit !== undefined }, true)[0] }
+    /// `text` drawn on `leaf`'s screen as the program in it would draw it:
+    /// written to its terminal, the program reading none of it (with no
+    /// daemon, the pane's shell is the harness's own). printf's format: \r,
+    /// \n and \033 work in it.
+    function drawOn(leaf, text) {
+        var tty = probe.run("ps -o tty= -p " + pid(leaf)).trim()
+        if (!/^ttys\d+$/.test(tty)) return check(false, "the pane's terminal: \"" + tty + "\"")
+        probe.run("printf '" + text.replace(/'/g, "'\\''") + "' > /dev/" + tty)
+        return true
+    }
+    /// A question as Claude Code asks leave to run a command, drawn on
+    /// `leaf`'s screen under what is there, the cursor on the row under its
+    /// key hints, where a tool at work goes on drawing; questionGone() clears
+    /// its rows, the cursor back on the first.
+    function drawQuestion(leaf) { return drawOn(leaf, "\\r\\033[2K\\r\\n Do you want to proceed?\\r\\n \u276f 1. Yes\\r\\n   2. No\\r\\n Esc to cancel\\r\\n") }
+    function questionGone(leaf) { return drawOn(leaf, "\\r\\033[2K\\033[4A\\033[J") }
     /// What `js` returns, run in the page.
     function inPage(js) { return probe.inDashboard(a, js) }
     /// The card of the pane with this id in the Dashboard, as the page's JS

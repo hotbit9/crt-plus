@@ -22,8 +22,8 @@ Driver {
     property var kinds: [
         { what: "a browser pane's start page", open: { paneKind: "browser", url: "" }, item: function(l) { return l.browser }, drawn: true },
         { what: "a web page", open: { paneKind: "browser", url: "data:text/html,<h1>page</h1>" }, item: function(l) { return l.browser }, ready: function(i) { return !i.loading }, native: true },
-        { what: "a simulator pane with no device", open: { paneKind: "simulator", udid: "" }, item: function(l) { return l.simulator }, drawn: true },
-        { what: "an Android pane with no tools", open: { paneKind: "android", avd: "" }, item: function(l) { return l.android }, drawn: true },
+        { what: "a simulator pane with no device", open: { paneKind: "simulator", udid: "00000000-0000-0000-0000-0000000000A2" }, item: function(l) { return l.simulator }, drawn: true },
+        { what: "an Android pane with no tools", open: { paneKind: "android", avd: "CRTPlusTestNoSuchAvd" }, item: function(l) { return l.android }, drawn: true },
         { what: "an editor", file: "notes.txt", kind: "text", native: true },
         { what: "a picture", file: "pic.png", kind: "image", native: true },
         { what: "a PDF", file: "doc.pdf", kind: "pdf", native: true },

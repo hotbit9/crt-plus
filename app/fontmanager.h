@@ -32,6 +32,11 @@ public:
     Q_INVOKABLE void endBatchUpdate();
     Q_INVOKABLE QString fontFilePath(const QString &fontName) const;
     Q_INVOKABLE QString fontFamily(const QString &fontName) const;
+    // Whether `family` has a face of its own at least semibold: Qt Quick's
+    // text draws a bold a font has and makes up none (where QPainter, the
+    // terminal's, makes one up), so a view of the terminal's font needs
+    // another way to show bold where this is false.
+    Q_INVOKABLE bool hasBoldFace(const QString &family) const;
 
     FontListModel *fontList();
     FontListModel *filteredFontList();

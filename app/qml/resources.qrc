@@ -28,6 +28,8 @@
         <file>SettingsFilesTab.qml</file>
         <file>SettingsSimulatorTab.qml</file>
         <file>SettingsAITab.qml</file>
+        <file>SettingsChatTab.qml</file>
+        <file>SettingsSpeechTab.qml</file>
         <file>SettingsRemoteAccessTab.qml</file>
         <file compression-algorithm="none">fonts/apple2/PrintChar21.ttf</file>
         <file compression-algorithm="none">fonts/ibm-3278/3270NerdFontMono-Regular.ttf</file>
@@ -45,6 +47,9 @@
         <file>BrowserStartPage.qml</file>
         <file>TerminalTabs.qml</file>
         <file>Dashboard.qml</file>
+        <file>TurnFollower.qml</file>
+        <file>RepliesView.qml</file>
+        <file>DroppedPaths.js</file>
         <file>TabActions.js</file>
         <file>images/crt256.png</file>
         <file>images/scanlines.png</file>
@@ -55,7 +60,12 @@
         <file>dashboard.js</file>
         <file>utils.js</file>
         <file>AiCatalog.js</file>
+        <file>SlashCommands.js</file>
+        <file>ToolFooter.js</file>
+        <file>ToolPrompt.js</file>
+        <file>ToolQuestion.js</file>
         <file>LastTurn.js</file>
+        <file>MarkdownTable.js</file>
         <file>ProfileTools.js</file>
         <file>BrowserTools.js</file>
         <file>SimulatorTools.js</file>
@@ -94,6 +104,7 @@
         <file>TerminalFrame.qml</file>
         <file>menus/WindowMenu.qml</file>
         <file>menus/FullContextMenu.qml</file>
+        <file>menus/ProfilesMenu.qml</file>
         <file>../shaders/terminal_dynamic.vert.qsb</file>
         <file>../shaders/terminal_static.vert.qsb</file>
         <file>../shaders/terminal_frame.vert.qsb</file>

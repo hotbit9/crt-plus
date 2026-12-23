@@ -631,6 +631,16 @@ QString FontManager::fontFamily(const QString &fontName) const
     return font ? font->family : QString();
 }
 
+bool FontManager::hasBoldFace(const QString &family) const
+{
+    const QStringList styles = QFontDatabase::styles(family);
+    for (const QString &style : styles) {
+        if (QFontDatabase::weight(family, style) >= QFont::DemiBold)
+            return true;
+    }
+    return false;
+}
+
 QString FontManager::resolveFontFamily(const QString &sourcePath)
 {
     const auto cached = m_loadedFamilies.constFind(sourcePath);

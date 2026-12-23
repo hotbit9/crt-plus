@@ -1,0 +1,7 @@
+<RCC>
+    <qresource prefix="/mermaid">
+        <file>mermaid.min.js</file>
+        <file>LICENSE</file>
+        <file>THIRD_PARTY_NOTICES</file>
+    </qresource>
+</RCC>

@@ -10,9 +10,13 @@
 // tab's group chosen in it brings that tab to the front; Go to this pane
 // closes it there; it is still with its window covered; a tab moved to
 // another window stays in it; closed, the keyboard is back in the pane in
-// front; and opened again it is as it was left, in the view it showed with
-// the details it showed, whatever tab is in front, but for a pane or tab gone
-// meanwhile. With no daemon. cocoa only.
+// front; and opened again it is on the tab in front, the pane focused there
+// picked, whatever view and details it was left with, all the work a click
+// away (front.qml has more of it). The Close button on the sidebar's All work closes it, as the
+// window bar's button does, and is there only while it is open; its label
+// whole beside it in the narrowest sidebar, in light and dark, as the
+// window's color sets them, the Mac's appearance either. With no
+// daemon. cocoa only.
 import QtQuick
 DashboardDriver {
     id: t
@@ -30,6 +34,21 @@ DashboardDriver {
     function allWork(win) {
         var list = all(sidebar(win), function(i) { return i.headerItem !== undefined && i.header !== undefined }, true)[0]
         return { header: list.headerItem, mouse: all(list.headerItem, function(i) { return i.containsMouse !== undefined }, true)[0] }
+    }
+    /// The Close button on the sidebar's All work, and All work's label.
+    function closeButton(win) { return all(allWork(win).header, function(i) { return i.objectName === "dashboardClose" }, true)[0] }
+    function allWorkLabel(win) { return all(allWork(win).header, function(i) { return i.elide !== undefined && String(i.text).indexOf("All work") >= 0 }, true)[0] }
+    /// All work's label whole, clear of Close, and Close within the bar.
+    function fits(win) {
+        var c = closeButton(win), l = allWorkLabel(win), bar = c.parent
+        return !l.truncated && l.x + l.implicitWidth <= c.x && c.x + c.width <= bar.width && c.y >= 0 && c.y + c.height <= bar.height
+    }
+    readonly property string pictures: probe.env("PICTURES")
+    /// The sidebar as drawn, to "views-<name>.png" with PICTURES.
+    function picture(name) {
+        if (pictures === "") return
+        var path = pictures + "/views-" + name + ".png"
+        sidebar(a).grabToImage(function(result) { say((result.saveToFile(path) ? "      drawn: " : "FAIL  not drawn: ") + path) })
     }
     function view(win) { return tabsOf(win || a).dashboardView }
     /// The pane with the keyboard, as its index in tab `row`'s leaves; -1 for none.
@@ -56,7 +75,13 @@ DashboardDriver {
             same(allWork(a).header.height, 0, "the sidebar has no All work")
             tabsOf(a).currentIndex = 1
             button(a).clicked()
-            until(function() { return dash(a) && dash(a).shown && dash(a).nativeOpacity === 1 && groups().split(" | ").length === 3 }, "the Dashboard all in, with the three tabs")
+            until(function() { return dash(a) && dash(a).shown && dash(a).nativeOpacity === 1 && view(a) === ids[1] && crumb().indexOf("Tab 1") >= 0 }, "the Dashboard all in, on the tab in front")
+        },
+        function() {
+            same(inPage("return document.querySelector('#groups .n.picked').dataset.id"), dash(a)._picked, "its pane focused picked")
+            same(dash(a)._picked, leaves(a, 1)[1].fileView.fileId, "the file pane, focused as it opened")
+            allWork(a).mouse.clicked(null)
+            until(function() { return view(a) === "all" && groups().split(" | ").length === 3 }, "the sidebar's All work: the three tabs")
         },
         function() {
             check(button(a).lit, "the button is lit")
@@ -69,7 +94,7 @@ DashboardDriver {
                 var m = /^(\S*WebView\S*) ([-\d.e]+),([-\d.e]+) ([-\d.e]+)x([-\d.e]+)$/.exec(v)
                 return m && Math.abs(m[4] - r.width) < 2 && Math.abs(m[5] - r.height) < 2
             }), "its page is over it")
-            same(crumb(), "All work", "all the work first, whatever tab is in front")
+            same(crumb(), "All work", "all the work, a click away")
             same(groups(), "Tab 0 2 panes | Tab 1 2 panes | Tab 2 1 pane", "each tab with all its panes")
             same(dash(a).model.nodes.map(function(n) { return n.kind }).join(), "shell,shell,shell,editor,shell", "each pane as what it is")
             same(inPage("return [...document.querySelectorAll('#groups .n')].map(e => e.className.split(' ')[1]).join()"), "shell,shell,shell,editor,shell", "and drawn so")
@@ -133,11 +158,11 @@ DashboardDriver {
             tabsOf(a).currentIndex = 0
             root(a, 0).focusPane(leaves(a, 0)[0])
             tabsOf(a).toggleDashboard()
-            until(function() { return dash(a).shown && crumb() === "All work" && drawer().indexOf("notes.md") >= 0 }, "opened again as it was left: all the work, the file pane's details")
+            until(function() { return dash(a).shown && view(a) === ids[0] && crumb().indexOf("Tab 0") >= 0 && drawer() !== "" }, "opened again on the tab in front, not as it was left")
         },
         function() {
-            same(inPage("return document.querySelector('.n.picked').dataset.id"), leaves(a, 1)[1].fileView.fileId, "its card picked")
-            same(dash(a)._picked, leaves(a, 1)[1].fileView.fileId, "its details still read")
+            same(inPage("return document.querySelector('#groups .n.picked').dataset.id"), leaves(a, 0)[0].terminal.dashboardId, "its pane focused picked")
+            same(dash(a)._picked, leaves(a, 0)[0].terminal.dashboardId, "its details read")
             // ---- covered, and back
             probe.cover(a, true)
             until(function() { return !dash(a).shown }, "not in sight with its window covered")
@@ -181,9 +206,9 @@ DashboardDriver {
             until(function() { return inPage("return document.body.classList.contains('asleep')") === "1" }, "and its page asleep, once told it is out of sight")
         },
         function() {
-            // ---- opened again as it was left: a tab's view, a pane's details there
+            // ---- opened again on the tab in front, whatever it was left with
             button(a).clicked()
-            until(function() { return dash(a).shown && crumb() === "All work" && drawer() === "" }, "opened again: all the work, as it was left")
+            until(function() { return dash(a).shown && view(a) === ids[0] && drawer() !== "" }, "opened again on the tab in front, not on all the work it was left on")
         },
         function() {
             sidebar(a)._selectPaneCard(1, root(a, 1), leaves(a, 1)[0])
@@ -197,11 +222,11 @@ DashboardDriver {
         function() {
             tabsOf(a).currentIndex = 0
             button(a).clicked()
-            until(function() { return dash(a).shown && view(a) === ids[1] && crumb().indexOf("Tab 1") >= 0 && drawer() !== "" }, "opened again on that tab, its details, another tab in front")
+            until(function() { return dash(a).shown && view(a) === ids[0] && crumb().indexOf("Tab 0") >= 0 && drawer() !== "" }, "opened again on the tab in front, not on the tab it was left on")
         },
         function() {
-            var id = leaves(a, 1)[0].terminal.dashboardId
-            same(inPage("return document.querySelector('.n.picked').dataset.id"), id, "its card picked")
+            var id = leaves(a, 0)[0].terminal.dashboardId
+            same(inPage("return document.querySelector('#groups .n.picked').dataset.id"), id, "its pane focused picked")
             same(dash(a)._picked, id, "its details read")
             same(all(allWork(a).header, function(i) { return i.front !== undefined }, true)[0].front, false, "the sidebar's All work not lit")
             button(a).clicked()
@@ -212,12 +237,13 @@ DashboardDriver {
             until(function() { return leaves(a, 1).length === 1 }, "the pane closed meanwhile")
         },
         function() {
+            tabsOf(a).currentIndex = 1
             button(a).clicked()
-            until(function() { return dash(a).shown && view(a) === ids[1] && crumb().indexOf("Tab 1") >= 0 }, "opened again on that tab")
+            until(function() { return dash(a).shown && view(a) === ids[1] && crumb().indexOf("Tab 1") >= 0 }, "opened on that tab, in front")
         },
         function() { pause(600) },
         function() {
-            same(drawer() + "|" + dash(a)._picked, "|", "its pane gone: no details, none read")
+            same(dash(a)._picked, leaves(a, 1)[0].fileView.fileId, "the pane left in it picked, its pane closed gone")
             same(inPage("return [...document.querySelectorAll('#groups .n:not(.you)')].map(e => e.dataset.id).join()"), leaves(a, 1)[0].fileView.fileId, "the pane left in it")
             tabsOf(a).selectTabFaded(2)
             until(function() { return view(a) === ids[2] }, "the third tab")
@@ -233,7 +259,78 @@ DashboardDriver {
         },
         function() {
             button(a).clicked()
-            until(function() { return dash(a).shown && view(a) === "all" && crumb() === "All work" && groups().split(" | ").length === 2 }, "opened again: its tab gone, all the work")
+            until(function() { return dash(a).shown && view(a) === tabsOf(a).tabIdAt(tabsOf(a).currentIndex) && view(a) !== ids[2] }, "opened again: its tab gone, on the tab in front")
+        },
+        function() {
+            allWork(a).mouse.clicked(null)
+            until(function() { return view(a) === "all" && crumb() === "All work" && groups().split(" | ").length === 2 }, "all the work: two tabs")
+        },
+        function() {
+            // Light whatever the Mac's appearance.
+            tabsOf(a).palette.window = "#ececec"
+            pause(300)
+        },
+        function() {
+            // ---- the sidebar's Close
+            var c = closeButton(a)
+            check(!!c && c.visible && c.width > 0 && c.height > 0, "a Close button on the sidebar's All work")
+            same(all(c, function(i) { return i.text !== undefined }, true)[0].text, "Close", "named Close")
+            check(fits(a), "All work whole beside it")
+            same(tabsOf(a).isDark, false, "in light")
+            picture("close-light")
+            a.sidebarWidth = 100
+        },
+        function() { pause(300) },
+        function() {
+            same(sidebar(a).width, sidebar(a).minimumWidth, "the narrowest sidebar")
+            check(fits(a), "All work still whole beside it: " + allWorkLabel(a).implicitWidth + " to " + closeButton(a).x)
+            // A picture is taken as the sidebar is next drawn: nothing
+            // changes before it is.
+            picture("close-narrow")
+            pause(300)
+        },
+        function() {
+            tabsOf(a).palette.window = "#1e1e1e"
+            pause(300)
+        },
+        function() {
+            same(tabsOf(a).isDark, true, "in dark")
+            check(fits(a), "and whole in dark")
+            picture("close-dark")
+        },
+        function() { pause(300) },
+        function() {
+            tabsOf(a).palette.window = "#ececec"
+            a.sidebarWidth = 240
+            // A tab's view first: a click that went to All work under it would
+            // show all the work, not close.
+            tabsOf(a).selectTabFaded(0)
+            until(function() { return view(a) === ids[0] }, "a tab's view")
+        },
+        function() { pause(900) },
+        function() {
+            var c = closeButton(a), p = c.mapToItem(null, c.width / 2, c.height / 2)
+            probe.clickInView(a, p.x, p.y, false, 0, 1)
+            until(function() { return !tabsOf(a).dashboardShown && !dash(a).visible }, "a click on Close: closed")
+        },
+        function() {
+            same(view(a), ids[0], "not All work's click")
+            check(!button(a).lit && tabsDrawn(a), "the tabs drawn again, the window bar's button not lit")
+            same(allWork(a).header.height + " " + closeButton(a).visible, "0 false", "no All work, no Close, while it is closed")
+            until(function() { return keys(0) >= 0 }, "the keyboard back in the pane in front")
+        },
+        function() {
+            button(a).clicked()
+            until(function() { return dash(a).shown && closeButton(a).visible }, "opened again: Close again")
+        },
+        function() {
+            // What VoiceOver's press does.
+            closeButton(a).close()
+            until(function() { return !tabsOf(a).dashboardShown && !dash(a).visible }, "Close pressed: closed")
+        },
+        function() {
+            closeButton(a).close()
+            same(tabsOf(a).dashboardShown, false, "and pressed while closed, not opened again")
         }
     ]
 }

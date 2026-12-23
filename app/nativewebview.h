@@ -142,7 +142,7 @@ class NativeWebView : public QQuickItem
     Q_PROPERTY(QSize fixedViewport READ fixedViewport WRITE setFixedViewport NOTIFY fixedViewportChanged)
     Q_PROPERTY(qreal defaultZoom READ defaultZoom WRITE setDefaultZoom NOTIFY defaultZoomChanged)
     Q_PROPERTY(qreal cornerRadius READ cornerRadius WRITE setCornerRadius NOTIFY cornerRadiusChanged)
-    Q_PROPERTY(QRectF optionGripArea READ optionGripArea WRITE setOptionGripArea NOTIFY optionGripAreaChanged)
+    Q_PROPERTY(QVariantList optionGripAreas READ optionGripAreas WRITE setOptionGripAreas NOTIFY optionGripAreasChanged)
     Q_PROPERTY(bool loginFieldShown READ loginFieldShown NOTIFY loginFieldShownChanged)
     Q_PROPERTY(QString loginFrameHost READ loginFrameHost NOTIFY loginFieldShownChanged)
     Q_PROPERTY(bool canFillPasswords READ canFillPasswords NOTIFY canFillPasswordsChanged)
@@ -225,16 +225,18 @@ public:
     void setCornerRadius(qreal radius);
 
     /// Where, in the item, what Option alone does is the scene's, not the
-    /// page's (SplitPane's heightGrip, which moves the pane's edge): there,
-    /// while Option alone is held and no button is, the page shows the
-    /// resize cursor, and a left press with Option alone goes to the scene,
-    /// its drags and release with it, leaving the keyboard where it is. The
-    /// page decides from the pointer and the keys as they are, not from Qt's
-    /// hover, which a native view over the window need not get. Right and
-    /// other buttons, scrolls and gestures stay the page's, as everything is
-    /// without Option, and everywhere while this is empty (the default).
-    QRectF optionGripArea() const { return m_optionGripArea; }
-    void setOptionGripArea(const QRectF &area);
+    /// page's (SplitPane's edgeGrip, which moves the pane's edges): each a
+    /// map of a "rect", the "pane" where the pane is drawn and "dragAxes"
+    /// (optiongrip.h). There, while Option alone is held and no button is,
+    /// the page shows the resize cursor for the edge nearest, and a left press
+    /// with Option alone goes to the scene, its drags and release with it,
+    /// leaving the keyboard where it is. The page decides from the pointer
+    /// and the keys as they are, not from Qt's hover, which a native view
+    /// over the window need not get. Right and other buttons, scrolls and
+    /// gestures stay the page's, as everything is without Option, and
+    /// everywhere while this is empty (the default).
+    QVariantList optionGripAreas() const { return m_optionGripAreas; }
+    void setOptionGripAreas(const QVariantList &areas);
 
     /// Whether the page shows a field to sign in with: a password field, or
     /// one whose autocomplete names a user name or a password, shown and open
@@ -477,7 +479,7 @@ signals:
     void fixedViewportChanged();
     void defaultZoomChanged();
     void cornerRadiusChanged();
-    void optionGripAreaChanged();
+    void optionGripAreasChanged();
     void loginFieldShownChanged();
     void canFillPasswordsChanged();
     void bookmarksHandlerChanged();
@@ -753,7 +755,7 @@ private:
     QSize m_viewport;
     qreal m_defaultZoom = 1.0;
     qreal m_cornerRadius = 0.0;
-    QRectF m_optionGripArea;
+    QVariantList m_optionGripAreas;
     // Made with the private data store (BrowserData::privateBrowsing).
     bool m_private = false;
     // Where the native view is in the item, which the frozen picture covers:

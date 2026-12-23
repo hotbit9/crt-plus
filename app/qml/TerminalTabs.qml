@@ -70,17 +70,17 @@ Item {
     readonly property real sidebarVisibleWidth: sidebarLoader.item ? sidebarLoader.width + sidebarLoader.x : 0
     // Whether its colour is a dark one: the blur under it (TerminalWindow) is
     // in macOS's dark material then. Read from the setting while the sidebar
-    // is not made: the rooms shortened panes leave have that blur too
-    // (heightRoomRects).
+    // is not made: the rooms panes leave as they move their own edges have
+    // that blur too (paneRoomRects).
     readonly property bool sidebarIsDark: sidebarLoader.item ? sidebarLoader.item.isDark
         : Utils.isDark(appSettings.sidebarColor || appSettings.defaultSidebarColors.sidebarColor)
-    // The rooms the current tab's shortened panes leave (SplitPane's
-    // _roomRects), in the window's coordinates: TerminalWindow puts the
-    // blurred desktop under them, as under the sidebar, whose background they
-    // are drawn in. Each item's x and y up to the window is read, so it
+    // The rooms the current tab's panes leave as they move their own edges
+    // (SplitPane's _roomRects), in the window's coordinates: TerminalWindow
+    // puts the blurred desktop under them, as under the sidebar, whose
+    // background they are drawn in. Each item's x and y up to the window is read, so it
     // follows them; the panes are drawn moved while the sidebar slides
     // (_besideSidebarShift, _stripSlideShift).
-    readonly property var heightRoomRects: {
+    readonly property var paneRoomRects: {
         var root = tabRepeater.count > 0 ? tabRepeater.itemAt(currentIndex) : null
         var rooms = root ? root._roomRects : null
         if (!rooms || rooms.length === 0) return []
@@ -1793,14 +1793,16 @@ Item {
         }
     }
 
-    function saveAllScrollback(dir) {
+    /// Each pane's rows to `dir`, after a save of the layout: `layoutSaved`
+    /// when that names the panes by their session ids now.
+    function saveAllScrollback(dir, layoutSaved) {
         for (var i = 0; i < tabsModel.count; i++) {
             var rootPane = tabRepeater.itemAt(i)
-            if (rootPane) _saveScrollbackForPane(rootPane, dir)
+            if (rootPane) _saveScrollbackForPane(rootPane, dir, layoutSaved)
         }
     }
 
-    function _saveScrollbackForPane(pane, dir) {
+    function _saveScrollbackForPane(pane, dir, layoutSaved) {
         if (!pane) return
         if (pane.isLeaf) {
             if (pane.terminal) {
@@ -1816,10 +1818,11 @@ Item {
                         pane.terminal.clearScrollbackDirty()
                     }
                 }
+                if (layoutSaved) pane.terminal.scrollbackSaved(dir)
             }
         } else {
-            _saveScrollbackForPane(pane.child1, dir)
-            _saveScrollbackForPane(pane.child2, dir)
+            _saveScrollbackForPane(pane.child1, dir, layoutSaved)
+            _saveScrollbackForPane(pane.child2, dir, layoutSaved)
         }
     }
 
@@ -3013,6 +3016,13 @@ Item {
         return sources
     }
 
+    // Stage 2, in two turns of the event loop: the tab in front first, shown
+    // and focused, so it can be used while the others are rebuilt; then the
+    // others in their order (_restoreRestTimer). A window's restore holds the
+    // tabs as they are (_restoreMode refuses rearranging them), and each
+    // window takes its own turns, so every window's front tab comes before
+    // the rest of the first. The tab items are taken now, as the rows they
+    // were made for.
     Timer {
         id: _restoreTimer
         interval: 0; repeat: false
@@ -3028,18 +3038,30 @@ Item {
             for (var a = 0; a < adoptions.length; a++)
                 sessionManager.adoptTabNote(adoptions[a].tabId, adoptions[a].sources)
 
-            for (var i = 0; i < data.tabs.length; i++) {
-                var splitTree = data.tabs[i].splitTree
-                if (splitTree) {
-                    var rootPane = tabRepeater.itemAt(i)
-                    if (rootPane) rootPane.restoreFromTree(splitTree, {
-                        tabIndex: i,
-                        windowId: windowId,
-                        customTitle: data.tabs[i].customTitle || "",
-                        customWindowTitle: customWindowTitle
-                    })
-                }
+            var front = data.activeTabIndex >= 0 && data.activeTabIndex < tabsModel.count ? data.activeTabIndex : -1
+            data.roots = []
+            for (var i = 0; i < data.tabs.length; i++) data.roots.push(tabRepeater.itemAt(i))
+            if (front >= 0) {
+                _restoreTabTree(data, front)
+                tabBar.currentIndex = front
+                loadTabProfile(front)
+                _focusActiveTabTimer.start()
             }
+            data.front = front
+            _restoreRest = data
+            _restoreRestTimer.start()
+        }
+    }
+    property var _restoreRest: null
+    Timer {
+        id: _restoreRestTimer
+        interval: 0; repeat: false
+        onTriggered: {
+            if (!_restoreRest) return
+            var data = _restoreRest
+            _restoreRest = null
+            for (var i = 0; i < data.tabs.length; i++)
+                if (i !== data.front) _restoreTabTree(data, i)
 
             // Stage 3: Finalize — set active tab, clear restore mode
             if (data.activeTabIndex >= 0 && data.activeTabIndex < tabsModel.count)
@@ -3062,6 +3084,19 @@ Item {
             appRoot.releaseShellCreation(terminalWindow)
         }
     }
+    /// Tab `i` of a restore (_restoreTimer) rebuilt from its saved tree, in
+    /// the tab item made for it; none if that is gone.
+    function _restoreTabTree(data, i) {
+        var splitTree = data.tabs[i].splitTree
+        var rootPane = data.roots[i]
+        if (!splitTree || !rootPane) return
+        rootPane.restoreFromTree(splitTree, {
+            tabIndex: i,
+            windowId: windowId,
+            customTitle: data.tabs[i].customTitle || "",
+            customWindowTitle: customWindowTitle
+        })
+    }
 
     // Restore can finish before the active pane gets the final focus handoff.
     // Reassert focus once the restored tabs and panes have settled.
@@ -3075,15 +3110,26 @@ Item {
 
     function loadProfileForCurrentTab(profileString) {
         _isLoadingTabProfile = true
+        var root = currentRootSplitPane()
+        var leaf = root ? root.focusedLeaf() : null
+        if (leaf && !leaf.paneProfileSettings) leaf = null
+        if (leaf) _keepPaneZoom(leaf)
         terminalWindow.profileSettings.loadFromString(profileString)
         // Apply to the focused pane
-        var root = currentRootSplitPane()
-        if (root) {
-            var leaf = root.focusedLeaf()
-            if (leaf && leaf.paneProfileSettings) {
-                leaf.paneProfileSettings.loadFromString(profileString)
-                leaf.paneProfileSettings.currentProfileIndex =
-                    terminalWindow.profileSettings.currentProfileIndex
+        if (leaf) {
+            leaf.paneProfileSettings.loadFromString(profileString)
+            leaf.paneProfileSettings.currentProfileIndex =
+                terminalWindow.profileSettings.currentProfileIndex
+            leaf._profileKey = profileString
+            leaf._profileKeyIndex = leaf.paneProfileSettings.currentProfileIndex
+            // The zoom this pane had in that profile, as it was left, the
+            // profile not saved since; as a zoom, the profile then shows
+            // as changed.
+            var zoom = leaf._profileZooms[profileString]
+            if (zoom !== undefined) {
+                leaf.paneProfileSettings.fontScaling = zoom
+                terminalWindow.profileSettings.fontScaling = zoom
+                leaf._zoomed = true
             }
         }
         if (appRoot.activeTerminalWindow === terminalWindow) {
@@ -3096,6 +3142,26 @@ Item {
             tabsModel.setProperty(tabBar.currentIndex, "profileIndex",
                                   terminalWindow.profileSettings.currentProfileIndex)
         }
+    }
+
+    /// The terminal's zoom of `leaf`, zoomed in the profile it leaves, kept
+    /// for that profile (SplitPane._profileZooms); a profile it was not
+    /// picked in by a menu here is the one its index names.
+    function _keepPaneZoom(leaf) {
+        if (!leaf._zoomed) return
+        leaf._zoomed = false
+        var key = leaf._profileKey
+        var list = appSettings.profilesList, index = leaf.paneProfileSettings.currentProfileIndex
+        // Another loaded since, from Settings, or its row moved.
+        if (index !== leaf._profileKeyIndex) key = ""
+        if (key === "" && index >= 0 && index < list.count) key = list.get(index).obj_string
+        if (key !== "") leaf._profileZooms[key] = leaf.paneProfileSettings.fontScaling
+    }
+    /// View > Zoom In or Zoom Out, of the terminal's text in the pane focused.
+    function terminalZoomed() {
+        var root = currentRootSplitPane()
+        var leaf = root ? root.focusedLeaf() : null
+        if (leaf && leaf.paneProfileSettings) leaf._zoomed = true
     }
 
     /// Saves the window's profile into tab `index`'s row, or `paneProfile`, for
@@ -3436,6 +3502,27 @@ Item {
         broadcastAllTabMetadata()
     }
 
+    /// Clear History of a pane's terminal (`term`, the pane's or the one
+    /// in front), asked first as it cannot be undone. Told instead when the
+    /// daemon keeping its history cannot clear it.
+    function clearPaneHistory(term) {
+        if (!term) {
+            var leaf = paneMenuLeaf(currentIndex)
+            term = leaf && leaf.terminal
+        }
+        if (!term) return
+        var title = qsTr("Clear this pane's history?")
+        if (!term.canClearHistory()) {
+            nativeAlert.message(title, qsTr("The session service running now cannot clear the history it keeps. Quit CRT Plus and open it again, then try again."))
+            return
+        }
+        if (!nativeAlert.confirm(title, qsTr("The lines above the screen go for good, also those kept for the next launch. What is on the screen stays, and the program goes on."),
+                                 qsTr("Clear History")))
+            return
+        if (!term.clearHistory())
+            nativeAlert.message(title, qsTr("The history could not be cleared: the session service could not be reached. Nothing was cleared."))
+    }
+
     function resetPaneName(leaf) {
         if (!leaf) leaf = paneMenuLeaf(currentIndex)
         if (!leaf || leaf.paneName === "") return
@@ -3705,8 +3792,8 @@ Item {
     // Dashboard open and close it. A tab the person chooses meanwhile, in the
     // tab bar, the sidebar (selectTabFaded) or with Next Tab and Previous Tab,
     // is shown in it, as a pane's card is; a tab put in front otherwise, as by
-    // a tab closed or moved away, changes nothing there. Closed and opened
-    // again, it is as it was left, whatever tab is in front (Dashboard.setOpen).
+    // a tab closed or moved away, changes nothing there. It opens on the tab
+    // in front, the pane focused there picked (dashboardFront).
 
     property bool dashboardShown: false
     onDashboardShownChanged: {
@@ -3762,6 +3849,18 @@ Item {
     readonly property var dashboard: dashboardShown ? dashboardLoader.item : null
     // What it shows: "all", or a tab's id (Dashboard.view).
     property string dashboardView: "all"
+    /// What the Dashboard opens on (Dashboard.setOpen): { view, pick }, the
+    /// id of the tab in front and of its pane focused, "" when that pane is
+    /// none the Dashboard shows; with no pane of that tab one it shows, all
+    /// the work: { view: "all", pick: "" }.
+    function dashboardFront() {
+        var rootPane = tabRepeater.itemAt(currentIndex), tab = tabIdAt(currentIndex)
+        var shown = rootPane && rootPane._alive && tab !== ""
+                    ? rootPane.allLeaves().filter(function(leaf) { return leaf._alive && _dashboardIdOf(leaf) !== "" }) : []
+        if (shown.length === 0) return { view: "all", pick: "" }
+        var focused = shown.filter(function(leaf) { return leaf.isFocused })[0]
+        return { view: tab, pick: focused ? _dashboardIdOf(focused) : "" }
+    }
     /// Show `view` in the Dashboard, "all" or a tab's id, as the sidebar's
     /// All work does.
     function showDashboardView(view) {
@@ -3791,11 +3890,13 @@ Item {
         return n
     }
     // An AI tool there needs the person: one here as SplitPane.agentNeedsPerson
-    // says, or one down a remote login, which its title's mark names, that
+    // says or with a question waiting on its screen (as the Dashboard marks it
+    // asking), or one down a remote login, which its title's mark names, that
     // asks for attention and does not say it works.
     function _needsPerson(leaf) {
         if (leaf.agentNeedsPerson) return true
         var t = leaf.terminal
+        if (t && t.aiRunning && t.questionWaiting) return true
         return !!t && !t.aiRunning && leaf.shownBadgeCount > 0 && isRemoteProcess(t.foregroundProcessName)
                && AiCatalog.toolOfTitle(t.title) !== "" && AiCatalog.turnOfTitle(t.title) !== 1
     }
@@ -3831,9 +3932,9 @@ Item {
     /// when its screen last changed (lastOutputMs) and when the person last
     /// typed there, in ms. A pane is said to work, need the person, be quiet
     /// or done only as far as its terminal and the AI tool in it tell
-    /// (aiState, agentNeedsPerson); a page, file or device works while it is
-    /// in `helperAt`, which holds those an AI tool acted on lately (main.qml
-    /// dashboardHelperAt).
+    /// (aiState, agentNeedsPerson, a question on its screen); a page, file or
+    /// device works while it is in `helperAt`, which holds those an AI tool
+    /// acted on lately (main.qml dashboardHelperAt).
     function dashboardTabs(win, helperAt, now) {
         var tabs = [], nodes = []
         for (var i = 0; i < tabRepeater.count && i < tabsModel.count; i++) {
@@ -3849,6 +3950,8 @@ Item {
                                           helperAt, now)
                 if (!node) continue
                 node.tab = entry.tabUuid
+                // Its card's colors (Dashboard._tick).
+                node.profile = leaves[j].effectiveProfile
                 nodes.push(node)
             }
         }
@@ -3895,11 +3998,12 @@ Item {
             node.kind = "ai"
             node.tool = t.aiTool
             node.task = t.aiTask
-            // A tool whose title has no mark tells nothing of its work but
-            // what it draws: it works while that goes on.
-            node.state = leaf.agentNeedsPerson ? "waiting"
-                       : t.aiState === "working" || t.aiState === "done" ? t.aiState
-                       : turn === 0 && now - out < 3000 ? "working" : "quiet"
+            // A question of the tool's waiting on its screen needs the person,
+            // whatever its title's mark says (as RepliesView._asking reads
+            // it); the Dashboard's prompt box takes nothing meanwhile
+            // (dashboard.js gatePrompt).
+            if (t.questionOnScreen()) node.asking = true
+            node.state = node.asking ? "waiting" : AiCatalog.stateInPane(leaf.agentNeedsPerson, t.aiState, t.title, now - out)
         } else if (remoteTool !== "") {
             node.kind = "ai"
             node.tool = qsTr("%1 over %2").arg(remoteTool).arg(t.foregroundProcessName)

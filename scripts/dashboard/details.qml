@@ -5,7 +5,9 @@
 // The details of an AI session in the Dashboard: what each tool's transcript
 // keeps of its last turn (AiSessionLookup.readTurn), on files written the way
 // each writes them; while a turn goes on, the answer to the prompt before and
-// what the tool says on its way as a note, gone as the turn ends; then, picked
+// what the tool says on its way as a note, gone as the turn ends; every reply
+// of a turn the tool answered again, woken in the background (readTurns), and
+// its last one as its answer; then, picked
 // in the Dashboard, a session whose transcript cannot be found, told from what
 // its pane shows and named by the tool that runs in it, and one whose
 // transcript lacks its answer, told from the transcript and the pane together;
@@ -61,6 +63,27 @@ DashboardDriver {
         claudeSays("a3", [{ type: "tool_use", name: "Read", input: { file_path: "/work/b.txt" } }], "tool_use")
     ]
     readonly property string midId: "88888888-9999-4aaa-8bbb-cccccccccccc"
+    readonly property string wokenId: "99999999-aaaa-4bbb-8ccc-dddddddddddd"
+    /// Asks for every turn of `id` (readTurns), up to 5 before the last.
+    function readAll(program, id) { asked++; aiSessions.readTurns(asked, "details", program, id, "", 5); return asked }
+    /// The turns readAll() read last: "<prompt>: <reply>, <reply>", a reply
+    /// that came as the tool was woken marked so.
+    function told() {
+        return Array.prototype.map.call(turns[request].turns || [], function(turn) {
+            return turn.prompt + ": " + Array.prototype.map.call(turn.replies || [], function(r) {
+                return r.text + (r.woken ? " (woken)" : "")
+            }).join(", ")
+        }).join(" | ")
+    }
+    /// Whether each reply is named by a place in the file of its own, past
+    /// its turn's.
+    function repliesInPlace() {
+        return Array.prototype.every.call(turns[request].turns || [], function(turn) {
+            var at = turn.at
+            return Array.prototype.every.call(turn.replies || [], function(r) { var later = r.at > at; at = r.at; return later })
+        })
+    }
+    function notification(text) { return { type: "user", origin: { kind: "task-notification" }, message: { role: "user", content: "<task-notification>" + text + "</task-notification>" } } }
     /// What the details show, by part.
     function talk() {
         return JSON.parse(inPage("const t = document.getElementById('talk'), last = s => { const e = t.querySelector(s); return e ? e.lastChild.textContent : '' };"
@@ -95,6 +118,64 @@ DashboardDriver {
             + "glowing: now.map(li => [...li.querySelectorAll('*')].filter(e => e.getAnimations().length).map(e => e.className || e.localName).join('+')) })"))
     }
     property int request: 0
+    // ---- prompts Claude Code gave back (AiSessionLookup's "withdrawn")
+    /// A prompt of the person's as Claude Code writes it: its uuid, its
+    /// parent's, and its place among the turns, which older versions do not
+    /// write (none for `place` 0).
+    function claudePrompt(text, parent, place) {
+        var r = { type: "user", origin: { kind: "human" }, uuid: "u-" + text, parentUuid: parent, message: { role: "user", content: text } }
+        if (place) r.turnPosition = { promptIndex: place, turnIndex: place }
+        return r
+    }
+    /// The records Claude Code writes after a prompt, before its model's,
+    /// the last one's uuid "s-<parent>".
+    function promptTail(parent) {
+        return [{ type: "attachment", uuid: "s-" + parent, parentUuid: parent, attachment: { type: "prompt_snapshot" } },
+                { type: "api-request" }, { type: "file-history-snapshot" }]
+    }
+    readonly property var oldTurn: [claudePrompt("Old ask", null, 1)].concat(promptTail("u-Old ask"),
+                                    [{ type: "assistant", uuid: "a0", message: { id: "a0", content: [{ type: "text", text: "Old answer" }], stop_reason: "end_turn" } }])
+    /// The cases, each a transcript: [what, records, the turns readTurns
+    /// gives (told()), the prompts it gives as withdrawn].
+    readonly property var backCases: [
+        ["given back, then sent again (no turnPosition, as the version measured in a person's session)",
+         oldTurn.concat([claudePrompt("Fix it", "a0", 0)], promptTail("u-Fix it"), [claudePrompt("Fix it", "a0", 0)]),
+         "Old ask: Old answer | Fix it: ", "Fix it"],
+        ["given back, then sent again edited (turnPosition)",
+         oldTurn.concat([claudePrompt("Fix it", "a0", 2)], promptTail("u-Fix it"), [claudePrompt("Fix it now", "a0", 2)]),
+         "Old ask: Old answer | Fix it now: ", "Fix it"],
+        ["the first prompt given back, then sent again: its parent the last record of the first, its place the same",
+         [claudePrompt("First", null, 1)].concat(promptTail("u-First"), [claudePrompt("First, edited", "s-u-First", 1)]),
+         "First, edited: ", "First"],
+        ["given back twice, sent the third time",
+         oldTurn.concat([claudePrompt("Try", "a0", 2)], promptTail("u-Try"), [claudePrompt("Try again", "a0", 2)], promptTail("u-Try again"),
+                        [claudePrompt("Try once more", "a0", 2)]),
+         "Old ask: Old answer | Try once more: ", "Try, Try again"],
+        ["a prompt taken from the queue: the one before its parent, a place of its own",
+         oldTurn.concat([claudePrompt("One", "a0", 2)], promptTail("u-One"),
+                        [{ type: "queue-operation", operation: "enqueue", content: "Two" }, { type: "queue-operation", operation: "dequeue" },
+                         claudePrompt("Two", "s-u-One", 3)]),
+         "Old ask: Old answer | One:  | Two: ", ""],
+        ["two prompts one after the other, the second's parent the first",
+         oldTurn.concat([claudePrompt("Alpha", "a0", 0), claudePrompt("Beta", "u-Alpha", 0)]),
+         "Old ask: Old answer | Alpha:  | Beta: ", ""],
+        ["the model's record between, the same parent: a turn of each",
+         oldTurn.concat([claudePrompt("Retry", "a0", 0)],
+                        [{ type: "assistant", message: { id: "a1", content: [{ type: "thinking", thinking: "" }] } }], [claudePrompt("Retry", "a0", 0)]),
+         "Old ask: Old answer | Retry:  | Retry: ", ""],
+        ["stopped after it began (Escape later in a turn), the same parent and place: a turn of each",
+         oldTurn.concat([claudePrompt("Run it", "a0", 2)],
+                        [{ type: "assistant", message: { id: "a1", content: [{ type: "tool_use", name: "Bash", input: {} }], stop_reason: "tool_use" } },
+                         { type: "user", message: { role: "user", content: [{ type: "text", text: "[Request interrupted by user for tool use]" }] } },
+                         claudePrompt("Run it", "a0", 2)]),
+         "Old ask: Old answer | Run it:  | Run it: ", ""]
+    ]
+    function backId(i) { return "b0000000-0000-4000-8000-0000000000" + (10 + i) }
+    /// The prompts readTurns gave as withdrawn for `request`.
+    function withdrawn(request) {
+        return Array.prototype.map.call(turns[request].withdrawn || [], function(w) { return w.prompt }).join(", ")
+    }
+    property var backRequests: []
     property string claudeId: "11111111-2222-4333-8444-555555555555"
     property string paneId: "55555555-6666-4777-8888-999999999999"
     steps: [
@@ -121,8 +202,12 @@ DashboardDriver {
             until(function() { return turns[request] !== undefined }, "Claude Code's turn")
         },
         function() {
-            same(canon(turns[request]), canon({ prompt: "Make the list faster", answer: "Made it faster.", read: 910, written: 50, context: 230,
-                                                files: [{ op: "edited", path: "/elsewhere/notes.txt" }, { op: "edited", path: "List.swift" }] }),
+            var x = turns[request], ended = x.untouched === false && typeof x.promptAt === "number"
+            delete x.untouched
+            delete x.promptAt
+            check(ended, "Claude Code: where its prompt is, and that its turn has ended")
+            same(canon(x), canon({ prompt: "Make the list faster", answer: "Made it faster.", read: 910, written: 50, context: 230,
+                                   files: [{ op: "edited", path: "/elsewhere/notes.txt" }, { op: "edited", path: "List.swift" }] }),
                  "Claude Code: its last prompt and answer, each call counted once, the files, last first, a line still being written left out")
             var day = probe.run("date +%Y/%m/%d").trim(), id = "22222222-3333-4444-8555-666666666666"
             var mine = function(text, provenance) { return { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: text }],
@@ -266,6 +351,106 @@ DashboardDriver {
         },
         function() {
             same(said(), canon({ prompt: "Build it", answer: "It uses qmake.", note: "Building it." }), "Antigravity CLI mid-turn: the answer before, a step's words with its calls a note")
+            // ---- a turn answered again, woken in the background
+            write(".claude/projects/-proj/" + wokenId + ".jsonl", [
+                claudeAsks("Fix the test"),
+                claudeSays("w1", [{ type: "text", text: "Running it." }], "tool_use"),
+                notification("an earlier task ended"),
+                claudeSays("w2", [{ type: "text", text: "Fixed." }], "end_turn"),
+                claudeAsks("Watch the build"),
+                claudeSays("w3", [{ type: "text", text: "Started it in the background." }], "end_turn"),
+                notification("the build ended"),
+                claudeSays("w4", [{ type: "text", text: "Reading its log." }], "tool_use"),
+                claudeSays("w4", [{ type: "tool_use", name: "Read", input: { file_path: "/work/build.log" } }], "tool_use"),
+                claudeSays("w5", [{ type: "text", text: "The build passed." }], "end_turn"),
+                { type: "user", isMeta: true, origin: { kind: "peer", from: "lead" }, message: { role: "user", content: "Ship it" } },
+                claudeSays("w6", [{ type: "text", text: "Shipped." }], "end_turn")
+            ])
+            request = readAll("claude", wokenId)
+            until(function() { return turns[request] !== undefined }, "Claude Code's turns, read whole")
+        },
+        function() {
+            same(told(), "Fix the test: Fixed. | Watch the build: Started it in the background., The build passed. (woken), Shipped. (woken)",
+                 "Claude Code: each reply of a turn, in order, those it gave woken by a task of its own or another agent's message after it answered marked; none a prompt, nor one woken before it answered")
+            check(repliesInPlace(), "each reply named by its place in the file")
+            request = read("claude", wokenId)
+            until(function() { return turns[request] !== undefined }, "Claude Code's last turn, for its card")
+        },
+        function() {
+            same(said(), canon({ prompt: "Watch the build", answer: "Shipped." }), "its answer in the Dashboard: the last reply")
+            write(".copilot/session-state/" + wokenId + "/events.jsonl", [
+                { type: "user.message", data: { content: "Run the suite" } },
+                { type: "assistant.message", data: { content: "Started it.", phase: "final_answer" } },
+                { type: "system.notification", data: { content: "<system_notification>done</system_notification>", kind: { type: "shell_completed", exitCode: 0 } } },
+                { type: "assistant.message", data: { content: "It passed.", phase: "final_answer" } }
+            ])
+            request = readAll("copilot", wokenId)
+            until(function() { return turns[request] !== undefined }, "Copilot CLI's turns, read whole")
+        },
+        function() {
+            same(told(), "Run the suite: Started it., It passed. (woken)", "Copilot CLI: its reply as a shell it left running ended too")
+            var day = probe.run("date +%Y/%m/%d").trim()
+            write(".codex/sessions/" + day + "/rollout-2026-12-18T00-00-00-" + wokenId + ".jsonl", [
+                { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "Rename it" }],
+                                                    internal_chat_message_metadata_passthrough: { content_item_metadata: [{ provenance: { type: "user" } }] } } },
+                { type: "response_item", payload: { type: "message", role: "assistant", phase: "final_answer",
+                                                    content: [{ type: "output_text", text: "Renamed.\n\n<directive-tag>\n<item>a</item>\n</directive-tag>" }] } },
+                { type: "event_msg", payload: { type: "task_complete", last_agent_message: "Renamed." } }
+            ])
+            request = readAll("codex", wokenId)
+            until(function() { return turns[request] !== undefined }, "Codex's turns, read whole")
+        },
+        function() {
+            same(told(), "Rename it: Renamed.", "Codex: its answer once, as its end gives it again, without the tags")
+            // Each read by a reader of its own, which drops none of the others'.
+            var asks = []
+            for (var i = 0; i < backCases.length; i++) {
+                write(".claude/projects/-proj/" + backId(i) + ".jsonl", backCases[i][1])
+                asked++
+                aiSessions.readTurns(asked, "back " + i, "claude", backId(i), "", 5)
+                asks.push(asked)
+            }
+            backRequests = asks
+            until(function() { return backRequests.every(function(r) { return turns[r] !== undefined }) }, "the prompts given back, read")
+        },
+        function() {
+            for (var i = 0; i < backCases.length; i++) {
+                request = backRequests[i]
+                same(told() + " || " + withdrawn(request), backCases[i][2] + " || " + backCases[i][3], backCases[i][0])
+            }
+            request = backRequests[1]
+            var list = turns[request].turns, last = list[list.length - 1], gone = turns[request].withdrawn[0]
+            check(last.at > gone.at && turns[request].promptAt === last.at, "the turn sent again named by its own place in the file, after the one given back")
+            same(canon([turns[request].prompt, turns[request].answer, turns[request].untouched]), canon(["Fix it now", "Old answer", true]),
+                 "its card in the Dashboard: the prompt sent again, the answer before, nothing written for it yet")
+            // ---- given back before the file tells (takeBackPrompt)
+            write(".claude/projects/-proj/" + backId(20) + ".jsonl", oldTurn.concat([claudePrompt("Pondering", "a0", 2)], promptTail("u-Pondering")))
+            request = read("claude", backId(20))
+            until(function() { return turns[request] !== undefined }, "a turn nothing is written for yet")
+        },
+        function() {
+            same(canon([turns[request].prompt, turns[request].answer, turns[request].untouched]), canon(["Pondering", "Old answer", true]),
+                 "the last prompt, nothing written for it")
+            aiSessions.takeBackPrompt("claude", backId(20), turns[request].promptAt)
+            request = read("claude", backId(20))
+            until(function() { return turns[request] !== undefined }, "read again, given back")
+        },
+        function() {
+            same(canon([turns[request].prompt, turns[request].answer, turns[request].untouched]), canon(["Old ask", "Old answer", false]),
+                 "given back: the Dashboard's last prompt the one before, with its answer")
+            request = readAll("claude", backId(20))
+            until(function() { return turns[request] !== undefined }, "every turn, given back")
+        },
+        function() {
+            same(told() + " || " + withdrawn(request), "Old ask: Old answer || Pondering", "given back: no turn of its own, among those withdrawn")
+            var path = home + "/.claude/projects/-proj/" + backId(20) + ".jsonl"
+            probe.run("printf '%s\\n' '" + JSON.stringify(claudeSays("a2", [{ type: "text", text: "Pondered." }], "end_turn")) + "' >> '" + path + "'")
+            request = readAll("claude", backId(20))
+            until(function() { return turns[request] !== undefined }, "every turn, answered after all")
+        },
+        function() {
+            same(told() + " || " + withdrawn(request), "Old ask: Old answer | Pondering: Pondered. || ",
+                 "answered after all: the tool took it, its turn back")
             request = read("claude", "not-an-id")
             until(function() { return turns[request] !== undefined }, "no turn for what is no id")
         },

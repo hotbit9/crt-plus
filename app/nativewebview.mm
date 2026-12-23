@@ -304,9 +304,9 @@ static NSString *userAgentApplicationName()
     return owner;
 }
 
-- (QRectF)gripArea
+- (QVariantList)gripAreas
 {
-    return owner ? owner->optionGripArea() : QRectF();
+    return owner ? owner->optionGripAreas() : QVariantList();
 }
 
 - (BOOL)gripOffWindow
@@ -2852,15 +2852,15 @@ void NativeWebView::setCornerRadius(qreal radius)
 
 // Read as AppKit hit-tests the page and hands it a press (CRTWebView). The
 // cursor follows a change of layout under a pointer that is still.
-void NativeWebView::setOptionGripArea(const QRectF &area)
+void NativeWebView::setOptionGripAreas(const QVariantList &areas)
 {
-    if (area == m_optionGripArea)
+    if (areas == m_optionGripAreas)
         return;
-    m_optionGripArea = area;
+    m_optionGripAreas = areas;
     @autoreleasepool {
         [m_webView gripCursorSoon];
     }
-    emit optionGripAreaChanged();
+    emit optionGripAreasChanged();
 }
 
 void NativeWebView::nativeStateChanged()

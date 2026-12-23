@@ -5,12 +5,14 @@
 // What the Dashboard reads of an AI tool's last turn from the text of its pane
 // (LastTurn.historyTurn): Claude Code's and Antigravity CLI's prompt and answer
 // where the screen tells them apart, and nothing where it does not; who sent a
-// prompt, as the daemon's line ahead of it says (LastTurn.fromOf); and what
-// the titles' marks say (AiCatalog).
+// prompt, as the daemon's line ahead of it says, and the tags around a
+// paste taken out (LastTurn.fromOf); and what the titles' marks say
+// (AiCatalog).
 import QtQuick
 import "../move-tab"
 import "../../app/qml/LastTurn.js" as LastTurn
 import "../../app/qml/AiCatalog.js" as AiCatalog
+import "../../app/qml/ToolPrompt.js" as ToolPrompt
 Driver {
     id: t
     readonly property string rule: new Array(41).join("─")
@@ -60,6 +62,20 @@ Driver {
             same(from("[CRT Plus] Message from \"Lead\" (read_messages)"), "message|[CRT Plus] Message from \"Lead\" (read_messages)", "the line of a message, whole")
             same(from("Say [CRT Plus: instruction from an AI tool in another tab] x"), "|Say [CRT Plus: instruction from an AI tool in another tab] x", "a line that only holds the words")
             same(from(undefined), "|", "none")
+            same(from("Look at this:\n<pasted_content id=\"d57a\">\nline one\nline two\n</pasted_content id=\"d57a\">\nand this\n<pasted_content id=\"0b1c\">\nmore\n</pasted_content id=\"0b1c\">"),
+                 "|Look at this:\nline one\nline two\nand this\nmore", "a paste's tags taken out, its text kept")
+            same(from("[CRT Plus: instruction from an AI tool in another tab] Read\n<pasted_content id=\"d57a\">\nx\n</pasted_content id=\"d57a\">"),
+                 "tab|Read\nx", "after the daemon's line too")
+            var typed = ["Strip `<pasted_content id=\"d57a\">x</pasted_content id=\"d57a\">` from it",
+                         "a\n<pasted_content id=\"d57a\">\nx\n</pasted_content id=\"e000\">",
+                         "a\n<pasted_content id=\"d57a\">\nx\n</pasted_content id=\"d57a\"> b"]
+            same(typed.map(from).join("~"), typed.map(function(p) { return "|" + p }).join("~"),
+                 "tags a person typed, ids that differ, or a tag not on a row of its own, as typed")
+            same(LastTurn.unpasted("x\n<pasted_content id=\"d57a\">\ny\n</pasted_content id=\"d57a\">"), "x\ny", "unpasted alone")
+            var sentWithPaste = "Read\n<pasted_content id=\"d57a\">\nx\ny\n</pasted_content id=\"d57a\">\nnow"
+            check(ToolPrompt.givenBack({ text: "Read [Pasted text #1 +1 lines] now" }, sentWithPaste)
+                  && !ToolPrompt.givenBack({ text: "Read [Pasted text #1 +1 lines] later" }, sentWithPaste),
+                  "a prompt given back with its paste folded is still told by the words around it")
         },
         function() {
             same(AiCatalog.AIS.map(function(ai) { return ai.name }).filter(AiCatalog.restsToAsk).join(), "Claude Code", "the mark of Claude Code's title alone never says it works over a question")

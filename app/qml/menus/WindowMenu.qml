@@ -34,7 +34,8 @@ MenuBar {
                 MenuItem {
                     required property int index
                     required property string obj_string
-                    text: appSettings.profilesList.get(index).text
+                    // Read once more as a row is removed, before the row goes.
+                    text: { var row = appSettings.profilesList.get(index); return row ? row.text : "" }
                     enabled: obj_string !== ""
                     onTriggered: appRoot.createWindow(obj_string)
                 }
@@ -81,6 +82,14 @@ MenuBar {
         MenuItem { action: rotateSplitAction }
         MenuItem { action: dimPanesAction }
         MenuItem { action: paneHeaderAction }
+        MenuItem { action: repliesOnlyAction }
+        Menu {
+            title: qsTr("Chat View Look")
+            MenuItem { action: repliesLookOwnAction }
+            MenuItem { action: repliesLookColorsAction }
+            MenuItem { action: repliesLookFontAction }
+        }
+        MenuItem { action: readRepliesAloudAction }
         MenuItem { action: resetFrameAction }
         MenuSeparator {}
         MenuItem { action: expandPaneWideAction }
@@ -97,6 +106,7 @@ MenuBar {
         MenuItem { action: renamePaneAction }
         MenuItem { action: resetPaneNameAction }
         MenuItem { action: paneNoteAction }
+        MenuItem { action: clearHistoryAction }
         MenuSeparator {}
         MenuItem { action: detachPaneAction }
         MenuItem { action: closePaneAction }
@@ -161,7 +171,8 @@ MenuBar {
             MenuItem {
                 required property int index
                 required property string obj_string
-                text: appSettings.profilesList.get(index).text
+                // Read once more as a row is removed, before the row goes.
+                text: { var row = appSettings.profilesList.get(index); return row ? row.text : "" }
                 checkable: true
                 checked: index === terminalWindow.profileSettings.currentProfileIndex
                 enabled: obj_string !== ""

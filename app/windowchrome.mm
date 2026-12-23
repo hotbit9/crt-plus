@@ -8,6 +8,7 @@
 #include <QScreen>
 #include <QWindow>
 #import <AppKit/AppKit.h>
+#import <objc/runtime.h>
 
 // The view setBackdrop() puts behind a window's content, told apart from the
 // window's own views by this.
@@ -112,6 +113,31 @@ bool WindowChrome::personIsBusy() const
     constexpr CFTimeInterval kTypingSeconds = 3;
     return CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState, kCGEventKeyDown) < kTypingSeconds
         || NSEvent.pressedMouseButtons != 0 || NSApp.modalWindow != nil;
+}
+
+static bool plainMenusOn = false;
+static IMP popUpContextMenuImp = nullptr;
+
+// AppKit adds AutoFill and Services to a context menu inside
+// +[NSMenu popUpContextMenu:withEvent:forView:], the call QCocoaMenu::showPopup
+// makes, unless the menu's allowsContextMenuPlugIns is off. Qt keeps the
+// NSMenu to itself, so it is turned off there, on the way in; AppKit reads the
+// menu's own flag, not an override of its getter.
+void WindowChrome::plainMenus(bool on) const
+{
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const SEL popUp = @selector(popUpContextMenu:withEvent:forView:);
+        Method method = class_getClassMethod(NSMenu.class, popUp);
+        popUpContextMenuImp = method_setImplementation(method, imp_implementationWithBlock(
+            ^(id menuClass, NSMenu *menu, NSEvent *event, NSView *view) {
+                if (plainMenusOn)
+                    menu.allowsContextMenuPlugIns = NO;
+                reinterpret_cast<void (*)(id, SEL, NSMenu *, NSEvent *, NSView *)>(popUpContextMenuImp)(
+                    menuClass, popUp, menu, event, view);
+            }));
+    });
+    plainMenusOn = on;
 }
 
 static NSView *subviewWithIdentifier(NSView *parent, NSString *identifier)

@@ -33,6 +33,7 @@ public:
     Q_INVOKABLE bool saveEncrypted(const QString &path, const QByteArray &data);
     Q_INVOKABLE QByteArray loadDecrypted(const QString &path);
     Q_INVOKABLE bool removeFile(const QString &path);
+    Q_INVOKABLE bool fileExists(const QString &path);
     Q_INVOKABLE QString scrollbackDir();
 };
 

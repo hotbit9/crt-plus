@@ -1203,22 +1203,11 @@ Rectangle {
         readonly property color badgeTextColor: readable(bg, badgeColor, 4.5)
         // Light glyphs on a dark card, dark ones on a light card: the
         // luminance as far in contrast from white as from black.
-        readonly property bool isDark: luminance(bg) < 0.179
+        readonly property bool isDark: Utils.luminance(bg) < 0.179
 
         // Under it text is hard to read: WCAG's for large text and for the
         // parts of a control.
         readonly property real minContrast: 3
-
-        // WCAG relative luminance, and the contrast ratio of two colours.
-        function luminance(c) {
-            function channel(v) { return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4) }
-            return 0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b)
-        }
-        function contrast(a, b) {
-            var la = luminance(a)
-            var lb = luminance(b)
-            return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05)
-        }
 
         // `c`, or `c` moved in tenths until it stands `least` against `on`:
         // toward `toward` when given, else toward white when it is the
@@ -1226,12 +1215,12 @@ Rectangle {
         // light text on dark stays so. Where not even the colour it moves
         // toward does, that colour.
         function readable(c, on, least, toward) {
-            if (contrast(c, on) >= least) return c
+            if (Utils.contrast(c, on) >= least) return c
             if (toward === undefined)
-                toward = luminance(c) >= luminance(on) ? Qt.rgba(1, 1, 1, 1) : Qt.rgba(0, 0, 0, 1)
+                toward = Utils.luminance(c) >= Utils.luminance(on) ? Qt.rgba(1, 1, 1, 1) : Qt.rgba(0, 0, 0, 1)
             for (var i = 1; i < 10; i++) {
                 var m = Utils.mix(c, toward, i / 10)
-                if (contrast(m, on) >= least) return m
+                if (Utils.contrast(m, on) >= least) return m
             }
             return toward
         }
@@ -1244,9 +1233,9 @@ Rectangle {
         // of `c` that is, 1 for all of it; a card's icon shows as much as
         // its title does.
         function dimAmount(c, on) {
-            var least = contrast(c, on) >= 4.5 ? 4.5 : minContrast
+            var least = Utils.contrast(c, on) >= 4.5 ? 4.5 : minContrast
             for (var a = appSettings.sidebarUnselectedTextOpacity; a < 0.999; a += 0.05)
-                if (contrast(Utils.mix(on, c, a), on) >= least) return a
+                if (Utils.contrast(Utils.mix(on, c, a), on) >= least) return a
             return 1
         }
         function dimmed(c, on) {
@@ -1260,7 +1249,7 @@ Rectangle {
         function shade(alpha, on) {
             for (var a = alpha; a < 0.999; a += 0.05) {
                 var c = Utils.mix(bg, fg, a)
-                if (contrast(c, on) >= minContrast) return c
+                if (Utils.contrast(c, on) >= minContrast) return c
             }
             return readable(fg, on, minContrast)
         }
@@ -1271,7 +1260,7 @@ Rectangle {
         function selectionColor(system, text) {
             for (var i = 0; i < 9; i++) {
                 var c = Utils.mix(system, bg, i / 10)
-                if (contrast(text, c) >= minContrast) return c
+                if (Utils.contrast(text, c) >= minContrast) return c
             }
             return Utils.mix(system, bg, 0.9)
         }
@@ -2413,15 +2402,27 @@ Rectangle {
             readonly property bool dark: sidebar.tabs ? sidebar.tabs.isDark : false
 
             TitleBar.SidebarButton {
+                id: barSidebarButton
                 x: 8
                 anchors.verticalCenter: parent.verticalCenter
                 dark: barButtons.dark
             }
 
+            TitleBar.DashboardButton {
+                id: barDashboardButton
+                x: barSidebarButton.x + barSidebarButton.width + 4
+                anchors.verticalCenter: parent.verticalCenter
+                tabs: sidebar.tabs
+                dark: barButtons.dark
+            }
+
+            // What fits right of the Dashboard button, 8 from it; the rest
+            // in their » menu, the sidebar being narrower than they are.
             TitleBar.TrailingButtons {
                 anchors.right: parent.right
                 anchors.rightMargin: 10
                 anchors.verticalCenter: parent.verticalCenter
+                room: parent.width - anchors.rightMargin - (barDashboardButton.x + barDashboardButton.width + 8)
                 tabs: sidebar.tabs
                 dark: barButtons.dark
             }
@@ -2499,6 +2500,10 @@ Rectangle {
                 border.color: dark ? "#284468" : "#B5CDEE"
                 Text {
                     x: 10
+                    // Up to the Close button: elided there, not under it, in a
+                    // sidebar too narrow for both.
+                    width: closeDashboard.x - x - 6
+                    elide: Text.ElideRight
                     anchors.verticalCenter: parent.verticalCenter
                     text: "\u25A6  " + qsTr("All work")
                     color: allWork.dark ? "#CFE4FF" : "#1A4C8A"
@@ -2514,6 +2519,50 @@ Rectangle {
                 Accessible.role: Accessible.Button
                 Accessible.name: qsTr("All work")
                 Accessible.onPressAction: sidebar.tabs.showDashboardView("all")
+
+                // Closes the Dashboard, as ⌃⌘D, Window > Dashboard and the
+                // window bar's button do (dashboardAction). Over All work's
+                // MouseArea, so that a click on it is not one on All work.
+                Rectangle {
+                    id: closeDashboard
+                    objectName: "dashboardClose"
+                    function close() {
+                        if (sidebar.tabs && sidebar.tabs.dashboardShown) dashboardAction.trigger()
+                    }
+                    anchors.right: parent.right
+                    anchors.rightMargin: 5
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Math.ceil(closeText.implicitWidth) + 16
+                    height: 24
+                    radius: 6
+                    color: closeMouse.pressed ? (allWork.dark ? "#2A4A78" : "#B5CDEE")
+                         : closeMouse.containsMouse ? (allWork.dark ? "#22406A" : "#C6DAF6")
+                         : "transparent"
+                    border.color: allWork.dark ? "#33557F" : "#A9C4EA"
+                    Text {
+                        id: closeText
+                        anchors.centerIn: parent
+                        text: qsTr("Close")
+                        color: allWork.dark ? "#CFE4FF" : "#1A4C8A"
+                        font.pixelSize: 12
+                    }
+                    MouseArea {
+                        id: closeMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: closeDashboard.close()
+                    }
+                    StyledToolTip {
+                        visible: closeMouse.containsMouse && !closeMouse.pressed
+                        delay: 700
+                        text: qsTr("Close the Dashboard")
+                        dark: allWork.dark
+                    }
+                    Accessible.role: Accessible.Button
+                    Accessible.name: qsTr("Close Dashboard")
+                    Accessible.onPressAction: closeDashboard.close()
+                }
             }
         }
         // A moved row stays made and drawn wherever the list scrolls, its

@@ -6,8 +6,8 @@
 # qmltermwidget/lib/AutoAnswerDetector.cpp directly with synthetic visible-grid
 # snapshots. It pins the behaviours that matter for the injection path:
 #   * in a tab running Claude Code a known question with the pointer on its
-#     once-only "Yes" is answered, and nothing else is looked at: two options or
-#     four, key hints or none, "Esc to cancel" or the lower-case "esc to cancel"
+#     once-only "Yes" is answered, and nothing else of the box is looked at: two
+#     options or four, key hints or none, "Esc to cancel" or the lower-case "esc to cancel"
 #     Claude Code draws since about 2.1.345 (the box read on the MacBook Pro on
 #     2026-12-14, which went unanswered for that alone),
 #   * the safety negatives still REJECT: an option 1 that is not exactly the
@@ -18,9 +18,9 @@
 #     twice: a block of output that leaves no known question on screen lets the
 #     one-shot latch go, and a redraw of the box still waiting does not.
 #
-#   * where the cursor is does not matter to a first answer in a tab running
-#     Claude Code: a box an AI reproduces in its reply reads as a box and is
-#     answered, once; the recheck, which wants the cursor at it, sends no more.
+#   * a box is answered with the cursor at it, once it has been up for
+#     kAutoAnswerFirstMs: a box an AI reproduces in its reply reads as a box,
+#     but has the input box under it with the cursor there, and gets nothing.
 #
 #   * the recheck after an answer (KSession::aaRecheckSoon): a box, or another
 #     AI's prompt, answered and still on screen, the same, is answered again a
@@ -28,7 +28,7 @@
 #     only, never on a redraw; the prompt gone, or another in its place, ends
 #     it. A box with the cursor at it has no last try, another AI's prompt gets
 #     three answers in all. Over ssh too, a prompt answered with Enter before
-#     its box's footer was drawn then taking "1". KSession's timing is
+#     its box's footer was drawn then taking another. KSession's timing is
 #     simulated here, step by step, as it is written; the boxes the MacBook Pro
 #     left waiting on 2026-12-15 are laid out from their text.
 #
@@ -41,7 +41,7 @@
 #     Code phrase is not tried in a Codex tab.
 #
 #   * a remote login (ssh), where the AI on the far end is not known: a Claude
-#     Code box is answered with "1" (a Windows/ConPTY one with blank rows under
+#     Code box is answered with Enter (a Windows/ConPTY one with blank rows under
 #     it too), else another AI's captured prompt with Enter from that AI's
 #     phrases, still only with the phrase on and the pointer on option 1; a
 #     Claude Code box needs its key hints there, under the options, the box at
@@ -249,7 +249,7 @@ int main(int argc, char **argv) {
     // generic two-option text for both ("Do you want to proceed?/1.Yes/2.No"). The
     // driver's one-shot latch (ksession.cpp) keys on regionHash and suppresses a
     // re-fire while the hash is unchanged; if A and B collide, B is wrongly
-    // suppressed and hangs (never gets its "1"). regionHash now folds in the
+    // suppressed and hangs (never gets its answer). regionHash now folds in the
     // command-context rows ABOVE the question, so A and B get distinct hashes.
     // Rows mirror the real captured cases (§1.7 checklist vs SMB-provisioning commit).
     QVector<QString> boxA = grid({
@@ -289,13 +289,13 @@ int main(int argc, char **argv) {
     // receivedData handler in KSession::setAutoAnswerEnabled): a block of output
     // after which no known question is on screen.
     // feed() is runAutoAnswerScan for Claude Code in the tab as output starts
-    // it: no misfire guard, no cursor check. Its cursor argument is the
-    // emulator's, kept to show it is not looked at. (The recheck's scan looks
-    // at it: ClaudeTabClock.)
+    // it, the box up for kAutoAnswerFirstMs (ClaudeTabClock has that wait). Its
+    // cursor argument is the emulator's.
     struct Latch { bool active = false; quint32 hash = 0;
-        bool feed(const QVector<QString> &g, int /*cursorRow*/) {   // returns: would this scan inject "1"?
+        bool feed(const QVector<QString> &g, int cursorRow) {   // returns: would this scan inject the answer?
             AutoAnswerMatch m = detectAutoAnswerPrompt(g);
             if (!m.matched) { active = false; hash = 0; return false; }
+            if (!autoAnswerCursorAtPrompt(g, m.questionRow, m.lastRow, cursorRow, false)) return false;
             if (m.mcpTool && !autoAnswerMcp()) return false;    // an MCP tool's box, with its switch off
             if (active && hash == m.regionHash) return false;   // latched -> suppressed
             active = true; hash = m.regionHash; return true;    // transition -> fire
@@ -347,7 +347,7 @@ int main(int argc, char **argv) {
     // latched, with no second try. Now the screen is looked at again
     // kAutoAnswerRecheckFirstMs after an answer and kAutoAnswerRecheckMs after
     // each later one, and the box answered, still there, the same, the cursor at
-    // it, gets "1" again, with no last try; the box gone, or another in its
+    // it, gets Enter again, with no last try; the box gone, or another in its
     // place, ends it.
     // The two boxes are laid out from their text as read on that screen, not
     // cell for cell; the command is a stand-in.
@@ -396,23 +396,33 @@ int main(int argc, char **argv) {
                && autoAnswerRecheckDelayMs(3) == 5000 && autoAnswerRecheckDelayMs(1000) == 5000);
     // A tab running Claude Code through time, as KSession runs it: each block of
     // output lets the latch go when no known question is left (block), then is
-    // scanned; the recheck timer's scan answers the box latched again with the
-    // cursor at it, and when it sent nothing with a box still latched, comes
-    // again kAutoAnswerRecheckMs later. `sends` holds the milliseconds at which
-    // a "1" went. A Shown is the screen from `at` on and the cursor's row in it.
+    // scanned; a box not answered yet is answered once it has been up for
+    // kAutoAnswerFirstMs with the cursor at it, a timer scanning then; the
+    // recheck timer's scan answers the box latched again with the cursor at it,
+    // and when it sent nothing with a box still latched, comes again
+    // kAutoAnswerRecheckMs later. `sends` holds the milliseconds at which an
+    // answer went. A Shown is the screen from `at` on and the cursor's row in it.
     struct Shown { int at = 0; QVector<QString> rows; int cursorRow = -1; };
     struct ClaudeTabClock {
         bool active = false; quint32 hash = 0; int sent = 0; int timerAt = -1;
+        int seenAt = -1, firstAt = -1; quint32 seenHash = 0;
         QVector<int> sends;
         void scan(const Shown &s, int now, bool recheckDue) {
             const AutoAnswerMatch m = detectAutoAnswerPrompt(s.rows);
-            if (!m.matched) { active = false; hash = 0; return; }
+            if (!m.matched) { active = false; hash = 0; seenAt = -1; return; }
+            if (!autoAnswerCursorAtPrompt(s.rows, m.questionRow, m.lastRow, s.cursorRow, false)) { seenAt = -1; return; }
             if (active && hash == m.regionHash) {
-                if (recheckDue && autoAnswerCursorAtPrompt(s.rows, m.questionRow, m.lastRow, s.cursorRow, false)) {
+                if (recheckDue) {
                     ++sent; sends.append(now); timerAt = now + autoAnswerRecheckDelayMs(sent);
                 }
                 return;
             }
+            if (seenAt < 0 || seenHash != m.regionHash) { seenAt = now; seenHash = m.regionHash; }
+            if (now - seenAt < kAutoAnswerFirstMs) {
+                if (firstAt < 0) firstAt = seenAt + kAutoAnswerFirstMs;
+                return;
+            }
+            seenAt = -1;
             active = true; hash = m.regionHash; sent = 1; sends.append(now);
             timerAt = now + autoAnswerRecheckDelayMs(sent);
         }
@@ -423,6 +433,10 @@ int main(int argc, char **argv) {
                 while (next < output.size() && output.at(next).at == now) {
                     shown = output.at(next++);
                     if (active && autoAnswerQuestionGone(shown.rows)) { active = false; hash = 0; }
+                    scan(shown, now, false);
+                }
+                if (firstAt == now) {
+                    firstAt = -1;
                     scan(shown, now, false);
                 }
                 if (timerAt == now) {
@@ -441,36 +455,53 @@ int main(int argc, char **argv) {
     };
     // The cursor while these boxes wait: on the pointed option 1, rows 5 and 7,
     // where Claude Code has it; with the box gone, in the input box.
-    {   // The 07:35 box: the "1" lost, the box still there half a minute on.
+    {   // The 07:35 box: the answer lost, the box still there half a minute on.
         ClaudeTabClock tab;
         tab.run({{0, mbpBashBox, 5}}, 30000);
         expectTrue("recheck_box_left_waiting_answered_again_every_5s_no_last_try",
-                   sendsAre(tab.sends, {0, 1000, 6000, 11000, 16000, 21000, 26000}));
+                   sendsAre(tab.sends, {300, 1300, 6300, 11300, 16300, 21300, 26300}));
     }
-    {   // The "1" taken: the box gone 40 ms later, nothing more is sent.
+    {   // The answer taken: the box gone 40 ms later, nothing more is sent.
         ClaudeTabClock tab;
-        tab.run({{0, mbpBashBox, 5}, {40, mbpAnswered, 3}}, 12000);
-        expectTrue("recheck_box_answered_no_second_1",
-                   sendsAre(tab.sends, {0}) && !tab.active && tab.timerAt < 0);
+        tab.run({{0, mbpBashBox, 5}, {340, mbpAnswered, 3}}, 12000);
+        expectTrue("recheck_box_answered_no_second_answer",
+                   sendsAre(tab.sends, {300}) && !tab.active && tab.timerAt < 0);
     }
     {   // Redraws of the box waiting send nothing; only the recheck does.
         ClaudeTabClock tab;
-        tab.run({{0, mbpBashBox, 5}, {300, mbpBashBox, 5}, {700, mbpBashBox, 5}}, 999);
-        expectTrue("recheck_redraws_alone_send_nothing", sendsAre(tab.sends, {0}));
+        tab.run({{0, mbpBashBox, 5}, {200, mbpBashBox, 5}, {700, mbpBashBox, 5}}, 1299);
+        expectTrue("recheck_redraws_alone_send_nothing", sendsAre(tab.sends, {300}));
     }
-    {   // 07:59: the first box answered by hand, the next one's "1" lost too.
+    {   // Gone before it was up long enough: an Enter then would go to the input box.
+        ClaudeTabClock tab;
+        tab.run({{0, mbpBashBox, 5}, {299, mbpAnswered, 3}}, 12000);
+        expectTrue("first_answer_not_sent_to_a_box_just_gone", sendsAre(tab.sends, {}));
+    }
+    {   // The box drawn before the cursor is at it: the wait starts with the cursor.
+        ClaudeTabClock tab;
+        tab.run({{0, mbpBashBox, -1}, {400, mbpBashBox, 5}}, 1000);
+        expectTrue("first_answer_waits_for_the_cursor", sendsAre(tab.sends, {700}));
+    }
+    {   // Another box in the place of one not answered yet, no screen without a
+        // box between them: the wait starts again with it.
+        // (scripts/test-appaa-ksession.sh runs this through KSession itself.)
+        ClaudeTabClock tab;
+        tab.run({{0, mbpBashBox, 5}, {150, mbpVariableBox, 7}}, 1000);
+        expectTrue("first_answer_waits_for_the_box_in_its_place", sendsAre(tab.sends, {450}));
+    }
+    {   // 07:59: the first box answered by hand, the next one's answer lost too.
         // Its own rechecks start over, a second after its answer.
         ClaudeTabClock tab;
         tab.run({{0, mbpBashBox, 5}, {30, mbpAnswered, 3}, {60, mbpVariableBox, 7}}, 7000);
         expectTrue("recheck_next_box_answered_then_rechecked_from_its_own_answer",
-                   sendsAre(tab.sends, {0, 60, 1060, 6060}));
+                   sendsAre(tab.sends, {360, 1360, 6360}));
     }
     {   // Another box in the place of the one answered: answered as a new box,
         // and the first one's rechecks end.
         ClaudeTabClock tab;
-        tab.run({{0, mbpBashBox, 5}, {500, mbpVariableBox, 7}, {800, mbpAnswered, 3}}, 7000);
+        tab.run({{0, mbpBashBox, 5}, {500, mbpVariableBox, 7}, {900, mbpAnswered, 3}}, 7000);
         expectTrue("recheck_other_box_in_its_place_ends_the_first_ones_rechecks",
-                   sendsAre(tab.sends, {0, 500}) && !tab.active);
+                   sendsAre(tab.sends, {300, 800}) && !tab.active);
     }
     {
         // The same box in a taller pane: a blank row in place of "↑ 4 more lines".
@@ -602,7 +633,7 @@ int main(int argc, char **argv) {
             "",
             " Esc to cancel · Tab to amend · ctrl+x ctrl+k twice to stop background agents",
         }), "pointer");
-        // A short tool name gets the standing grant as option 2; "1" stays the
+        // A short tool name gets the standing grant as option 2; option 1 stays the
         // one-off Yes (read at 120x40, the folder shortened).
         const QVector<QString> mcpThree = grid({
             " Tool use",
@@ -690,11 +721,9 @@ int main(int argc, char **argv) {
 
     // --- A box quoted in a reply, in a tab running Claude Code ------------------
     // A reply that reproduces a box row for row leaves the cursor in the input
-    // box under the reply. That box reads as a box and is answered, once: the
-    // "1" goes to the input box. Accepted, as a first answer looks at nothing
-    // but the question and its option 1. The rechecks, which find the quoted box
-    // still there for as long as the reply is on screen, send nothing: the
-    // cursor is not at it. Screens read from Claude Code 2.1.326 at 120x40.
+    // box under the reply. That box reads as a box, but the cursor is not
+    // at it, so nothing is sent for as long as the reply is on screen: it would
+    // go to the input box. Screens read from Claude Code 2.1.326 at 120x40.
     {
         // Asked for the box's lines, the AI replied with them; the cursor is in
         // the input box, row 19.
@@ -729,17 +758,16 @@ int main(int argc, char **argv) {
             Latch L;
             const bool f1 = L.feed(reply, 19);
             const bool f2 = L.feed(reply, 19);
-            expectTrue("reply_quoting_a_box_answered_once", f1 && !f2);
+            expectTrue("reply_quoting_a_box_not_answered", !f1 && !f2);
         }
         {
-            // Half a minute with the reply on screen, its "1" in the input box
-            // and then a draft of the person's after it.
-            QVector<QString> one = reply, draft = reply;
-            one[19] = QString::fromUtf8("❯ 1");
-            draft[19] = QString::fromUtf8("❯ 1 and then");
+            // Half a minute with the reply on screen, then a draft of the
+            // person's under it.
+            QVector<QString> draft = reply;
+            draft[19] = QString::fromUtf8("❯ and then");
             ClaudeTabClock tab;
-            tab.run({{0, reply, 19}, {40, one, 19}, {8000, draft, 19}}, 30000);
-            expectTrue("recheck_reply_quoting_a_box_not_answered_again", sendsAre(tab.sends, {0}) && tab.active);
+            tab.run({{0, reply, 19}, {8000, draft, 19}}, 30000);
+            expectTrue("reply_quoting_a_box_over_a_draft_never_answered", sendsAre(tab.sends, {}) && !tab.active);
         }
         // A real edit box under such a reply; the cursor is on "❯ 1. Yes", row 32.
         QVector<QString> edit = grid({
@@ -790,18 +818,18 @@ int main(int argc, char **argv) {
             expectTrue("edit_box_answered", L.feed(edit, 32));
         }
         {
-            // The real box drawn under the quoted one is another box: answered too.
+            // The real box drawn under the quoted one is another box: answered.
             Latch L;
             const bool f1 = L.feed(reply, 19);
             const bool f2 = L.feed(edit, 32);
-            expectTrue("quoted_box_then_real_box_both_answered", f1 && f2);
+            expectTrue("quoted_box_then_real_box_only_the_real_one_answered", !f1 && f2);
         }
         {
             // ...and, left waiting, again on its own rechecks.
             ClaudeTabClock tab;
             tab.run({{0, reply, 19}, {500, edit, 32}}, 12000);
             expectTrue("recheck_real_box_under_a_quoted_one_answered_again",
-                       sendsAre(tab.sends, {0, 500, 1500, 6500, 11500}));
+                       sendsAre(tab.sends, {800, 1800, 6800, 11800}));
         }
     }
 
@@ -1479,11 +1507,12 @@ int main(int argc, char **argv) {
         }
 
         // What one scan in a remote-login tab would send, in runAutoAnswerScan's
-        // order: "1" for a Claude Code box (with its phrase on), else Enter for an
+        // order: Enter for a Claude Code box (with its phrase on), else for an
         // armed phrase of another AI with the pointer on option 1, else nothing.
         // The box's misfire guard is checked as runAutoAnswerScan computes it.
         // A tab keeps both one-shot latches from scan to scan, as KSession does,
-        // and the cursor is the emulator's, a row of `rows`.
+        // and the cursor is the emulator's, a row of `rows`. A box is taken to have
+        // been up for kAutoAnswerFirstMs (ClaudeTabClock has that wait).
         struct RemoteTab { bool latchActive = false; quint32 latchHash = 0; QString latchSignature; bool fromBox = false; };
         // `recheckDue` is the scan KSession's recheck timer starts after an
         // answer (aaRecheckSoon): the prompt answered, still there, the same, is
@@ -1509,19 +1538,19 @@ int main(int argc, char **argv) {
                 if (!autoAnswerCursorAtPrompt(rows, box.questionRow, box.lastRow, cursorRow, true)) return QString();
                 if (!box.phraseId.isEmpty() && !armed.contains(box.phraseId)) return QString();
                 if (tab.latchActive && tab.latchHash == box.regionHash)
-                    return recheckDue ? QStringLiteral("1") : QString();
+                    return recheckDue ? QStringLiteral("\r") : QString();
                 if (!promptSignature.isEmpty() && promptSignature == tab.latchSignature && !tab.fromBox) {
                     if (!recheckDue) return QString();
                     tab.latchActive = true;
                     tab.latchHash = box.regionHash;
                     tab.fromBox = true;
-                    return QStringLiteral("1");
+                    return QStringLiteral("\r");
                 }
                 tab.latchActive = true;
                 tab.latchHash = box.regionHash;
                 tab.latchSignature = promptSignature;
                 tab.fromBox = true;
-                return QStringLiteral("1");
+                return QStringLiteral("\r");
             }
             const AutoAnswerPromptMatch m = matchAutoAnswerPrompt(screen, autoAnswerRemotePhrases(), armed);
             if (!(tab.fromBox && !tab.latchSignature.isEmpty() && m.signature == tab.latchSignature)) {
@@ -1579,10 +1608,10 @@ int main(int argc, char **argv) {
             "",
             " Esc to cancel · Tab to amend · ctrl+e to explain",
         });
-        remoteCase("claude_box_answered", claudeBox, shippedArmed, "1", "claude.proceed");
+        remoteCase("claude_box_answered", claudeBox, shippedArmed, "\r", "claude.proceed");
         {
             // The recheck after an answer, over ssh: the box answered still
-            // there gets "1" again on each recheck, and nothing on a redraw.
+            // there gets Enter again on each recheck, and nothing on a redraw.
             RemoteTab tab;
             QString phrase;
             const int cur = pointerRow(claudeBox);
@@ -1591,7 +1620,7 @@ int main(int argc, char **argv) {
             const QString s3 = remoteScan(tab, claudeBox, cur, shippedArmed, phrase, true);
             const QString s4 = remoteScan(tab, claudeBox, cur, shippedArmed, phrase, true);
             check("ssh_tab_recheck_box_still_there_answered_again",
-                  s1 == QStringLiteral("1") && s2.isEmpty() && s3 == QStringLiteral("1") && s4 == QStringLiteral("1"));
+                  s1 == QStringLiteral("\r") && s2.isEmpty() && s3 == QStringLiteral("\r") && s4 == QStringLiteral("\r"));
             // Gone from the screen: the recheck sends nothing, and the latch is let go.
             const QVector<QString> after = grid({" (some earlier output)", " ⏺ Done.", "", " > "});
             const QString s5 = remoteScan(tab, after, 3, shippedArmed, phrase, true);
@@ -1623,10 +1652,10 @@ int main(int argc, char **argv) {
                 " Esc to cancel · Tab to amend",
             });
             while (conpty.size() < 54) conpty.append(QString(80, QLatin1Char(' ')));
-            remoteCase("conpty_claude_box_answered", conpty, shippedArmed, "1", "claude.edit");
+            remoteCase("conpty_claude_box_answered", conpty, shippedArmed, "\r", "claude.edit");
         }
         // The MacBook Pro's box over ssh: its lower-case key hints count as key hints.
-        remoteCase("mbp_edit_box_lowercase_key_hints_answered", mbpBox, shippedArmed, "1", "claude.edit");
+        remoteCase("mbp_edit_box_lowercase_key_hints_answered", mbpBox, shippedArmed, "\r", "claude.edit");
         struct RemoteScreen { const char *file; const char *wantSent; const char *wantPhrase; };
         // Both Gemini CLI and Copilot CLI ask "Do you trust the files in this
         // folder?"; each phrase's own answer tells them apart: Gemini CLI's
@@ -1662,7 +1691,7 @@ int main(int argc, char **argv) {
         // The cursor decides whether a prompt on a remote screen is live: it must
         // be on the prompt's rows, or below them with only blank rows between. A
         // prompt printed earlier, with the far end's shell line under it, is old
-        // output -- Enter or "1" would go to the shell.
+        // output -- an Enter would go to the shell.
         auto padTo = [](QVector<QString> rows, int n) {
             while (rows.size() < n) rows.append(QString());
             return rows;
@@ -1708,7 +1737,7 @@ int main(int argc, char **argv) {
                 "",
                 " Esc to cancel · Tab to amend",
             });
-            scanOnce("measured_claude_box_cursor_on_option_answered", padTo(rows, 40), 18, shippedArmed, "1");
+            scanOnce("measured_claude_box_cursor_on_option_answered", padTo(rows, 40), 18, shippedArmed, "\r");
         }
         // Measured: Codex's trust prompt on a 40-row screen, options on rows 9-10,
         // the footer on 12, only blank rows under it; the cursor (hidden) on row 36.
@@ -1748,17 +1777,17 @@ int main(int argc, char **argv) {
                 "",
                 " Esc to cancel · Tab to amend",
             });
-            scanOnce("measured_conpty_cursor_above_box_answered", padTo(rows, 50), 23, shippedArmed, "1");
+            scanOnce("measured_conpty_cursor_above_box_answered", padTo(rows, 50), 23, shippedArmed, "\r");
             // Measured later on the same host: the cursor on the "Search(...)"
             // row just above the question, at the screen's last column.
-            scanOnce("measured_conpty_cursor_on_search_row_answered", padTo(rows, 50), 28, shippedArmed, "1");
+            scanOnce("measured_conpty_cursor_on_search_row_answered", padTo(rows, 50), 28, shippedArmed, "\r");
         }
         {
             // tmux over ssh, two panes: the focused shell above, Claude Code's box
             // in the pane under it, tmux's status line at the bottom. The cursor is
             // the shell's, above the box. Accepted: a cursor anywhere above a
             // Claude Code box passes, as a Windows host parks it anywhere there,
-            // so this layout gets "1" (into the shell pane, by tmux's routing).
+            // so this layout gets Enter (into the shell pane, by tmux's routing).
             QVector<QString> rows = padTo(QVector<QString>(), 24);
             rows[2]  = QStringLiteral("remote$ printf READY");
             rows[11] = QStringLiteral("────────────────────────────────────────────────");
@@ -1767,7 +1796,7 @@ int main(int argc, char **argv) {
             rows[17] = QStringLiteral("  2. No");
             rows[19] = QString::fromUtf8("Esc to cancel · Tab to amend");
             rows[23] = QStringLiteral("[0] 0:ssh*                                  \"host\" 12:00");
-            scanOnce("tmux_shell_pane_above_claude_box_answered_accepted", rows, 2, shippedArmed, "1");
+            scanOnce("tmux_shell_pane_above_claude_box_answered_accepted", rows, 2, shippedArmed, "\r");
         }
         {
             // tmux, the shell pane on the right over the box's full-width pane:
@@ -1785,9 +1814,9 @@ int main(int argc, char **argv) {
                 rows[23] = QStringLiteral("[0] 0:ssh*                                  \"host\" 12:00");
                 return rows;
             };
-            scanOnce("tmux_shell_pane_right_above_claude_box_answered_accepted", sideBySide(QString()), 2, shippedArmed, "1");
+            scanOnce("tmux_shell_pane_right_above_claude_box_answered_accepted", sideBySide(QString()), 2, shippedArmed, "\r");
             scanOnce("tmux_transcript_left_shell_right_above_box_answered_accepted",
-                     sideBySide(QString::fromUtf8("  ⎿ done")), 2, shippedArmed, "1");
+                     sideBySide(QString::fromUtf8("  ⎿ done")), 2, shippedArmed, "\r");
         }
         // The prompt path does not take a cursor above its prompt, even on a
         // row that reads as Claude Code's transcript.
@@ -1856,7 +1885,7 @@ int main(int argc, char **argv) {
             const QString s3 = remoteScan(tab, a, 23, allArmed, phrase);
             const QString s4 = remoteScan(tab, a, 23, allArmed, phrase);
             check("ssh_tab_prompt_after_a_claude_box_answered_again",
-                  s1 == QStringLiteral("\r") && s2 == QStringLiteral("1") && s3 == QStringLiteral("\r") && s4.isEmpty());
+                  s1 == QStringLiteral("\r") && s2 == QStringLiteral("\r") && s3 == QStringLiteral("\r") && s4.isEmpty());
         }
         // A shell line straight under the options, no blank row between: it is
         // not indented as an option's wrapped text, so it is not the prompt's.
@@ -1899,7 +1928,7 @@ int main(int argc, char **argv) {
             // One prompt, two paths: another AI's phrase edited to read as Claude
             // Code's question answers it with Enter before its footer is drawn;
             // the footer then arriving makes it a Claude Code box, which must not
-            // get "1" too -- nor, the footer gone again, a second Enter.
+            // get one too -- nor, the footer gone again, a second Enter.
             QVector<AutoAnswerPhrase> edited = defaults;
             for (AutoAnswerPhrase &p : edited)
                 if (p.id == QStringLiteral("copilot.command")) p.text = QStringLiteral("Do you want to proceed?");
@@ -1926,13 +1955,13 @@ int main(int argc, char **argv) {
                         s2 == QStringLiteral("\r") ? "Enter" : qPrintable(s2), s3 == QStringLiteral("\r") ? "Enter" : qPrintable(s3));
             check("ssh_tab_delayed_footer_answered_once",
                   s1 == QStringLiteral("\r") && s2.isEmpty() && s3.isEmpty());
-            // ...and the other way round: "1" first, then the footer gone.
+            // ...and the other way round: the box first, then the footer gone.
             RemoteTab tab2;
             const QString t1 = remoteScan(tab2, withFooter, 1, armed, phrase);
             const QString t2 = remoteScan(tab2, noFooter, 1, armed, phrase);
-            check("ssh_tab_claude_answer_then_footer_gone_answered_once", t1 == QStringLiteral("1") && t2.isEmpty());
+            check("ssh_tab_claude_answer_then_footer_gone_answered_once", t1 == QStringLiteral("\r") && t2.isEmpty());
             // The Enter lost: on the recheck the box, drawn whole by then and
-            // still there, takes "1", and is latched as a box from then on.
+            // still there, takes another, and is latched as a box from then on.
             RemoteTab tab3;
             const QString u1 = remoteScan(tab3, noFooter, 1, armed, phrase);
             const QString u2 = remoteScan(tab3, withFooter, 1, armed, phrase);
@@ -1940,8 +1969,8 @@ int main(int argc, char **argv) {
             const QString u4 = remoteScan(tab3, withFooter, 1, armed, phrase);
             const QString u5 = remoteScan(tab3, withFooter, 1, armed, phrase, true);
             check("ssh_tab_delayed_footer_recheck_answers_the_box",
-                  u1 == QStringLiteral("\r") && u2.isEmpty() && u3 == QStringLiteral("1") && u4.isEmpty()
-                  && u5 == QStringLiteral("1") && tab3.latchActive && tab3.fromBox);
+                  u1 == QStringLiteral("\r") && u2.isEmpty() && u3 == QStringLiteral("\r") && u4.isEmpty()
+                  && u5 == QStringLiteral("\r") && tab3.latchActive && tab3.fromBox);
             setAutoAnswerPhrases(defaults);
         }
         // A shell line holding a Claude Code footer's words is not its footer.
@@ -1958,7 +1987,7 @@ int main(int argc, char **argv) {
             " ❯ 1. Yes",
             "   2. Yes, and don't ask again for example.com",
             "   3. No, and tell Claude what to do differently",
-        }), 24), 1, allArmed, "1");
+        }), 24), 1, allArmed, "\r");
         {
             // Two Claude Code boxes for two commands, alike but for the command:
             // the second replaces the first before a scan sees the screen without
@@ -1980,7 +2009,7 @@ int main(int argc, char **argv) {
             const QString s2 = remoteScan(tab, touchBox("touch /tmp/b"), 3, shippedArmed, phrase);
             const QString s3 = remoteScan(tab, touchBox("touch /tmp/b"), 3, shippedArmed, phrase);
             check("ssh_tab_two_claude_boxes_for_two_commands_answered",
-                  s1 == QStringLiteral("1") && s2 == QStringLiteral("1") && s3.isEmpty());
+                  s1 == QStringLiteral("\r") && s2 == QStringLiteral("\r") && s3.isEmpty());
         }
         {
             // A box answered, its footer cleared for a scan by a redraw, then back:
@@ -2003,7 +2032,7 @@ int main(int argc, char **argv) {
             const QString s2 = remoteScan(tab, footerCleared, 1, shippedArmed, phrase);
             const QString s3 = remoteScan(tab, withFooter, 1, shippedArmed, phrase);
             check("ssh_tab_box_redrawn_without_its_footer_answered_once",
-                  s1 == QStringLiteral("1") && s2.isEmpty() && s3.isEmpty());
+                  s1 == QStringLiteral("\r") && s2.isEmpty() && s3.isEmpty());
         }
 
         // The other programs' phrases follow every list the app sets, one

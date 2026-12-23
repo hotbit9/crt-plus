@@ -22,6 +22,9 @@ import QtQuick.Controls 2.0
 import Qt5Compat.GraphicalEffects
 
 import "utils.js" as Utils
+import "AiCatalog.js" as AiCatalog
+import "DroppedPaths.js" as DroppedPaths
+import "SlashCommands.js" as SlashCommands
 
 ShaderTerminal {
     property string initialWorkDir: ""
@@ -173,7 +176,10 @@ ShaderTerminal {
     }
 
     function activate() {
-        terminal.mainTerminal.forceActiveFocus()
+        if (repliesShown && repliesLoader.item)
+            repliesLoader.item.takeKeyboard()
+        else
+            terminal.mainTerminal.forceActiveFocus()
         if (!terminal.completeRestoreLayoutFix())
             terminal.scheduleRestoreLayoutFix()
         // Immediate update grabs the current frame.
@@ -194,6 +200,9 @@ ShaderTerminal {
     // `point` in this item, which the terminal fills.
     function takeHeldMouse(kind, point) { terminal.takeHeldMouse(kind, point) }
     function liveCurrentDir() { return terminal.liveCurrentDir() }
+    function isRemoteSession() { return terminal._isRemoteSession() }
+    function openFileInSplit(path, line, orientation) { terminal.openFileInSplit(path, line, orientation) }
+    function actionOpenFolderInSplit(path, orientation) { terminal.actionOpenFolderInSplit(path, orientation) }
     // The AI session of this pane, for its note window (PreprocessedTerminal.aiSession).
     function aiSessionForNote() { return terminal.aiSessionForNote() }
     // ...and as it is held now, without a look at the pane's process. Set
@@ -207,12 +216,309 @@ ShaderTerminal {
     readonly property alias aiTask: terminal.aiTask
     readonly property alias aiState: terminal.aiState
     readonly property alias aiWentOn: terminal.aiWentOn
+
+    // ---- Chat View (RepliesView)
+    /// The person's switch: the pane shows its AI tool's turns instead of the
+    /// terminal, which goes on running under them. Only for a tool whose
+    /// replies can be told apart from the rest of its output; it turns itself
+    /// off as the tool goes, so that what comes next in the pane (its shell,
+    /// another tool) is not hidden.
+    property bool repliesOnly: false
+    readonly property bool repliesEligible: terminal.aiRunning && AiCatalog.showsReplies(terminal.aiTool)
+    readonly property bool repliesShown: repliesOnly && repliesEligible
+    /// The view while it is loaded: from on until it has faded out.
+    readonly property Item repliesView: repliesLoader.item
+    property bool _repliesLoaded: false
+    /// The view's text size, in steps from its font's own (RepliesView.zoomBy),
+    /// a pinch's and a trackpad's in between (RepliesView.zoomToSize), the
+    /// system's and the terminal's apart: here, as the view is made again
+    /// each time it is shown, so that the pane keeps them for as long as the
+    /// app runs.
+    property real repliesZoom: 0
+    property real repliesTerminalZoom: 0
+    /// The clock of the view's Now line as the view went, while it ran:
+    /// { session, turnAt, replyAt, wokenWhen, from } (RepliesView._keepClock),
+    /// null for none. Here, so that a view made again goes on with it.
+    property var repliesClock: null
+    /// What was in the view's prompt box as it went and could not go into
+    /// the tool's own prompt (RepliesView._handDraftOver): { text, pictures,
+    /// next }, the box's text, its pictures by their number in it and the
+    /// number of the next; null for none. The box takes it back as the view
+    /// shows again.
+    property var repliesDraft: null
+    /// What went from the view's box into the tool's own prompt as it went,
+    /// as repliesDraft: the box takes it back, its pictures with it, while
+    /// that prompt still holds it as it went (RepliesView._takeToolDraft).
+    property var repliesHanded: null
+    /// The view's prompts sent and not read as turns yet as it went
+    /// (RepliesView._keepSent): { session, rows, workedAt }, null for none.
+    /// Here, so that a view made again meanwhile still shows them: a /compact
+    /// is written only once it is done, a minute or more later.
+    property var repliesSent: null
+    /// The view's own frame Size and Radius (0 to 1 each), set by dragging
+    /// its frame's corners as a browser pane's are (SplitPane.setPaneFrame);
+    /// -1 for none: Settings > Chat > Chat Frame's. Here, so that they go
+    /// with the terminal, as its profile's frame of its own does; saved in
+    /// the split tree (SplitPane._saveOwnFrame). Each until its own in
+    /// Settings is changed.
+    property real chatFrameSize: -1
+    property real chatFrameRadius: -1
+    /// How the view looks, picked for this pane (Pane > Chat View Look),
+    /// one of ApplicationSettings.repliesLooks; "" for none: Settings >
+    /// Chat's (repliesLookShown). Saved in the split tree with the pane
+    /// (SplitPane._saveOwnFrame).
+    property string repliesLook: ""
+    readonly property string repliesLookShown: repliesLook !== "" ? repliesLook : appSettings.repliesLook
+    // Not `enabled` while there are none: the QtQuick 2.2 imported here
+    // has a Connections without it.
+    Connections {
+        target: appSettings
+        function onChatFrameSizeChanged() { mainShader.chatFrameSize = -1 }
+        function onChatFrameRadiusChanged() { mainShader.chatFrameRadius = -1 }
+    }
+    /// The cards pinned in the view (its card menu), oldest first: { key,
+    /// label, mine, text, when }, `key` the card's (RepliesView.pinKeyOf),
+    /// `when` the time it was pinned. Here, for as long as the app runs, as
+    /// the zoom is; a pin keeps its words after its turn has gone from what
+    /// the view reads. The pane header lists them.
+    property var repliesPins: []
+    function isReplyPinned(key) {
+        for (var i = 0; i < repliesPins.length; i++)
+            if (repliesPins[i].key === key) return true
+        return false
+    }
+    function pinReply(pin) {
+        if (pin.key !== "" && !isReplyPinned(pin.key)) repliesPins = repliesPins.concat([pin])
+    }
+    function unpinReply(key) {
+        repliesPins = repliesPins.filter(function(pin) { return pin.key !== key })
+    }
+    function unpinAllReplies() { repliesPins = [] }
+    /// The diagrams in the view shown in color though the pane's profile is
+    /// of one phosphor (RepliesView's DiagramPart, its Color), by their names
+    /// (DiagramPart.colorKey): { name: true }. Here, for as long as the app
+    /// runs, as the pins are.
+    property var repliesColorDiagrams: ({})
+    /// The tool's replies read aloud as they come while the view shows
+    /// (RepliesView, the `speech` service): the person's switch, the view's
+    /// speaker button and Pane > Read Chat Aloud, kept for as long as the
+    /// app runs, as the zoom is. Turned off, what of the pane's is read or
+    /// waits to be stops.
+    property bool repliesAloud: false
+    /// What the pane's replies are named by in the speech queue, each
+    /// "<this><turn>:<reply>" (RepliesView._speechIdOf): one pane's stopped
+    /// leaves the others' (SpeechService.stop, by an id's start).
+    readonly property string repliesSpeechPrefix: "replies " + _ownDashboardId + ":"
+    onRepliesAloudChanged: if (!repliesAloud) speech.stop(repliesSpeechPrefix)
+    /// The pinned card `key` to bring into sight: the view turned on, and
+    /// scrolled to it once it has read it (RepliesView.seekPinned). False,
+    /// nothing done, while the view cannot be shown.
+    property string repliesSeek: ""
+    function showPinnedReply(key) {
+        if (!repliesEligible) return false
+        repliesSeek = key
+        repliesOnly = true
+        if (repliesLoader.item) repliesLoader.item.seekPinned()
+        return true
+    }
+    /// The terminal's text as the view in its font starts from it
+    /// (repliesLookShown): its font's family, and
+    /// its height on the screen, a bitmap font's pixels as many times over as
+    /// the screen draws them (FontManager's screenScaling; 1 for the others).
+    readonly property string textFamily: terminal.mainTerminal.font.family
+    readonly property real textPixelSize: terminal.mainTerminal.font.pixelSize * terminal.screenScaling
+    readonly property bool textIsBitmap: profileSettings.fontManager.lowResolutionFont
+    readonly property bool textHasBold: profileSettings.fontManager.hasBoldFace(textFamily)
+    onRepliesEligibleChanged: if (!repliesEligible) {
+        repliesOnly = false
+        _repliesBack = null
+    }
+    onRepliesOnlyChanged: {
+        if (repliesOnly && !repliesEligible) repliesOnly = false
+        if (repliesOnly) _repliesBack = null
+    }
+
+    // ---- away from the Chat View for a menu of the tool's (RepliesView.send)
+    /// A slash command sent from the view that opens a menu or a dialog of
+    /// the tool's (SlashCommands.js `opens`), `line` as it was sent, `after`
+    /// where the newest turn was in the transcript then: the terminal shown,
+    /// where the person answers it, and the view again once the tool has
+    /// written that command and what it said back to its transcript (its
+    /// "commands"), which Claude Code does as the menu closes ("Set model to
+    /// …", "… dialog dismissed"); also once its session is another (/resume,
+    /// /clear). Given up after ten minutes, when the person shows the view
+    /// again themselves (⌃⌘R), or as the tool goes. A tool whose transcript
+    /// has no commands (SlashCommands.recorded) comes back only with another
+    /// session; one whose session is not known, not at all.
+    property var _repliesBack: null
+    property int _repliesBackRequest: 0
+    readonly property int _repliesBackMost: 600000   // ten minutes
+    readonly property string _repliesBackReader: "replies back " + appRoot.mintUuid()
+    function repliesAwayFor(line, after) {
+        var s = terminal.aiSession
+        if (!s || !s.program || !s.sessionId) return
+        _repliesBack = { line: String(line).replace(/\s+/g, " ").trim(), after: after,
+                         program: s.program, sessionId: s.sessionId, folder: s.folder || "", since: Date.now() }
+        repliesOnly = false
+    }
+    function _repliesBackNow() {
+        _repliesBack = null
+        if (repliesEligible) repliesOnly = true
+    }
+    Timer {
+        interval: 1000
+        repeat: true
+        running: mainShader._repliesBack !== null
+        onTriggered: {
+            var back = mainShader._repliesBack
+            var s = terminal.aiSession
+            if (Date.now() - back.since > mainShader._repliesBackMost) {
+                mainShader._repliesBack = null
+            } else if (s && s.sessionId && s.sessionId !== back.sessionId) {
+                mainShader._repliesBackNow()
+            } else if (SlashCommands.recorded(mainShader.aiTool)) {
+                mainShader._repliesBackRequest = appRoot.nextTurnRequest()
+                aiSessions.readTurns(mainShader._repliesBackRequest, mainShader._repliesBackReader,
+                                     back.program, back.sessionId, back.folder, 0)
+            }
+        }
+    }
+    Connections {
+        target: aiSessions
+        function onTurnRead(requestId, turn) {
+            var back = mainShader._repliesBack
+            if (!back || requestId !== mainShader._repliesBackRequest) return
+            var commands = turn.commands || []
+            for (var i = 0; i < commands.length; i++) {
+                if (commands[i].at > back.after && commands[i].outAt >= 0
+                        && String(commands[i].line).replace(/\s+/g, " ").trim() === back.line) {
+                    mainShader._repliesBackNow()
+                    return
+                }
+            }
+        }
+    }
+    onRepliesShownChanged: {
+        if (repliesShown) {
+            _repliesLoaded = true
+            // The keyboard to its prompt box when the pane is the one the
+            // person is in; the terminal under it takes none meanwhile.
+            if (_owningPane && _owningPane.isFocused && repliesLoader.item)
+                repliesLoader.item.takeKeyboard()
+        } else if (repliesLoader.item && repliesLoader.item.activeFocus) {
+            // Back to the terminal, once it takes keys again (the Binding
+            // below, which may follow this handler).
+            Qt.callLater(function() {
+                if (!mainShader.repliesShown) terminal.mainTerminal.forceActiveFocus()
+            })
+        }
+    }
     // Whether anything has been typed into this pane yet (PreprocessedTerminal.typedInto).
     readonly property alias typedInto: terminal.typedInto
     readonly property alias lastTypedMs: terminal.lastTypedMs
     // When its screen last changed (TerminalDisplay::lastOutputMs).
     function lastOutputMs() { return terminal.lastOutputMs() }
     function sendPrompt(text) { terminal.sendPrompt(text) }
+
+    // ---- a prompt with pictures in it (RepliesView)
+    /// Give the tool in front `parts` as one prompt, in order, then press
+    /// Return, as sendPrompt does a prompt of text alone: { text } as a paste
+    /// of it; { picture: path } as a paste of the path alone, escaped as a
+    /// terminal types a dropped file's, which the tool takes as that picture,
+    /// showing its mark there (AiCatalog.pictureMark). Claude Code takes a
+    /// picture in a while (0.7 s for a 5K one, measured) and puts its mark
+    /// where the cursor is then, after anything pasted meanwhile, and a Return
+    /// before it would go without it: what comes after a picture waits until
+    /// the pane shows one mark more, for 10 s at the most. A prompt given while
+    /// one still goes follows it. With `enter` false, no Return: a draft put
+    /// into the tool's prompt (RepliesView._handDraftOver).
+    function sendPromptParts(parts, enter) {
+        var queue = _partsQueue.slice()
+        for (var i = 0; i < parts.length; i++)
+            queue.push(parts[i].picture !== undefined ? { picture: parts[i].picture } : { text: parts[i].text })
+        if (enter !== false) queue.push({ enter: true })
+        _partsQueue = queue
+        terminal.typedInto = true
+        _sendParts()
+    }
+    /// A prompt given with sendPromptParts still goes.
+    readonly property bool sendingParts: _partsQueue.length > 0
+    /// Keys pressed into the tool in front as they are, not pasted
+    /// (AiCatalog.sendNowKeys, interruptKeys): after a prompt that still goes,
+    /// whose Return would come after them otherwise.
+    function sendKeys(keys) {
+        if (keys === "") return
+        if (sendingParts) {
+            _partsQueue = _partsQueue.concat([{ keys: keys }])
+            return
+        }
+        terminal.typedInto = true
+        terminal.kterminal.session.sendText(keys)
+    }
+    property var _partsQueue: []
+    // The rows of the pane read for a picture's mark: the screen and some of
+    // what went up from it as the prompt grew.
+    readonly property int _marksRows: 300
+    // The longest what comes after a picture waits for its mark.
+    readonly property int _pictureWaitMost: 10000
+    function _pictureMarks(mark) {
+        var text = terminal.recentText(_marksRows)
+        var re = new RegExp(mark.source, "g"), m, count = 0, top = -1
+        while ((m = re.exec(text)) !== null) {
+            count++
+            if (m[1] !== undefined) top = Math.max(top, parseInt(m[1], 10))
+        }
+        return { count: count, top: top }
+    }
+    // As PreprocessedTerminal.sendPrompt pastes: of the control characters
+    // only tabs and line breaks, bracketed while the program asks for that.
+    function _pastePart(text) {
+        text = text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, "")
+                   .replace(/\r\n/g, "\n").replace(/\n/g, "\r")
+        if (text === "") return
+        if (terminal.kterminal.bracketedPasteMode()) text = "\u001b[200~" + text + "\u001b[201~"
+        terminal.kterminal.session.sendText(text)
+    }
+    function _sendParts() {
+        var queue = _partsQueue
+        while (queue.length > 0) {
+            var part = queue[0]
+            if (part.text !== undefined) {
+                _pastePart(part.text)
+            } else if (part.keys !== undefined) {
+                terminal.kterminal.session.sendText(part.keys)
+            } else if (part.picture !== undefined) {
+                // A tool whose mark is not known (or none in front) waits for none.
+                var mark = AiCatalog.pictureMark(aiTool)
+                if (!part.since) {
+                    part.marks = mark ? _pictureMarks(mark) : null
+                    _pastePart(DroppedPaths.escapeShellPath(part.picture))
+                    part.since = Date.now()
+                }
+                var now = mark && part.marks ? _pictureMarks(mark) : null
+                if (now && now.count <= part.marks.count && now.top <= part.marks.top && Date.now() - part.since < _pictureWaitMost) {
+                    _partsWait.start()
+                    return
+                }
+            } else {
+                // Return a moment after, as sendPrompt's comes.
+                if (!part.since) part.since = Date.now()
+                if (Date.now() - part.since < 400) {
+                    _partsWait.start()
+                    return
+                }
+                terminal.kterminal.session.sendText("\r")
+            }
+            queue.shift()
+        }
+        _partsQueue = []
+    }
+    // A part that waits looks again this often.
+    Timer {
+        id: _partsWait
+        interval: 50
+        onTriggered: mainShader._sendParts()
+    }
     function recentText(lines) { return terminal.recentText(lines) }
     function aiRunningNow() {
         terminal.refreshAiSession()
@@ -243,9 +549,21 @@ ShaderTerminal {
     readonly property string _ownDashboardId: appRoot.mintUuid()
     function captureRenderedScrollbackForPersist() { return terminal.captureRenderedScrollbackForPersist() }
     function screenLines() { return terminal.screenLines() }
+    function styledScreen() { return terminal.styledScreen() }
+    function questionOnScreen() { return terminal.questionOnScreen() }
+    function questionAsked() { return terminal.questionAsked() }
+    readonly property alias questionWaiting: terminal.questionWaiting
+    function arrowKey(up) { return terminal.arrowKey(up) }
+    /// Keys answering the question questionAsked() read (Chat View's
+    /// question card): not while a prompt still goes, whose parts and Return
+    /// would mix with them. False when not sent.
+    function sendQuestionKeys(keys) { return !sendingParts && terminal.sendQuestionKeys(keys) }
     function screenColumns() { return terminal.screenColumns() }
     function scrollbackDirty() { return terminal.scrollbackDirty() }
     function clearScrollbackDirty() { terminal.clearScrollbackDirty() }
+    function canClearHistory() { return terminal.canClearHistory() }
+    function clearHistory() { return terminal.clearHistory() }
+    function scrollbackSaved(dir) { terminal.scrollbackSaved(dir) }
     function setAttention(count) { terminal.setAttention(count) }
     // --- Notes ---
     signal noteStateChanged()
@@ -406,11 +724,40 @@ ShaderTerminal {
         }
     }
 
-    // Disable terminal input while the overlay is visible (primary input blocking)
+    // The Chat View, over the terminal as the remote-control overlay
+    // is (above), under that overlay; loaded only from when it is turned on
+    // until it has faded out. The terminal stays where it is, covered.
+    Loader {
+        id: repliesLoader
+        parent: mainShader.parent
+        x: mainShader.x
+        y: mainShader.y
+        width: mainShader.width
+        height: mainShader.height
+        z: 98
+        active: mainShader._repliesLoaded
+        asynchronous: false
+
+        sourceComponent: RepliesView {
+            terminal: mainShader
+            pane: mainShader._owningPane
+            shown: mainShader.repliesShown
+            // Not from inside its own signal: unloading destroys it.
+            onFaded: Qt.callLater(function() {
+                if (!mainShader.repliesShown) mainShader._repliesLoaded = false
+            })
+            onActivated: {
+                if (mainShader._owningPane && !mainShader._owningPane.isFocused) mainShader.activated()
+            }
+        }
+    }
+
+    // Disable terminal input while the overlay or the Chat View
+    // covers it (primary input blocking)
     Binding {
         target: terminal.mainTerminal
         property: "enabled"
-        value: !mainShader.remoteControlOverlayVisible
+        value: !mainShader.remoteControlOverlayVisible && !mainShader.repliesShown
     }
 
     //  EFFECTS  ////////////////////////////////////////////////////////////////

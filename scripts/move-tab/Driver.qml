@@ -16,7 +16,10 @@ Item {
     property string _what: ""
     property real _since: 0
     // A step that starts a session waits for the daemon in an event loop of its
-    // own, in which the timer fires.
+    // own, in which the timer fires; so does what a step waits for, as it reads
+    // the Dashboard's page (probe.inDashboard). Gone into again from there, it
+    // would run the steps after it inside the wait, and the wait, ending, would
+    // clear the one such a step set: its next step begun unwaited.
     property bool _inStep: false
 
     function say(s) { probe.print(s) }
@@ -77,7 +80,9 @@ Item {
             if (d._refuseSeen() || d._inStep) return
             if (d._until) {
                 var there = false
+                d._inStep = true
                 try { there = d._until() } catch (e) { d.check(false, "waiting for " + d._what + ": " + e) }
+                d._inStep = false
                 if (!there) {
                     if (Date.now() - d._since < d.patience) return
                     d.check(false, "in time: " + d._what)

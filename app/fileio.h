@@ -14,6 +14,7 @@
 
 #include <chrono>
 #include <condition_variable>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <system_error>
@@ -38,13 +39,19 @@ public:
     }
 
     /** Returns true if Option is held with no other modifier key: the pane's
-     *  height drag (SplitPane heightGrip) is Option's alone, and Control+Option
+     *  edge drag (SplitPane edgeGrip) is Option's alone, and Control+Option
      *  stays the terminal's column selection. */
     Q_INVOKABLE bool isOptionAlonePressed() {
         return (QGuiApplication::queryKeyboardModifiers()
                 & (Qt::ShiftModifier | Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))
                == Qt::AltModifier;
     }
+
+    /** A left-button `kind`, "press", "doubleClick", "move" or "release",
+     *  with Option alone, at `scenePos` of `item`'s window, delivered as the
+     *  window delivers the Mac's: a press a pane held until it knew it was no
+     *  drag of an edge (SplitPane edgeGrip), handed to what is under it. */
+    Q_INVOKABLE void sendHeldClick(QQuickItem *item, const QString &kind, const QPointF &scenePos);
 
     /** Returns true if Cmd is held (Meta: the app keeps Ctrl and Meta
      *  apart). A link clicked with it opens in the default browser. */
@@ -67,14 +74,8 @@ public:
      *  takes longer finds no path, and until it ends no other path is
      *  looked up, so a volume that hangs holds one thread, not one per note. */
     Q_INVOKABLE QVariantMap existingPathAt(const QString &text) {
-        QVariantMap found;
         if (!text.startsWith(QLatin1Char('/')) && !text.startsWith(QLatin1String("~/")))
-            return found;
-        if (m_pathLookup) {
-            std::lock_guard<std::mutex> lock(m_pathLookup->mutex);
-            if (!m_pathLookup->done) return found;
-        }
-        m_pathLookup.reset();
+            return QVariantMap();
         // Every start of `text` that may be the path, longest first.
         const QString home = QDir::homePath();
         std::vector<std::pair<int, QString>> candidates;
@@ -91,46 +92,43 @@ public:
             }
             end = text.lastIndexOf(QLatin1Char(' '), end - 1);
         }
-        if (candidates.empty()) return found;
-        const auto lookup = std::make_shared<PathLookup>();
-        try {
-            std::thread([lookup, candidates = std::move(candidates)] {
-                int length = 0;
-                QString path;
-                bool isDir = false;
-                for (const auto &candidate : candidates) {
-                    const QFileInfo info(candidate.second);
-                    if (info.exists()) {
-                        length = candidate.first;
-                        path = info.absoluteFilePath();
-                        isDir = info.isDir();
-                        break;
-                    }
+        if (candidates.empty()) return QVariantMap();
+        return lookOnThread([candidates = std::move(candidates)] {
+            QVariantMap found;
+            for (const auto &candidate : candidates) {
+                const QFileInfo info(candidate.second);
+                if (info.exists()) {
+                    found.insert(QStringLiteral("length"), candidate.first);
+                    found.insert(QStringLiteral("path"), info.absoluteFilePath());
+                    found.insert(QStringLiteral("isDir"), info.isDir());
+                    break;
                 }
-                std::lock_guard<std::mutex> lock(lookup->mutex);
-                lookup->length = length;
-                lookup->path = path;
-                lookup->isDir = isDir;
-                lookup->done = true;
-                lookup->finished.notify_all();
-            }).detach();
-        } catch (const std::system_error &) {
-            // No thread to be had: no path, rather than a look on this thread.
+            }
             return found;
-        }
-        std::unique_lock<std::mutex> lock(lookup->mutex);
-        if (!lookup->finished.wait_for(lock, std::chrono::milliseconds(kPathLookupWaitMs),
-                                       [&lookup] { return lookup->done; })) {
-            m_pathLookup = lookup;
-            return found;
-        }
-        if (lookup->length > 0) {
-            found.insert(QStringLiteral("length"), lookup->length);
-            found.insert(QStringLiteral("path"), lookup->path);
-            found.insert(QStringLiteral("isDir"), lookup->isDir);
-        }
-        return found;
+        });
     }
+
+    /** What is clickable at `column` of `line`, a line of a text shown in
+     *  the app, as it is in a terminal's line: a web or e-mail address
+     *  (UrlFilter::urlAt), else, with `paths`, the longest run around it
+     *  that names a file or folder on this Mac (FilePathFilter::
+     *  findPathInLine, across words), a relative one in `workDir`, with a
+     *  :line or :line:column after it. { kind: "link", text, url (what it
+     *  opens), start, end } or { kind: "file" or "folder", text, path
+     *  (absolute), line, column, start, end }, [start, end) where its text
+     *  is in `line`; an empty map for none. The disk is looked at as
+     *  existingPathAt() looks. */
+    Q_INVOKABLE QVariantMap textTargetAt(const QString &line, int column, const QString &workDir, bool paths);
+
+    /** Opens the file `path` in the editor at `line` and `column`, as a
+     *  Command-click on a path in a terminal does (FilePathFilter::
+     *  openInEditor): in `editorCommand`, the profile's Editor Command,
+     *  else the one it finds; never run. */
+    Q_INVOKABLE bool openInEditor(const QString &path, int line, int column, const QString &editorCommand);
+    /** Opens the folder `path` as a terminal's Open Folder does
+     *  (FilePathFilter::openFolder): an app or another package is only
+     *  shown in Finder. */
+    Q_INVOKABLE bool openFolder(const QString &path);
 
     /** Returns true if the system clipboard contains text. */
     Q_INVOKABLE bool clipboardHasText() {
@@ -209,22 +207,24 @@ private:
     GitBranchCache m_gitBranches;
     GitDirtyChecker m_gitDirty;
 
-    // existingPathAt()'s look at the disk, shared with the thread doing it,
+    // A look at the disk (lookOnThread), shared with the thread doing it,
     // which may outlive this object: a stat() on a volume that hangs cannot be
     // cut short, so the thread is never waited for, only left to end.
     struct PathLookup {
         std::mutex mutex;
         std::condition_variable finished;
         bool done = false;
-        int length = 0;     // the path's length in the text; 0 when none was found
-        QString path;
-        bool isDir = false;
+        QVariantMap found;
     };
-    // How long existingPathAt holds the GUI thread for the look: a local disk
-    // answers well within it.
+    // How long a look holds the GUI thread: a local disk answers well within it.
     static constexpr int kPathLookupWaitMs = 100;
     // The look that was not done in time, until it is.
     std::shared_ptr<PathLookup> m_pathLookup;
+    // What `look` finds on the disk, looked for on a thread of its own and
+    // waited for at most kPathLookupWaitMs; an empty map when it takes
+    // longer, and until that look ends, for every other one, so a volume
+    // that hangs holds one thread, not one per look.
+    QVariantMap lookOnThread(std::function<QVariantMap()> look);
 
     void forceUpdateSubtree(QQuickItem *item) {
         if (!item) return;

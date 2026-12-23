@@ -228,6 +228,8 @@ enum MsgType : uint8_t {
     MSG_DEVICE_RENAME           = 0xAA, // App -> daemon: the name the person gives a paired device on this Mac
 
     MSG_TAB_LINK                = 0xB0, // Daemon -> app: one tab acted on or wrote to another, not what it said
+
+    MSG_CLEAR_HISTORY           = 0xB1, // App -> daemon: a session's history cleared, its screen kept
 };
 
 inline constexpr uint32_t TAB_TURN_LEN = SESSION_ID_LEN + 1;  // 37
@@ -659,6 +661,16 @@ inline constexpr uint32_t CAP2_PROMPT_SOURCE = (1u << 24);
 
 // One tab acting on or writing to another, without what it said: MSG_TAB_LINK.
 inline constexpr uint32_t CAP2_TAB_LINK = (1u << 27);
+
+// The app's Clear History of one pane: MSG_CLEAR_HISTORY,
+// [36B session_id][8B LE output drawn][the screen, as the bytes that draw it].
+// The output drawn counts the MSG_OUTPUT bytes for the session the app had
+// drawn when it took the screen, since its CREATE_OK or ATTACH_OK. The
+// session's replay holds only the screen then, and the output the daemon sent
+// after those bytes. A daemon from before it does not grant it, and an app
+// that was not granted it sends none.
+inline constexpr uint32_t CAP2_CLEAR_HISTORY = (1u << 29);
+inline constexpr uint32_t CLEAR_HISTORY_HEADER_LEN = SESSION_ID_LEN + 8;  // 44
 
 // MSG_NOTE_PREFS flag: ask before closing a tab, pane or window with a note.
 inline constexpr uint8_t NOTE_PREF_CONFIRM_DELETE = 0x01;

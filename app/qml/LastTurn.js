@@ -19,13 +19,28 @@ var _SENT_FROM = [
     ["[CRT Plus: instruction from a tool outside its tabs] ", "outside"]
 ];
 
+/// The pastes in a prompt as Claude Code's transcript has it: each one it
+/// folded in its prompt ("[Pasted text #2 +11 lines]") whole between tags of
+/// its own, alone on their rows, the same random id in both
+/// (<pasted_content id="d57a">, measured). Tags a person typed, in a line of
+/// their own words, are not on rows of their own: not taken.
+function pastesIn() {
+    return /(^|\n)<pasted_content id="([0-9a-f]+)">\n([\s\S]*?)\n<\/pasted_content id="\2">(?=\n|$)/g;
+}
+
+/// `prompt` with each paste's tags taken out (pastesIn()), its text kept.
+function unpasted(prompt) {
+    return String(prompt).replace(pastesIn(), function(all, before, id, text) { return before + text; });
+}
+
 /// `prompt` as an AI tool was given it, without what the daemon typed ahead of
-/// it: { text, from }. `from` says who sent it: "opener", "tab", "pane" or
+/// it and without the tags around a paste (unpasted()): { text, from }.
+/// `from` says who sent it: "opener", "tab", "pane" or
 /// "outside" as the daemon's line says; "message" for the line by which it
 /// tells an AI tool of a message ("[CRT Plus] Message from ..."), kept whole;
 /// "" for one it did not type, which the person may have.
 function fromOf(prompt) {
-    prompt = String(prompt || "");
+    prompt = unpasted(prompt || "");
     for (var i = 0; i < _SENT_FROM.length; i++) {
         if (prompt.indexOf(_SENT_FROM[i][0]) === 0)
             return { text: prompt.substring(_SENT_FROM[i][0].length), from: _SENT_FROM[i][1] };
@@ -33,6 +48,18 @@ function fromOf(prompt) {
     if (/^\[CRT Plus\] Messages? from .* \(read_messages\)\s*$/.test(prompt))
         return { text: prompt, from: "message" };
     return { text: prompt, from: "" };
+}
+
+/// Who sent a prompt, as a pane's Chat View labels it: "You" for
+/// one CRT Plus did not type (fromOf's ""), else in the Dashboard's words
+/// (dashboard.js fromText).
+function fromLabel(from) {
+    if (from === "opener") return "From the pane that opened it";
+    if (from === "tab") return "From an AI tool in another tab";
+    if (from === "pane") return "From an AI tool in another pane";
+    if (from === "outside") return "From a tool outside the tabs";
+    if (from === "message") return "CRT Plus, of a message";
+    return "You";
 }
 
 /// The last turn of AI tool `tool` (AiCatalog's name) as `text` shows it, a

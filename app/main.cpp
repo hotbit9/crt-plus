@@ -49,6 +49,7 @@
 #include "nativealert.h"
 #include "windowchrome.h"
 #include "drophelper.h"
+#include "clicktimes.h"
 #include "translationpopover.h"
 #include "sharehelper.h"
 #include "aisessionlookup.h"
@@ -60,6 +61,9 @@
 #include "androidmicrophones.h"
 #include "devicecontrol.h"
 #include "androidemulatorview.h"
+#include "speechservice.h"
+#include "codehighlighter.h"
+#include "mermaidrenderer.h"
 
 #include <QSocketNotifier>
 #include <QTimer>
@@ -312,6 +316,9 @@ int main(int argc, char *argv[])
             qputenv(side, "1024");
     }
 
+    // Before the engine, so it outlives it: the QML that reads it (the
+    // Settings tab Speech, Chat View) still does as the engine tears it down.
+    SpeechService speech;
     QQmlApplicationEngine engine;
     engine.setOfflineStoragePath(settingsStoragePath(engine.offlineStoragePath()));
     FileIO fileIO;
@@ -322,6 +329,7 @@ int main(int argc, char *argv[])
     qmlRegisterType<FilePaneView>("CoolRetroTerm", 1, 0, "FilePaneView");
     qmlRegisterType<SimulatorView>("CoolRetroTerm", 1, 0, "SimulatorView");
     qmlRegisterType<AndroidEmulatorView>("CoolRetroTerm", 1, 0, "AndroidEmulatorView");
+    qmlRegisterType<CodeHighlighter>("CoolRetroTerm", 1, 0, "CodeHighlighter");
     qmlRegisterUncreatableType<FontListModel>("CoolRetroTerm", 1, 0, "FontListModel", "FontListModel is created by FontManager");
 
     app.setWindowIcon(QIcon(":../icons/32x32/crt-plus.png"));
@@ -368,6 +376,7 @@ int main(int argc, char *argv[])
 
     DropHelper dropHelper;
     engine.rootContext()->setContextProperty("dropHelper", &dropHelper);
+    keepTextClickTimes(&app);
 
     FilePanes filePanes;
     engine.rootContext()->setContextProperty("filePanes", &filePanes);
@@ -396,6 +405,11 @@ int main(int argc, char *argv[])
     ScrollbackHelper scrollbackHelper;
     engine.rootContext()->setContextProperty("scrollbackHelper", &scrollbackHelper);
 
+    engine.rootContext()->setContextProperty("speech", &speech);
+
+    MermaidRenderer diagrams;
+    engine.rootContext()->setContextProperty("diagrams", &diagrams);
+
 #ifdef HAVE_COMPANION_APP
     engine.rootContext()->setContextProperty("companionAppName", QString(COMPANION_APP_NAME));
     engine.rootContext()->setContextProperty("companionAppDesc", QString(COMPANION_APP_DESC));
@@ -421,6 +435,7 @@ int main(int argc, char *argv[])
     engine.setImportPathList(importPathList);
 
     engine.addImageProvider(QStringLiteral("sfsymbol"), new SFSymbolProvider);
+    engine.addImageProvider(QStringLiteral("mermaid"), diagrams.imageProvider());
 
     engine.load(QUrl(QStringLiteral ("qrc:/main.qml")));
 

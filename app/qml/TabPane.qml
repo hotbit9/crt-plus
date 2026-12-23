@@ -125,6 +125,7 @@ SplitPane {
     readonly property var renameTabAction: _actions.renameTabAction
     readonly property var renameWindowAction: _actions.renameWindowAction
     readonly property var reopenClosedTabAction: _actions.reopenClosedTabAction
+    readonly property var repliesLookActions: _actions.repliesLookActions
     readonly property var resetFrameAction: _actions.resetFrameAction
     readonly property var resetPaneNameAction: _actions.resetPaneNameAction
     readonly property var rotateSplitAction: _actions.rotateSplitAction

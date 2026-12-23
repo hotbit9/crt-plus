@@ -22,12 +22,11 @@
 #define AISESSIONLOOKUP_H
 
 #include <QHash>
+#include <QMutex>
 #include <QObject>
 #include <QString>
 #include <QThreadPool>
 #include <QVariantMap>
-
-#include <atomic>
 
 /// Tells which session an AI command-line program running in a terminal is
 /// in, so the note window can show its ID and folder and offer to resume it.
@@ -100,8 +99,11 @@ public:
     ///                   empty while it cannot be resumed yet (a Codex session
     ///                   before its first message is saved)
     /// An empty map while the session cannot be told yet (Antigravity CLI
-    /// names it only once the first message is sent), and for any other
-    /// program, Gemini CLI among them.
+    /// names it only once the first message is sent, and so does Codex when
+    /// its shared background server runs it), for such a Codex session while
+    /// another Codex CLI in the same folder could have started it, unless it
+    /// was resumed by its ID, and for any other program, Gemini CLI among
+    /// them.
     Q_INVOKABLE QVariantMap sessionOf(int processGroup, const QString &program) const;
 
     /// `session`, a map sessionOf() returned, brought up to date with what is
@@ -171,8 +173,8 @@ public:
     /// them -- keeps of its last turn, from the file the program writes it
     /// to, and give it by turnRead() with `requestId`. Read on a thread of its
     /// own, from the file's end, as Claude Code's grow past a gigabyte; a
-    /// request is dropped once a later one is made. Keys, each only when the
-    /// file tells it:
+    /// request is dropped once a later one of readTurn() is made. Keys, each
+    /// only when the file tells it:
     ///   "prompt"        the last prompt, as the person or a tool gave it
     ///   "answer"        the tool's answer to it; while the tool works on it,
     ///                   its answer to the prompt before
@@ -184,12 +186,79 @@ public:
     ///   "contextWindow" how many it can hold, when the file says
     ///   "files"         [{ op: "edited" or "read", path }], the last first;
     ///                   relative to `folder` when in it
+    ///   "queued"        Claude Code's: the words of what waits in its queue
+    ///                   for it to take, the first first (at most 20): prompts
+    ///                   sent while it works, and its own notes; "" for one
+    ///                   it wrote with no words (one sent while it compacts)
+    ///   "queuedAt"      when each of those went in, ms since the epoch (-1
+    ///                   for none): what a prompt with no words is known by
+    ///   "promptAt", "untouched"  Claude Code's: where the turn's prompt is
+    ///                   in the file, and whether the turn goes on with
+    ///                   nothing of its model's written since that prompt,
+    ///                   which a person's Escape then gives back to them
+    ///                   (takeBackPrompt())
     /// Gemini CLI's files say nothing of a terminal's session: none is read.
     Q_INVOKABLE void readTurn(int requestId, const QString &program, const QString &sessionId,
                               const QString &folder);
 
+    /// As readTurn(), for a reader that shows every turn, not only the last
+    /// (a pane's Chat View): `reader` names it, other than "", which
+    /// is readTurn()'s, and a request drops only the waiting ones of the same
+    /// reader, so that two that follow their turns at once do not starve each
+    /// other. The keys readTurn() gives, and:
+    ///   "turns"  [{ at, when, prompt, replies, ended }]: the last turn, and
+    ///            up to `earlier` (at most 50) before it that the file still
+    ///            has, the oldest first. `at` is where the turn's prompt is in
+    ///            the file, in bytes, which names the turn for as long as the
+    ///            file only grows, `when` the time its record gives (ms since
+    ///            the epoch, -1 for none); `replies` [{ at, when, text,
+    ///            woken }] its answers, the oldest first, each named by its
+    ///            own `at`: more than one when the tool, woken after it
+    ///            answered by something that came in the background
+    ///            (`woken`: a task it left running that ended, another
+    ///            agent's message), answered that too; `ended` whether it has
+    ///            ended, answered or stopped; and the last one's `wokenWhen`,
+    ///            when something woke the tool after the turn had ended, the
+    ///            time of the first record since that did, which it works on
+    ///            from, until it answers or stops (-1 for none)
+    ///   "withdrawn" [{ at, when, prompt }]: Claude Code's prompts that it
+    ///            gave back unanswered in what was read, the oldest first,
+    ///            named as turns are, in no turn: one sent again, edited or
+    ///            not, in place of the one given back, which the file tells
+    ///            once it comes, and one takeBackPrompt() was told of
+    ///   "commands" [{ at, when, line, output, outAt }]: Claude Code's slash
+    ///            commands that it ran itself since the first of "turns",
+    ///            the oldest first (at most 20), no turns of its model's:
+    ///            `line` as given ("/effort max"), `output` what it wrote
+    ///            back, and `outAt` where, -1 until it has (a command that
+    ///            opens a dialog writes as it closes)
+    Q_INVOKABLE void readTurns(int requestId, const QString &reader, const QString &program,
+                               const QString &sessionId, const QString &folder, int earlier);
+
+    /// Claude Code (`program` "claude") gave back the person's prompt at `at`
+    /// in the transcript of `sessionId` (its "promptAt"): stopped before
+    /// anything of its model's was written for it, it put the prompt back
+    /// into its own, writing nothing. Every read from now on, by any reader,
+    /// reads it as never sent, as the file tells only once another prompt is
+    /// sent; unless what the file has after it says the tool took it after
+    /// all. Kept while the app runs.
+    Q_INVOKABLE void takeBackPrompt(const QString &program, const QString &sessionId, double at);
+
+    /// The slash commands of `program`'s (a process name) a person may give
+    /// it besides its own (SlashCommands.js), given by commandsListed() with
+    /// `requestId`, read on the thread turns are read on: Claude Code's
+    /// commands and skills, the project's in `folder` (.claude), the
+    /// person's (~/.claude) and those of its plugins turned on, named after
+    /// their plugin; Codex's saved prompts (~/.codex/prompts), as
+    /// prompts:<name>; none for another. Each { name, hint, about, from }:
+    /// `name` without its "/", `hint` its arguments' (argument-hint), `about`
+    /// what it does (description, else its first line), `from` "project",
+    /// "personal" or the plugin's name.
+    Q_INVOKABLE void listCommands(int requestId, const QString &program, const QString &folder);
+
 signals:
     void turnRead(int requestId, const QVariantMap &turn);
+    void commandsListed(int requestId, const QVariantList &commands);
 
 private:
     struct SavedSession {
@@ -207,10 +276,21 @@ private:
     void loadSaved();
     bool writeSaved();
 
-    // readTurn()'s thread, and the request it is to read; an older one waiting
-    // is dropped.
+    // readTurn()'s and readTurns()'s: `earlier` -1 for readTurn()'s map, with
+    // no list of turns.
+    void startTurnRead(int requestId, const QString &reader, const QString &program,
+                       const QString &sessionId, const QString &folder, int earlier);
+    bool turnWanted(const QString &reader, int requestId);
+
+    // The thread turns are read on, and the request each reader ("" for
+    // readTurn()) waits for: an older one of the same reader still waiting is
+    // dropped. A reader's entry goes once its last request is read.
     QThreadPool m_turnReader;
-    std::atomic<int> m_turnWanted{0};
+    QMutex m_turnWantedLock;
+    QHash<QString, int> m_turnWanted;
+    // takeBackPrompt()'s, by Claude Code's session id: read on that thread.
+    QMutex m_takenBackLock;
+    QHash<QString, QList<qint64>> m_takenBack;
 
     bool m_savedLoaded = false;
     bool m_savedUnwritten = false;  // the last write failed

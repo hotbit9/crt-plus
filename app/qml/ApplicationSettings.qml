@@ -314,6 +314,33 @@ QtObject {
     // keeps its own (SplitPane.paneHeaderShown). A hidden one shows while the
     // pointer is over its pane.
     property bool paneHeadersShown: true
+    // How Chat View (RepliesView) looks in a pane that has picked none
+    // (Pane > Chat View Look, TerminalContainer.repliesLook): in CRT Plus's
+    // own colors ("crtPlus"), or the pane's profile's, in the system's font
+    // ("profileColors") or the terminal's ("profileFont").
+    readonly property var repliesLooks: ["crtPlus", "profileColors", "profileFont"]
+    property string repliesLook: "profileColors"
+    // Their text's size in the system's font, the looks "crtPlus" and
+    // "profileColors" (Settings > Chat > Text Size), in points: each pane
+    // zooms from it (RepliesView.zoomBy), and Actual Text Size goes back to
+    // it. "profileFont" starts from the terminal's own size instead.
+    readonly property real defaultRepliesTextSize: 12.5
+    readonly property real smallestRepliesTextSize: 9
+    readonly property real largestRepliesTextSize: 24
+    property real repliesTextSize: defaultRepliesTextSize
+    // A frame round the Chat View (Settings > Chat > Chat Frame), as
+    // webFrame* round a browser pane's page, with the same defaults: off at
+    // size 0 (RepliesView, PanelFrame). A pane may have a Size and Radius of
+    // its own (TerminalContainer.chatFrameSize, chatFrameRadius).
+    readonly property string defaultChatFrameColor: "#ffffff"
+    property real chatFrameSize: 0
+    property real chatFrameTopBottom: 1.0
+    property string chatFrameColor: defaultChatFrameColor
+    property real chatFrameShininess: 0.2
+    property bool chatFrameSolid: false
+    property bool chatFrameFlat: false
+    // The inner corners' radius, as webFrameRadius: square by default.
+    property real chatFrameRadius: 0
     // The port of the last address on this computer or an IP address opened
     // in a browser pane: Split with Browser offers "http://localhost:" and it.
     property int browserLastPort: 3000
@@ -366,6 +393,51 @@ QtObject {
     property bool simulatorFrameFlat: false
     // The inner corners' radius, as webFrameRadius: square by default.
     property real simulatorFrameRadius: 0
+    // Reading aloud and dictation (Settings > Speech), handed to the `speech`
+    // service by pushSpeechSettings() as they load and change; their meaning
+    // is the service's properties' (speechservice.h). The voice's id, "" for
+    // the system's default voice; speed 0 to 1, 0.5 the voice's normal one;
+    // pitch 0.5 to 2; volume 0 to 1; the pause between two replies, seconds.
+    property string speechVoice: ""
+    readonly property real defaultSpeechRate: 0.5
+    property real speechRate: defaultSpeechRate
+    property real speechPitch: 1.0
+    property real speechVolume: 1.0
+    readonly property real defaultSpeechPauseSeconds: 1.0
+    property real speechPauseSeconds: defaultSpeechPauseSeconds
+    property bool speechMatchLanguage: true
+    property bool speechSkipCodeBlocks: true
+    property bool speechShortenLinks: true
+    // The locale dictation recognizes, "" for the system's; and whether it may
+    // send the audio to Apple for one this Mac can't recognize itself, without
+    // asking each time.
+    property string speechDictationLocale: ""
+    property bool speechAllowServerDictation: false
+    // Saved on a change as the rest are (settingsProps), and pushed to the
+    // speech service.
+    readonly property var _speechSettings: ["speechVoice", "speechRate", "speechPitch", "speechVolume",
+        "speechPauseSeconds", "speechMatchLanguage", "speechSkipCodeBlocks", "speechShortenLinks",
+        "speechDictationLocale", "speechAllowServerDictation"]
+    function pushSpeechSettings() {
+        speech.voice = speechVoice
+        speech.rate = speechRate
+        speech.pitch = speechPitch
+        speech.volume = speechVolume
+        speech.pauseSeconds = speechPauseSeconds
+        speech.matchLanguage = speechMatchLanguage
+        speech.skipCodeBlocks = speechSkipCodeBlocks
+        speech.shortenLinks = speechShortenLinks
+        speech.dictationLocale = speechDictationLocale
+        speech.allowServerRecognition = speechAllowServerDictation
+    }
+    // Speed, pitch, volume and pause as shipped; the voice and the switches
+    // are kept.
+    function resetSpeechVoice() {
+        speechRate = defaultSpeechRate
+        speechPitch = 1.0
+        speechVolume = 1.0
+        speechPauseSeconds = defaultSpeechPauseSeconds
+    }
     // Whether browser panes block loads from known ad and tracker hosts
     // (NativeWebView.contentBlocking). Turned on and off in Settings > Web,
     // and in the browser menus: the window bar's browser button, held, and a
@@ -584,12 +656,12 @@ QtObject {
     property int paneHeaderTitleSpace: -1
     property string terminalColorScheme: "cool-retro-term"
     property bool preserveAnsiColors: false
-    property string saturatedColor: Utils.mix(Utils.strToColor(_fontColor), Utils.strToColor("#FFFFFF"), (saturationColor * 0.5))
+    property string saturatedColor: Utils.saturatedColor(_fontColor, saturationColor)
     // Hi-Z (unterminated) boosts brightness and glow - signal voltage increases without 75Ω termination
     readonly property real effectiveBrightness: highImpedance ? Math.min(1.0, brightness + 0.35) : brightness
     readonly property real effectiveBloom: highImpedance ? Math.min(1.0, bloom + 0.3) : bloom
-    property color fontColor: Utils.mix(Utils.strToColor(_backgroundColor), Utils.strToColor(saturatedColor), (0.7 + (contrast * 0.3)))
-    property color backgroundColor: Utils.mix(Utils.strToColor(saturatedColor), Utils.strToColor(_backgroundColor), (0.7 + (contrast * 0.3)))
+    property color fontColor: Utils.contrasted(_backgroundColor, saturatedColor, contrast)
+    property color backgroundColor: Utils.contrasted(saturatedColor, _backgroundColor, contrast)
 
     property color frameColor: Utils.strToColor(_frameColor)
 
@@ -754,6 +826,15 @@ QtObject {
             "minimumColumns": minimumColumns,
             "unfocusedPaneDim": unfocusedPaneDim,
             "paneHeadersShown": paneHeadersShown,
+            "repliesLook": repliesLook,
+            "repliesTextSize": repliesTextSize,
+            "chatFrameSize": chatFrameSize,
+            "chatFrameTopBottom": chatFrameTopBottom,
+            "chatFrameColor": chatFrameColor,
+            "chatFrameShininess": chatFrameShininess,
+            "chatFrameSolid": chatFrameSolid,
+            "chatFrameFlat": chatFrameFlat,
+            "chatFrameRadius": chatFrameRadius,
             "browserLastPort": browserLastPort,
             "simulatorLastDevice": simulatorLastDevice,
             "androidLastDevice": androidLastDevice,
@@ -767,6 +848,16 @@ QtObject {
             "simulatorFrameSolid": simulatorFrameSolid,
             "simulatorFrameFlat": simulatorFrameFlat,
             "simulatorFrameRadius": simulatorFrameRadius,
+            "speechVoice": speechVoice,
+            "speechRate": speechRate,
+            "speechPitch": speechPitch,
+            "speechVolume": speechVolume,
+            "speechPauseSeconds": speechPauseSeconds,
+            "speechMatchLanguage": speechMatchLanguage,
+            "speechSkipCodeBlocks": speechSkipCodeBlocks,
+            "speechShortenLinks": speechShortenLinks,
+            "speechDictationLocale": speechDictationLocale,
+            "speechAllowServerDictation": speechAllowServerDictation,
             "browserBlockAds": browserBlockAds,
             "browserOpensLinks": browserOpensLinks,
             "filePaneOpensFiles": filePaneOpensFiles,
@@ -998,6 +1089,18 @@ QtObject {
             minimumColumns = settings.minimumColumns
         unfocusedPaneDim = settings.unfocusedPaneDim !== undefined ? settings.unfocusedPaneDim : unfocusedPaneDim
         paneHeadersShown = settings.paneHeadersShown !== undefined ? settings.paneHeadersShown : paneHeadersShown
+        if (repliesLooks.indexOf(settings.repliesLook) >= 0)
+            repliesLook = settings.repliesLook
+        if (typeof settings.repliesTextSize === "number" && isFinite(settings.repliesTextSize))
+            repliesTextSize = Utils.clamp(settings.repliesTextSize, smallestRepliesTextSize, largestRepliesTextSize)
+        chatFrameSize = settings.chatFrameSize !== undefined ? settings.chatFrameSize : chatFrameSize
+        chatFrameTopBottom = settings.chatFrameTopBottom !== undefined ? settings.chatFrameTopBottom : chatFrameTopBottom
+        chatFrameColor = settings.chatFrameColor !== undefined ? settings.chatFrameColor : chatFrameColor
+        chatFrameShininess = settings.chatFrameShininess !== undefined ? settings.chatFrameShininess : chatFrameShininess
+        chatFrameSolid = settings.chatFrameSolid !== undefined ? settings.chatFrameSolid : chatFrameSolid
+        chatFrameFlat = settings.chatFrameFlat !== undefined ? settings.chatFrameFlat : chatFrameFlat
+        if (typeof settings.chatFrameRadius === "number" && isFinite(settings.chatFrameRadius))
+            chatFrameRadius = Utils.clamp(settings.chatFrameRadius, 0, 1)
         if (settings.browserLastPort > 0 && settings.browserLastPort <= 65535)
             browserLastPort = settings.browserLastPort
         if (typeof settings.simulatorLastDevice === "string")
@@ -1025,6 +1128,26 @@ QtObject {
         simulatorFrameFlat = settings.simulatorFrameFlat !== undefined ? settings.simulatorFrameFlat : simulatorFrameFlat
         if (typeof settings.simulatorFrameRadius === "number" && isFinite(settings.simulatorFrameRadius))
             simulatorFrameRadius = Utils.clamp(settings.simulatorFrameRadius, 0, 1)
+        if (typeof settings.speechVoice === "string")
+            speechVoice = settings.speechVoice
+        if (typeof settings.speechRate === "number" && isFinite(settings.speechRate))
+            speechRate = Utils.clamp(settings.speechRate, 0, 1)
+        if (typeof settings.speechPitch === "number" && isFinite(settings.speechPitch))
+            speechPitch = Utils.clamp(settings.speechPitch, 0.5, 2)
+        if (typeof settings.speechVolume === "number" && isFinite(settings.speechVolume))
+            speechVolume = Utils.clamp(settings.speechVolume, 0, 1)
+        if (typeof settings.speechPauseSeconds === "number" && isFinite(settings.speechPauseSeconds))
+            speechPauseSeconds = Utils.clamp(settings.speechPauseSeconds, 0, 5)
+        if (typeof settings.speechMatchLanguage === "boolean")
+            speechMatchLanguage = settings.speechMatchLanguage
+        if (typeof settings.speechSkipCodeBlocks === "boolean")
+            speechSkipCodeBlocks = settings.speechSkipCodeBlocks
+        if (typeof settings.speechShortenLinks === "boolean")
+            speechShortenLinks = settings.speechShortenLinks
+        if (typeof settings.speechDictationLocale === "string")
+            speechDictationLocale = settings.speechDictationLocale
+        if (typeof settings.speechAllowServerDictation === "boolean")
+            speechAllowServerDictation = settings.speechAllowServerDictation
         browserBlockAds =settings.browserBlockAds !== undefined ? settings.browserBlockAds : browserBlockAds
         browserOpensLinks = settings.browserOpensLinks !== undefined ? settings.browserOpensLinks : browserOpensLinks
         filePaneOpensFiles = settings.filePaneOpensFiles !== undefined ? settings.filePaneOpensFiles : filePaneOpensFiles
@@ -2312,7 +2435,9 @@ QtObject {
             "bloomQuality", "burnInQuality", "autoRestoreSessions", "attentionChars",
             "confirmNoteDeletion", "lockRemotePanes", "aiMayAnswerPrompts", "aiNudges", "aiQuietNotice", "aiQuietNoticeSeconds", "aiToolsSetupOffered", "aiClaudeToolsAllowed", "aiAnswerRules",
             "aiAnswerAutomatically", "aiMaySendToTabs", "aiMayCloseTabs", "aiMayCloseAnyTab", "aiAllowOutsideTools",
-            "aiMayChangeProfiles", "aiMayRenameAny", "aiMaySetAudioInput", "autoAnswerPermissions", "autoAnswerMcp", "autoAnswerClaudeTrust", "scrollSpeed", "minimumColumns", "unfocusedPaneDim", "paneHeadersShown",
+            "aiMayChangeProfiles", "aiMayRenameAny", "aiMaySetAudioInput", "autoAnswerPermissions", "autoAnswerMcp", "autoAnswerClaudeTrust", "scrollSpeed", "minimumColumns", "unfocusedPaneDim", "paneHeadersShown", "repliesLook",
+            "repliesTextSize", "chatFrameSize", "chatFrameTopBottom", "chatFrameColor", "chatFrameShininess",
+            "chatFrameSolid", "chatFrameFlat", "chatFrameRadius",
             "sidebarShown", "sidebarWidth", "tabBarWithSidebar", "sidebarColor", "sidebarOpacity",
             "sidebarUseProfileColors", "sidebarCardColor", "sidebarCardBorderColor",
             "sidebarCardSelectedBorderColor", "sidebarCardTitleColor", "sidebarCardTextColor", "sidebarSelectionStrength", "sidebarUnselectedTextOpacity", "sidebarSelectedBorderWidth", "sidebarShowSessionIcons",
@@ -2331,7 +2456,7 @@ QtObject {
             "webFrameSolid", "webFrameFlat", "webFrameRadius", "webToolbarTheme", "webHomePage", "webDefaultZoom",
             "webSearchEngine", "webPrivate",
             "autoAnswerPhrases"
-        ]
+        ].concat(_speechSettings)
         for (var sp = 0; sp < settingsProps.length; sp++) {
             var ssig = appSettings[settingsProps[sp] + "Changed"]
             if (ssig) ssig.connect(function() { _settingsSaveTimer.restart() })
@@ -2344,6 +2469,10 @@ QtObject {
         autoAnswerPhrasesChanged.connect(pushAutoAnswerPhrases)
         sessionManager.setAutoAnswerMcp(autoAnswerMcp)
         sessionManager.setAutoAnswerClaudeTrust(autoAnswerClaudeTrust)
+        // Loaded or as shipped, then each change.
+        pushSpeechSettings()
+        for (var sk = 0; sk < _speechSettings.length; sk++)
+            appSettings[_speechSettings[sk] + "Changed"].connect(pushSpeechSettings)
         // The WIRE push is deferred; the matcher push above must not be.
         autoAnswerPhrasesChanged.connect(function() { Qt.callLater(sendAutoAnswerPhrases) })
 

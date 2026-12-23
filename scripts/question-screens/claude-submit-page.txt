@@ -1,0 +1,30 @@
+ ▐▛███▛█   Claude Code v2.1.354
+▝▜██████▀  Opus 5.6 with medium effort · Claude Ultra
+ ▝▝   ▝▝   /tmp/work
+
+  ✉ You've got mail · a letter from the Claude Code team · /letter to open
+
+❯ [CRT Plus: instruction from the tab that opened this one] UI test, do nothing else: call AskUserQuestion once with ONE single-select question "Which color should the test use?" with options
+  Red, Green, Blue (short descriptions). After my answer or a cancel, reply only "ok".
+
+⏺ Answered Claude's questions:
+  ⎿  · Which color should the test use? → abc
+
+⏺ ok
+
+✻ Sautéed for 3s · done 10:32 AM
+
+❯ [CRT Plus: instruction from the tab that opened this one] UI test, do nothing else: call AskUserQuestion once with TWO questions: "Which size?" (single-select: Small, Large) and "Which
+  toppings?" (multiSelect true: Cheese, Ham, Olives). After my answers or a cancel, reply only "ok".
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask  Size ✔   Toppings ✔   Submit
+
+  Size:      Small
+  Toppings:  Cheese, Ham
+
+  ❯ 1. Submit answers
+    2. Cancel
+
+  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel
+Cursor: row 26, column 3

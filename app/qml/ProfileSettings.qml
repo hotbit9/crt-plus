@@ -99,11 +99,11 @@ QtObject {
     property alias lineSpacing: fontManager.lineSpacing
 
     // COMPUTED PROPERTIES (replicated from ApplicationSettings)
-    property string saturatedColor: Utils.mix(Utils.strToColor(_fontColor), Utils.strToColor("#FFFFFF"), (saturationColor * 0.5))
+    property string saturatedColor: Utils.saturatedColor(_fontColor, saturationColor)
     readonly property real effectiveBrightness: highImpedance ? Math.min(1.0, brightness + 0.35) : brightness
     readonly property real effectiveBloom: highImpedance ? Math.min(1.0, bloom + 0.3) : bloom
-    property color fontColor: Utils.mix(Utils.strToColor(_backgroundColor), Utils.strToColor(saturatedColor), (0.7 + (contrast * 0.3)))
-    property color backgroundColor: Utils.mix(Utils.strToColor(saturatedColor), Utils.strToColor(_backgroundColor), (0.7 + (contrast * 0.3)))
+    property color fontColor: Utils.contrasted(_backgroundColor, saturatedColor, contrast)
+    property color backgroundColor: Utils.contrasted(saturatedColor, _backgroundColor, contrast)
 
     property color frameColor: Utils.strToColor(_frameColor)
     // The frame's colour as TerminalFrame draws it: the frame colour itself

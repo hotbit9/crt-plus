@@ -4,7 +4,6 @@
 
 import QtQuick
 import CoolRetroTerm 1.0
-import "AiCatalog.js" as AiCatalog
 import "LastTurn.js" as LastTurn
 import "utils.js" as Utils
 
@@ -20,7 +19,10 @@ import "utils.js" as Utils
 //   kind     "ai", "shell", "web", "editor" or "sim"
 //   name, tool, task, dir, url, address, lang, app: what its card shows
 //   state    "working", "waiting" (it needs the person), "quiet" or "done"
+//   asking   true while its AI tool's question waits on its screen, which
+//            takes no prompt meanwhile (KSession::questionOnScreen)
 //   session  true for a terminal, which the prompt box may send a line to
+//   colors   its card's, in its pane's profile's colors (_colorsOf)
 // The page is told besides that it opens and closes ({ open }), what goes in
 // and out of panes as it does ({ events }), one tab acting on or writing to
 // another as it does ({ links }: from, to), the details of the pane picked
@@ -34,10 +36,12 @@ DashboardView {
 
     /// Whether it is open, as TerminalTabs says (setOpen).
     property bool isOpen: false
-    // Opened again, it is as it was left: the view it showed and the pane
-    // picked there stay, as its page keeps them, with its zoom, its scroll and
-    // the cards moved (dashboard.js onOpen); a pane or tab gone meanwhile is
-    // let go of as the model is read (_tick).
+    // Opened, it shows the tab in front, the pane focused there picked, its
+    // details read, as a click on its card does; all the work when that tab
+    // has no pane it shows (TerminalTabs.dashboardFront). The view and the
+    // pane it was left with give way to them; each view keeps its zoom, its
+    // scroll and the cards moved, as its page keeps them (dashboard.js
+    // onOpen).
     function setOpen(open) {
         isOpen = open
         // Its canvas goes as the page fades out (TerminalTabs).
@@ -46,7 +50,11 @@ DashboardView {
             return
         }
         _seen = ({})
-        tell({ open: true })
+        var front = tabs.dashboardFront()
+        tabs.dashboardView = front.view
+        if (front.pick === "") _picked = ""
+        else if (front.pick !== _picked) _readDetails(front.pick)
+        tell({ open: true, view: front.view, pick: _picked })
         _tick()
     }
 
@@ -56,10 +64,8 @@ DashboardView {
     // that ended.
     onPageLoaded: {
         if (!isOpen) return
-        tell({ open: true })
-        if (tabs.dashboardView !== "all") tell({ view: tabs.dashboardView })
+        tell({ open: true, view: tabs.dashboardView, pick: _picked })
         if (_picked === "") return
-        tell({ pick: _picked })
         if (_details) tell({ details: _details })
         if (_git) tell({ git: _git })
     }
@@ -112,7 +118,7 @@ DashboardView {
             // changes come or gone (_readGit).
             if (_picked !== "") {
                 _readGit()
-                _readTurn()
+                turnFollower.readNow()
             }
         }
     }
@@ -141,28 +147,19 @@ DashboardView {
     on_PickedChanged: {
         var found = _picked !== "" ? appRoot.dashboardLeaf(_picked) : null
         _pickedTerminal = found && found.leaf.terminal ? found.leaf.terminal : null
-        _turnRequest = 0
+        turnFollower.reset()
         _details = null
         _pickedCardWorks = false
-        _pickedWorks = undefined
-        _readsLeft = 0
     }
     // Its folder as its card last showed it; undefined until the model is
     // read once it is picked, and for a pane with none.
     property var _pickedDir
-    // The read of a transcript waited for, and what the pane's text showed as
-    // it was asked; the details as the page was last told them.
-    property int _turnRequest: 0
-    property var _turnShown
+    // The details as the page was last told them.
     property var _details: null
 
-    // Whether the picked pane works: as its card said at the last reading
-    // (TerminalTabs._dashboardNode); as that or its AI tool said last
-    // (_follow), undefined until one of them is read after the pick. Then the
-    // readings of its turn still due while it does not (turnFollower).
+    // Whether the picked pane works as its card said at the last reading
+    // (TerminalTabs._dashboardNode).
     property bool _pickedCardWorks: false
-    property var _pickedWorks
-    property int _readsLeft: 0
 
     // The output of a session that keeps drawing is given once a second at
     // most: the dots on its path, and the lines of its log.
@@ -192,6 +189,8 @@ DashboardView {
                 delete node.out
                 delete node["in"]
             }
+            if (node.profile) node.colors = _colorsOf(node.profile.backgroundColor, node.profile.fontColor, node.state)
+            delete node.profile
             if (node.id === _picked) {
                 pickedThere = true
                 pickedWorks = node.state === "working"
@@ -204,7 +203,7 @@ DashboardView {
         if (_picked !== "" && !pickedThere) _picked = ""
         if (_picked !== "") {
             _pickedCardWorks = pickedWorks
-            _follow()
+            turnFollower.follow()
         }
         // A tab shown that is gone: all the work instead.
         if (tabs.dashboardView !== "all"
@@ -236,31 +235,24 @@ DashboardView {
         _pickedDir = undefined
         _git = null
         _readGit()
-        _readTurn()
+        turnFollower.readNow()
     }
-    // The picked pane's last turn: what its AI tool's transcript keeps of it
-    // (AiSessionLookup.readTurn), and what the pane shows for the prompt and
-    // answer when the transcript does not tell them, or there is none. Told
-    // the page as it changes: once the transcript is read, and what the pane
-    // shows before that when the page has nothing of the pane yet.
-    function _readTurn() {
-        var found = appRoot.dashboardLeaf(_picked)
-        var t = found ? found.leaf.terminal : null
-        if (!t) return
-        var remote = tabs.isRemoteProcess(t.foregroundProcessName)
-        var tool = t.aiRunning ? t.aiTool : remote ? AiCatalog.toolOfTitle(t.title) : ""
-        if (tool === "") return
-        var history = LastTurn.historyTurn(tool, t.recentText(200))
-        var session = t.aiRunning ? t.aiSession : null
-        if (session && session.program && session.sessionId) {
-            _turnShown = history
-            _turnRequest = appRoot.nextTurnRequest()
-            aiSessions.readTurn(_turnRequest, session.program, session.sessionId, session.folder || "")
-            if (_details) return
-        } else {
-            _turnRequest = 0
+    // The picked pane's last turn: what its AI tool's transcript keeps of it,
+    // and what the pane shows for the prompt and answer when the transcript
+    // does not tell them, or there is none; read as the pane works
+    // (TurnFollower). Told the page as it changes: once the transcript is
+    // read, and what the pane shows before that when the page has nothing of
+    // the pane yet.
+    TurnFollower {
+        id: turnFollower
+        terminal: dashboard._pickedTerminal
+        tabs: dashboard.tabs
+        active: dashboard._live
+        cardWorks: dashboard._pickedCardWorks
+        onRead: function(transcript, history) {
+            if (transcript === null && dashboard._details) return
+            dashboard._tellTurn(transcript || {}, history)
         }
-        _tellTurn({}, history)
     }
     // The details of `transcript`, the pane's text filling what it lacks.
     function _tellTurn(transcript, history) {
@@ -285,43 +277,6 @@ DashboardView {
             var from = LastTurn.fromOf(details.prompt)
             details.prompt = from.text
             details.promptFrom = from.from
-        }
-    }
-
-    // The picked pane seen to work or not: by its card, which knows a tool
-    // that tells nothing by its output, but says "waiting" while the badge of
-    // its pane is up, even as the tool works again; or by its AI tool's title
-    // and hooks, told as they change, so that a turn too quick for the model's
-    // reading counts too. Its turn is read as it starts, for its prompt, and as
-    // it ends, for its answer, then once more a moment later, for a tool that
-    // writes the end of its turn to its transcript after its screen; not as it
-    // is first seen after a pick, which read it.
-    function _follow() {
-        var works = _pickedCardWorks || (!!_pickedTerminal && _pickedTerminal.aiState === "working")
-        if (works === _pickedWorks) return
-        var seen = _pickedWorks !== undefined
-        _pickedWorks = works
-        if (!seen) return
-        _readTurn()
-        _readsLeft = works ? 0 : 1
-        turnFollower.restart()
-    }
-    Connections {
-        target: dashboard._pickedTerminal
-        enabled: dashboard._live
-        function onAiStateChanged() { dashboard._follow() }
-    }
-    // The picked pane's turn read again every two seconds while it works, for
-    // what it reads and writes as it goes on, and the times left once it
-    // stops; only in sight.
-    Timer {
-        id: turnFollower
-        interval: 2000
-        repeat: true
-        running: dashboard._live && (dashboard._pickedWorks === true || dashboard._readsLeft > 0)
-        onTriggered: {
-            if (dashboard._pickedWorks !== true) dashboard._readsLeft--
-            dashboard._readTurn()
         }
     }
 
@@ -358,12 +313,46 @@ DashboardView {
         enabled: dashboard._live && dashboard._picked !== ""
         function onGitDirtyChanged(workTree) { dashboard._readGit() }
     }
-    Connections {
-        target: aiSessions
-        function onTurnRead(requestId, turn) {
-            if (requestId === dashboard._turnRequest) dashboard._tellTurn(turn, dashboard._turnShown)
+
+    // ---- Each card in its pane's profile's colors ----
+    // A card is drawn in the colors of the profile its pane is drawn in
+    // (SplitPane.effectiveProfile), whatever kind of pane, as the tab sidebar
+    // draws its cards (TabSidebar.CardTheme): its background, its text
+    // readable on it, its dim text and its edge mixed from the two, and its
+    // status's color, and the "in <tab>" of a card in another tab, made
+    // readable on it; all text at least 4.5:1 (WCAG's for small text). Not
+    // Settings > Sidebar's colors: those are the sidebar's. The page gets
+    // them as "#rrggbb", its status as "r,g,b", worked out here from the
+    // profile's colors, never a profile's own strings (dashboard.js paint).
+    TabSidebar.CardTheme { id: cardRules; picked: false }
+    // The page's status colors (dashboard.html :root) and the "in <tab>"'s.
+    readonly property var _stateColors: ({ working: Qt.rgba(61 / 255, 220 / 255, 132 / 255, 1), waiting: Qt.rgba(1, 176 / 255, 32 / 255, 1),
+                                           quiet: Qt.rgba(140 / 255, 148 / 255, 144 / 255, 1), done: Qt.rgba(96 / 255, 170 / 255, 1, 1) })
+    readonly property color _awayColor: "#4aa8ff"
+    readonly property real _leastContrast: 4.5
+    // By background, text and status: a few profiles and four states.
+    property var _cardColors: ({})
+    function _colorsOf(bg, fg, state) {
+        var key = bg + " " + fg + " " + state
+        var known = _cardColors[key]
+        if (known) return known
+        var text = cardRules.readable(fg, bg, _leastContrast)
+        var colors = {
+            bg: _hex(bg), fg: _hex(text),
+            dim: _hex(cardRules.readable(Utils.mix(bg, text, 0.7), bg, _leastContrast, text)),
+            edge: _hex(Utils.mix(bg, fg, 0.25)),
+            tint: _hex(Utils.mix(bg, fg, 0.08)),
+            away: _hex(cardRules.readable(_awayColor, bg, _leastContrast)),
+            state: _rgb(cardRules.readable(_stateColors[state] || _stateColors.quiet, bg, _leastContrast))
         }
+        _cardColors[key] = colors
+        return colors
     }
+    function _channel(v) { return Math.round(Math.max(0, Math.min(1, v)) * 255) }
+    function _hex(c) {
+        return "#" + [c.r, c.g, c.b].map(function(v) { var h = _channel(v).toString(16); return h.length < 2 ? "0" + h : h }).join("")
+    }
+    function _rgb(c) { return [c.r, c.g, c.b].map(_channel).join(",") }
 
     onAsked: function(request) {
         switch (request["do"]) {
@@ -392,15 +381,20 @@ DashboardView {
             break
         case "send":
             var found = appRoot.dashboardLeaf(request.id)
-            var sent = !!found && !!found.leaf.terminal
-            if (sent) found.leaf.terminal.sendPrompt(request.text)
+            var terminal = found ? found.leaf.terminal : null
+            // Read again as it goes, the page's model being up to half a
+            // second old: the prompt and its Return would answer a question
+            // waiting there, out of sight (asking).
+            var asking = !!terminal && terminal.aiRunning && terminal.questionOnScreen()
+            var sent = !!terminal && !asking
+            if (sent) terminal.sendPrompt(request.text)
             // Its turn read a moment after, and once more, should its tool not
             // be seen to work on it.
-            if (sent && request.id === _picked) {
-                _readsLeft = 2
-                turnFollower.restart()
-            }
-            tell({ sent: { id: request.id, ok: sent } })
+            if (sent && request.id === _picked) turnFollower.afterSend()
+            // Held back: the model read now, the page given it before it hears
+            // of the send (DashboardView::flush), to show its box saying so.
+            if (asking) _tick()
+            tell({ sent: { id: request.id, ok: sent, asking: asking } })
             break
         }
     }

@@ -70,7 +70,7 @@ Rectangle {
     // the right; else moved over as far as it needs, then cut short.
     Text {
         id: titleText
-        readonly property real _left: Math.max(sidebarButton.x + sidebarButton.width,
+        readonly property real _left: Math.max(dashboardButton.x + dashboardButton.width,
                                                titleBar._sidebarWidth) + 8
         readonly property real _right: trailingButtons.x - 8
         anchors.verticalCenter: parent.verticalCenter
@@ -186,6 +186,39 @@ Rectangle {
         dark: titleBar._isDark
     }
 
+    // The Dashboard, as View > Show Dashboard (Hide Dashboard), lit while it
+    // is open, with how many AI tools of every window need the person. It
+    // stands right of the sidebar button, as far from it as the buttons on
+    // the right are from each other; the tab sidebar's top bar has it there
+    // too, in full screen. `tabs` is the window's TerminalTabs.
+    component DashboardButton: BarButton {
+        id: button
+        property QtObject tabs: null
+        readonly property int waiting: appRoot.agentsWaiting
+        symbol: "crtplus.dashboard"
+        lit: !!tabs && tabs.dashboardShown
+        text: dashboardAction.text
+        shortcutKeys: String(dashboardAction.shortcut)
+        onClicked: dashboardAction.trigger()
+        Accessible.description: waiting === 0 ? ""
+                                : waiting === 1 ? qsTr("1 agent needs you") : qsTr("%1 agents need you").arg(waiting)
+        // In the Dashboard's own orange for an AI tool that needs the
+        // person, with the dark text read on it.
+        CountBadge {
+            count: button.waiting
+            color: "#FFB020"
+            textColor: "#1B1200"
+        }
+    }
+
+    DashboardButton {
+        id: dashboardButton
+        x: sidebarButton.x + sidebarButton.width + 4
+        anchors.verticalCenter: parent.verticalCenter
+        tabs: terminalTabs
+        dark: titleBar._isDark
+    }
+
     // A count over the top right of its button; none at 0.
     component CountBadge: Rectangle {
         id: badge
@@ -213,12 +246,15 @@ Rectangle {
     component BellButton: BarButton {
         id: bell
         property int count: 0
+        // Its count's red, which the » button's badge carries when the bell
+        // is among the buttons it holds.
+        readonly property color badgeColor: dark ? "#F2555A" : "#E5484D"
         symbol: "bell"
         glyphOpacity: count > 0 ? 1.0 : 0.6
         text: qsTr("Next Tab Asking for Attention")
         CountBadge {
             count: bell.count
-            color: bell.dark ? "#F2555A" : "#E5484D"
+            color: bell.badgeColor
         }
     }
 
@@ -268,25 +304,50 @@ Rectangle {
     // the tab in front has a browser pane; the simulator, whose menu splits
     // right with an iOS simulator or an Android emulator (Pane > Split Right
     // with Simulator or with Android Simulator), lit while the tab in front has
-    // either pane; the Dashboard, as View > Show Dashboard (Hide Dashboard),
-    // lit while it is open, with how many AI tools of every window need the
-    // person; the expand lock; the split buttons; and the +, as Shell > New
-    // Tab. The tab sidebar's top bar has them too, in full screen. `tabs` is
-    // the window's TerminalTabs.
+    // either pane; the expand lock; the split buttons; and the +, as Shell >
+    // New Tab. The tab sidebar's top bar has them too, in full screen.
+    // `tabs` is the window's TerminalTabs.
     // The + shows no shortcut: New Tab's is a standard key, which
     // String(shortcut) gives as a number.
+    // Given less `room` than they take, as the tab sidebar's top bar gives
+    // them, the buttons that do not fit leave from the right end, and a »
+    // there lists what they do, as a toolbar's overflow does; the bell, the
+    // first, leaves last, and its count goes on the » with it.
     component TrailingButtons: Row {
         id: trailing
         property QtObject tabs: null
         property bool dark: false
+        property real room: Infinity
+        // Its buttons in their order, the split buttons as one; and how many
+        // of them, from the left, it shows. By their widths, which do not
+        // change as they are hidden.
+        readonly property var _buttons: [bellButton, fileButton, browserButton, simulatorButton,
+                                         expandLockButton, splitButtons, newTabButton]
+        readonly property int _shown: {
+            var all = -spacing
+            for (var i = 0; i < _buttons.length; i++)
+                all += _buttons[i].width + spacing
+            if (all <= room)
+                return _buttons.length
+            var used = moreButton.width
+            for (var j = 0; j < _buttons.length; j++) {
+                used += _buttons[j].width + spacing
+                if (used > room)
+                    return j
+            }
+            return _buttons.length
+        }
         spacing: 4
         BellButton {
+            id: bellButton
+            visible: trailing._shown > 0
             count: terminalWindow.badgeCount
             dark: trailing.dark
             onClicked: trailing.tabs.selectNextBadgedTab()
         }
         BarButton {
             id: fileButton
+            visible: trailing._shown > 1
             // The sidebar's cards show a file pane with this symbol too.
             symbol: "doc.text"
             dark: trailing.dark
@@ -303,6 +364,8 @@ Rectangle {
             }
         }
         BarButton {
+            id: browserButton
+            visible: trailing._shown > 2
             symbol: "globe"
             dark: trailing.dark
             lit: !!trailing.tabs && trailing.tabs.browserPaneShown
@@ -315,6 +378,7 @@ Rectangle {
         }
         BarButton {
             id: simulatorButton
+            visible: trailing._shown > 3
             symbol: "ipodtouch"
             dark: trailing.dark
             lit: !!trailing.tabs && trailing.tabs.simulatorPaneShown
@@ -336,37 +400,137 @@ Rectangle {
                 }
             }
         }
-        BarButton {
-            id: dashboardButton
-            readonly property int waiting: appRoot.agentsWaiting
-            symbol: "crtplus.dashboard"
-            dark: trailing.dark
-            lit: !!trailing.tabs && trailing.tabs.dashboardShown
-            text: dashboardAction.text
-            shortcutKeys: String(dashboardAction.shortcut)
-            onClicked: dashboardAction.trigger()
-            Accessible.description: waiting === 0 ? ""
-                                    : waiting === 1 ? qsTr("1 agent needs you") : qsTr("%1 agents need you").arg(waiting)
-            // In the Dashboard's own orange for an AI tool that needs the
-            // person, with the dark text read on it.
-            CountBadge {
-                count: dashboardButton.waiting
-                color: "#FFB020"
-                textColor: "#1B1200"
-            }
-        }
         ExpandLockButton {
+            id: expandLockButton
+            visible: trailing._shown > 4
             tabs: trailing.tabs
             dark: trailing.dark
         }
         SplitButtons {
+            id: splitButtons
+            visible: trailing._shown > 5
             dark: trailing.dark
         }
         BarButton {
+            id: newTabButton
+            visible: trailing._shown > 6
             symbol: "plus"
             dark: trailing.dark
             text: newTabAction.text
             onClicked: newTabAction.trigger()
+        }
+        // The buttons left out, each a row of its menu, or one for each of
+        // its menu's rows, as the menu bar names them.
+        BarButton {
+            id: moreButton
+            visible: trailing._shown < trailing._buttons.length
+            symbol: "chevron.right.2"
+            dark: trailing.dark
+            text: qsTr("More")
+            onClicked: moreMenu.popup(moreButton, 0, moreButton.height)
+            CountBadge {
+                count: bellButton.visible ? 0 : bellButton.count
+                color: bellButton.badgeColor
+            }
+            Menu {
+                id: moreMenu
+                // As wide as its longest row: the style's width, 200 for any
+                // rows, cut "Split Right with Android Simulator" short.
+                width: {
+                    var widest = implicitWidth
+                    for (var i = 0; i < count; i++) {
+                        var row = itemAt(i)
+                        if (row)
+                            widest = Math.max(widest, row.implicitWidth + leftPadding + rightPadding)
+                    }
+                    return widest
+                }
+                MenuItem {
+                    text: bellButton.text
+                    visible: !bellButton.visible
+                    height: visible ? implicitHeight : 0
+                    onTriggered: trailing.tabs.selectNextBadgedTab()
+                }
+                MenuSeparator {
+                    visible: !fileButton.visible && !bellButton.visible
+                    height: visible ? implicitHeight : 0
+                }
+                MenuItem {
+                    action: newFilePaneAction
+                    visible: !fileButton.visible
+                    height: visible ? implicitHeight : 0
+                }
+                MenuItem {
+                    action: openFilePaneAction
+                    visible: !fileButton.visible
+                    height: visible ? implicitHeight : 0
+                }
+                MenuItem {
+                    action: splitBrowserRightAction
+                    visible: !browserButton.visible
+                    height: visible ? implicitHeight : 0
+                }
+                // The web button's menu, held down (TerminalTabs'
+                // browserMenu), which no press here reaches. Its items are
+                // TerminalTabs' own components, which this file cannot use:
+                // TerminalTabs holds the tab sidebar, which holds this.
+                MenuItem {
+                    text: qsTr("Block Ads and Trackers")
+                    checkable: true
+                    visible: !browserButton.visible
+                    height: visible ? implicitHeight : 0
+                    // A Binding, not a plain one, which a click would break:
+                    // Settings > Web changes it too.
+                    Binding on checked { value: appSettings.browserBlockAds }
+                    onTriggered: appSettings.browserBlockAds = checked
+                }
+                MenuItem {
+                    text: qsTr("Clear Browsing Data…")
+                    visible: !browserButton.visible
+                    height: visible ? implicitHeight : 0
+                    // Asks once the click that closes the menu is done.
+                    onTriggered: if (trailing.tabs) Qt.callLater(trailing.tabs.clearBrowsingData)
+                }
+                MenuItem {
+                    action: splitSimulatorRightAction
+                    visible: !simulatorButton.visible
+                    height: visible ? implicitHeight : 0
+                }
+                MenuItem {
+                    action: splitAndroidRightAction
+                    visible: !simulatorButton.visible
+                    height: visible ? implicitHeight : 0
+                }
+                MenuSeparator {
+                    visible: !expandLockButton.visible && !simulatorButton.visible
+                    height: visible ? implicitHeight : 0
+                }
+                MenuItem {
+                    text: expandLockButton.text
+                    visible: !expandLockButton.visible
+                    height: visible ? implicitHeight : 0
+                    onTriggered: if (trailing.tabs) trailing.tabs.toggleExpandLock()
+                }
+                MenuSeparator {
+                    visible: !splitButtons.visible && !expandLockButton.visible
+                    height: visible ? implicitHeight : 0
+                }
+                MenuItem {
+                    action: splitHorizontalAction
+                    visible: !splitButtons.visible
+                    height: visible ? implicitHeight : 0
+                }
+                MenuItem {
+                    action: splitVerticalAction
+                    visible: !splitButtons.visible
+                    height: visible ? implicitHeight : 0
+                }
+                MenuItem {
+                    action: newTabAction
+                    visible: !newTabButton.visible
+                    height: visible ? implicitHeight : 0
+                }
+            }
         }
     }
 

@@ -3,6 +3,7 @@
 // https://github.com/hotbit9
 
 #include "filepaneview.h"
+#include "codehighlighter.h"
 #include "file_save.h"
 #include "fileexplorer.h"
 #include "nativewebview.h"
@@ -263,14 +264,6 @@ static NSColor *nsColor(const QColor &c)
 {
     const QColor s = c.toRgb();
     return [NSColor colorWithSRGBRed:s.redF() green:s.greenF() blue:s.blueF() alpha:s.alphaF()];
-}
-
-// `a` with `t` of `b` in it.
-static QColor mixed(const QColor &a, const QColor &b, qreal t)
-{
-    const QColor x = a.toRgb(), y = b.toRgb();
-    return QColor::fromRgbF(float(x.redF() + (y.redF() - x.redF()) * t), float(x.greenF() + (y.greenF() - x.greenF()) * t),
-                            float(x.blueF() + (y.blueF() - x.blueF()) * t), 1.0f);
 }
 
 static QString expandedPath(const QString &path)
@@ -2728,25 +2721,11 @@ const ColourTheme &colourTheme(const QString &id)
     return colourThemes().front();
 }
 
-// WCAG's relative luminance, and the contrast ratio of two colours.
-double luminance(const QColor &c)
-{
-    const QColor s = c.toRgb();
-    const auto channel = [](double v) { return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4); };
-    return 0.2126 * channel(s.redF()) + 0.7152 * channel(s.greenF()) + 0.0722 * channel(s.blueF());
-}
-
-double contrast(const QColor &a, const QColor &b)
-{
-    const double x = luminance(a), y = luminance(b);
-    return (std::max(x, y) + 0.05) / (std::min(x, y) + 0.05);
-}
-
 // Light text reads better on `background` than dark: white has the higher
 // contrast on it (its luminance under about 0.18).
 bool lightText(const QColor &background)
 {
-    return contrast(Qt::white, background) >= contrast(Qt::black, background);
+    return CodeHighlighter::contrast(Qt::white, background) >= CodeHighlighter::contrast(Qt::black, background);
 }
 
 // `c`, or, short of `ratio` on `background`, mixed towards white or black,
@@ -2754,12 +2733,12 @@ bool lightText(const QColor &background)
 // at least on any background, so 4.5 is always reached.
 QColor readable(const QColor &c, const QColor &background, double ratio)
 {
-    if (contrast(c, background) >= ratio)
+    if (CodeHighlighter::contrast(c, background) >= ratio)
         return c;
     const QColor towards = lightText(background) ? QColor(Qt::white) : QColor(Qt::black);
     for (int step = 1; step <= 20; ++step) {
-        const QColor m = mixed(c, towards, step / 20.0);
-        if (contrast(m, background) >= ratio)
+        const QColor m = CodeHighlighter::mix(c, towards, step / 20.0);
+        if (CodeHighlighter::contrast(m, background) >= ratio)
             return m;
     }
     return towards;
@@ -5386,9 +5365,9 @@ static const CFTimeInterval ExplorerSlideTime = 0.22;
     return owner;
 }
 
-- (QRectF)gripArea
+- (QVariantList)gripAreas
 {
-    return owner ? owner->optionGripArea() : QRectF();
+    return owner ? owner->optionGripAreas() : QVariantList();
 }
 
 - (BOOL)gripOffWindow
@@ -6226,10 +6205,10 @@ void FilePaneView::resolveColours()
     for (int s = 0; s < StyleCount; ++s)
         m_styleColours[s] = variant.styles[s] ? readable(QColor(QLatin1String(variant.styles[s])), background, 4.5)
                                               : QColor();
-    m_selectionColour = variant.selection ? mixed(background, QColor(QLatin1String(variant.selection)), 0.75)
-                                          : mixed(background, fg, 0.3);
+    m_selectionColour = variant.selection ? CodeHighlighter::mix(background, QColor(QLatin1String(variant.selection)), 0.75)
+                                          : CodeHighlighter::mix(background, fg, 0.3);
     m_caretColour = fg;
-    m_lineNumberColour = mixed(background, fg, variant.text ? 0.55 : 0.45);
+    m_lineNumberColour = CodeHighlighter::mix(background, fg, variant.text ? 0.55 : 0.45);
     if (!profilePair)
         m_lineNumberColour = readable(m_lineNumberColour, background, 3.0);
 }
@@ -6269,11 +6248,11 @@ static void styleExplorer(CRTFilePaneHost *h, const QColor &text, const QColor &
 {
     if (!h->explorer)
         return;
-    const QColor tree = mixed(background, text, 0.04);
+    const QColor tree = CodeHighlighter::mix(background, text, 0.04);
     [h->explorer setText:nsColor(text)
               background:nsColor(tree)
-                    rule:nsColor(mixed(background, text, 0.15))
-               selection:nsColor(mixed(tree, text, 0.12))
+                    rule:nsColor(CodeHighlighter::mix(background, text, 0.15))
+               selection:nsColor(CodeHighlighter::mix(tree, text, 0.12))
          activeSelection:nsColor(selection)];
 }
 
@@ -6536,17 +6515,17 @@ void FilePaneView::applyAppearance(bool text)
         NSColor *bg = nsColor(m_editorBackground);
         h.layer.backgroundColor = bg.CGColor;
         h->dropTint = m_editorText;
-        h->noticeTint = mixed(m_editorBackground, dark ? QColor(255, 196, 0) : QColor(255, 170, 0), dark ? 0.22 : 0.3);
+        h->noticeTint = CodeHighlighter::mix(m_editorBackground, dark ? QColor(255, 196, 0) : QColor(255, 170, 0), dark ? 0.22 : 0.3);
         h->noticeBar.layer.backgroundColor = nsColor(h->noticeTint).CGColor;
         h->noticeLabel.textColor = fg;
         h->searchBar.wantsLayer = YES;
-        h->searchBar.layer.backgroundColor = nsColor(mixed(m_editorBackground, m_editorText, 0.08)).CGColor;
+        h->searchBar.layer.backgroundColor = nsColor(CodeHighlighter::mix(m_editorBackground, m_editorText, 0.08)).CGColor;
         if (h->messageLabel)
             h->messageLabel.textColor = fg;
         if (h->pdfView)
-            h->pdfView.backgroundColor = nsColor(mixed(m_editorBackground, QColor(Qt::black), dark ? 0.3 : 0.1));
+            h->pdfView.backgroundColor = nsColor(CodeHighlighter::mix(m_editorBackground, QColor(Qt::black), dark ? 0.3 : 0.1));
         if (h->thumbnails)
-            h->thumbnails.backgroundColor = nsColor(mixed(m_editorBackground, m_editorText, 0.06));
+            h->thumbnails.backgroundColor = nsColor(CodeHighlighter::mix(m_editorBackground, m_editorText, 0.06));
         if (h->imageScroll)
             h->imageScroll.backgroundColor = bg;
         // The status bar: the profile's font, smaller and not zoomed with
@@ -6556,11 +6535,11 @@ void FilePaneView::applyAppearance(bool text)
         [h->statusFont release];
         h->statusFont = [statusFont retain];
         [h->statusColor release];
-        h->statusColor = [nsColor(mixed(m_editorBackground, m_editorText, 0.75)) retain];
+        h->statusColor = [nsColor(CodeHighlighter::mix(m_editorBackground, m_editorText, 0.75)) retain];
         h->statusBarHeight = std::max<CGFloat>(
             20, std::ceil(statusFont.ascender - statusFont.descender + statusFont.leading) + 8);
-        h->statusBar.layer.backgroundColor = nsColor(mixed(m_editorBackground, m_editorText, 0.05)).CGColor;
-        h->statusRule.layer.backgroundColor = nsColor(mixed(m_editorBackground, m_editorText, 0.15)).CGColor;
+        h->statusBar.layer.backgroundColor = nsColor(CodeHighlighter::mix(m_editorBackground, m_editorText, 0.05)).CGColor;
+        h->statusRule.layer.backgroundColor = nsColor(CodeHighlighter::mix(m_editorBackground, m_editorText, 0.15)).CGColor;
         [h layoutViews];
         styleExplorer(h, m_editorText, m_editorBackground, m_selectionColour);
 
@@ -6615,7 +6594,7 @@ void FilePaneView::applyAppearance(bool text)
         [ruler->numberColor release];
         ruler->numberColor = [nsColor(m_lineNumberColour) retain];
         [ruler->backColor release];
-        ruler->backColor = [nsColor(mixed(m_editorBackground, m_editorText, 0.04)) retain];
+        ruler->backColor = [nsColor(CodeHighlighter::mix(m_editorBackground, m_editorText, 0.04)) retain];
         [ruler fitThickness];
         scroll.rulersVisible = m_lineNumbers;
         ruler.needsDisplay = YES;
@@ -6924,18 +6903,18 @@ void FilePaneView::setNativeOpacity(qreal opacity)
 
 // Read as AppKit hit-tests the view and hands it a press (CRTOptionGrip). The
 // cursor follows a change of layout under a pointer that is still, as a
-// page's (NativeWebView::setOptionGripArea).
-void FilePaneView::setOptionGripArea(const QRectF &area)
+// page's (NativeWebView::setOptionGripAreas).
+void FilePaneView::setOptionGripAreas(const QVariantList &areas)
 {
-    if (area == m_optionGripArea)
+    if (areas == m_optionGripAreas)
         return;
-    m_optionGripArea = area;
+    m_optionGripAreas = areas;
     if (m_host) {
         @autoreleasepool {
             [m_host gripCursorSoon];
         }
     }
-    emit optionGripAreaChanged();
+    emit optionGripAreasChanged();
 }
 
 // ---- keyboard -----------------------------------------------------------------
@@ -9265,6 +9244,36 @@ void FilePaneView::showLine(int line)
 {
     if (m_kind == QLatin1String("text") && line > 0)
         goToLineNumber(line);
+}
+
+bool FilePaneView::placeCaretAt(QPointF scenePos)
+{
+    @autoreleasepool {
+        CRTFilePaneHost *h = m_host;
+        NSTextView *tv = h ? h->textView : nil;
+        NSView *qtView = h.superview;
+        if (m_kind != QLatin1String("text") || !tv || !qtView || !tv.window || tv.hiddenOrHasHiddenAncestor)
+            return false;
+        // Qt's view's coordinates are the scene's.
+        const NSPoint inQt = NSMakePoint(scenePos.x(), qtView.flipped ? scenePos.y() : qtView.bounds.size.height - scenePos.y());
+        const NSPoint inText = [tv convertPoint:inQt fromView:qtView];
+        if (!NSPointInRect(inText, tv.visibleRect))
+            return false;
+        NSLayoutManager *layout = tv.layoutManager;
+        NSTextContainer *container = tv.textContainer;
+        if (!layout || !container)
+            return false;
+        const NSPoint origin = tv.textContainerOrigin;
+        CGFloat fraction = 0;
+        NSUInteger index = [layout characterIndexForPoint:NSMakePoint(inText.x - origin.x, inText.y - origin.y)
+                                          inTextContainer:container fractionOfDistanceBetweenInsertionPoints:&fraction];
+        // Past the middle of a character, the caret goes after it, as a click
+        // puts it; past a line's end, before its line break.
+        if (fraction > 0.5 && index < h->storage.length && [h->storage.string characterAtIndex:index] != '\n')
+            index++;
+        tv.selectedRange = NSMakeRange(std::min<NSUInteger>(index, h->storage.length), 0);
+        return true;
+    }
 }
 
 void FilePaneView::goToLineNumber(int line)

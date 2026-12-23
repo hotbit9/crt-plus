@@ -38,6 +38,38 @@ function mix(c1, c2, alpha) {
                    c1.a * (1 - alpha) + c2.a * alpha)
 }
 
+// An sRGB channel, 0 to 1, in linear light (IEC 61966-2-1, whose knee is
+// 0.04045; WCAG 2's older 0.03928 gives the same for every 8-bit channel).
+function linear(v) {
+    return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+}
+
+// WCAG's relative luminance of a color, 0 for black to 1 for white.
+function luminance(c) {
+    return 0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b);
+}
+
+// WCAG's contrast ratio of two colors, 1 to 21.
+function contrast(a, b) {
+    var la = luminance(a), lb = luminance(b);
+    return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+}
+
+// A profile's font color brought toward white by its saturation, "#rrggbb",
+// as the settings keep it (ProfileSettings', ApplicationSettings'
+// saturatedColor): a string, so that a color worked out from it here is the
+// same to the last bit.
+function saturatedColor(fontColor, saturation) {
+    return String(mix(strToColor(fontColor), strToColor("#FFFFFF"), saturation * 0.5));
+}
+
+// `from` brought most of the way to `to` by a profile's contrast setting: its
+// text is its background so brought to its saturated color, its background
+// that color so brought to its background ("#rrggbb" both).
+function contrasted(from, to, contrastSetting) {
+    return mix(strToColor(from), strToColor(to), 0.7 + contrastSetting * 0.3);
+}
+
 function sum(c1, c2) {
     let result = Qt.rgba(
         clamp(c1.r + c2.r, 0, 1),

@@ -70,6 +70,8 @@ public:
     void nativePageLoaded();
     void nativePageGone();
     void nativeAsked(WKScriptMessage *message);
+    // The person chose Go to This Pane in the page's menu (showMenu).
+    void nativeGo(const QString &paneId);
 
 signals:
     void modelChanged();
@@ -82,8 +84,8 @@ signals:
     /// The page asks for something, checked against the model: { do: "view",
     /// view } with a tab's id or "all"; { do: "pick", id } and { do: "unpick" }
     /// as it opens and closes a pane's details; { do: "go", id } to go to that
-    /// pane; { do: "send", id, text } for a terminal pane, once the person sent
-    /// the line.
+    /// pane, also as its menu's Go to This Pane is chosen; { do: "send", id,
+    /// text } for a terminal pane, once the person sent the line.
     void asked(const QVariantMap &request);
 
 protected:
@@ -98,6 +100,7 @@ private:
     void tellSoon();
     void flush();
     void send(const QByteArray &json);
+    void showMenu(const QString &paneId, bool editable, bool selected, qreal x, qreal y);
 
     CRTDashboardDelegate *m_delegate = nullptr;
     QVariantMap m_model;

@@ -11,10 +11,12 @@
 // change; and the zoom: the View menu's keys and the page's buttons, a step
 // at a time between 50% and 200%, Control with the wheel and a pinch about
 // the pointer, each view its own, and the terminals' text size zoomed by the
-// same keys only while the Dashboard is closed; opened again, it is as it was
-// left: the tab it showed at its zoom, scrolled where it was, a card where it
-// was moved, also with another card gone meanwhile; and each view gone back
-// to where it was left, one not seen yet at its home. cocoa only.
+// same keys only while the Dashboard is closed; opened again on the tab in
+// front (front.qml), all the work here, where the window's tabs are none of the
+// work given, and the tab it showed, chosen again, as it was left: at its zoom,
+// scrolled where it was, a card where it was moved, also with another card gone
+// meanwhile; and each view gone back to where it was left, one not seen yet at
+// its home. cocoa only.
 //   PICTURES=<folder>   keeps the pages as they were drawn
 import QtQuick
 DashboardDriver {
@@ -318,7 +320,13 @@ DashboardDriver {
         },
         function() { pause(600) },
         function() {
-            check(crumbText().indexOf("Release 2.1") >= 0, "on the tab it was left on: " + crumbText())
+            same(crumbText(), "All work", "on the tab in front, none of the work given: all the work")
+            same(zoomText(), "150%", "at its own zoom")
+            tellPage({ view: "t1" })
+            pause(1200)
+        },
+        function() {
+            check(crumbText().indexOf("Release 2.1") >= 0, "the tab it was left on, chosen: " + crumbText())
             same(zoomText(), "200%", "at its zoom")
             same(JSON.stringify(scroll()), closedWith.scroll, "scrolled where it was")
             same(movedOf("make"), closedWith.make, "the card where it was moved")
@@ -336,8 +344,13 @@ DashboardDriver {
         },
         function() { pause(600) },
         function() {
+            same(crumbText(), "All work", "on all the work again")
+            tellPage({ view: "t1" })
+            pause(1200)
+        },
+        function() {
             same(cards(), "you,lead,prs,log,rev,ios~,doc~", "the card gone, the others there")
-            check(crumbText().indexOf("Release 2.1") >= 0, "on the tab it was left on: " + crumbText())
+            check(crumbText().indexOf("Release 2.1") >= 0, "the tab it was left on, chosen: " + crumbText())
             same(zoomText(), "200%", "at its zoom")
             same(JSON.stringify(scroll()), closedWith.scroll, "scrolled where it was")
             same(wrong(), "", "every card and path in its place")

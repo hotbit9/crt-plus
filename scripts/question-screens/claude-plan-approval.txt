@@ -1,0 +1,55 @@
+
+❯ [CRT Plus: instruction from the tab that opened this one] UI test, do nothing else: call AskUserQuestion once with TWO questions: "Which size?" (single-select: Small, Large) and "Which
+  toppings?" (multiSelect true: Cheese, Ham, Olives). After my answers or a cancel, reply only "ok".
+
+⏺ Answered Claude's questions:
+  ⎿  · Which size? → Small
+     · Which toppings? → Cheese, Ham
+
+⏺ ok
+
+✻ Brewed for 4s · done 10:33 AM
+
+❯ [CRT Plus: instruction from the tab that opened this one] UI test: with the Edit tool change the word "two" to "2" in note.txt, nothing else. If it is refused, reply only "ok".
+
+  Read 1 file (ctrl+o to expand)
+
+⏺ Update(note.txt)
+  ⎿  Added 1 line, removed 1 line
+      1  one
+      2 -two
+      2 +2
+      3  three
+
+⏺ Changed "two" to "2" on line 2 of note.txt.
+
+✻ Churned for 7s · done 10:33 AM
+
+❯ /plan
+  ⎿  Turned on plan mode
+
+❯ [CRT Plus: instruction from the tab that opened this one] UI test: without exploring anything, write a two-line plan "add a line four to note.txt" and call ExitPlanMode right away. If I
+  refuse it, reply only "ok".
+
+⏺ Updated plan
+  ⎿  /plan to preview
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Ready to code?
+ Here is Claude's plan:
+
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ Context: UI test of the plan approval screen.
+ Plan: add a line "four" to note.txt, then read the file to verify it.
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Would you like to proceed?
+
+ ❯ 1. Yes, and use auto mode
+   2. Yes, manually approve edits
+   3. Tell Claude what to change
+      shift+tab to approve with this feedback
+
+ ctrl+g to edit in Vim · ~/.claude/plans/crt-plus-instruction-from-hidden-ember-of-e1959924-8930-4405-9c23-546eed648d0a.md · esc to cancel
+Cursor: row 49, column 2

@@ -5,6 +5,7 @@
 #include "drophelper.h"
 
 #include <QCoreApplication>
+#include <QFileInfo>
 #include <QMetaObject>
 #include <QPointer>
 
@@ -12,19 +13,28 @@
 
 namespace {
 
-// A new folder of its own in the temporary folder, so that two drops of files
-// with the same name never meet. nil when it cannot be made.
-NSURL *newDropFolder()
+// A new folder of its own under `kind` in the temporary folder, so that two
+// drops of files with the same name never meet; the person's alone, as what is
+// dropped or pasted may be a screenshot. nil when it cannot be made.
+NSURL *newDropFolder(NSString *kind)
 {
-    NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:@"Dropped Files"];
+    NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:kind];
     path = [path stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
     NSURL *url = [NSURL fileURLWithPath:path isDirectory:YES];
     if (![NSFileManager.defaultManager createDirectoryAtURL:url
                                withIntermediateDirectories:YES
-                                                attributes:nil
+                                                attributes:@{NSFilePosixPermissions: @0700}
                                                      error:nil])
         return nil;
     return url;
+}
+
+// `data` written to a new file at `file`, which only the person reads.
+bool writePrivately(NSData *data, NSURL *file)
+{
+    return [NSFileManager.defaultManager createFileAtPath:file.path
+                                                 contents:data
+                                               attributes:@{NSFilePosixPermissions: @0600}];
 }
 
 // A picture on the pasteboard as PNG data: as it is when it is PNG already,
@@ -63,7 +73,7 @@ int DropHelper::receiveDroppedFiles()
 
         NSArray *receivers = [pb readObjectsForClasses:@[NSFilePromiseReceiver.class] options:nil];
         if (receivers.count > 0) {
-            NSURL *folder = newDropFolder();
+            NSURL *folder = newDropFolder(@"Dropped Files");
             if (!folder)
                 return 0;
             // How many times the reader below is called: once a promised
@@ -107,15 +117,42 @@ int DropHelper::receiveDroppedFiles()
         NSData *png = pngFromPasteboard(pb);
         if (!png)
             return 0;
-        NSURL *folder = newDropFolder();
+        NSURL *folder = newDropFolder(@"Dropped Files");
         if (!folder)
             return 0;
         NSURL *file = [folder URLByAppendingPathComponent:@"Dropped Image.png"];
         const int id = m_nextId++;
         QStringList paths;
-        if ([png writeToURL:file atomically:YES])
+        if (writePrivately(png, file))
             paths << QString::fromNSString(file.path);
         postFilesReady(this, id, paths);
         return id;
     }
+}
+
+QString DropHelper::writePastedPicture()
+{
+    @autoreleasepool {
+        NSPasteboard *pb = NSPasteboard.generalPasteboard;
+        // Text first: a spreadsheet's cells, or a Finder file (its name), are
+        // copied with a picture of them too, and are wanted as text.
+        if ([pb stringForType:NSPasteboardTypeString].length > 0)
+            return {};
+        NSData *png = pngFromPasteboard(pb);
+        if (!png)
+            return {};
+        NSURL *folder = newDropFolder(@"Pasted Images");
+        if (!folder)
+            return {};
+        NSURL *file = [folder URLByAppendingPathComponent:@"Pasted Image.png"];
+        return writePrivately(png, file) ? QString::fromNSString(file.path) : QString();
+    }
+}
+
+bool DropHelper::isPicture(const QString &path) const
+{
+    static const QStringList kinds{QStringLiteral("png"), QStringLiteral("jpg"), QStringLiteral("jpeg"),
+                                   QStringLiteral("gif"), QStringLiteral("webp")};
+    const QFileInfo file(path);
+    return file.isAbsolute() && file.isFile() && kinds.contains(file.suffix().toLower());
 }

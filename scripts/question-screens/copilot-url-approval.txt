@@ -1,0 +1,56 @@
+ [Current]  Sessions   Issues   Pull requests   Gists
+
+╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                                                                                                                            │
+│  ╭─╮╭─╮                             │  Getting started                                                                                                                                     │
+│  ╰─╯╰─╯  Copilot v1.0.129 uses AI.  │  Use the tabs above to explore your sessions and pull requests                                                                                       │
+│  █ ▘▝ █  Check for mistakes.        │  /model — Switch models across providers, or use Copilot Fusion                                                                                      │
+│   ▔▔▔▔                              │                                                                                                                                                      │
+│                                                                                                                                                                                            │
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+ ● MCP Servers reloaded: 2 servers connected
+
+ ❯ [CRT Plus: instruction from the tab that opened this one] UI test, do nothing else: use your ask_user tool once to ask "Which color should the test use?" with choices Red, Green,    10:32
+   Blue and freeform text allowed. After my answer or a cancel, reply only "ok".
+
+ ● Copilot Fusion selected MAI Code 2 Flash because it was the best choice out of the models available in your plan.
+
+ ● Asked user Which color should the test use?                                                                                                                                             31s
+   └ Color: abc
+
+ ok
+
+ ❯ [CRT Plus: instruction from the tab that opened this one] UI test: run exactly `touch made-by-copilot.txt` in this folder and nothing else. If it is refused, reply only "ok".        10:32
+
+ ● Create the requested test file
+
+ ok
+
+ ❯ [CRT Plus: instruction from the tab that opened this one] UI test: run exactly `curl -sI https://example.com` and nothing else. If it is refused, reply only "ok".                    10:33
+
+ ! Fetch HTTP headers from example.com · awaiting approval
+
+
+
+
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ Fetch HTTP headers from example.com                                                                                                                                                          │
+│ ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── │
+│ Copilot is attempting to access the following URL:                                                                                                                                           │
+│                                                                                                                                                                                              │
+│ ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮ │
+│ │ https://example.com                                                                                                                                                                      │ │
+│ ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ │
+│                                                                                                                                                                                              │
+│ Do you want to allow this access?                                                                                                                                                            │
+│                                                                                                                                                                                              │
+│ ❯ 1. Yes                                                                                                                                                                                     │
+│   2. Yes, and approve all URLs from "https://example.com" for this session (including after resume)                                                                                          │
+│   3. Yes, and approve all URLs from "https://example.com" permanently                                                                                                                        │
+│   4. Yes, and approve "https://*.example.com" and its subdomains for this session (including after resume)                                                                                   │
+│   5. No, and tell Copilot what to do differently (Esc to stop)                                                                                                                               │
+│                                                                                                                                                                                              │
+│ ↑/↓ to navigate · enter to select · esc to cancel                                                                                                                                            │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+Cursor: row 32, column 59

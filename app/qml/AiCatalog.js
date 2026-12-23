@@ -14,15 +14,42 @@
 // `restsToAsk`: while it waits for an answer, its title's mark never says that
 // it works. Codex's can, over a question held back while the person types, and
 // so can Gemini CLI's, over one about its quota.
+//
+// `replies`: its transcript tells its prompts, its words on its way and its
+// answers apart (AiSessionLookup.readTurn), so that a pane can show them alone
+// (Pane > Chat View). Gemini CLI's says nothing of a terminal's session.
+//
+// `pictureMark`: what it shows where a picture's path, pasted alone and
+// escaped as a terminal types a dropped file's, was: it took that picture
+// (Claude Code's and Codex's "[Image #1]", Copilot CLI's "[image: <file>]").
+// The Chat View sends a picture so (TerminalContainer.sendPromptParts).
+// Antigravity CLI's is not known: a picture goes to it as its path.
+//
+// `sendNow`: the keys that have it take what waits in its queue right away,
+// for a tool whose transcript says what waits there (AiSessionLookup's
+// "queued"): Claude Code's ⌃X ⌃S (chat:sendNow), which any terminal hands
+// over as it is, unlike ⌃Return. Codex takes a prompt sent with Return while
+// it works into the turn it works on (its own queue key queues one instead,
+// which the Chat View does not press).
+// `interrupt`: the key that stops the turn it works on, keeping what it did
+// and what waits in its queue: Claude Code's Escape, which twice in a row at
+// its prompt opens its rewind menu instead; Codex's Escape (its
+// chat.interrupt_turn), which twice at its prompt edits the last prompt;
+// Copilot CLI's Escape, taken twice (interruptTwice), the first only saying
+// that a second stops it, and which twice at its prompt, its input empty,
+// opens its rewind picker.
 var AIS = [
-    { prefix: "claude",      process: "claude",  wire: 1, name: "Claude Code", restsToAsk: true,
-      working: /^[\u25d0\u25d1]\s*/, resting: /^\u2733\s*/ },
-    { prefix: "codex",       process: "codex",   wire: 2, name: "Codex",
-      working: /^[\u2801-\u28ff]\s*/, resting: /^\[ [!.] \]\s*/ },
+    { prefix: "claude",      process: "claude",  wire: 1, name: "Claude Code", restsToAsk: true, replies: true,
+      working: /^[\u25d0\u25d1]\s*/, resting: /^\u2733\s*/, pictureMark: /\[Image #(\d+)\]/,
+      sendNow: "\u0018\u0013", interrupt: "\u001b" },
+    { prefix: "codex",       process: "codex",   wire: 2, name: "Codex", replies: true,
+      working: /^[\u2801-\u28ff]\s*/, resting: /^\[ [!.] \]\s*/, pictureMark: /\[Image #(\d+)\]/,
+      interrupt: "\u001b" },
     { prefix: "gemini",      process: "gemini",  wire: 3, name: "Gemini CLI",
       working: /^\u2726\s*/, resting: /^[\u25c7\u270b]\s*/ },
-    { prefix: "copilot",     process: "copilot", wire: 4, name: "Copilot CLI" },
-    { prefix: "antigravity", process: "agy",     wire: 5, name: "Antigravity CLI" }
+    { prefix: "copilot",     process: "copilot", wire: 4, name: "Copilot CLI", replies: true,
+      pictureMark: /\[image: [^\]\n]*\]/, interrupt: "\u001b", interruptTwice: true },
+    { prefix: "antigravity", process: "agy",     wire: 5, name: "Antigravity CLI", replies: true }
 ];
 
 // The AI whose prefix starts `id`, or null.
@@ -84,6 +111,59 @@ function taskOfTitle(title) {
 // it works (AIS's restsToAsk).
 function restsToAsk(name) {
     return AIS.some(function(ai) { return ai.name === name && ai.restsToAsk === true; });
+}
+
+// Whether the replies of the AI tool of this name can be shown apart from the
+// rest of its output (AIS's replies).
+function showsReplies(name) {
+    return AIS.some(function(ai) { return ai.name === name && ai.replies === true; });
+}
+
+// The mark the AI tool of this name shows for a picture it took (AIS's
+// pictureMark); null for a tool that takes none, or none known.
+function pictureMark(name) {
+    for (var i = 0; i < AIS.length; i++)
+        if (AIS[i].name === name) return AIS[i].pictureMark || null;
+    return null;
+}
+
+// The keys that have the AI tool of this name take its queue right away
+// (AIS's sendNow), and those that stop its turn (interrupt); "" for none.
+function sendNowKeys(name) {
+    for (var i = 0; i < AIS.length; i++)
+        if (AIS[i].name === name) return AIS[i].sendNow || "";
+    return "";
+}
+function interruptKeys(name) {
+    for (var i = 0; i < AIS.length; i++)
+        if (AIS[i].name === name) return AIS[i].interrupt || "";
+    return "";
+}
+// Whether the AI tool of this name takes those twice to stop its turn (AIS's
+// interruptTwice).
+function interruptsTwice(name) {
+    for (var i = 0; i < AIS.length; i++)
+        if (AIS[i].name === name) return AIS[i].interruptTwice === true;
+    return false;
+}
+
+// The program AiSessionLookup names the AI tool of this name by ("claude",
+// "agy"), as a session it finds gives it; "" for none.
+function processOf(name) {
+    for (var i = 0; i < AIS.length; i++)
+        if (AIS[i].name === name) return AIS[i].process;
+    return "";
+}
+
+// What an AI tool running in a pane does, as the Dashboard's card says it:
+// "waiting" while its pane needs the person (SplitPane.agentNeedsPerson);
+// "working" or "done" as its title and hooks tell (aiState); "working" too
+// for one whose title has no mark while its screen changed in the last 3 s,
+// as it tells nothing of its work but what it draws; else "quiet".
+function stateInPane(needsPerson, aiState, title, sinceOutputMs) {
+    if (needsPerson) return "waiting";
+    if (aiState === "working" || aiState === "done") return aiState;
+    return turnOfTitle(title) === 0 && sinceOutputMs < 3000 ? "working" : "quiet";
 }
 
 // What MSG_TAB_RULES and MSG_TAB_RULE_LIST carry for a row: TAB_AI_ANY (0) or the AI's value.

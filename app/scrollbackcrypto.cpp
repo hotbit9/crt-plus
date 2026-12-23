@@ -79,10 +79,10 @@ static QByteArray deriveKey(const QByteArray &master, const char *label)
 }
 
 // -------------------------------------------------------------------
-// macOS Keychain: store encryption key
+// macOS Keychain: add the encryption key, never over one already there
 // -------------------------------------------------------------------
 
-bool ScrollbackCrypto::keychainStore(const QByteArray &key)
+qint32 ScrollbackCrypto::keychainAdd(const QByteArray &key)
 {
     CFStringRef service = CFStringCreateWithCString(nullptr, KEYCHAIN_SERVICE, kCFStringEncodingUTF8);
     CFStringRef account = CFStringCreateWithCString(nullptr, KEYCHAIN_ACCOUNT, kCFStringEncodingUTF8);
@@ -100,41 +100,19 @@ bool ScrollbackCrypto::keychainStore(const QByteArray &key)
 
     OSStatus status = SecItemAdd(query, nullptr);
 
-    if (status == errSecDuplicateItem) {
-        // Key already exists — update it
-        CFMutableDictionaryRef searchQuery = CFDictionaryCreateMutable(nullptr, 0,
-            &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-        CFDictionarySetValue(searchQuery, kSecClass, kSecClassGenericPassword);
-        CFDictionarySetValue(searchQuery, kSecAttrService, service);
-        CFDictionarySetValue(searchQuery, kSecAttrAccount, account);
-
-        CFMutableDictionaryRef updateDict = CFDictionaryCreateMutable(nullptr, 0,
-            &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-        CFDictionarySetValue(updateDict, kSecValueData, keyData);
-
-        status = SecItemUpdate(searchQuery, updateDict);
-
-        CFRelease(searchQuery);
-        CFRelease(updateDict);
-    }
-
     CFRelease(query);
     CFRelease(keyData);
     CFRelease(account);
     CFRelease(service);
-
-    if (status != errSecSuccess) {
-        qWarning() << "ScrollbackCrypto: keychain store failed, OSStatus:" << status;
-        return false;
-    }
-    return true;
+    return status;
 }
 
 // -------------------------------------------------------------------
-// macOS Keychain: load encryption key
+// macOS Keychain: load encryption key (empty with `status` not
+// errSecSuccess, or errSecSuccess for an item holding nothing)
 // -------------------------------------------------------------------
 
-QByteArray ScrollbackCrypto::keychainLoad()
+QByteArray ScrollbackCrypto::keychainLoad(qint32 *status)
 {
     CFStringRef service = CFStringCreateWithCString(nullptr, KEYCHAIN_SERVICE, kCFStringEncodingUTF8);
     CFStringRef account = CFStringCreateWithCString(nullptr, KEYCHAIN_ACCOUNT, kCFStringEncodingUTF8);
@@ -148,16 +126,14 @@ QByteArray ScrollbackCrypto::keychainLoad()
     CFDictionarySetValue(query, kSecMatchLimit, kSecMatchLimitOne);
 
     CFTypeRef result = nullptr;
-    OSStatus status = SecItemCopyMatching(query, &result);
+    *status = SecItemCopyMatching(query, &result);
 
     QByteArray key;
-    if (status == errSecSuccess && result) {
+    if (*status == errSecSuccess && result) {
         CFDataRef data = static_cast<CFDataRef>(result);
         key = QByteArray(reinterpret_cast<const char *>(CFDataGetBytePtr(data)),
                          static_cast<int>(CFDataGetLength(data)));
         CFRelease(result);
-    } else if (status != errSecItemNotFound) {
-        qWarning() << "ScrollbackCrypto: keychain load failed, OSStatus:" << status;
     }
 
     CFRelease(query);
@@ -170,11 +146,32 @@ QByteArray ScrollbackCrypto::keychainLoad()
 // Get or create master encryption key
 // -------------------------------------------------------------------
 
+// Set once the Keychain holds a key that could not be read: none for the
+// rest of the run (getOrCreateKey).
+static bool s_noKey = false;
+
 QByteArray ScrollbackCrypto::getOrCreateKey()
 {
-    QByteArray key = keychainLoad();
+    if (s_noKey)
+        return QByteArray();
+
+    qint32 status = errSecSuccess;
+    QByteArray key = keychainLoad(&status);
     if (!key.isEmpty())
         return key;
+
+    // Only a key that is not there is made. One that could not be read
+    // (access refused, the Keychain locked, an item holding nothing) is still
+    // the key every saved file is encrypted with: a new one in its place
+    // would leave them all unreadable. None this run then, without asking
+    // again: loads fail and their files stay (PreprocessedTerminal), and
+    // saves are skipped rather than written over good files.
+    if (status != errSecItemNotFound) {
+        s_noKey = true;
+        qWarning() << "ScrollbackCrypto: the key could not be read, OSStatus:" << status
+                   << "- saved history is neither restored nor saved until the app is launched again";
+        return QByteArray();
+    }
 
     // Generate a new random 256-bit key
     key.resize(KEY_SIZE);
@@ -184,12 +181,22 @@ QByteArray ScrollbackCrypto::getOrCreateKey()
         return QByteArray();
     }
 
-    if (!keychainStore(key)) {
-        qWarning() << "ScrollbackCrypto: failed to store key in keychain";
-        return QByteArray();
-    }
+    const qint32 added = keychainAdd(key);
+    if (added == errSecSuccess)
+        return key;
+    secureZeroByteArray(key);
 
-    return key;
+    // Added meanwhile, by another copy of the app: that one is the key, the
+    // files it saves already its.
+    if (added == errSecDuplicateItem) {
+        key = keychainLoad(&status);
+        if (!key.isEmpty())
+            return key;
+    }
+    s_noKey = true;
+    qWarning() << "ScrollbackCrypto: no key could be added, OSStatus:" << added
+               << "- saved history is neither restored nor saved until the app is launched again";
+    return QByteArray();
 }
 
 // -------------------------------------------------------------------

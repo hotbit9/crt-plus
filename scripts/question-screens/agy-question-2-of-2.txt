@@ -1,0 +1,26 @@
+
+      ▄▀▀▄        Antigravity CLI 1.6.1
+     ▀▀▀▀▀▀       person@example.com (Antigravity Starter Quota)
+    ▀▀▀▀▀▀▀▀      Gemini Helium (High)
+   ▄▀▀    ▀▀▄     /tmp/work
+  ▄▀▀      ▀▀▄
+
+────────────────────────────────────────────────────────────
+> [CRT Plus: instruction from the tab that opened this one] UI test, do nothing else: use your ask question tool once to ask TWO questions together: "Which color?" (Red, Green, Blue) and
+  "Which size?" (Small, Large). After my answers or a cancel, reply only "ok".
+
+? Which color?
+? Which size?
+
+Question
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+Question 2/2: Which size?
+
+> 1. Small
+  2. Large
+  3. Write-in...
+
+  ↑/↓ Navigate · ← Back · enter Submit All · esc Skip
+esc to cancel                                                                                                                         auto · Gemini Helium · high · ⚑ 1 needs you · alt+[ agents
+Cursor: row 25, column 1

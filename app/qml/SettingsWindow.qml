@@ -26,8 +26,8 @@ import QtQuick.Layouts 1.3
 ApplicationWindow {
     id: settings_window
     title: qsTr("Settings")
-    // As wide as the toolbar's ten tabs (80 each, 4 apart), with room round them.
-    width: 860
+    // As wide as the toolbar's twelve tabs (80 each, 4 apart), with room round them.
+    width: 1028
     height: 720
 
     onVisibleChanged: if (!visible) appRoot.settingsOwnerWindow = null
@@ -45,10 +45,12 @@ ApplicationWindow {
     property int currentTab: 0
     property var remoteAccessBackend: null
 
-    // The "AI" and "Web" entries of tabModel, and their pages in the
-    // StackLayout below, which has the pages in tabModel's order.
+    // The "AI", "Web", "Chat" and "Speech" entries of tabModel, and their
+    // pages in the StackLayout below, which has the pages in tabModel's order.
     readonly property int aiTab: tabModel.findIndex(function(tab) { return tab.key === "ai" })
     readonly property int webTab: tabModel.findIndex(function(tab) { return tab.key === "web" })
+    readonly property int chatTab: tabModel.findIndex(function(tab) { return tab.key === "chat" })
+    readonly property int speechTab: tabModel.findIndex(function(tab) { return tab.key === "speech" })
 
     // Each tab's icon: a character, or an SF Symbol (`symbol`). A tab that
     // code opens has a `key` to find it by.
@@ -62,6 +64,8 @@ ApplicationWindow {
         { icon: "",       symbol: "doc.text", label: qsTr("Editor") },
         { icon: "",       symbol: "ipodtouch", label: qsTr("Simulator") },
         { icon: "\u2726", label: qsTr("AI"), key: "ai" },
+        { icon: "",       symbol: "bubble.left.and.bubble.right", label: qsTr("Chat"), key: "chat" },
+        { icon: "",       symbol: "waveform", label: qsTr("Speech"), key: "speech" },
         { icon: "\u21C4", label: qsTr("Remote") }
     ]
 
@@ -228,6 +232,22 @@ ApplicationWindow {
             }
             Item {
                 SettingsAITab {
+                    anchors {
+                        fill: parent
+                        margins: 20
+                    }
+                }
+            }
+            Item {
+                SettingsChatTab {
+                    anchors {
+                        fill: parent
+                        margins: 20
+                    }
+                }
+            }
+            Item {
+                SettingsSpeechTab {
                     anchors {
                         fill: parent
                         margins: 20

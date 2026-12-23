@@ -17,7 +17,7 @@ Driver {
     readonly property var kinds: [
         { kind: "file", open: function() { return { paneKind: "file", path: home + "/notes.md", line: 1 } }, item: function(l) { return l.fileView } },
         { kind: "browser", open: function() { return { paneKind: "browser", url: "" } }, item: function(l) { return l.browser } },
-        { kind: "simulator", open: function() { return { paneKind: "simulator", udid: "" } }, item: function(l) { return l.simulator } }
+        { kind: "simulator", open: function() { return { paneKind: "simulator", udid: "00000000-0000-0000-0000-0000000000A3" } }, item: function(l) { return l.simulator } }
     ]
     /// Closes the shell's pane of tab `row`, the `at`th of its two, and checks
     /// what stays.
