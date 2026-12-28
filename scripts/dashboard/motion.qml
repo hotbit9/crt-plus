@@ -26,7 +26,6 @@ DashboardDriver {
     readonly property string aiId: "55555555-aaaa-4bbb-8ccc-dddddddddddd"
     readonly property int turnsPut: 60
     property var ai: null
-    property var view: null
     property var cards: []
     property int widths: 0
     property int heights: 0
@@ -57,8 +56,6 @@ DashboardDriver {
     property real scrolledBy: 0
     property real shifted: 0
     patience: 20000
-
-    function named(v, name) { return all(v, function(i) { return i.objectName === name }, true)[0] || null }
 
     // ---- the cards' texts, synthetic
     readonly property var vocabulary: ["the", "pane", "keeps", "its", "session", "while", "a", "reply", "is", "read",

@@ -110,7 +110,7 @@ bool takenByAnother(NSString *to, NSString *from)
 @implementation CRTFileWatchBox
 @end
 
-// The selected row in the colours of the pane, its text drawn as on any
+// The selected row in the colors of the pane, its text drawn as on any
 // other row (not inverted, as on the system's selection).
 @interface CRTFileExplorerRow : NSTableRowView
 {
@@ -402,7 +402,7 @@ static void explorerEvents(ConstFSEventStreamRef, void *info, size_t count, void
     NSRectFill(NSMakeRect(NSWidth(self.bounds) - 1, 0, 1, NSHeight(self.bounds)));
 }
 
-- (void)setText:(NSColor *)text background:(NSColor *)background rule:(NSColor *)ruleColour
+- (void)setText:(NSColor *)text background:(NSColor *)background rule:(NSColor *)rule
       selection:(NSColor *)selection activeSelection:(NSColor *)activeSelection
 {
     [textColor release];
@@ -410,7 +410,7 @@ static void explorerEvents(ConstFSEventStreamRef, void *info, size_t count, void
     [backgroundColor release];
     backgroundColor = [background retain];
     [ruleColor release];
-    ruleColor = [ruleColour retain];
+    ruleColor = [rule retain];
     [selectionColor release];
     selectionColor = [selection retain];
     [activeSelectionColor release];
@@ -481,11 +481,11 @@ static void explorerEvents(ConstFSEventStreamRef, void *info, size_t count, void
 - (void)updateBar
 {
     NSString *name = _root.length ? [[NSFileManager defaultManager] displayNameAtPath:_root] : @"";
-    NSColor *colour = textColor ?: [NSColor labelColor];
+    NSColor *color = textColor ?: [NSColor labelColor];
     rootButton.attributedTitle = [[[NSAttributedString alloc]
         initWithString:name
             attributes:@{NSFontAttributeName: [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold],
-                         NSForegroundColorAttributeName: colour}] autorelease];
+                         NSForegroundColorAttributeName: color}] autorelease];
     NSImage *icon = _root.length ? [[[[NSWorkspace sharedWorkspace] iconForFile:_root] copy] autorelease] : nil;
     icon.size = NSMakeSize(16, 16);
     rootButton.image = icon;

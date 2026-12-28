@@ -31,11 +31,9 @@ DashboardDriver {
     readonly property string aiId: "99999999-aaaa-4bbb-8ccc-dddddddddddd"
     readonly property string pictures: probe.env("PICTURES")
     property var ai: null
-    property var view: null
     property string lookWas: ""
     property real hoveredAt: 0
 
-    function named(v, name) { return all(v, function(i) { return i.objectName === name }, true)[0] || null }
     readonly property var vocabulary: ["the", "pane", "keeps", "its", "session", "while", "a", "reply", "is", "read",
                                        "again", "and", "every", "card", "shows", "what", "was", "said", "about", "code"]
     function words(n, seed) {
@@ -59,11 +57,6 @@ DashboardDriver {
     }
     function tools() { var b = bubble(); return b ? named(b, "repliesCardTools") : null }
     function tool(name) { var k = tools(); return k ? named(k, "repliesTool" + name) : null }
-    function laidOut(item) {
-        for (var i = item; i && i !== view.feed; i = i.parent)
-            if (i.forceLayout !== undefined) i.forceLayout()
-        return item
-    }
     function clickMiddle(item) {
         var p = laidOut(item).mapToItem(null, item.width / 2, item.height / 2)
         probe.clickInView(a, p.x, p.y, false, 0, 1)
@@ -75,12 +68,11 @@ DashboardDriver {
     }
     /// Off every tool: onto the reply's text.
     function moveOff() { moveOnto(named(bubble(), "repliesBody")) }
-    /// A tool's own words (CardTool's sideTip), else the ones Qt's attached
-    /// ToolTip shares.
+    /// A tool's or a box button's own words.
     function tipOf(item) {
         for (var i = 0; i < item.data.length; i++)
             if (item.data[i] && item.data[i].objectName === "repliesToolTip") return item.data[i]
-        return item.ToolTip.toolTip
+        return null
     }
     function tipShown(item) {
         var tip = tipOf(item)

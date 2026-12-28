@@ -26,7 +26,7 @@
 // QML image provider for macOS SF Symbols.
 // Usage:  Image { source: "image://sfsymbol/bell.badge.fill?size=16&dark=1" }
 // Renders with a two-color palette (red accent + theme-adapted base).
-// With mono=1, in one colour: a grey for `dark`, or color=rrggbb (aarrggbb).
+// With mono=1, in one color: a grey for `dark`, or color=rrggbb (aarrggbb).
 class SFSymbolProvider : public QQuickImageProvider
 {
 public:

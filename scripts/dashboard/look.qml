@@ -5,7 +5,8 @@
 // The Dashboard's page with work of every kind and state, given to it here
 // rather than made in tabs: each kind of pane drawn as what it is, no card
 // over another or past what the page scrolls over, each tab's cards inside
-// its group, paths that start and end at cards, in All work and a tab's view,
+// its group, each in its pane's place there, paths that start and end at cards and
+// cross no other, in All work and a tab's view,
 // wide and narrow; a tab too wide drawn at 100%, panned to with a drag, and
 // all of it in the window with Command-0; the keyboard's place kept as states
 // change; and the zoom: the View menu's keys and the page's buttons, a step
@@ -24,42 +25,29 @@ DashboardDriver {
     property real fontWas
     property var scrolled
     readonly property string pictures: probe.env("PICTURES")
-    function node(id, tab, kind, up, name, more) { return Object.assign({ id: id, tab: tab, kind: kind, up: up, name: name, state: "quiet" }, more) }
+    function node(id, tab, place, kind, up, name, more) { return Object.assign({ id: id, tab: tab, place: place, kind: kind, up: up, name: name, state: "quiet" }, more) }
     function work(states) {
         var s = states || {}
         function st(id, was) { return s[id] || was }
         return {
             tabs: [{ id: "t1", name: "Release 2.1 — ~/src/app", win: 1 }, { id: "t2", name: "iOS app", win: 1 }, { id: "t3", name: "Website", win: 2 }, { id: "t4", name: "Scratch", win: 1 }],
             nodes: [
-                node("lead", "t1", "ai", "", "Lead", { tool: "Claude Code", task: "Plan the release and hand out the work", state: st("lead", "working"), session: true }),
-                node("prs", "t1", "web", "lead", "Pull requests", { url: "github.com/hotbit9/crt-plus/pulls", state: "working" }),
-                node("log", "t1", "editor", "lead", "CHANGELOG.md", { lang: "Markdown" }),
-                node("make", "t1", "shell", "lead", "build", { tool: "make", state: st("make", "working"), session: true }),
-                node("rev", "t1", "ai", "lead", "Review", { tool: "Codex", task: "Read the change once more", state: "waiting", session: true }),
-                node("ios", "t2", "ai", "lead", "iOS app", { tool: "Claude Code", task: "Fix the scroll jump in the session list", state: "working", session: true }),
-                node("phone", "t2", "sim", "ios", "iPhone 17 Pro", { app: "CRT Plus", state: "working" }),
-                node("ui", "t2", "ai", "ios", "UI tests", { tool: "Codex", session: true }),
-                node("list", "t2", "editor", "ios", "SessionList.swift", { lang: "Swift", state: "working" }),
-                node("doc", "t3", "ai", "lead", "Website", { tool: "Antigravity CLI", task: "Write the page of the release", state: "done", session: true }),
-                node("prev", "t3", "web", "doc", "Preview", { url: "localhost:4000" }),
-                node("zsh", "t4", "shell", "", "zsh", { tool: "zsh", session: true })
+                node("lead", "t1", [1, 2, 1, 3], "ai", "", "Lead", { tool: "Claude Code", task: "Plan the release and hand out the work", state: st("lead", "working"), session: true }),
+                node("prs", "t1", [2, 4, 1, 2], "web", "lead", "Pull requests", { url: "github.com/hotbit9/crt-plus/pulls", state: "working" }),
+                node("log", "t1", [4, 5, 1, 2], "editor", "lead", "CHANGELOG.md", { lang: "Markdown" }),
+                node("make", "t1", [2, 3, 2, 3], "shell", "lead", "build", { tool: "make", state: st("make", "working"), session: true }),
+                node("rev", "t1", [3, 5, 2, 3], "ai", "lead", "Review", { tool: "Codex", task: "Read the change once more", state: "waiting", session: true }),
+                node("ios", "t2", [1, 2, 1, 2], "ai", "lead", "iOS app", { tool: "Claude Code", task: "Fix the scroll jump in the session list", state: "working", session: true }),
+                node("phone", "t2", [2, 3, 1, 3], "sim", "ios", "iPhone 17 Pro", { app: "CRT Plus", state: "working" }),
+                node("ui", "t2", [1, 2, 2, 3], "ai", "ios", "UI tests", { tool: "Codex", session: true }),
+                node("list", "t2", [3, 4, 1, 3], "editor", "ios", "SessionList.swift", { lang: "Swift", state: "working" }),
+                node("doc", "t3", [1, 2, 1, 2], "ai", "lead", "Website", { tool: "Antigravity CLI", task: "Write the page of the release", state: "done", session: true }),
+                node("prev", "t3", [2, 3, 1, 2], "web", "doc", "Preview", { url: "localhost:4000" }),
+                node("zsh", "t4", [1, 2, 1, 2], "shell", "", "zsh", { tool: "zsh", session: true })
             ]
         }
     }
     function tellPage(message) { inPage("window.dashboard(" + JSON.stringify(message) + "); return ''") }
-    /// Cards over one another or past the sides of what the page scrolls
-    /// over, out of their tab's group, and paths that do not run from a card's
-    /// bottom to another's top.
-    function wrong() {
-        return inPage("const r = e => e.getBoundingClientRect(), out = [], cards = [...document.querySelectorAll('#groups .n')], side = r(document.getElementById('room'));"
-            + "cards.forEach((x, i) => { const p = r(x); if (p.left < side.left - 1 || p.right > side.right + 1) out.push(x.dataset.id + ' past the side');"
-            + "const g = x.closest('.group:not(.focus)'); if (g) { const q = r(g); if (p.left < q.left || p.right > q.right || p.top < q.top || p.bottom > q.bottom) out.push(x.dataset.id + ' out of its group'); }"
-            + "cards.slice(i + 1).forEach(y => { const q = r(y); if (p.left < q.right - 1 && q.left < p.right - 1 && p.top < q.bottom - 1 && q.top < p.bottom - 1) out.push(x.dataset.id + ' over ' + y.dataset.id); }); });"
-            + "const c = r(document.getElementById('content')), z = c.width / document.getElementById('content').offsetWidth;"
-            + "const at = (pt, top) => cards.some(b => { const q = r(b); return Math.abs(pt.x * z + c.left - (q.left + q.width / 2)) < 2 && Math.abs(pt.y * z + c.top - (top ? q.top : q.bottom)) < 2; });"
-            + "[...document.querySelectorAll('#wires path')].forEach((p, i) => { if (!at(p.getPointAtLength(0), false) || !at(p.getPointAtLength(p.getTotalLength()), true)) out.push('path ' + i); });"
-            + "return out.join('; ')")
-    }
     function sideways() { return inPage("const c = document.getElementById('canvas'); return c.scrollWidth > c.clientWidth + 1 ? 1 : 0") }
     /// Whether all of it is in the window: nothing to scroll to either way.
     function inWindow() { return inPage("const c = document.getElementById('canvas'); return c.scrollWidth <= c.clientWidth + 1 && c.scrollHeight <= c.clientHeight + 1 ? 1 : 0") === "1" }
@@ -90,10 +78,11 @@ DashboardDriver {
     function press(keys, what) { check(probe.shortcut(a, keys), what + " taken") }
     /// Whether the middle of card `id` stays where it was, as `event` comes at
     /// it (a page script making the event, given x and y): to within the
-    /// whole pixel a page scrolls by.
+    /// whole pixel a page scrolls by and, zoomed about it, the part of one the
+    /// pointer is off that middle, whole pixels being all it is told in.
     function stillUnder(id, event) {
         return inPage("const e = [...document.querySelectorAll('#groups .n')].filter(e => e.dataset.id === '" + id + "')[0], m = e => { const r = e.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };"
-                      + "const [x, y] = m(e); e.dispatchEvent(" + event + "); const [x2, y2] = m(e); return Math.max(Math.abs(x2 - x), Math.abs(y2 - y)) <= 1 ? 'still' : [x2 - x, y2 - y].join()")
+                      + "const [x, y] = m(e); e.dispatchEvent(" + event + "); const [x2, y2] = m(e); return Math.max(Math.abs(x2 - x), Math.abs(y2 - y)) <= 1.5 ? 'still' : [x2 - x, y2 - y].join()")
     }
     /// A pinch's gesture event as WebKit gives it, which a page cannot make.
     function gesture(type, scale) {
@@ -132,7 +121,7 @@ DashboardDriver {
         },
         function() {
             same(cards(), "you,lead,prs,log,make,rev,ios~,doc~", "a tab: the person, its tree, what it opened in other tabs")
-            same(inPage("return [...document.querySelectorAll('#wires path')].map(e => e.getAttribute('class')).sort().join()"),
+            same(inPage("return [...document.querySelectorAll('#wires path:not(.use)')].map(e => e.getAttribute('class')).sort().join()"),
                  "wire,wire ask,wire cross,wire live,wire live,wire live,wire live cross", "a path to each, moving to those at work")
             same(wrong(), "", "the tab wide: every card and path in its place")
             same(sideways(), "0", "no scrolling sideways")
@@ -247,7 +236,7 @@ DashboardDriver {
             same(zoomText(), fitText(), "the percentage: all of it in the window")
             check(zoomText() !== "100%" && inWindow(), "smaller than 100%, nothing to scroll to")
             same(inPage("return document.getElementById('zfit').getAttribute('aria-label')"), "Fit to window, zoom " + zoomText(), "the percentage named with its zoom")
-            for (var i = 0; i < 2; i++) press(a.paneActions.zoomIn.shortcut, "Zoom In's keys")
+            for (var i = parseInt(zoomText()) < 90 ? 2 : 1; i > 0; i--) press(a.paneActions.zoomIn.shortcut, "Zoom In's keys")
             until(function() { return zoomText() === "100%" }, "100% again")
         },
         function() { pause(300) },

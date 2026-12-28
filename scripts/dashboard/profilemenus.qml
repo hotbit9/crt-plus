@@ -7,7 +7,7 @@
 // Profiles' order, the right-clicked pane's own ticked and named in the
 // submenu's title, also when another pane was focused before the click; a
 // pick changes that pane alone. Chat View's menu opens on its look and its
-// profile, then its text size. A name keeps its "&" and its markup as text,
+// profile, then Orchestrator and its text size. A name keeps its "&" and its markup as text,
 // and a very long one is cut in the title. The name follows a pick, a switch
 // of pane and a profile removed before it. The menus are kept from the Mac's
 // screen (harness.mm, MOVETAB_MENUS); the terminal's, drawn by Qt, is
@@ -21,7 +21,6 @@ DashboardDriver {
     readonly property string longName: "A profile with a name much longer than any menu would want to show"
     property var ai: null
     property var shell: null
-    property var view: null
     property var tmenu: null
     property int shellWas: -1
 
@@ -43,7 +42,7 @@ DashboardDriver {
     function feedSpot() { return inWindow(view.feed, view.feed.width / 2, view.feed.height / 2) }
     function rightClick(p) { probe.forgetMenu(); probe.contextClickInView(a, p.x, p.y, false) }
     function menuRows() { return probe.menuShown().join(" | ") }
-    function viewRows(name) { return "Chat View Look | " + titleOf(name) + " | - | Zoom In | Zoom Out | Actual Text Size" }
+    function viewRows(name) { return "Chat View Look | " + titleOf(name) + " | Orchestrator | - | Zoom In | Zoom Out | Actual Text Size" }
     // As Window > Profiles picks one (WindowMenu.qml), for the focused pane.
     function pickProfile(leaf, name) {
         leaf._rootPane().focusPane(leaf)
@@ -108,7 +107,7 @@ DashboardDriver {
             var name = nameOf(ai)
             same(menuRows(), viewRows(name), "Chat View's menu: its look, its profile named, its text size")
             check(ai.isFocused && !shell.isFocused, "its pane focused by the click")
-            same(probe.submenuShown("Chat View Look").join(" | "), "Standard (on) | Profile Colors | Profile Colors and Font", "the look in use ticked")
+            same(probe.submenuShown("Chat View Look").join(" | "), "Standard (on) | Profile Colors | Profile Colors and Font | - | Profile Effects (off)", "the look in use ticked")
             same(probe.submenuShown(titleOf(name)).join(" | "), rowsWith(name), "every profile, in Window > Profiles' order, its own ticked")
             check(probe.chooseInSubmenu("Chat View Look", "Profile Colors"), "a look picked in its submenu")
             pause(300)
@@ -120,7 +119,7 @@ DashboardDriver {
             pause(700)
         },
         function() {
-            same(probe.submenuShown("Chat View Look").join(" | "), "Standard | Profile Colors (on) | Profile Colors and Font", "the look picked, ticked")
+            same(probe.submenuShown("Chat View Look").join(" | "), "Standard | Profile Colors (on) | Profile Colors and Font | - | Profile Effects" + (ai.paneProfileSettings.hasEffects ? " (on)" : " (off)"), "the look picked, ticked")
             check(probe.chooseInSubmenu(titleOf(nameOf(ai)), amp), "a profile picked, its \"&\" as it is, the other pane focused before")
             pause(800)
         },

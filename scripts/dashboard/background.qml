@@ -15,13 +15,15 @@
 // opened again meanwhile shows no Now either, how soon it knows told, and
 // the waiting line. The agent's end wakes the tool, a turn that works
 // without a word: Now again, the waiting line gone, Now gone as its reply is
-// read and its mark rests. A prompt sent while an agent works: Now at once,
-// the waiting line gone at once, Now kept as its turn works past the
+// read and its mark rests. A prompt sent while an agent works: Now a second
+// after, the waiting line gone at once, Now kept as its turn works past the
 // prompt's being read, the agent still in the caption; gone as the turn
 // ends. The line's forms read from screens made up: any count and wording
 // kept as the tool has it, none for one above a newer turn's, a reply's
-// words, a turn's time, or a screen with no box. Drawn into PICTURES, when
-// set. With no daemon. cocoa only.
+// words, a turn's time, or a screen with no box. A shell left running ("✻
+// Cooked for 1s · done 11:33 AM · 1 shell still running") in Now's place and
+// the caption too, the tool's title at rest, until its footer names it no
+// more. Drawn into PICTURES, when set. With no daemon. cocoa only.
 import QtQuick
 DashboardDriver {
     id: t
@@ -29,7 +31,6 @@ DashboardDriver {
     readonly property string aiId: "babababa-2222-4333-8444-555555555555"
     readonly property string pictures: probe.env("PICTURES")
     property var ai: null
-    property var view: null
     // How often Now went from sight and came into it, since follow().
     property int hidden: 0
     property int shown: 0
@@ -49,7 +50,6 @@ DashboardDriver {
         if (v.nowShown) framesWithNow++
     }
 
-    function named(v, name) { return all(v, function(i) { return i.objectName === name }, true)[0] || null }
     function nowLine() { return named(view, "repliesNow") }
     function nowSeen() { return view.nowShown && nowLine().visible }
     function work() { var w = named(view, "repliesCaptionWork"); return w && w.visible ? w.text : "" }
@@ -66,6 +66,12 @@ DashboardDriver {
                                             "  ⏺ main", "  ◯ general-purpose  Sleeping                    0s · ↓ 1.2k tokens"])
         view.readFooter(["⏺ Earlier.", ""].concat(rows, ["", rule], box).join("\n"))
         return view.footer ? view.footer.waiting : null
+    }
+    /// The same of a screen whose footer is `footer`: the words of the line
+    /// in Now's place, and the caption's.
+    function restOf(rows, footer) {
+        view.readFooter(["⏺ Earlier.", ""].concat(rows, ["", rule, "❯ ", rule, footer]).join("\n"))
+        return view._waitingWords + " | " + view.caption.work
     }
     function follow() {
         var n = nowLine()
@@ -199,12 +205,18 @@ DashboardDriver {
             same(waitingOf(["✻ Cooked for 1m 17s · done 6:41 PM"]), "", "none for a turn's time")
             view.readFooter("✻ Waiting for 1 background agent to finish\n\n❯ ")
             same(view.footer, null, "nothing read with no box")
-            view.readFooter(view.terminal.recentText(Math.max(40, view.terminal.screenLines())))
+            view._readFooterNow()
             same(waitText(), "Waiting for 1 background agent", "the terminal's screen read again")
             follow()
             typeAndSend("silent three")
-            check(nowSeen(), "Now at once, as a prompt is sent")
+            at = Date.now()
+            check(!nowSeen() && view.nowShown, "no Now at once, as a prompt is sent")
             check(!waitSeen(), "the waiting line gone at once")
+            until(function() { return nowSeen() }, "Now, a while after")
+        },
+        function() {
+            check(Date.now() - at >= 950 && Date.now() - at < 1500, "a second after: " + (Date.now() - at) + " ms")
+            same(nowLine().elapsed, "0s", "its clock from 0")
             until(function() { return !view._onItsWay }, "the prompt read as its turn")
         },
         function() { pause(2500) },
@@ -220,6 +232,34 @@ DashboardDriver {
             // The caption read again, its box drawn with no agent under it.
             until(function() { return work() === "" }, "no agent under the box")
         },
-        function() { check(!nowSeen() && !waitSeen(), "no Now, no waiting line at rest") }
+        function() {
+            check(!nowSeen() && !waitSeen(), "no Now, no waiting line at rest")
+            // ---- a shell left running
+            var ended = "✻ Cogitated for 2m 59s · done 11:33 AM · "
+            same(restOf([ended + "1 shell still running"], "  ⏵⏵ auto mode on · 1 shell · ↓ to manage"), "1 shell still running | 1 shell", "a shell")
+            same(restOf([ended + "2 shells still running"], "  ⏵⏵ auto mode on · 2 shells · esc to interrupt · ↓ to manage"),
+                 "2 shells still running | 2 shells", "two")
+            same(restOf([ended + "1 shell", "  still running"], "  ⏵⏵ auto mode on · 1 shell"), "1 shell still running | 1 shell", "wrapped in a narrow pane")
+            same(restOf([ended + "1 shell still running"], "  ⏵⏵ auto mode on (shift+tab to cycle)"), " | ", "none once the shell is gone")
+            same(restOf(["⏺ It is · 1 shell still running"], "  ⏵⏵ auto mode on · 1 shell · ↓ to manage"), " | 1 shell", "none for a reply's words")
+            same(restOf(["✻ Cooked for 1s"], "  ⏵⏵ auto mode on · 2 background tasks · ↓ to manage"), " | 2 background tasks", "tasks of another kind")
+            leaveShell(aiId)
+            typeAndSend("shell four")
+            until(function() { return answered("Answer 4: shell four") && waitSeen() }, "its answer, a shell left running")
+        },
+        function() { pause(1500) },
+        function() {
+            same(waitText() + " | " + work(), "1 shell still running\nServe the page | 1 shell", "in Now's place, with what it does, and under the box")
+            check(!nowSeen() && ai.terminal.aiState !== "working", "no Now, the tool at rest by its title")
+            picture("shell")
+            pause(200)
+        },
+        function() {
+            // ---- a short turn after it, the shell gone
+            probe.run("rm ~/.claude/standin-" + aiId + ".footer")
+            typeAndSend("quick five")
+            until(function() { return answered("Answer 5: quick five") && !nowSeen() }, "a short turn's answer")
+        },
+        function() { same(waitText() + " | " + work(), " | ", "the shell's line gone with it") }
     ]
 }

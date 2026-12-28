@@ -5,8 +5,7 @@
 // A pane's Chat View (Pane > Chat View): the turns of the AI tool
 // in its terminal as the tool's transcript keeps them -- each prompt, what the
 // tool says on its way while it works (Now), and its answer -- with a box at
-// the bottom that sends the tool a prompt, as the Dashboard's does, which a
-// prompt can be said into; the replies can be read aloud as they come. Drawn
+// the bottom that sends the tool a prompt, which can be said into it too; the replies can be read aloud as they come. Drawn
 // over the terminal (TerminalContainer), which goes on running under it. What
 // it shows is the tool's and the person's text: plain text, never markup, but
 // for a table of Markdown's, which reads only as a grid (TablePart), and a
@@ -15,10 +14,13 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Window
 import CoolRetroTerm 1.0
+import "Components"
 import "AiCatalog.js" as AiCatalog
 import "DroppedPaths.js" as DroppedPaths
 import "LastTurn.js" as LastTurn
 import "MarkdownTable.js" as MarkdownTable
+import "PictureMarks.js" as PictureMarks
+import "Printing.js" as Printing
 import "SlashCommands.js" as SlashCommands
 import "ToolFooter.js" as ToolFooter
 import "ToolPrompt.js" as ToolPrompt
@@ -37,6 +39,17 @@ FocusScope {
     /// Wanted in sight: it fades in and out as this changes, at once with
     /// Reduce Motion, and says faded() once out of sight.
     property bool shown: false
+    /// Drawn through the terminal's shaders (ChatScreen): it lies in the
+    /// opening of its profile's frame, the profile's having one. Its Chat
+    /// Frame is then drawn in `frameHolder`, round the screen, as it is.
+    property bool screened: false
+    property Item frameHolder: null
+    /// Where a point of it is seen then (CurvedPointer).
+    property QtObject pointer: null
+    /// What it keeps free inside the frame's opening, whose corners are round
+    /// (ChatScreen.margin).
+    property size screenMargin: Qt.size(0, 0)
+    readonly property real sideMargin: _side
     signal faded()
     /// It took the keyboard: its pane is the one the person is in.
     signal activated()
@@ -48,38 +61,30 @@ FocusScope {
     property bool following: true
 
     readonly property string tool: terminal ? terminal.aiTool : ""
-    /// Whether a question of the tool's waits on its screen, a list of
-    /// options to choose from (TerminalContainer.questionAsked): read each
-    /// second (_tick), and again as a prompt or a key would go to the tool
-    /// (_readAsking). While one waits, the question card shows it in Now's
-    /// place, to answer it from here (answerQuestion), or Now says so
-    /// (paused) where its options can't be listed, and for a menu of the
-    /// tool's with no numbers (its /model), left to the terminal, where it
-    /// was opened; and the box takes nothing
-    /// and sends nothing, but the words of an answer (_writingIn), nor does
-    /// Escape stop the turn: out of sight under the view, Return would choose
-    /// the option picked there, and Escape answer No. Read from the screen,
-    /// not from the tool's title, whose mark may go on saying that it works
-    /// while it asks (as Claude Code's was reported to,
-    /// anthropics/claude-code#59522).
-    property bool _asking: false
-    function _readAsking() {
-        _takeQuestion(!!terminal && terminal.aiRunning ? terminal.questionAsked() : ({}))
-        return _asking
+    /// The question of the tool's waiting on its screen, and the answer to
+    /// it. While one waits, the box takes nothing but the words of an answer.
+    QuestionAnswer {
+        id: asker
+        terminal: view.terminal
+        sentAt: view._sentAt
+        onWordsWanted: box.forceActiveFocus()
+        onWordsTaken: box.text = ""
     }
-    /// The question waiting as KSession::questionAsked reads it
-    /// (ToolQuestion.js); {} for none, { closed: n } for Codex's kept closed.
-    /// Set only when it reads otherwise, the card laid out again only then.
-    property var question: ({})
-    property string _questionRead: "{}"
-    function _takeQuestion(q) {
-        var read = JSON.stringify(q)
-        if (read !== _questionRead) {
-            _questionRead = read
-            question = q
-        }
-        _asking = !!q.asked
-    }
+    readonly property alias _asking: asker.asking
+    property alias question: asker.question
+    property alias _questionRead: asker._read
+    readonly property alias _cardShown: asker.listed
+    readonly property alias _writingIn: asker.writingIn
+    readonly property alias _skipKeys: asker.skipKeys
+    readonly property alias answering: asker.answering
+    readonly property alias answerNote: asker.answerNote
+    property alias cardAt: asker.cardAt
+    function _readAsking() { return asker.readAsking() }
+    function answerQuestion(i) { asker.answerQuestion(i) }
+    function skipQuestion() { asker.skipQuestion() }
+    function goOn() { asker.goOn() }
+    function openQuestion() { asker.openQuestion() }
+    function stopWords() { asker.stopWords() }
     readonly property bool locked: _asking && !_writingIn
     readonly property string _pausedWords: question.menu ? qsTr("%1's menu is open in the terminal").arg(tool)
                                                          : qsTr("%1 paused at a question").arg(tool)
@@ -124,7 +129,7 @@ FocusScope {
     /// image copied) as a PNG written for it (DropHelper), as a picture
     /// dropped does (insertPaths).
     function paste() {
-        if (locked || _dictating) return
+        if (locked || _boxTaken) return
         // The words of an answer to a question (_writingIn): text alone.
         if (_asking) {
             box.paste()
@@ -136,17 +141,17 @@ FocusScope {
     }
     /// `paths` into the prompt box at its cursor, as a terminal types a
     /// drop's (DroppedPaths.js), but for a picture, for a tool that takes one
-    /// (AiCatalog.pictureMark): that goes in as "[Image #<n>]", as Claude Code
-    /// shows one, numbered from 1 in each prompt, and goes to the tool as the
-    /// picture (send()).
+    /// (AiCatalog.pictureMark): that goes in as "[Image]"
+    /// (PictureMarks.js), numbered from 1 in each prompt, out of sight, and
+    /// goes to the tool as the picture (send()).
     function insertPaths(paths) {
-        if (_asking || _dictating || paths.length === 0) return
+        if (_asking || _boxTaken || paths.length === 0) return
         var words = []
         for (var i = 0; i < paths.length; i++) {
-            if (_takesPictures && dropHelper.isPicture(paths[i])) {
+            if (_takesPictures && _nextPicture <= PictureMarks.MOST && dropHelper.isPicture(paths[i])) {
                 var n = _nextPicture++
                 _pictures[n] = paths[i]
-                words.push("[Image #" + n + "]")
+                words.push(PictureMarks.mark(n))
             } else {
                 words.push(DroppedPaths.escapeShellPath(paths[i]))
             }
@@ -162,12 +167,8 @@ FocusScope {
     property int _nextPicture: 1
     /// The marks of pictures in the box's text: { start, end, picture }.
     function _pictureMarks(text) {
-        var re = /\[Image #(\d+)\]/g, m, marks = []
-        while ((m = re.exec(text)) !== null) {
-            var picture = _pictures[parseInt(m[1], 10)]
-            if (picture !== undefined) marks.push({ start: m.index, end: m.index + m[0].length, picture: picture })
-        }
-        return marks
+        return PictureMarks.marksIn(text).filter(function(m) { return _pictures[m.n] !== undefined })
+                           .map(function(m) { return { start: m.start, end: m.end, picture: _pictures[m.n] } })
     }
     /// The mark Backspace (`back`) or Delete at `position` takes away whole:
     /// the one it is in or at the edge of, on that side; null for none.
@@ -204,6 +205,7 @@ FocusScope {
     // the box has it again, its pictures with it, as the view next shows.
     // Coming back, the box takes what the tool's prompt holds (_takeToolDraft).
     function _handDraftOver() {
+        _endWalk()
         var text = box.text
         if (text === "" || !terminal) return
         // Its parts first: emptied, the box lets its pictures go.
@@ -218,6 +220,89 @@ FocusScope {
         }
         terminal.repliesDraft = draft
     }
+    /// About to be made again in another place (TerminalContainer.setChatHost):
+    /// what is in the box waits there for it, not in the tool's own prompt.
+    function leavePlace() {
+        _keepAll()
+        _endWalk()
+        if (box.text === "" || !terminal) return
+        var draft = { text: box.text, pictures: _pictures, next: _nextPicture }
+        box.text = ""
+        terminal.repliesDraft = draft
+    }
+    // ---- the prompts sent before, by ↑ and ↓ in the box
+    //
+    // ↑ on the text's first line puts the prompt before in the box's place,
+    // its caret at the end, and ↓ on the last line the one after, what the
+    // person had written there coming back past the newest. While one stands
+    // as it was put there, its caret not moved, both keys go on over one of
+    // several lines too. Changed or sent, it is the box's own text, and the
+    // walk is over.
+
+    // { list: the prompts as the walk began, the oldest first, at: the one in
+    // the box, moved: its caret was, draft: { text, pictures, next }, what the
+    // box held }; null with no walk.
+    property var _walk: null
+    property bool _walking: false
+    /// The words of the prompts the person sent in this conversation, of those
+    /// the view has read, and of its slash commands, the oldest first: one
+    /// sent twice in a row once, without the marks of its pictures, and none
+    /// so long that its read is cut (AiSessionLookup's kTurnsTextMax).
+    function _promptsBefore() {
+        var out = [], you = LastTurn.fromLabel("")
+        function take(text) {
+            text = PictureMarks.without(text)
+            if (text.trim() !== "" && text.length <= 20000 && text !== out[out.length - 1]) out.push(text)
+        }
+        for (var i = 0; i < turns.count; i++) {
+            var row = turns.get(i)
+            if (row.mine && (row.command || row.sender === you)) take(row.text)
+        }
+        for (i = 0; i < prompts.model.count; i++) take(prompts.model.get(i).text)
+        return out
+    }
+    /// ↑ (`back`) or ↓ in the box: whether it was taken for the walk.
+    function walkPrompts(back) {
+        if (box.readOnly || _writingIn || _queueWait || _toolDraftWait || (_queueEdits && box.text === "")
+                || box.inputMethodComposing || box.selectionStart !== box.selectionEnd || (!back && !_walk)) return false
+        if (!_walk || _walk.moved) {
+            var line = box.positionToRectangle(box.cursorPosition).y
+            if (back ? line > box.positionToRectangle(0).y : line < box.positionToRectangle(box.length).y) return false
+        }
+        var walk = _walk
+        if (!walk) {
+            var list = _promptsBefore()
+            if (list.length === 0) return false
+            walk = { list: list, at: list.length, moved: false,
+                     draft: { text: box.text, pictures: _pictures, next: _nextPicture } }
+        }
+        var to = walk.at + (back ? -1 : 1)
+        if (to < 0) return true
+        var own = to === walk.list.length
+        promptSlide.go(back)
+        _putInBox(own ? walk.draft : { text: walk.list[to], pictures: ({}), next: 1 })
+        walk.at = to
+        walk.moved = false
+        _walk = own ? null : walk
+        return true
+    }
+    function _putInBox(draft) {
+        _walking = true
+        // A command put there opens no list of them.
+        _slashClosedAt = draft.text
+        box.text = draft.text
+        _pictures = draft.pictures
+        _nextPicture = draft.next
+        box.cursorPosition = box.length
+        _walking = false
+    }
+    /// The view goes: what the person had written is in the box again, if
+    /// anything; the prompt in its place is in the conversation.
+    function _endWalk() {
+        if (_walk && _walk.draft.text !== "") _putInBox(_walk.draft)
+        _walk = null
+    }
+
     // What is typed in the tool's own prompt (ToolPrompt.draftOf), the box
     // empty: taken out of that prompt with Backspaces, one a character, and
     // put into the box once the prompt reads empty, so that it is in one
@@ -243,7 +328,7 @@ FocusScope {
         var own = !!handed && ToolPrompt.sameDraft(draft.text, handed.text)
         // Not taken as text where the box's pictures went and their marks
         // are not read back: they would be lost.
-        if (!own && (!draft.whole || (handed && /\[Image #\d+\]/.test(handed.text)))) return
+        if (!own && (!draft.whole || (handed && PictureMarks.marksIn(handed.text).length > 0))) return
         terminal.sendKeys(new Array(draft.keys + 1).join("\x7f"))
         // What tells, once gone from there, whether it was the tool's prompt
         // given back (TurnFollower._givenBack).
@@ -276,6 +361,65 @@ FocusScope {
             view._toolDraftWait = null
         }
     }
+    /// `drafts` ({ text, pictures }) as one, a line each or more, their
+    /// pictures numbered anew: { text, pictures, next }.
+    function _joinDrafts(drafts) {
+        var next = 1, pictures = {}, texts = drafts.map(function(d) {
+            return PictureMarks.replaced(d.text, function(mark, n) {
+                if (d.pictures[n] === undefined) return mark
+                pictures[next] = d.pictures[n]
+                return PictureMarks.mark(next++)
+            })
+        })
+        return { text: texts.join("\n"), pictures: pictures, next: next }
+    }
+    // ↑ in the empty box, prompts waiting in the tool's queue: all of them
+    // back into the box to edit, as ↑ at the tool's own prompt takes them
+    // back there (AiCatalog's editQueue). That key is pressed in the tool,
+    // its prompt empty and drawn taking keys; what comes into that prompt is
+    // taken out of it as _takeToolDraft does, once it is drawn the same
+    // twice. The view's own words for them, when they are what is drawn, have
+    // their pictures and the pastes the tool folds. What can not be read
+    // stays there, and a notice says so.
+    property var _queueWait: null
+    readonly property bool _queueEdits: _editQueueKeys !== "" && _queuedCount > 0 && !locked && !_boxTaken
+    function editQueue() {
+        if (!_queueEdits || box.text !== "" || _asking || _queueWait || _toolDraftWait || !terminal
+                || terminal.sendingParts || !terminal.aiRunningNow() || !_toolPromptEmpty()) return false
+        _queueWait = { waiting: prompts.waiting(), drawn: "", until: Date.now() + 1500 }
+        _press(_editQueueKeys)
+        queueCheck.start()
+        return true
+    }
+    Timer {
+        id: queueCheck
+        interval: 100
+        repeat: true
+        onTriggered: {
+            var wait = view._queueWait
+            var draft = view.terminal ? ToolPrompt.draftOf(view.terminal.styledScreen(), view.tool) : null
+            var drawn = draft ? draft.text : ""
+            if (drawn.trim() !== "" && drawn === wait.drawn && draft.atEnd) {
+                var known = view._joinDrafts(wait.waiting), own = ToolPrompt.holds(draft, known.text)
+                if (own || draft.whole) {
+                    stop()
+                    view._queueWait = null
+                    view.terminal.sendKeys(new Array(draft.keys + 1).join("\x7f"))
+                    follower.takenDraft = draft
+                    view._toolDraftWait = { draft: own ? known : { text: drawn, pictures: ({}), next: 1 }, until: Date.now() + 1500 }
+                    toolDraftCheck.start()
+                    prompts.takeOutQueued(own ? known.text : drawn)
+                    return
+                }
+            }
+            wait.drawn = drawn
+            if (Date.now() < wait.until) return
+            stop()
+            view._queueWait = null
+            if (drawn.trim() !== "")
+                view.speechNotice = { code: "queue", message: qsTr("The queued messages are in %1's own prompt: edit them in the terminal.").arg(view.tool) }
+        }
+    }
     function _toolPromptEmpty() {
         var now = terminal ? ToolPrompt.draftOf(terminal.styledScreen(), tool) : null
         return !!now && now.text === ""
@@ -284,6 +428,8 @@ FocusScope {
         var draft = terminal ? terminal.repliesDraft : null
         if (!draft) return
         terminal.repliesDraft = null
+        // Before what was typed into the box meanwhile.
+        if (box.text !== "") draft = _joinDrafts([draft, { text: box.text, pictures: _pictures }])
         box.text = draft.text
         _pictures = draft.pictures
         _nextPicture = draft.next
@@ -295,7 +441,7 @@ FocusScope {
     opacity: 0
     visible: opacity > 0
     // Slides up a little as it fades in.
-    transform: Translate { y: (1 - view.opacity) * 4 }
+    transform: Translate { y: view.screened ? 0 : (1 - view.opacity) * 4 }
     onShownChanged: {
         _fade()
         if (shown) {
@@ -310,7 +456,7 @@ FocusScope {
         _takeTextLook()
         _still = filePanes.reducesMotion()
         _speechPrefix = terminal ? terminal.repliesSpeechPrefix : ""
-        _takeSentBack()
+        prompts.takeBack()
         _takeDraftBack()
         _takeToolDraft()
         _fade()
@@ -318,10 +464,15 @@ FocusScope {
     }
     // Out of sight, or gone with its pane: its microphone closed, and what it
     // reads aloud stopped.
-    Component.onDestruction: {
+    Component.onDestruction: _keepAll()
+    // Once: the view made after it in its place may have taken what was kept.
+    property bool _kept: false
+    function _keepAll() {
+        if (_kept) return
+        _kept = true
         _quiet()
         _keepClock()
-        _keepSent()
+        prompts.keep()
         // Gone before the tool's prompt read empty (_takeToolDraft): kept
         // only if it does now.
         if (_toolDraftWait && _toolPromptEmpty()) terminal.repliesDraft = _toolDraftWait.draft
@@ -365,80 +516,52 @@ FocusScope {
     // between them, where the transcript has it, each slash command the tool
     // ran itself (its "commands"): { at, replyAt: -1, mine: true, command:
     // true, text: its line, output: what it wrote back, ended once it has (a
-    // menu of its closed) }; `command` false, `output` "" for the others.
+    // menu of its closed) }; `command` false, `output` "" for the others. And
+    // what the tool said on its way, a row for all it said between two of its
+    // replies: { at, replyAt: _notesAfter() of what comes before it, mine:
+    // false, note: true, text: its notes, _noteBreak between them }. A prompt
+    // CRT Plus typed (LastTurn.noteOf), as of a message, is a note too, in its
+    // prompt's place.
     ListModel { id: turns }
+    readonly property alias turnRows: turns
     // What the tool says on its way to the last turn's answer, while it works.
+    // The last of its notes: once something else takes its place in Now, it is
+    // with those before it in the history, and stays there (_keepNote).
     property string _note: ""
-    // Prompts sent from the box, the first first, each shown until its turn
-    // is read (_settleSent): { text, after, since, queued, wasQueued, leftAt,
-    // command }, `after` the newest turn's `at` as it was sent, or of the turn
-    // of one sent before it, `since` when it was sent, its card's time,
-    // `queued` while it waits in the tool's queue
-    // (AiSessionLookup's "queued"), `wasQueued` once it has, `leftAt` when it
-    // left the queue, 0 before, `command` for a slash command.
-    // Those that wait are drawn below Now, which is of the turn before them.
-    ListModel {
-        id: sent
-        onCountChanged: view._readSent()
+    // The note in Now, and the last kept in the history while it could still
+    // have been there: where each is in the transcript, -1 for none.
+    property real _noteAt: -1
+    property real _noteKept: -1
+    // The last turn read, for its notes.
+    property var _notesTurn: null
+    readonly property string _noteBreak: "\u001e"
+    // Whether Now says the note, and nothing of its own or a question.
+    readonly property bool _noteStands: nowShown && !paused && _compactFrom <= 0 && !(_onItsWay && !_works)
+    on_NoteStandsChanged: if (!_noteStands) _keepNote()
+    /// Prompts sent from the box, each shown until its turn is read. Those
+    /// that wait in the tool's queue are drawn below Now, which is of the turn
+    /// before them.
+    SentPrompts {
+        id: prompts
+        terminal: view.terminal
+        tool: view.tool
+        session: view._session
+        turns: view.turnRows
+        // Selected, it stays so as the card of its turn, which takes its
+        // place; with none, its selection goes with it, or Escape in the box
+        // would let go of what is no longer there instead of stopping the
+        // tool.
+        onSettled: (since, at) => { if (view.selectedCard === view._sentKeyOf(since)) view.selectedCard = view.cardKeyOf(at, -1) }
+        onDropped: since => { if (view.selectedCard === view._sentKeyOf(since)) view.selectedCard = "" }
+        onCompactStarted: from => { if (view.nowShown) view._startClock(from) }
+        onCompactEnded: if (view.nowShown) view._startClock(-1)
     }
-    readonly property alias sentPrompts: sent
-    // How many of them wait in the queue; those that do not are on their way.
-    property int _queuedCount: 0
-    readonly property bool _onItsWay: sent.count > _queuedCount
-    // When the /compact sent, out of the queue, started; -1 while there is
-    // none. Claude Code writes nothing of one until it is done, a minute or
-    // more later (of 108 measured, 76 s the median, 209 s the longest), and
-    // need not be seen to work meanwhile: Now says it compacts, its clock
-    // from then, its card waits for it (_tick), and its transcript is read
-    // until it comes (TurnFollower.expects).
-    property real _compactFrom: -1
-    // A /compact runs, sent from the view or typed into the terminal: what
-    // waits in the tool's queue meanwhile has no words (its read's
-    // "queued"), which nothing else waits with.
-    property bool _queueCompacts: false
-    readonly property bool _compacting: _compactFrom > 0 || _queueCompacts
-    function _compacts(e) {
-        var command = e.command ? SlashCommands.parse(e.text) : null
-        return !!command && command.name === "compact"
-    }
-    function _readSent() {
-        var from = -1
-        for (var i = 0; i < sent.count && from < 0; i++) {
-            var e = sent.get(i)
-            if (!e.queued && _compacts(e)) from = Math.max(e.since, e.leftAt)
-        }
-        if (from === _compactFrom) return
-        _compactFrom = from
-        if (from > 0 && nowShown) _startClock(from)
-    }
-    // The pane keeps those not read as turns yet for a view made again in
-    // this one's place (TerminalContainer.repliesSent), for the session they
-    // went to.
-    function _keepSent() {
-        if (!terminal) return
-        var rows = []
-        for (var i = 0; i < sent.count; i++) {
-            var e = sent.get(i)
-            rows.push({ text: e.text, after: e.after, since: e.since, queued: e.queued, wasQueued: e.wasQueued,
-                        leftAt: e.leftAt, command: e.command })
-        }
-        terminal.repliesSent = rows.length > 0 ? { session: _session, rows: rows, workedAt: _workedAt } : null
-    }
-    function _takeSentBack() {
-        var kept = terminal ? terminal.repliesSent : null
-        if (!kept) return
-        terminal.repliesSent = null
-        if (kept.session !== _session) return
-        _workedAt = kept.workedAt
-        _queuedCount = kept.rows.filter(function(e) { return e.queued }).length
-        for (var i = 0; i < kept.rows.length; i++) {
-            sent.append(kept.rows[i])
-            if (kept.rows[i].command && !SlashCommands.recorded(tool)) commandsWait.start()
-        }
-    }
-    // When the tool was last seen to work, for a prompt that it stopped
-    // without taking.
-    property real _workedAt: 0
+    readonly property alias sentPrompts: prompts.model
+    property alias _queuedCount: prompts.queuedCount
+    readonly property alias _onItsWay: prompts.onItsWay
+    readonly property alias _compactFrom: prompts.compactFrom
+    readonly property alias _compacting: prompts.compacting
+    function _settleSent(queued, queuedAt, commandTaken) { prompts.settle(queued, queuedAt, commandTaken || "") }
     // The first read of a session is done: what comes after it is new, and
     // fades in.
     property bool _loaded: false
@@ -460,15 +583,14 @@ FocusScope {
     // The session a read was asked for.
     property string _askedFor: ""
     on_SessionChanged: {
+        _printEnd()
         turns.clear()
         selectedCard = ""
-        // Where a prompt was sent is of the transcript before; a command sent
-        // there was of its session (/clear, /resume), which has gone.
-        for (var i = sent.count - 1; i >= 0; i--) {
-            if (sent.get(i).command) _dropSent(i)
-            else sent.setProperty(i, "after", -1)
-        }
+        prompts.otherSession()
         _note = ""
+        _noteAt = -1
+        _noteKept = -1
+        _notesTurn = null
         _loaded = false
         _wokenWhen = -1
         _turnRests = false
@@ -504,15 +626,7 @@ FocusScope {
         _cardWorks = AiCatalog.stateInPane(needsPerson, t.aiState, t.title, Date.now() - t.lastOutputMs()) === "working"
         follower.follow()
         if (!nowShown && follower.works === false) _seenIdle = true
-        var now = Date.now()
-        if (_works) _workedAt = now
-        // Gone a while after the tool stopped without its turn: also one
-        // still in a queue that a tool which has stopped would have taken; a
-        // /compact once it would surely have been done.
-        for (var i = sent.count - 1; i >= 0; i--) {
-            var wait = _compacts(sent.get(i)) ? 600000 : 30000
-            if (!_works && now - sent.get(i).since > wait && now - _workedAt > 30000) _dropSent(i)
-        }
+        prompts.tick(_works)
     }
 
     TurnFollower {
@@ -529,7 +643,8 @@ FocusScope {
         // where the person writes: as in the terminal, where it is in the
         // tool's, to send again or change; and a prompt sent from the box
         // meanwhile would go after it.
-        onTakenBack: if (view.shown) view._takeToolDraft()
+        // Stopped from a remote client, it goes back to that one's box (ChatFeed).
+        onTakenBack: if (view.shown && !view.terminal.stoppedByRemote()) view._takeToolDraft()
         onRead: function(transcript, history) {
             if (transcript === null) {
                 view._askedFor = view._session
@@ -551,6 +666,7 @@ FocusScope {
     // it was new.
     function _put(card) {
         if (card.when === undefined) card.when = -1
+        if (card.note === undefined) card.note = false
         var i = _rowOf(card.at, card.replyAt)
         if (i >= 0) {
             if (turns.get(i).text !== card.text) turns.setProperty(i, "text", card.text)
@@ -560,55 +676,101 @@ FocusScope {
             return false
         }
         var k = turns.count
-        while (k > 0 && (turns.get(k - 1).at > card.at
-                         || (turns.get(k - 1).at === card.at && turns.get(k - 1).replyAt > card.replyAt))) k--
+        while (k > 0 && _placeOf(turns.get(k - 1)) > _placeOf(card)) k--
         turns.insert(k, card)
         return true
+    }
+    // A card's place in the transcript, the list's order: a command run in the
+    // middle of a turn, or a compact, comes before the replies after it.
+    function _placeOf(card) { return card.replyAt >= 0 ? card.replyAt : card.at }
+    // The place in the list of what the tool said after the reply at `at`, or
+    // after the prompt there: right below it. Records are never a byte long.
+    function _notesAfter(at) { return at + 0.5 }
+    // The notes of `turn` into the list, but the one Now says.
+    function _putNotes(turn) {
+        var notes = turn.notes || [], replies = turn.replies || [], runs = []
+        for (var i = 0, r = 0; i < notes.length; i++) {
+            if (_note !== "" && notes[i].at === _noteAt) continue
+            while (r < replies.length && replies[r].at < notes[i].at) r++
+            var place = _notesAfter(r > 0 ? replies[r - 1].at : turn.at)
+            if (runs.length === 0 || runs[runs.length - 1].place !== place)
+                runs.push({ place: place, when: _timeIn(notes[i]), said: [] })
+            runs[runs.length - 1].said.push(notes[i].text)
+        }
+        for (i = 0; i < runs.length; i++)
+            _put({ at: turn.at, replyAt: runs[i].place, when: runs[i].when, mine: false, sender: "",
+                   text: runs[i].said.join(_noteBreak), woken: false, ended: false, fresh: _loaded,
+                   command: false, output: "", note: true })
+    }
+    // The note Now has said goes into the history, for good: Now says it no
+    // more, also when what took its place there has gone.
+    function _keepNote() {
+        if (_note === "" || !_notesTurn) return
+        _noteKept = _noteAt
+        _note = ""
+        _putNotes(_notesTurn)
     }
     // A read's turns into the list.
     function _take(transcript) {
         var withdrawn = transcript.withdrawn || []
         for (var w = 0; w < withdrawn.length; w++) _withdraw(withdrawn[w])
-        _note = transcript.note || ""
         var list = transcript.turns || []
         var last = list.length > 0 ? list[list.length - 1] : null
+        var notes = last && last.notes || []
+        _notesTurn = last
+        _noteAt = notes.length > 0 ? notes[notes.length - 1].at : -1
+        _note = _noteAt >= 0 && _noteAt === _noteKept ? "" : transcript.note || ""
         _wokenWhen = last && typeof last.wokenWhen === "number" && last.wokenWhen > 0 ? last.wokenWhen : -1
         _turnRests = !!last && !!last.ended && _wokenWhen < 0
         var newTurn = -1, wasLoaded = _loaded
         // Replies come since the last read, to be read aloud: after all those
         // read before, not an earlier one only read now (a pin sought).
-        var aloud = [], newest = _lastReplyAt
+        var aloud = [], newest = _lastReplyAt, printed = null
         for (var i = 0; i < list.length; i++) {
             var t = list[i]
-            var from = LastTurn.fromOf(t.prompt)
-            if (_put({ at: t.at, replyAt: -1, when: _timeIn(t), mine: true, sender: LastTurn.fromLabel(from.from),
-                       text: from.text, woken: false, ended: !!t.ended, fresh: _loaded && !_waitedInQueue(from.text),
-                       command: false, output: "" }))
+            var from = LastTurn.fromOf(t.prompt), typed = LastTurn.noteOf(from)
+            if (_put({ at: t.at, replyAt: -1, when: _timeIn(t), mine: true, sender: LastTurn.fromLabel(from.from, from.name),
+                       text: typed || from.text, woken: false, ended: !!t.ended,
+                       fresh: _loaded && !prompts.waitedInQueue(from.text), command: false, output: "", note: typed !== "" }))
                 newTurn = t.at
             var replies = t.replies || []
             for (var j = 0; j < replies.length; j++) {
                 var reply = replies[j]
-                if (_put({ at: t.at, replyAt: reply.at, when: _timeIn(reply), mine: false, sender: "",
-                           text: reply.text || "", woken: !!reply.woken, ended: false, fresh: _loaded, command: false,
-                           output: "" })
-                        && wasLoaded && reply.at > _lastReplyAt && terminal.repliesAloud)
-                    aloud.push({ id: _speechIdOf(t.at, reply.at), text: reply.text || "" })
+                var isNew = _put({ at: t.at, replyAt: reply.at, when: _timeIn(reply), mine: false, sender: "",
+                                   text: reply.text || "", woken: !!reply.woken, ended: false, fresh: _loaded,
+                                   command: false, output: "" })
+                if (isNew && wasLoaded && reply.at > _lastReplyAt) {
+                    if (terminal.repliesAloud) aloud.push({ id: _speechIdOf(t.at, reply.at), text: reply.text || "" })
+                    printed = { at: t.at, replyAt: reply.at, text: reply.text || "" }
+                } else if (!isNew && _printKey !== "" && _printKey === cardKeyOf(t.at, reply.at)) {
+                    _printGrew(reply.text || "")
+                }
                 newest = Math.max(newest, reply.at)
             }
+            _putNotes(t)
         }
         if (wasLoaded && newest > _lastReplyAt) _startClock(-1)
         _lastReplyAt = newest
         for (i = 0; i < aloud.length; i++) speech.speak(aloud[i].text, aloud[i].id, false)
+        if (printed) _print(cardKeyOf(printed.at, printed.replyAt), printed.text)
         var commands = transcript.commands || []
-        for (i = 0; i < commands.length; i++)
+        for (i = 0; i < commands.length; i++) {
+            var wrote = commands[i].output || "", key = _outputKeyOf(commands[i].at)
+            if (wasLoaded && wrote !== "" && wrote !== _outputAt(commands[i].at)) _printBeside(key, wrote)
             _put({ at: commands[i].at, replyAt: -1, when: _timeIn(commands[i]), mine: true, sender: "",
                    text: commands[i].line,
                    woken: false, ended: commands[i].outAt >= 0, fresh: _loaded, command: true,
-                   output: commands[i].output || "" })
-        _queueCompacts = (transcript.queued || []).indexOf("") >= 0
-        _settleSent(transcript.queued || [], transcript.queuedAt || [])
+                   output: wrote })
+        }
+        prompts.queueCompacts = (transcript.queued || []).indexOf("") >= 0
+        _settleSent(transcript.queued || [], transcript.queuedAt || [], transcript.commandTaken || "")
         if (!wasLoaded && nowShown && !_seenIdle) _startClock(_clockOnOpen())
+        // What it said before the view read it is not printed.
+        if (!wasLoaded) _noteSeen = _noteKey()
         _loaded = true
+        // One that Now does not say: the tool waits, or has quit. Once all
+        // that this read changes has been.
+        Qt.callLater(_settleNote)
         seekPinned()
         // A new last turn: the end of the one before, which the read of the
         // last turn alone leaves out; also of one that had ended, which may
@@ -616,6 +778,180 @@ FocusScope {
         if (wasLoaded && newTurn >= 0 && newTurn === _lastTurnAt() && turns.get(0).at < newTurn)
             follower.readNow(1)
     }
+    // Put off, it may come as the view goes (_kept), which has no notes to keep then.
+    function _settleNote() { if (!_kept && !_noteStands) _keepNote() }
+    // PRINTING ////////////////////////////////////////////////////////////////
+    // A reply new since the view read its session, printed as it comes when
+    // the pane's profile says so (slowPrinting): its card's text grows
+    // (cardRow's `printing`) at the pace Printing.js plans, the rest of the
+    // feed untouched; never one read before, nor one the view finds as it
+    // opens. Only the newest prints: one still printing as another comes is
+    // shown whole. All else the tool shows prints the same: Now's line
+    // (its _printKey "now"), a question's words
+    // ("question"), its options there at once to answer it, and what a
+    // command wrote back (_outputKeyOf); but never over a reply that prints.
+    // A click anywhere in the view, or a key that types, shows
+    // the rest at once; Escape does not, it is for the tool. With the
+    // profile's printingSound, the printing sound plays while the view has
+    // the keyboard (its pane focused, its window active), unless Settings >
+    // Chat mutes it; a reply caught up a moment waits for more of itself.
+    property string _printKey: ""
+    property string _printText: ""
+    // Its code blocks and tables, printed whole.
+    readonly property var _printBlocks: MarkdownTable.blocks(_printText)
+    property string _printShown: ""
+    property int _printCut: 0
+    property var _printPlan: null
+    property real _printFrom: 0
+    readonly property bool printing: _printKey !== ""
+    readonly property string _soundOwner: "replies " + appRoot.mintUuid()
+    readonly property bool _sounds: printing && !_printQuiet && _sendSounds
+    // What prints makes no sound: "Thinking…" and "Compacting…", the app's
+    // words and not the tool's, which come the moment a prompt is sent and
+    // would play over its sound.
+    property bool _printQuiet: false
+    on_SoundsChanged: if (!_sounds) printingSound.stop(_soundOwner)
+    // A prompt sent from the box has its sound (PrintingSound.sent) by the
+    // same rules, printing or not: from the pane with the keyboard, or with
+    // Settings > Chat's Play Sounds from Panes Not in Focus, from any pane in
+    // sight, its tab in front and its window not minimized. Each by its own
+    // profile.
+    // None of either while hands-free is on, in whichever pane: its
+    // microphone would be open as they play, and hear them.
+    readonly property bool _sendSounds: !!_profile && _profile.printingSound
+                                        && !appSettings.mutePrintingSounds && shown && appRoot.handsFreeView === null
+                                        && (activeFocus && Window.active
+                                            || appSettings.soundsFromUnfocusedPanes && _inSight)
+    readonly property bool _inSight: visible && Window.window !== null && Window.window.visible
+                                     && Window.window.visibility !== Window.Minimized
+    // Lines of the first rows: what prints at the start speed.
+    readonly property int _printRows: 3
+    // Caught up with a reply still being written: how long it waits for more.
+    readonly property real _printWaits: 1
+    // Faster than this many times the start speed, the sound runs.
+    readonly property real _printFast: 4
+
+    function _print(key, text, quiet) {
+        if (!_profile || !_profile.slowPrinting || !shown || text === "") return
+        _printEnd()
+        _printQuiet = quiet === true
+        _printKey = key
+        _printText = text
+        _printShown = ""
+        _printCut = 0
+        _printFrom = Date.now()
+        _printPlan = Printing.pace(text.length, Printing.firstRows(text, _printColumns(), _printRows),
+                                   _profile.slowPrintingSpeed, _profile.slowPrintingLongest)
+        printTimer.start()
+        _printStep()
+    }
+    function _printGrew(text) {
+        if (text === _printText) return
+        if (!text.startsWith(_printText.substring(0, _printCut))) {
+            _printEnd()
+            return
+        }
+        var t = (Date.now() - _printFrom) / 1000
+        _printPlan = Printing.grown(_printPlan, t, text.length, Printing.firstRows(text, _printColumns(), _printRows),
+                                    _profile.slowPrintingSpeed, _profile.slowPrintingLongest)
+        _printText = text
+    }
+    function _printStep() {
+        var t = (Date.now() - _printFrom) / 1000
+        var cut = Printing.cut(_printText, Math.max(_printCut, Math.floor(Printing.at(_printPlan, t))), _printBlocks)
+        var paragraph = Printing.paragraphEnded(_printText, _printCut, cut)
+        if (cut !== _printCut) {
+            _printCut = cut
+            _printShown = _printText.substring(0, cut)
+        }
+        var caughtUp = cut >= _printText.length
+        if (caughtUp && t >= _printPlan.end + _printWaits) {
+            _printEnd()
+            return
+        }
+        if (_sounds && !caughtUp) {
+            var fast = Printing.speed(_printPlan, t) > _printFast * _profile.slowPrintingSpeed
+            printingSound.print(_soundOwner, _profile.printingSoundVolume, fast, _profile.printingSoundName)
+            if (paragraph) printingSound.paragraph(_soundOwner)
+        } else {
+            printingSound.stop(_soundOwner)
+        }
+    }
+    /// What prints shown whole, at once.
+    function _printEnd() {
+        if (_printKey === "") return
+        printTimer.stop()
+        printingSound.stop(_soundOwner)
+        _printKey = ""
+        _printShown = ""
+        _printText = ""
+        _printPlan = null
+    }
+    function skipPrinting() { _printEnd() }
+    // Something other than a reply: a reply that prints goes on, this whole.
+    function _printBeside(key, text, quiet) {
+        if (_loaded && (!printing || _printBesides)) _print(key, text, quiet)
+    }
+    readonly property bool _printBesides: _printKey === "now" || _printKey === "question" || _printKey.startsWith("output:")
+    function _printEndOf(key) { if (_printKey === key) _printEnd() }
+    function _outputKeyOf(at) { return "output:" + at }
+    // What the command at `at` has written back, as the list has it.
+    function _outputAt(at) {
+        for (var i = turns.count - 1; i >= 0; i--)
+            if (turns.get(i).command && turns.get(i).at === at) return turns.get(i).output
+        return ""
+    }
+    // What Now's line and the question card say, "" while they are hidden.
+    // Printed once the read or the reading of the screen that changed it is
+    // done: a reply it brought goes first. By then the view may be going
+    // (_kept), when none of its functions can be called.
+    readonly property string _nowSaid: nowLine.visible ? nowWhole.text : ""
+    readonly property string _askedText: questionCard.visible ? questionCard.question.text || "" : ""
+    on_NowSaidChanged: { _printEndOf("now"); Qt.callLater(_printNow) }
+    on_AskedTextChanged: { _printEndOf("question"); Qt.callLater(_printAsked) }
+    // The tool's note, or its question, back after something stood in for it,
+    // or with the session read again, is seen: not printed again.
+    function _printNow() {
+        if (_kept || _printKey === "now" || _nowSaid === "") return
+        var ours = paused || _nowIsOurs
+        if (!ours && _noteKey() === _noteSeen) return
+        if (!ours) _noteSeen = _noteKey()
+        _printBeside("now", _nowSaid, !paused && _nowIsOurs)
+    }
+    function _printAsked() {
+        if (_kept || _printKey === "question" || _askedText === "") return
+        var asked = _lastTurnAt() + ":" + _askedText
+        if (asked === _askedSeen) return
+        _askedSeen = asked
+        _printBeside("question", _askedText)
+    }
+    // The last note Now said and the last question shown, each with its turn.
+    function _noteKey() { return _lastTurnAt() + ":" + _note }
+    property string _noteSeen: ""
+    property string _askedSeen: ""
+    // How many characters a reply's row holds, for its first rows.
+    function _printColumns() {
+        var ten = _naturalWidth("0000000000", false)
+        return Math.max(20, Math.floor((_columnFor(_feedWidth) - 2 * _textInset) / Math.max(1, ten / 10)))
+    }
+    // Whether `event` types: a key with text, Return, Tab and Backspace
+    // among them, but not Escape, an arrow or a key with ⌘ or ⌃.
+    function _printSkips(event) {
+        if (event.key === Qt.Key_Escape || event.text === "" || (event.modifiers & (Qt.ControlModifier | Qt.MetaModifier)))
+            return false
+        var c = event.text.charCodeAt(0)
+        return !(c >= 0xf700 && c <= 0xf8ff)
+    }
+    // 30 steps a second: each lays its card's last lines out again, which
+    // at 60 cost a long reply's printing more than twice the CPU for two
+    // characters a step at the start speed.
+    Timer {
+        id: printTimer
+        interval: 33
+        repeat: true
+        onTriggered: view._printStep()
+    }
+
     // A prompt the tool gave back (readTurns' "withdrawn"): its card gone, and
     // one sent from the box before the tool wrote it, which no turn of its
     // will settle.
@@ -626,11 +962,7 @@ FocusScope {
             if (selectedCard === cardKeyOf(row.at, row.replyAt)) selectedCard = ""
             turns.remove(i)
         }
-        var words = _words(LastTurn.unpasted(gone.prompt))
-        for (i = sent.count - 1; i >= 0; i--) {
-            var e = sent.get(i)
-            if (!e.queued && !e.command && gone.when > 0 && e.since <= gone.when && _words(e.text) === words) _dropSent(i)
-        }
+        prompts.withdraw(gone)
     }
     // Where the last turn read is in the transcript, its slash commands left
     // out; -1 with none.
@@ -658,158 +990,13 @@ FocusScope {
         return locale.toString(at, at.getFullYear() === now.getFullYear() ? "MMM d" : "MMM d, yyyy") + ", " + time
     }
 
-    // A prompt's words as compared: its runs of white space one space.
-    function _words(text) { return String(text).replace(/\s+/g, " ").trim() }
-    function _dropSent(i) {
-        if (sent.get(i).queued) _queuedCount--
-        // Its card selected goes with it, or Escape in the box would let go
-        // of what is no longer there instead of stopping the tool.
-        if (selectedCard === _sentKeyOf(sent.get(i).since)) selectedCard = ""
-        sent.remove(i)
-    }
-    // A slash command sent to a tool whose transcript has none
-    // (SlashCommands.recorded): gone 3 s after it was sent, or left the
-    // queue, as the tool took it at once. One sent to another goes as its
-    // command is read (_settleSent), or a while after the tool stopped
-    // (_tick), as one it does not know may never be.
-    Timer {
-        id: commandsWait
-        interval: 1000
-        repeat: true
-        onTriggered: {
-            var now = Date.now(), left = false
-            for (var i = sent.count - 1; i >= 0; i--) {
-                var e = sent.get(i)
-                if (!e.command) continue
-                if (!e.queued && now - Math.max(e.since, e.leftAt) >= 3000) view._dropSent(i)
-                else left = true
-            }
-            if (!left) stop()
-        }
-    }
-    /// Whether a prompt of `text` sent from the box is drawn as having waited
-    /// in the tool's queue: the card of its turn, read now, takes the place of
-    /// one already in sight, whole at once, not one new to the view coming in.
-    function _waitedInQueue(text) {
-        var words = _words(text)
-        for (var i = 0; i < sent.count; i++)
-            if (sent.get(i).wasQueued && _words(sent.get(i).text) === words) return true
-        return false
-    }
-    /// The prompts sent, after a read of the transcript, `queued` the words of
-    /// what waits in the tool's queue, `queuedAt` when each went in: each one
-    /// that waits there marked so (one sent of the same words for each, else,
-    /// for one the tool wrote with no words, as Claude Code does while it
-    /// compacts, the one sent closest before it went in, but the /compact);
-    /// gone, one whose turn has come:
-    /// a turn or a slash command read since it was sent, of its words, else,
-    /// but for a slash command, the first turn since that none sent claims, as
-    /// a prompt with pictures, whose words the tool writes its own way, comes;
-    /// and one that waited and waits no more with no turn of its own 3 s on
-    /// (taken back to the tool's prompt to edit). A slash command to a tool
-    /// that does not write its commands goes in a while (commandsWait).
-    function _settleSent(queued, queuedAt) {
-        if (sent.count === 0) return
-        var waiting = queued.map(function(q) { return _words(LastTurn.unpasted(q)) })
-        var now = Date.now()
-        var count = 0, i, j
-        var waits = []
-        for (i = 0; i < sent.count; i++) {
-            var w = waiting.indexOf(_words(sent.get(i).text))
-            if (w >= 0) waiting[w] = null
-            waits.push(w >= 0)
-        }
-        for (j = 0; j < waiting.length; j++) {
-            if (waiting[j] === "") {
-                var claims = _sentBefore(queuedAt[j], waits)
-                if (claims >= 0) waits[claims] = true
-            }
-        }
-        for (i = 0; i < sent.count; i++) {
-            if (sent.get(i).queued !== waits[i]) sent.setProperty(i, "queued", waits[i])
-            if (waits[i]) {
-                count++
-                if (!sent.get(i).wasQueued) sent.setProperty(i, "wasQueued", true)
-                if (sent.get(i).leftAt !== 0) sent.setProperty(i, "leftAt", 0)
-            } else if (sent.get(i).wasQueued && sent.get(i).leftAt === 0) {
-                sent.setProperty(i, "leftAt", now)
-            }
-        }
-        _queuedCount = count
-        var newer = []
-        for (i = 0; i < turns.count; i++) {
-            var row = turns.get(i)
-            if (row.mine && row.at > sent.get(0).after)
-                newer.push({ at: row.at, words: _words(row.text), taken: false, command: row.command })
-        }
-        var gone = []
-        // The tool takes prompts in the order they went: the turn of one
-        // comes before those of all sent after it, which a turn read in a
-        // later read, theirs to claim no more, must not settle.
-        function settle(i, at) {
-            gone.push(i)
-            // Selected, it stays so as the card of its turn, which takes its
-            // place.
-            if (selectedCard === _sentKeyOf(sent.get(i).since)) selectedCard = cardKeyOf(at, -1)
-            for (var k = i + 1; k < sent.count; k++)
-                if (sent.get(k).after < at) sent.setProperty(k, "after", at)
-        }
-        for (i = 0; i < sent.count; i++) {
-            var e = sent.get(i)
-            if (e.queued) continue
-            for (j = 0; j < newer.length; j++) {
-                if (!newer[j].taken && newer[j].at > e.after && newer[j].words === _words(e.text)) {
-                    newer[j].taken = true
-                    settle(i, newer[j].at)
-                    break
-                }
-            }
-        }
-        for (i = 0; i < sent.count; i++) {
-            if (sent.get(i).queued || gone.indexOf(i) >= 0) continue
-            for (j = 0; j < newer.length && !sent.get(i).command; j++) {
-                if (!newer[j].taken && !newer[j].command && newer[j].at > sent.get(i).after) {
-                    newer[j].taken = true
-                    settle(i, newer[j].at)
-                    break
-                }
-            }
-            if (gone.indexOf(i) < 0 && sent.get(i).leftAt > 0 && now - sent.get(i).leftAt > 3000) gone.push(i)
-        }
-        gone.sort(function(x, y) { return y - x })
-        for (i = 0; i < gone.length; i++) _dropSent(gone[i])
-        // One left the queue: a /compact starts then.
-        _readSent()
-    }
-    /// The prompt sent that a queue entry with no words, gone in at `at` (ms),
-    /// stands for: of those not `taken`, the one sent closest before it (its
-    /// time is taken before its keys go, on the same clock), at most 15 s
-    /// before (a prompt with pictures takes a while to go), not the /compact,
-    /// not one that left the queue already, nor one whose turn is read; -1
-    /// for none, as for a prompt typed into the terminal.
-    function _sentBefore(at, taken) {
-        if (!(at > 0)) return -1
-        var best = -1
-        for (var i = 0; i < sent.count; i++) {
-            var e = sent.get(i)
-            if (taken[i] || _compacts(e) || e.leftAt > 0 || e.since > at || at - e.since > 15000) continue
-            if (best >= 0 && sent.get(best).since >= e.since) continue
-            var words = _words(e.text), read = false
-            for (var k = turns.count - 1; k >= 0 && !read; k--) {
-                var row = turns.get(k)
-                read = row.mine && row.at > e.after && _words(row.text) === words
-            }
-            if (!read) best = i
-        }
-        return best
-    }
-
-    /// Send `box`'s text to the tool as a prompt, as the Dashboard's prompt
-    /// box does (TerminalContainer.sendPrompt): only while the tool still
-    /// runs, or the shell under it would run it as a command.
+    /// Send `box`'s text to the tool as a prompt (TerminalContainer.sendPrompt):
+    /// only while the tool still runs, or the shell under it would run it as
+    /// a command.
     function send() {
-        // Said into the box: sent once the last of it is heard.
-        if (_dictating) {
+        // Said into the box: sent once the last of it is heard. Hands-free
+        // goes on, and what it heard goes as it is.
+        if (_boxTaken) {
             _sendWhenHeard = true
             stopDictation()
             if (_dictating) return
@@ -817,47 +1004,86 @@ FocusScope {
         }
         var text = box.text
         if (_writingIn) {
-            _answerWords(text)
+            asker.answerWords(text)
             return
         }
         if (_readAsking() || text.trim() === "" || !terminal || !terminal.aiRunningNow()) return
         var command = SlashCommands.parse(text)
-        sent.append({ text: text.trim(), after: turns.count > 0 ? turns.get(turns.count - 1).at : -1,
-                      since: Date.now(), queued: false, wasQueued: false, leftAt: 0, command: command !== null })
-        if (command && !SlashCommands.recorded(tool)) commandsWait.start()
-        _sentAt = Date.now()
         var parts = _takesPictures ? _partsOf(text) : [{ text: text }]
-        // A prompt of text alone as the Dashboard's goes, unless one with
-        // pictures still goes, which it follows.
-        if (parts.length === 1 && parts[0].text !== undefined && !terminal.sendingParts) terminal.sendPrompt(text)
+        var pictured = parts.some(function(p) { return p.picture !== undefined })
+        // Hands-free, no one may be looking: a prompt that did not go is
+        // told, and one the tool asks a question under meanwhile is not
+        // finished with a Return, which would answer it.
+        var whole = pictured || handsFree
+        var since = prompts.add(text, pictured ? JSON.stringify(_pictures) : "")
+        _sentAt = Date.now()
+        terminal.promptSentAt = _sentAt
+        // One with pictures goes with all of them or not at all: back in the
+        // box then, with why, and hands-free off. A prompt of text alone
+        // goes at once (sendPrompt), unless one with pictures still goes,
+        // which it follows.
+        if (whole) {
+            // Told to the view there is by then: this one may have gone, its
+            // sent prompts kept by the pane (repliesSent), or been made again
+            // in another place with them (TerminalContainer.setChatHost).
+            var to = terminal
+            to.sendPromptWhole(parts, function() { to.promptGiven(text, to.repliesView) }, function(reason) {
+                if (to.repliesView) to.repliesView.notSent(since, reason)
+                else if (to.repliesSent) to.repliesSent.rows = to.repliesSent.rows.filter(function(e) { return e.since !== since })
+            }, { text: text, pictures: _pictures, next: _nextPicture })
+        } else if (parts.length === 1 && parts[0].text !== undefined && !terminal.sendingParts) terminal.sendPrompt(text)
         else terminal.sendPromptParts(parts)
+        if (!whole) terminal.promptGiven(text, view)
+        if (_sendSounds && !appSettings.mutePromptSounds) printingSound.sent(_soundOwner, _profile.printingSoundVolume, _profile.promptSound)
         box.text = ""
         follower.afterSend()
         following = true
         scrollToEnd(true)
         // A command that opens a menu of the tool's: the terminal, where the
         // person answers it, until it closes.
-        var known = command ? SlashCommands.named(_allCommands, command.name) : null
+        var known = command ? SlashCommands.named(toolCommands.all, command.name) : null
         if (known && known.opens && command.args === "")
             terminal.repliesAwayFor(text.trim(), turns.count > 0 ? turns.get(turns.count - 1).at : -1)
+    }
+
+    /// The prompt sent at `since` did not go, for `reason`: back in the box
+    /// (TerminalContainer.repliesDraft), and hands-free off.
+    function notSent(since, reason) {
+        if (handsFree) appRoot.handsFreeView = null
+        prompts.takeOut(since)
+        if (shown) _takeDraftBack()
+        speechNotice = { code: "notSent", message: qsTr("Not sent: %1.").arg(reason) }
+    }
+
+    // A prompt that went to the tool from a remote client (ChatFeed): on its
+    // way here too.
+    Connections {
+        target: view.terminal
+        function onPromptGiven(text, by) {
+            if (by === view) return
+            prompts.add(text)
+            view._sentAt = view.terminal.promptSentAt
+            follower.afterSend()
+        }
     }
 
     // ---- the tool's footer: a caption under the box
     //
     // What the tool draws under its prompt in the terminal (ToolFooter.js),
-    // read from its screen every two seconds while the view shows: the
-    // agents of its session at work and how much of its context is left, as
-    // one dim line under the box, the context's part in the color of a
-    // question waiting at 10% or less. A click on it, or Return or Space with
-    // it in focus (↓ from the box), opens the list of its agents, a row each,
-    // above it.
+    // read from its screen every two seconds while the view shows, and as the
+    // tool comes to rest: the agents of its session at work and how much of
+    // its context is left, as one dim line under the box, the context's part
+    // in the color of a question waiting at 10% or less. A click on it, or
+    // Return or Space with it in focus (↓ from the box), opens the list of its
+    // agents, a row each, above it.
     // Nothing while the tool draws none of it.
 
     /// ToolFooter.read()'s, null for nothing drawn.
     property var footer: null
     property bool footerOpen: false
     function readFooter(text) { footer = ToolFooter.read(tool, text) }
-    readonly property var caption: ToolFooter.caption(tool, footer)
+    function _readFooterNow() { if (terminal) footer = terminal.toolFooter() }
+    readonly property var caption: ToolFooter.caption(footer)
     readonly property bool captionShown: caption.work !== "" || caption.left !== ""
     readonly property bool captionLow: !!footer && footer.left >= 0 && footer.left <= 10
     readonly property bool _captionOpens: !!footer && footer.agents.length > 0
@@ -867,7 +1093,7 @@ FocusScope {
         repeat: true
         triggeredOnStart: true
         running: view.shown && !!view.terminal && view.tool !== ""
-        onTriggered: view.readFooter(view.terminal.recentText(Math.max(40, view.terminal.screenLines())))
+        onTriggered: view._readFooterNow()
     }
 
     // ---- slash commands: a list of them as "/" starts the box
@@ -882,29 +1108,12 @@ FocusScope {
     // TerminalContainer.repliesAwayFor). A line that starts with a space is a
     // prompt: no list, and the tool takes it as one.
 
-    /// The tool's own commands, then those the person or a plugin added,
-    /// asked for (AiSessionLookup.listCommands) as "/" is typed, again for
-    /// another folder, or after a minute.
-    readonly property var _allCommands: SlashCommands.joined(SlashCommands.builtIn(tool), _addedCommands)
-    property var _addedCommands: []
-    property string _addedFor: ""
-    property real _addedAt: 0
-    property int _addedRequest: 0
-    function _askAddedCommands() {
-        var s = terminal ? terminal.aiSession : null
-        var program = AiCatalog.processOf(tool)
-        var folder = s && s.folder ? s.folder : ""
-        if (program + "\n" + folder === _addedFor && Date.now() - _addedAt < 60000) return
-        _addedFor = program + "\n" + folder
-        _addedAt = Date.now()
-        _addedRequest = appRoot.nextTurnRequest()
-        aiSessions.listCommands(_addedRequest, program, folder)
-    }
-    Connections {
-        target: aiSessions
-        function onCommandsListed(requestId, list) {
-            if (requestId === view._addedRequest) view._addedCommands = list
-        }
+    /// The tool's commands; the added ones are asked for as "/" is typed.
+    readonly property alias commandsKnown: toolCommands
+    ToolCommands {
+        id: toolCommands
+        tool: view.tool
+        session: view.terminal ? view.terminal.aiSession : null
     }
     /// What follows the "/" while the box holds a command's name alone, else
     /// null.
@@ -914,9 +1123,9 @@ FocusScope {
     }
     onSlashTypedChanged: {
         slashAt = 0
-        if (slashTyped !== null) _askAddedCommands()
+        if (slashTyped !== null) toolCommands.ask()
     }
-    readonly property var slashMatches: slashTyped === null ? [] : SlashCommands.matching(_allCommands, slashTyped, 60)
+    readonly property var slashMatches: slashTyped === null ? [] : SlashCommands.matching(toolCommands.all, slashTyped, 60)
     // The box's text as Escape closed the list: closed until it changes.
     property string _slashClosedAt: ""
     readonly property bool slashShown: slashMatches.length > 0 && box.activeFocus && !_asking && box.text !== _slashClosedAt
@@ -944,6 +1153,7 @@ FocusScope {
             return code < 32 ? "\u2303" + String.fromCharCode(code + 64) : c
         }).join(" ")
     }
+    readonly property string _editQueueKeys: AiCatalog.editQueueKeys(tool)
     readonly property string _interruptKeys: AiCatalog.interruptKeys(tool)
     readonly property bool _interruptTwice: AiCatalog.interruptsTwice(tool)
     /// Have the tool take what waits in its queue right away (its sendNow
@@ -951,7 +1161,7 @@ FocusScope {
     /// with them; not while a prompt is being said into the box, which would
     /// go after the keys, nor while a /compact runs (_compacting).
     function sendNow() {
-        if (_sendNowKeys === "" || _dictating || _compacting || !terminal || !terminal.aiRunningNow()
+        if (_sendNowKeys === "" || _boxTaken || _compacting || !terminal || !terminal.aiRunningNow()
                 || _readAsking()) return
         if (box.text.trim() !== "") send()
         _press(_sendNowKeys)
@@ -966,13 +1176,15 @@ FocusScope {
     /// answer No.
     function interrupt() {
         var now = Date.now()
-        if (_interruptKeys === "" || !terminal || now - _interruptedAt < 1500 || _readAsking()) return
+        if (_interruptKeys === "" || !terminal || now - Math.max(_interruptedAt, terminal.toolStoppedAt) < 1500
+                || _readAsking()) return
         _interruptedAt = now
+        terminal.toolStoppedAt = now
         _press(_interruptKeys)
         if (_interruptTwice) {
             // 0.3 s after the first goes, which waits for the Return of a
             // prompt just sent as _press does.
-            interruptAgain.interval = Math.max(0, _sentAt + 450 - now) + 300
+            interruptAgain.interval = Math.max(0, _sentAt + terminal.keysDelay - now) + 300
             interruptAgain.restart()
         }
         follower.afterSend()
@@ -991,13 +1203,13 @@ FocusScope {
     readonly property bool _escapeStops: _interruptKeys !== "" && !_asking && !!terminal && (_works || _onItsWay)
     // ⌃X pressed in the box, waiting for ⌃S, for 3 s as the tool's chords do.
     property real _chordAt: 0
-    // Keys go once the Return of a prompt just sent has (PreprocessedTerminal
-    // sends it 400 ms after the prompt); a prompt with pictures still going
-    // keeps them for after its own (TerminalContainer.sendKeys).
+    // Keys go once the Return of a prompt just sent has
+    // (TerminalContainer.keysDelay); a prompt with pictures still going keeps
+    // them for after its own (TerminalContainer.sendKeys).
     property real _sentAt: 0
     property string _keysWaiting: ""
     function _press(keys) {
-        var wait = _sentAt + 450 - Date.now()
+        var wait = _sentAt + terminal.keysDelay - Date.now()
         if (wait <= 0 && _keysWaiting === "") {
             terminal.sendKeys(keys)
             return
@@ -1015,255 +1227,8 @@ FocusScope {
         }
     }
 
-    // ---- the question card: a question of the tool's answered from here
-    //
-    // Its options as the screen shows them (question), each one a button.
-    // A choice goes as the person's keys would in the terminal, one at a
-    // time, each after a fresh read of the screen that shows the question
-    // still the card's (ToolQuestion.sameQuestion) and the key before it
-    // taken: the pointer moved with ↑ or ↓ from where it is, an option at a
-    // time, Return once it is on the one chosen; never a digit, which some
-    // tools take at once, whatever the pointer is on. Then the question has
-    // to leave or change within 3 s, or the card says it was not taken. A
-    // box to tick is ticked with Space, and seen ticked; →, where the hints
-    // name it, goes on to the next question or to the page that sends them
-    // (goOn). The option for the person's own words (ToolQuestion.writeIn)
-    // has the pointer put on it (and, for Antigravity, its field opened),
-    // then the box takes those words, sent typed, seen on the screen, then
-    // Return. Skip sends the key the hints name for it. The keys go through
-    // KSession::sendQuestionKeys, which holds the auto-answer meanwhile and
-    // refuses them just after it has answered.
+    // ---- the question card (QuestionAnswer)
 
-    /// Whether the card shows the question: its options could be listed.
-    readonly property bool _cardShown: _asking && !!question.options && question.options.length > 0
-    /// The option the card's keyboard choice is on (↑, ↓ and the digits
-    /// while the card has the keyboard; Return or Space takes it).
-    property int cardAt: 0
-    /// What the card says of the last answer that did not go through; "" for
-    /// nothing.
-    property string answerNote: ""
-    // The question the card showed first, by which a new one is told: as
-    // first read, the option for words under its own label, which what is
-    // typed takes the place of (ToolQuestion.sameQuestion). Forgotten as it
-    // goes, the same question asked again a new one.
-    property var _cardQuestion: ({})
-    onQuestionChanged: {
-        var q = question
-        if (!q.asked || !q.options || q.options.length === 0) {
-            _cardQuestion = ({})
-            return
-        }
-        if (ToolQuestion.sameQuestion(q, _cardQuestion)) return
-        _cardQuestion = q
-        cardAt = ToolQuestion.firstChoice(q)
-        answerNote = ""
-        _wordsFor = null
-    }
-    /// The answer going, its steps (_answerStep); null for none.
-    property var _answer: null
-    readonly property bool answering: _answer !== null
-    Timer {
-        id: answerCheck
-        interval: 50
-        repeat: true
-        running: view._answer !== null
-        onTriggered: view._answerStep(null)
-    }
-    // The question as the person chose its option for words on it: the box
-    // takes them while the pointer is still on that option.
-    property var _wordsFor: null
-    /// Whether the box takes the words of the answer, sent as that (send()):
-    /// their option chosen here, or Antigravity's field for them open.
-    readonly property bool _writingIn: _cardShown && (ToolQuestion.fieldOpen(question)
-        || !!_wordsFor && ToolQuestion.sameQuestion(question, _wordsFor) && question.pointed === ToolQuestion.writeIn(_wordsFor))
-    readonly property string _skipKeys: ToolQuestion.skipKeys(question)
-
-    /// Answer option `i` of the question the card shows.
-    function answerQuestion(i) {
-        var q = _readCardQuestion()
-        if (!q || i < 0 || i >= q.options.length) return
-        var ticks = ToolQuestion.ticks(q)
-        if (ticks && !ToolQuestion.spaceTicks(q)) {
-            answerNote = qsTr("Tick it in the terminal")
-            return
-        }
-        cardAt = i
-        _answerGo({ kind: ticks ? "tick" : i === ToolQuestion.writeIn(q) ? "words" : "pick", target: i, snap: q,
-                    phase: "move", keyAt: 0, from: -1 }, q)
-    }
-    /// Skip the question, with the key its hints name.
-    function skipQuestion() {
-        var q = _readCardQuestion()
-        if (!q) return
-        var keys = ToolQuestion.skipKeys(q)
-        if (keys === "") return
-        _answerGo({ kind: "skip", keys: keys, snap: q, phase: "key", keyAt: 0 }, q)
-    }
-    /// On to the next of its questions, or to the page that sends them (→).
-    function goOn() {
-        var q = _readCardQuestion()
-        if (!q || !ToolQuestion.goesOn(q)) return
-        _answerGo({ kind: "next", keys: terminal.arrowKey(true).slice(0, -1) + "C", snap: q, phase: "key", keyAt: 0 }, q)
-    }
-    /// Codex's question kept closed opened (⇧←), to show here.
-    function openQuestion() {
-        if (_answer || !terminal) return
-        var q = terminal.questionAsked()
-        _takeQuestion(q)
-        if (!q.closed) return
-        _answerGo({ kind: "open", keys: "\x1b[1;2D", snap: q, phase: "key", keyAt: 0 }, q)
-    }
-    /// The box's words, written in, no longer the answer's: Antigravity's
-    /// field closed, the list taking the keys again.
-    function stopWords() {
-        _wordsFor = null
-        var q = _readCardQuestion()
-        var keys = q ? ToolQuestion.fieldCloseKeys(q) : ""
-        if (keys !== "") _answerGo({ kind: "back", keys: keys, snap: q, phase: "key", keyAt: 0 }, q)
-    }
-    // `text` from the box, the answer in words.
-    function _answerWords(text) {
-        var words = ToolQuestion.oneLine(text)
-        var q = words === "" ? null : _readCardQuestion()
-        if (!q) return
-        var free = ToolQuestion.writeIn(_wordsFor || q)
-        if (q.pointed !== free) {
-            answerNote = qsTr("The question changed: look again")
-            return
-        }
-        _answerGo({ kind: "words", target: free, text: words, snap: q, phase: "type", keyAt: 0 }, q)
-    }
-    // The question read again as the card is used, the same as it shows;
-    // null, the card told so, when it is not, or an answer still goes.
-    function _readCardQuestion() {
-        if (_answer || !terminal || !terminal.aiRunning) return null
-        var shown = question
-        var q = terminal.questionAsked()
-        _takeQuestion(q)
-        if (!ToolQuestion.sameQuestion(q, shown)) {
-            answerNote = qsTr("The question changed: look again")
-            return null
-        }
-        return q
-    }
-    function _answerGo(answer, q) {
-        answerNote = ""
-        _answer = answer
-        _answerStep(q)
-    }
-    function _answerEnd(note) {
-        var a = _answer
-        _answer = null
-        answerNote = note
-        if (note === "" && a && a.kind === "words") box.text = ""
-    }
-    function _answerKey(keys) {
-        // Refused just after the auto-answer answered (the question read may
-        // be the one it took), or behind a prompt still going.
-        if (!terminal.sendQuestionKeys(keys)) {
-            _answerEnd(qsTr("Not sent: look again in a moment"))
-            return false
-        }
-        _answer.keyAt = Date.now()
-        return true
-    }
-    // One step of the answer going, on a read of the screen (`read`, or one
-    // made now): the key before it seen taken, then the next key, in the
-    // same turn as the read that allows it.
-    function _answerStep(read) {
-        var a = _answer
-        if (!a) return
-        if (!terminal || !terminal.aiRunning) {
-            _answerEnd("")
-            return
-        }
-        var now = Date.now()
-        // Not into the Return of a prompt just sent, 400 ms after it.
-        if (now - _sentAt < 450) return
-        var q = read
-        if (!q) {
-            q = terminal.questionAsked()
-            _takeQuestion(q)
-        }
-        var waited = a.keyAt > 0 && now - a.keyAt > 1500
-        var notTaken = qsTr("Not taken: answer it in the terminal")
-        if (a.phase === "sent") {
-            // Gone or changed: taken.
-            if (!ToolQuestion.sameQuestion(q, a.snap)) _answerEnd("")
-            else if (now - a.keyAt > 3000) _answerEnd(notTaken)
-            return
-        }
-        if (a.kind === "open") {
-            if (a.keyAt === 0) _answerKey(a.keys)
-            else if (q.asked) _answerEnd("")
-            else if (waited) _answerEnd(qsTr("It did not open: press ⇧← in the terminal"))
-            return
-        }
-        if (!ToolQuestion.sameQuestion(q, a.snap)) {
-            _answerEnd(qsTr("The question changed: look again"))
-            return
-        }
-        switch (a.phase) {
-        case "key":
-            if (_answerKey(a.keys)) a.phase = a.kind === "back" ? "back" : "sent"
-            return
-        case "back":
-            if (!ToolQuestion.fieldOpen(q)) _answerEnd("")
-            else if (waited) _answerEnd(notTaken)
-            return
-        case "move":
-            if (q.pointed !== a.target) {
-                if (a.keyAt > 0 && q.pointed === a.from) {
-                    if (waited) _answerEnd(notTaken)
-                    return
-                }
-                a.from = q.pointed
-                _answerKey(terminal.arrowKey(q.pointed > a.target))
-                return
-            }
-            if (a.kind === "pick") {
-                if (_answerKey("\r")) a.phase = "sent"
-            } else if (a.kind === "tick") {
-                a.was = q.options[a.target].checked
-                if (_answerKey(" ")) a.phase = "ticked"
-            } else if (ToolQuestion.returnOpensField(q)) {
-                if (_answerKey("\r")) a.phase = "field"
-            } else {
-                _wordsChosen(a.snap)
-            }
-            return
-        case "ticked":
-            if (q.options[a.target].checked !== a.was) _answerEnd("")
-            else if (waited) _answerEnd(notTaken)
-            return
-        case "field":
-            if (ToolQuestion.fieldOpen(q)) _wordsChosen(a.snap)
-            else if (waited) _answerEnd(notTaken)
-            return
-        case "type":
-            // Typed only into what takes words: the pointer on their option,
-            // Antigravity's field open.
-            if (q.pointed !== a.target || ToolQuestion.returnOpensField(q)) {
-                _answerEnd(qsTr("The question changed: look again"))
-                return
-            }
-            if (_answerKey(a.text)) a.phase = "typed"
-            return
-        case "typed":
-            if (ToolQuestion.shows(q, a.text)) {
-                if (_answerKey("\r")) a.phase = "sent"
-            } else if (waited) {
-                _answerEnd(qsTr("Typed, not sent: press Return in the terminal"))
-            }
-            return
-        }
-    }
-    // The option for words chosen: the box takes them.
-    function _wordsChosen(q) {
-        _answerEnd("")
-        _wordsFor = q
-        box.forceActiveFocus()
-    }
     // The card's keys, while it has the keyboard: ↑ and ↓ move its choice,
     // a digit puts it on that option, Return or Space takes it, → goes on
     // where the hints say it does, Escape skips the question; ↓ past the
@@ -1309,8 +1274,14 @@ FocusScope {
     // it each time, as the service gives it, so the box takes no typing
     // meanwhile. The microphone button, or Escape, closes it, the last of it
     // still coming (dictationFinal); Return or Send closes it and sends once
-    // that has come.
+    // that has come. Hands-free (handsFree) opens it again by itself.
     property bool _dictating: false
+    // The box is what is being said, and takes nothing else: plain dictation,
+    // or the last words of hands-free, stopped.
+    readonly property bool _boxTaken: _dictating && !handsFree
+    // What the microphone button and Escape turn off: dictation, or
+    // hands-free, whose microphone may be closed for a while.
+    readonly property bool _micOn: _dictating || handsFree
     property string _heardBefore: ""
     property string _heardAfter: ""
     property bool _sendWhenHeard: false
@@ -1319,16 +1290,22 @@ FocusScope {
     /// dictationError() gives them; null for none.
     property var speechNotice: null
     readonly property bool listening: _dictating && speech.listening
-    readonly property bool _micFree: speech.dictationState === "idle"
+    // Hands-free elsewhere holds no other button: it ends as another starts.
+    readonly property bool _micFree: speech.dictationState === "idle" || appRoot.handsFreeView !== null
 
     function toggleDictation() {
-        if (_dictating) stopDictation()
+        if (_micOn) closeMicrophone()
         else _startDictation(false)
+    }
+    function closeMicrophone() {
+        if (handsFree) stopHandsFree()
+        else stopDictation()
     }
     // `allowServer`: the person said yes to sending what they say to Apple,
     // for this once (speechNotice "onDeviceUnavailable").
     function _startDictation(allowServer) {
         if (locked || !_micFree) return
+        appRoot.handsFreeView = null
         speechNotice = null
         _heardBefore = box.text.slice(0, box.selectionStart)
         _heardAfter = box.text.slice(box.selectionEnd)
@@ -1345,6 +1322,8 @@ FocusScope {
         if (speech.dictationState === "idle") _dictating = false
     }
     function _quiet() {
+        _printEnd()
+        if (handsFree) appRoot.handsFreeView = null
         if (_dictating) {
             _dictating = false
             _sendWhenHeard = false
@@ -1354,11 +1333,21 @@ FocusScope {
     }
     function _heard(text) {
         var words = String(text).trim()
+        // The same again is no more said: the pause that sends goes on.
+        if (handsFree && (words === "" || words === _heardNow || _micPause !== "")) return
+        _heardNow = words
         var before = _heardBefore, after = _heardAfter
         if (words !== "" && before !== "" && !/\s$/.test(before)) words = " " + words
         if (words !== "" && after !== "" && !/^\s/.test(after)) words += " "
+        _hearing = true
         box.text = before + words + after
+        _hearing = false
         box.cursorPosition = before.length + words.length
+        if (!handsFree) return
+        _failedOnce = false
+        _saying = true
+        holdTimer.stop()
+        saidTimer.restart()
     }
     Connections {
         target: speech
@@ -1367,7 +1356,9 @@ FocusScope {
             if (!view._dictating) return
             view._dictating = false
             if (text !== "") view._heard(text)
-            if (view._sendWhenHeard) {
+            if (view.handsFree) {
+                view._listenAgain()
+            } else if (view._sendWhenHeard) {
                 view._sendWhenHeard = false
                 view.send()
             }
@@ -1376,7 +1367,12 @@ FocusScope {
             if (!view._dictating) return
             view._dictating = false
             view._sendWhenHeard = false
-            view.speechNotice = { code: code, message: message }
+            var handsFree = view.handsFree
+            if (handsFree) {
+                if (view._goesOnAfter(code)) return
+                appRoot.handsFreeView = null
+            }
+            view.speechNotice = { code: code, message: message, handsFree: handsFree }
         }
     }
     // What a notice offers: the person's yes to Apple's recognition, or the
@@ -1389,10 +1385,203 @@ FocusScope {
     }
     function _noticeChosen() {
         var code = speechNotice ? speechNotice.code : ""
+        var handsFree = !!speechNotice && speechNotice.handsFree === true
         speechNotice = null
-        if (code === "onDeviceUnavailable") _startDictation(true)
+        if (code === "onDeviceUnavailable" && handsFree) startHandsFree(true)
+        else if (code === "onDeviceUnavailable") _startDictation(true)
         else if (/^microphone/.test(code)) speech.openPrivacySettings("microphone")
         else if (/^recognition/.test(code)) speech.openPrivacySettings("speechRecognition")
+    }
+
+    // Hands-free (the microphone button held, or its menu): dictation that
+    // goes on until it is stopped. What is said goes in at the end of the
+    // box, which takes typing too, and is sent once the person has said
+    // nothing more for two seconds; then the microphone listens for the next
+    // prompt, in a recognition of its own, so that nothing of the last one
+    // comes again. One for the app (main.qml's handsFreeView): turned on in
+    // another pane, or another pane's dictation started, it ends here. It
+    // goes on while another tab, pane or app is in front, as dictation does;
+    // it ends with the view (_quiet).
+
+    /// Whether it is on here, its microphone open or not (_micPause).
+    readonly property bool handsFree: appRoot.handsFreeView === view
+    /// Why its microphone is closed: "question" while one of the tool's
+    /// waits, which what is said must not answer; "reading" while a reply is
+    /// read aloud, which it would write down; "" for no reason. One that comes
+    /// in the middle of what is said is read once that is sent, the service
+    /// holding it while the microphone is open.
+    readonly property string _micPause: !handsFree ? "" : _asking ? "question" : speech.speaking && !_saying ? "reading" : ""
+    // Words were said that are still in the box, to be sent once the person
+    // stops talking: not once the box is changed by hand (_boxEdited).
+    property bool _saying: false
+    // What this recognition heard so far.
+    property string _heardNow: ""
+    // The box's text is being set to what is heard.
+    property bool _hearing: false
+    // When this recognition started, ms since the epoch.
+    property real _listenedFrom: 0
+    // A recognition failed, and none heard anything since.
+    property bool _failedOnce: false
+    property bool _allowsServer: false
+
+    function toggleHandsFree() {
+        if (handsFree) stopHandsFree()
+        else startHandsFree(false)
+    }
+    // `allowServer` as _startDictation() takes it, until it is turned off.
+    // What plain dictation heard here so far stays in the box.
+    function startHandsFree(allowServer) {
+        if (handsFree || locked || !_dictating && !_micFree) return
+        if (_dictating) {
+            _dictating = false
+            _sendWhenHeard = false
+            speech.cancelDictation()
+        }
+        // The other one's end before this one's start.
+        appRoot.handsFreeView = null
+        speechNotice = null
+        _allowsServer = allowServer
+        _failedOnce = false
+        appRoot.handsFreeView = view
+        box.forceActiveFocus()
+    }
+    /// As plain dictation is stopped: the last words still come, into the box.
+    function stopHandsFree() {
+        if (!handsFree) return
+        if (_dictating) speech.stopDictation()
+        appRoot.handsFreeView = null
+    }
+    onHandsFreeChanged: {
+        if (handsFree) {
+            _listenIn(0)
+            return
+        }
+        listenTimer.stop()
+        saidTimer.stop()
+        holdTimer.stop()
+        _saying = false
+        if (speech.dictationState !== "finishing") _dropHeard()
+    }
+    on_MicPauseChanged: {
+        if (_micPause !== "") {
+            // Once this change is done, nothing being taken meanwhile
+            // (_heard): as the microphone closes, the service begins the
+            // reading it held, which _micPause goes by.
+            Qt.callLater(function() { if (view && view._micPause !== "") view._dropHeard() })
+            saidTimer.stop()
+            holdTimer.stop()
+        } else if (handsFree) {
+            // Not onto the end of what was read aloud.
+            _listenIn(500)
+            if (_saying) saidTimer.restart()
+        }
+    }
+    // The recognition ends here, whatever it would still say: its words so
+    // far stay in the box.
+    function _dropHeard() {
+        _heardNow = ""
+        if (!_dictating) return
+        _dictating = false
+        speech.cancelDictation()
+    }
+    function _listenIn(ms) {
+        listenTimer.interval = ms
+        listenTimer.restart()
+    }
+    // After one that ended by itself (silence, the recognizer's own time
+    // limit): never two in a second.
+    function _listenAgain() {
+        _heardNow = ""
+        _listenIn(Math.max(50, _listenedFrom + 1000 - Date.now()))
+    }
+    // By a timer always: the service says a state has changed before it is
+    // done with the change (SpeechService::endDictation).
+    Timer {
+        id: listenTimer
+        onTriggered: {
+            if (!view.handsFree || view._dictating || view._micPause !== "") return
+            // An input method composing would lose it to what is heard.
+            if (box.inputMethodComposing || speech.dictationState !== "idle") {
+                view._listenIn(500)
+                return
+            }
+            view._heardNow = ""
+            view._heardBefore = box.text
+            view._heardAfter = ""
+            view._listenedFrom = Date.now()
+            view._dictating = true
+            speech.startDictation(view._allowsServer)
+        }
+    }
+    // Whether hands-free goes on after `code`: the recognizer failing after a
+    // while is its time limit or a connection that ended, told apart by no
+    // code of its own; sooner, it is tried once more, a second later. What
+    // keeps the microphone from opening at all ends it.
+    function _goesOnAfter(code) {
+        if (code !== "failed") return false
+        var soon = Date.now() - _listenedFrom < 10000
+        if (soon && _failedOnce) return false
+        _failedOnce = soon
+        _listenAgain()
+        return true
+    }
+    // Nothing said for a while: a new recognition, before the minute after
+    // which Apple's servers end one, and on the microphone in use by now, as
+    // the audio stops, with no word of it, once another is connected.
+    property int _listensFor: 55000
+    Timer {
+        interval: view._listensFor
+        running: view.handsFree && view._dictating && speech.listening && view._heardNow === ""
+        onTriggered: {
+            view._dropHeard()
+            view._listenIn(50)
+        }
+    }
+    // Changed by hand, or emptied as it was sent: what is in the box goes by
+    // itself only once more is said. What this recognition heard is in it as
+    // it was before the change: the next one starts from the box as it is,
+    // once the typing rests.
+    function _boxEdited() {
+        if (_hearing || !handsFree) return
+        _saying = false
+        saidTimer.stop()
+        holdTimer.stop()
+        if (_dictating && (_heardNow !== "" || box.inputMethodComposing)) {
+            _dropHeard()
+            _listenIn(box.text === "" ? 50 : 500)
+        } else if (_dictating) {
+            _heardBefore = box.text
+        } else if (listenTimer.running) {
+            listenTimer.restart()
+        }
+    }
+    // Two seconds with nothing more heard: the person has stopped talking.
+    Timer {
+        id: saidTimer
+        interval: 2000
+        onTriggered: view._sendSaid()
+    }
+    // What was said can't go yet: again in a moment.
+    Timer {
+        id: holdTimer
+        interval: 250
+        onTriggered: view._sendSaid()
+    }
+    // What was said, sent as Send does; but for a question, which it would
+    // answer (_writingIn), and not into a prompt still going or a /compact:
+    // kept in the box until then, more said meanwhile added to it.
+    function _sendSaid() {
+        if (!handsFree || !_saying || _readAsking() || box.text.trim() === "" || !terminal) return
+        if (terminal.sendingParts || _compacting || answering || box.inputMethodComposing
+                || Date.now() < Math.max(_sentAt, terminal.promptSentAt) + terminal.keysDelay) {
+            if (_heardNow !== "") {
+                _dropHeard()
+                _listenIn(50)
+            }
+            holdTimer.restart()
+            return
+        }
+        send()
     }
 
     // Reading aloud (TerminalContainer.repliesAloud): each reply come while
@@ -1438,28 +1627,39 @@ FocusScope {
                  pin: bubble.pinKey === "" ? null
                       : { key: bubble.pinKey, label: bubble.label, mine: bubble.mine, text: bubble.text, when: 0 } }
     }
-    /// The card menu of `bubble`, at (x, y) of the view: over a diagram
-    /// drawn in it, Copy Image and Copy Code, of that one; over what is
+    /// The card menu of `bubble`, at (x, y) of the view: over a diagram or a
+    /// table drawn in it, Copy Image, and Copy Code or the table's text for
+    /// other apps, of that one; over what is
     /// clickable in its text with nothing selected in it, the terminal's
     /// items for a file, a folder or a link (FullContextMenu); Copy and
     /// Translate, of what is selected in the card, else of all of it; Pin or
     /// Unpin, for a card with a place in the transcript. Its items are made
     /// for each opening: a native menu shows every item it has, hidden or
-    /// not.
-    function openCardMenu(bubble, x, y) {
+    /// not. Over a diagram or a table, Copy, Translate and Pin say what they
+    /// are of, and `partOnly` (a press held on its Copy) has its items alone.
+    function openCardMenu(bubble, x, y, partOnly) {
         var target = _cardTarget(bubble)
         cardMenu.text = target.text
         cardMenu.x0 = x
         cardMenu.y0 = y
         cardMenu.pin = target.pin
         cardMenu.key = target.key
-        cardMenu.diagram = _diagramAt(bubble, x, y)
+        cardMenu.part = _partAt(bubble, x, y)
         cardMenu.target = bubble.selectedText === "" ? _menuTargetAt(bubble, x, y) : null
         cardMenu.optionHeld = view.keyboard.isOptionPressed()
         while (cardMenu.count > 0) cardMenu.takeItem(0).destroy()
-        if (cardMenu.diagram) {
+        if (cardMenu.part) {
             cardMenu.addItem(cardMenuItem.createObject(null, { choice: "copyimage", text: qsTr("Copy Image") }))
-            cardMenu.addItem(cardMenuItem.createObject(null, { choice: "copycode", text: qsTr("Copy Code") }))
+            if (cardMenu.part.table) {
+                cardMenu.addItem(cardMenuItem.createObject(null, { choice: "copylist", text: qsTr("Copy Text") }))
+                cardMenu.addItem(cardMenuItem.createObject(null, { choice: "copytable", text: qsTr("Copy for Confluence") }))
+            } else {
+                cardMenu.addItem(cardMenuItem.createObject(null, { choice: "copycode", text: qsTr("Copy Code") }))
+            }
+            if (partOnly) {
+                _popUp(cardMenu, x, y)
+                return
+            }
             cardMenu.addItem(cardMenuSeparator.createObject(null))
         }
         var place = cardMenu.target
@@ -1476,9 +1676,12 @@ FocusScope {
             add("openlink", qsTr("Open Link"), place.kind === "link" && /^(https?|mailto):/i.test(place.url))
             cardMenu.addItem(cardMenuSeparator.createObject(null))
         }
-        cardMenu.addItem(cardMenuItem.createObject(null, { choice: "copy", text: qsTr("Copy") }))
+        var over = !!cardMenu.part, picked = bubble.selectedText !== ""
+        cardMenu.addItem(cardMenuItem.createObject(null, { choice: "copy", text: !over ? qsTr("Copy")
+                                                           : picked ? qsTr("Copy Selection") : qsTr("Copy Message") }))
         if (translator && translator.available)
-            cardMenu.addItem(cardMenuItem.createObject(null, { choice: "translate", text: qsTr("Translate") }))
+            cardMenu.addItem(cardMenuItem.createObject(null, { choice: "translate", text: !over ? qsTr("Translate")
+                                                               : picked ? qsTr("Translate Selection") : qsTr("Translate Message") }))
         if (bubble.queued && _sendNowKeys !== "" && !_compacting) {
             cardMenu.addItem(cardMenuSeparator.createObject(null))
             cardMenu.addItem(cardMenuItem.createObject(null, { choice: "sendnow", text: qsTr("Send Now") }))
@@ -1487,16 +1690,17 @@ FocusScope {
             cardMenu.addItem(cardMenuSeparator.createObject(null))
             var pinned = terminal.isReplyPinned(cardMenu.pin.key)
             cardMenu.addItem(cardMenuItem.createObject(null, { choice: pinned ? "unpin" : "pin",
-                                                               text: pinned ? qsTr("Unpin") : qsTr("Pin") }))
+                                                               text: over ? (pinned ? qsTr("Unpin Message") : qsTr("Pin Message"))
+                                                                          : pinned ? qsTr("Unpin") : qsTr("Pin") }))
         }
         _popUp(cardMenu, x, y)
     }
-    /// The diagram of `bubble` (DiagramPart) at (x, y) of the view, with its
-    /// picture shown; null for none.
-    function _diagramAt(bubble, x, y) {
+    /// The diagram or table of `bubble` (a ColorPart) at (x, y) of the view,
+    /// with its picture shown; null for none.
+    function _partAt(bubble, x, y) {
         function under(item) {
             if (!item.visible) return null
-            if (item.copyImage !== undefined && item.block !== undefined) {
+            if (item.colorChosen !== undefined) {
                 var p = item.mapFromItem(view, x, y)
                 return item.pictured && p.x >= 0 && p.y >= 0 && p.x < item.width && p.y < item.height ? item : null
             }
@@ -1545,26 +1749,36 @@ FocusScope {
         area.visible = true
     }
     function _cardChosen(choice) {
-        cardAction(choice, { text: cardMenu.text, pin: cardMenu.pin, key: cardMenu.key, diagram: cardMenu.diagram,
+        cardAction(choice, { text: cardMenu.text, pin: cardMenu.pin, key: cardMenu.key, part: cardMenu.part,
                              place: cardMenu.target, across: cardMenu.optionHeld }, cardMenu.x0, cardMenu.y0)
     }
     /// `choice` of a card's menu or tools done to `target` (_cardTarget):
-    /// Translate's popover pointing at (x, y) of the view; Copy Image and
-    /// Copy Code to its diagram (`diagram`, a DiagramPart); the items for a
+    /// Translate's popover pointing at (x, y) of the view; Copy Image, Copy
+    /// Code and a table's text to its `part` (a ColorPart); the items for a
     /// file, a folder or a link to what is clickable under the menu
     /// (`place`), a new pane to the right with `across` (Option held), as
     /// the terminal's menu does them.
     function cardAction(choice, target, x, y) {
-        if (choice === "copyimage" && target.diagram) {
-            target.diagram.copyImage()
-        } else if (choice === "copycode" && target.diagram) {
-            target.diagram.copyCode()
+        if (choice === "copyimage" && target.part) {
+            target.part.copyImage()
+        } else if (choice === "copycode" && target.part) {
+            target.part.copyCode()
+        } else if (choice === "copylist" && target.part) {
+            target.part.copyList()
+        } else if (choice === "copytable" && target.part) {
+            target.part.copyTable()
         } else if (choice === "copy") {
             fileIO.setClipboardText(target.text)
             _copiedFrom(target.key)
         } else if (choice === "translate") {
             // Once a menu has closed.
             var translator = view.translator
+            if (view.screened) {
+                // Where the point is seen, not where the pointer has the view.
+                var seen = view.frameHolder.mapFromItem(null, view.pointer.inWindow(view, x, y))
+                Qt.callLater(function() { translator.show(target.text, view.frameHolder, seen.x, seen.y) })
+                return
+            }
             Qt.callLater(function() { translator.show(target.text, view, x, y) })
         } else if (choice === "pin" && target.pin) {
             target.pin.when = Date.now()
@@ -1582,9 +1796,9 @@ FocusScope {
             else if (choice === "finder") opener.showInFinder(place.path)
         }
     }
-    /// `code`, a code block's in `bubble` (CodePart), to the clipboard,
-    /// without its fences: the card selected, as a click anywhere on it
-    /// selects it, and the block's Copy saying so (`key`).
+    /// `code`, a code block's without its fences (CodePart) or a table's as a
+    /// list (TablePart), in `bubble`, to the clipboard: the card selected, as
+    /// a click anywhere on it selects it, and the part's Copy saying so (`key`).
     function copyCode(bubble, code, key) {
         selectCard(bubble)
         fileIO.setClipboardText(code)
@@ -1593,11 +1807,29 @@ FocusScope {
     /// The picture of a diagram in `bubble` (DiagramPart), at `picture` (its
     /// address), to the clipboard as it is shown: the card selected, and the
     /// diagram's Copy saying so (`key`).
-    function copyImage(bubble, picture, key) {
+    /// `inColor`: shown in color in a pane of one phosphor (Color).
+    function copyImage(bubble, picture, key, inColor) {
         selectCard(bubble)
-        if (diagrams.copyPicture(picture))
-            _copiedFrom(key, bubble.selectKey)
+        if (diagrams.copyPicture(picture, _copyLook(inColor))) _copiedFrom(key, bubble.selectKey)
     }
+    /// A picture of `item`, a table's grid in `bubble` (TablePart), the same,
+    /// once it is drawn, as sharp as the screen, no side longer than can be.
+    function copyGrab(bubble, item, key, inColor) {
+        selectCard(bubble)
+        var width = item.width, card = bubble.selectKey, scale = Math.min(1, 7000 / Math.max(width, item.height))
+        item.grabToImage(function(result) {
+            if (diagrams.copyImage(result.image, width, _copyLook(inColor))) _copiedFrom(key, card)
+        }, Qt.size(Math.round(width * scale), Math.round(item.height * scale)))
+    }
+    /// `html`, a table's, with `text` for an app that takes only that.
+    function copyHtml(bubble, html, text, key) {
+        selectCard(bubble)
+        fileIO.setClipboardHtml(html, text)
+        _copiedFrom(key, bubble.selectKey)
+    }
+    // What the terminal's shaders make of a picture's colors: the profile's,
+    // but for one shown in color.
+    function _copyLook(inColor) { return _tube && !inColor ? { font: _fg, back: _bg, chroma: _profile.chromaColor } : {} }
     /// A reply of the tool's read aloud now, what was read or waited
     /// stopped; while it is read, stopped instead.
     function readAloud(bubble) {
@@ -1615,22 +1847,25 @@ FocusScope {
     property string selectedCard: ""
     function cardKeyOf(at, replyAt) { return at + ":" + replyAt }
     function _sentKeyOf(since) { return "sent:" + since }
-    /// `bubble` selected; null lets the one selected go.
+    /// `bubble` selected, and its pane the one with the keyboard: a click
+    /// beside its text gives the text none. null lets the one selected go.
     function selectCard(bubble) {
         selectedCard = bubble ? bubble.selectKey : ""
+        if (bubble) takeKeyboard()
     }
     // The card selected, copied a moment ago, with its Copy, ⌘C, its menu
     // or from its text: its Copy a checkmark in the accent that says
     // "Copied" (Bubble's copyTool), then Copy again, the one fading out and
-    // the other in, at once with Reduce Motion; "" for none. A code block in
-    // it copied with the block's own Copy, the same on that one, by its
-    // copyKey (CodePart). Another selected, or none, ends it.
+    // the other in, at once with Reduce Motion; "" for none. A code block,
+    // a diagram or a table in it copied with its own Copy, the same on that
+    // one, by its copyKey (CodePart, ColorPart). Another selected, or none,
+    // ends it.
     property string copiedCard: ""
     // The card whose Copy fades, and how much of it shows.
     property string _copyFading: ""
     property real _copyShown: 1
-    /// Copied, by `key`: a card's selectKey, or a code block's in it
-    /// (CodePart.copyKey), whose card is `card`.
+    /// Copied, by `key`: a card's selectKey, or the copyKey of a part in it
+    /// (CodePart, ColorPart), whose card is `card`.
     function _copiedFrom(key, card) {
         if (key === "" || (card === undefined ? key : card) !== selectedCard) return
         _copiedEnd()
@@ -1667,11 +1902,11 @@ FocusScope {
     // Escape that nothing nearer took (the prompt box's and the caption's own
     // uses of it come first), in the box's order: dictation closed, the
     // notice over the box let go, a card selected let go and the keyboard
-    // back to the box; else the tool's turn stopped, from the box, its text
-    // left as it is, or a reply's text alike.
+    // back to the box; else the tool's turn stopped. What is typed in the box
+    // goes before that (its own Keys.onPressed).
     Keys.onEscapePressed: function(event) {
-        if (_dictating) {
-            stopDictation()
+        if (_micOn) {
+            closeMicrophone()
         } else if (speechNotice) {
             speechNotice = null
         } else if (selectedCard !== "") {
@@ -1744,8 +1979,8 @@ FocusScope {
         property real y0: 0
         property var pin: null
         property string key: ""
-        // The diagram under the click, for Copy Image and Copy Code (_diagramAt).
-        property Item diagram: null
+        // The diagram or table under the click, for its own items (_partAt).
+        property Item part: null
         // What is clickable under the click (_menuTargetAt), and whether
         // Option is held, for its items' new pane to the right.
         property var target: null
@@ -1790,17 +2025,50 @@ FocusScope {
                 onObjectAdded: function(index, object) { viewLookMenu.insertItem(index, object) }
                 onObjectRemoved: function(index, object) { viewLookMenu.removeItem(object) }
             }
+            MenuSeparator { }
+            MenuItem { action: repliesEffectsAction }
         }
         Menus.ProfilesMenu {
             id: viewProfilesMenu
             objectName: "repliesProfilesMenu"
+            // The focused pane, but in the Dashboard's window.
+            leaf: view.terminal && view.terminal.chatHost ? view.pane : null
             profile: view._profile
             nativeNames: true
         }
+        MenuItem {
+            action: orchestratorAction
+            visible: orchestratorAction.enabled
+            height: visible ? implicitHeight : 0
+        }
+        Menus.OrchestratorRulesMenu { host: viewMenu }
         MenuSeparator { }
         MenuItem { action: zoomIn }
         MenuItem { action: zoomOut }
         MenuItem { action: actualPageSizeAction }
+    }
+
+    // The microphone button's (openMicMenu).
+    Menu {
+        id: micMenu
+        objectName: "repliesMicMenu"
+        popupType: Popup.Native
+        MenuItem {
+            text: qsTr("Hands-Free")
+            checkable: true
+            checked: view.handsFree
+            // As the window's paneHeaderAction: a choice flips `checked`,
+            // which is bound again.
+            onTriggered: {
+                view.toggleHandsFree()
+                checked = Qt.binding(function() { return view.handsFree })
+            }
+        }
+    }
+    /// Under the button, clear of the pointer that holds it.
+    function openMicMenu() {
+        var p = micButton.mapToItem(view, 0, micButton.height + 4)
+        _popUp(micMenu, p.x, p.y)
     }
 
     /// The pinned card the pane asks for (TerminalContainer.repliesSeek)
@@ -1830,22 +2098,45 @@ FocusScope {
     // While the tool works on a turn, or a prompt sent waits for its turn.
     readonly property bool nowShown: !!terminal && terminal.aiRunning
                                      && (paused || (_works && !_onlyBackground) || _onItsWay)
-    // Claude Code only waits for agents of its own in the background: its
-    // turn has ended in the transcript, nothing has woken it since, and the
+    // Whether Now's line may be in sight: a second after a prompt sent from
+    // here brought it (nowHold), so that the prompt lands first; at once when
+    // anything else did. Its clock starts as it shows, from 0.
+    property bool _nowDue: false
+    Timer {
+        id: nowHold
+        onTriggered: {
+            view._startClock(-1)
+            view._nowDue = true
+        }
+    }
+    // The tool only waits for agents of its own in the background: its turn
+    // has ended in the transcript, nothing has woken it since, and the
     // caption under the box shows them. Its title still says it works
-    // (measured with 2.1.353: the mark turns after the turn's end for as long
-    // as a background agent runs; a background Bash task alone leaves it at
-    // rest), which is all _works is then. Their end wakes it, a turn that
-    // shows Now again, as does a prompt.
-    readonly property bool _onlyBackground: tool === "Claude Code" && _turnRests && caption.work !== ""
-    // In Now's place while only those work: what its turn ended waiting for,
-    // as it says over its prompt (ToolFooter.read), "Waiting for 1
-    // background agent"; calm, with no spinner or clock, as it works on no
-    // turn. None while that line is not the last over its prompt.
-    readonly property string _waitingWords: !!footer && footer.waiting !== "" ? qsTr("Waiting for %1").arg(footer.waiting) : ""
-    readonly property bool waitingShown: !!terminal && terminal.aiRunning && _onlyBackground && !nowShown && _waitingWords !== ""
-    readonly property string _nowWords: _compactFrom > 0 ? qsTr("Compacting…")
-                                        : !_onItsWay && _note !== "" ? _note : qsTr("Thinking…")
+    // (AiCatalog's turnsForAgents), which is all _works is then. Their end
+    // wakes it, a turn that shows Now again, as does a prompt.
+    readonly property bool _onlyBackground: AiCatalog.turnsForAgents(tool) && _turnRests && ToolFooter.agentsWork(footer)
+    // In Now's place while only those work, or shells of its own: what its
+    // turn ended with, as it says over its prompt, "Waiting for 1 background
+    // agent", "1 shell still running" and what that does; calm, with no
+    // spinner or clock, as it works on no turn. None while that line is not
+    // the last over its prompt.
+    LeftRunning {
+        id: leftRunning
+        tool: view.tool
+        session: view.terminal ? view.terminal.aiSessionId : ""
+        footer: view.footer
+        shown: view.waitingShown
+    }
+    readonly property string _waitingWords: leftRunning.words
+    readonly property bool waitingShown: !!terminal && terminal.aiRunning && _turnRests && !nowShown && ToolFooter.restWords(footer) !== ""
+    readonly property string _nowWords: !terminal ? ""
+                                        : _compactFrom > 0 ? terminal.nowWords.compacting
+                                        : _nowIsOurs ? terminal.nowWords.thinking : _note
+    // Another of the profile's each time Now has none of the tool's.
+    function _pickThinking() { if (terminal) terminal.nowWords.pickNext(view) }
+    on_NowIsOursChanged: if (_nowIsOurs) _pickThinking()
+    // A prompt sent while the tool works leaves its note there.
+    readonly property bool _nowIsOurs: _compactFrom > 0 || _note === "" || _onItsWay && !_works
 
     // How long the tool has worked since it last replied, or started, on
     // Now's line (nowLine.elapsed): `_nowElapsed` ms from `_nowFrom`, as of
@@ -1861,8 +2152,15 @@ FocusScope {
     // Whether the view has seen the tool at rest, and so sees it start.
     property bool _seenIdle: false
     onNowShownChanged: {
-        if (!nowShown) _seenIdle = true
-        else _startClock(_compactFrom > 0 ? _compactFrom : _seenIdle || _onItsWay ? -1 : _workingSince())
+        if (nowShown && _nowIsOurs) _pickThinking()
+        nowHold.interval = Math.max(0, prompts.lastSentAt() + 1000 - Date.now())
+        _nowDue = nowShown && nowHold.interval === 0
+        if (nowShown && !_nowDue) nowHold.restart()
+        else nowHold.stop()
+        if (!nowShown) {
+            _seenIdle = true
+            _readFooterNow()
+        } else _startClock(_compactFrom > 0 ? _compactFrom : _seenIdle || _onItsWay ? -1 : _workingSince())
     }
     onPausedChanged: if (!paused && nowShown) _startClock(-1)
     // From `from`, ms since the epoch, or from now for none or one to come.
@@ -1883,7 +2181,7 @@ FocusScope {
         var at = _lastTurnAt(), since = -1
         for (var i = turns.count - 1; i >= 0 && at >= 0; i--) {
             var row = turns.get(i)
-            if (row.command) continue
+            if (row.command || (row.note && row.replyAt >= 0)) continue
             if (row.at < at) break
             if (row.replyAt < 0 && row.ended && _wokenWhen < 0) return -1
             since = Math.max(since, row.when)
@@ -1943,23 +2241,54 @@ FocusScope {
     readonly property QtObject _profile: terminal ? terminal.profileSettings : null
     readonly property color _fg: _profile ? _profile.fontColor : "#e6ece8"
     readonly property color _bg: _profile ? _profile.backgroundColor : "#070b08"
-    readonly property color _white: Qt.rgba(1, 1, 1, 1)
-    readonly property color _black: Qt.rgba(0, 0, 0, 1)
+    readonly property bool _fgLighter: Utils.luminance(_fg) >= Utils.luminance(_bg)
+    readonly property color _white: _tube ? (_fgLighter ? _fg : _bg) : Qt.rgba(1, 1, 1, 1)
+    readonly property color _black: _tube ? (_fgLighter ? _bg : _fg) : Qt.rgba(0, 0, 0, 1)
     // The background `t` of the way to the text. Every color here is opaque
     // (Utils.mix mixes their alpha too).
     function _shade(t) { return Utils.mix(_bg, _fg, t) }
+    // Drawn through the terminal's shaders (screened), in a profile that
+    // does not keep its ANSI colors, the view is drawn as the terminal's
+    // picture is, white text on black, which the shaders turn into the
+    // profile's two colors, their light by how far it is from the background
+    // to the text (terminal_dynamic.frag, convertWithChroma). The colors are
+    // worked out below as they are seen, no lighter or darker than the
+    // profile's two, and drawn in the gray that gives them.
+    readonly property bool _tube: screened && !!_profile && !_profile.preserveAnsiColors
+    // The profile's brightness, by which the shaders draw all of it lighter
+    // or darker (ShaderTerminal's screen_brightness).
+    readonly property real _light: _tube ? Utils.lint(0.5, 1.5, _profile.effectiveBrightness) : 1
+    function _drawn(c) {
+        if (!_tube) return c
+        var r = _fg.r - _bg.r, g = _fg.g - _bg.g, b = _fg.b - _bg.b, whole = r * r + g * g + b * b
+        var t = whole > 0 ? ((c.r - _bg.r) * r + (c.g - _bg.g) * g + (c.b - _bg.b) * b) / whole : 0
+        // The text's own color as light as can be, as the terminal's is; the
+        // rest less what the brightness adds. 0.97 is what the shader's gray
+        // of white comes to.
+        t = t > 0.999 ? 1 : Utils.clamp(t / (0.97 * _light), 0, 1)
+        return Qt.rgba(t, t, t, 1)
+    }
+    // Bloom adds to a surface the light around each of its points, which is
+    // its own (terminal_static.frag), while text, as light as can be, gets no
+    // lighter: a surface, or how far one is brought to the text it carries
+    // (`_spread` of it), is drawn that much darker, and seen as worked out.
+    readonly property real _spread: _tube ? 1 / (1 + _profile.effectiveBloom * 2.5) : 1
+    function _surface(c) { return _tube ? Utils.mix(Qt.rgba(0, 0, 0, 1), _drawn(c), _spread) : c }
     // WCAG's least for text, and a little over it, which a color kept in 8
     // bits a channel can lose.
     readonly property real _wcag: 4.5
     readonly property real _legible: 4.6
-    function _readable(c, on) {
+    // `plain` here and below: for what is not drawn through the shaders in
+    // the profile's two colors (_colorLook), so up to white and black.
+    function _readable(c, on, plain) {
+        var white = plain ? Qt.rgba(1, 1, 1, 1) : _white, black = plain ? Qt.rgba(0, 0, 0, 1) : _black
         if (Utils.contrast(c, on) >= _wcag) return c
         // Toward white for a color lighter than what it is on, toward black
         // for a darker one, so that light text stays light; the other way
         // where that end does not read on it either.
         var lighter = Utils.luminance(c) >= Utils.luminance(on)
-        var to = lighter ? _white : _black
-        if (Utils.contrast(to, on) < _wcag) to = lighter ? _black : _white
+        var to = lighter ? white : black, back = lighter ? black : white
+        if (Utils.contrast(to, on) < _wcag && Utils.contrast(back, on) > Utils.contrast(to, on)) to = back
         var near = 0, far = 1
         for (var i = 0; i < 12; i++) {
             var t = (near + far) / 2
@@ -2007,28 +2336,36 @@ FocusScope {
     // is not enough, the profile's two colors being close, the tool's goes
     // back to the background and past it, then the person's past that point.
     // Those of a profile of text `fg` on `bg`.
-    function _cardsOf(fg, bg) {
+    function _cardsOf(fg, bg, plain) {
+        var white = plain ? Qt.rgba(1, 1, 1, 1) : _white, black = plain ? Qt.rgba(0, 0, 0, 1) : _black
+        var tube = _tube && !plain
         var light = Utils.luminance(fg) >= Utils.luminance(bg)
-        var toward = light ? _white : _black, away = light ? _black : _white
+        var toward = light ? white : black, away = light ? black : white
         function mine(s) { return s <= 1 ? Utils.mix(bg, fg, s) : Utils.mix(fg, toward, s - 1) }
         function tool(v) { return v >= 0 ? Utils.mix(bg, toward, v) : Utils.mix(bg, away, -v) }
         var lift = 0.06
         var stop = _first(function(s) { return Utils.contrast(toward, mine(s)) < _legible }, 0, 1)
+        // Through the shaders no color is past the profile's two: where those
+        // do not read on each other, neither does anything between them.
+        if (tube && stop === 0) return [tool(lift), mine(0.2)]
         var most = stop <= 0 ? 1 : Math.max(0, stop - 1 / 16384)
         var s = _first(function(s) { return _apart(mine(s), tool(lift)) }, Math.min(0.2, most), most)
         if (s >= 0) return [tool(lift), mine(s)]
         var w = _first(function(w) { return _apart(mine(most), tool(lift - w)) }, 0, 1 + lift)
         if (w >= 0) return [tool(lift - w), mine(most)]
+        // Nor can the two stand further apart there than its text reads: the
+        // person's then has its edge in the text's color (_mineEdge).
+        if (tube) return [tool(lift), mine(0.2)]
         s = _first(function(s) { return _apart(mine(s), tool(lift)) }, most, 2)
         return [tool(lift), mine(s >= 0 ? s : 2)]
     }
     // The cards of a profile of text `fg` on `bg`, as above, the text on each,
     // and its labels and hints (toolDim, mineDim; _dimColor below).
-    function _paletteOf(fg, bg) {
-        var cards = _cardsOf(fg, bg), mineText = _readable(fg, cards[1])
-        return { toolCard: cards[0], mineCard: cards[1], toolText: _readable(fg, cards[0]), mineText: mineText,
-                 toolDim: _readable(_readable(Utils.mix(cards[0], fg, 0.6), cards[0]), Utils.mix(bg, fg, 0.05)),
-                 mineDim: _readable(Utils.mix(cards[1], mineText, 0.6), cards[1]) }
+    function _paletteOf(fg, bg, plain) {
+        var cards = _cardsOf(fg, bg, plain), mineText = _readable(fg, cards[1], plain)
+        return { toolCard: cards[0], mineCard: cards[1], toolText: _readable(fg, cards[0], plain), mineText: mineText,
+                 toolDim: _readable(_readable(Utils.mix(cards[0], fg, 0.6), cards[0], plain), Utils.mix(bg, fg, 0.05), plain),
+                 mineDim: _readable(Utils.mix(cards[1], mineText, 0.6), cards[1], plain) }
     }
     readonly property var _palette: _paletteOf(_fg, _bg)
     // What each part is drawn in, in the look picked for the pane (Pane >
@@ -2038,18 +2375,27 @@ FocusScope {
     // terminal's (its text, below).
     readonly property string look: terminal ? terminal.repliesLookShown : appSettings.repliesLook
     readonly property bool _ownLook: look === "crtPlus"
-    readonly property color _viewColor: _ownLook ? "#070b08" : _bg
-    readonly property color _toolCard: _ownLook ? "#0d1610" : _palette.toolCard
-    readonly property color _mineCard: _ownLook ? "#0d1726" : _palette.mineCard
-    readonly property color _toolEdge: _ownLook ? "#1d3a26" : Utils.mix(_toolCard, _fg, 0.2)
-    readonly property color _mineEdge: _ownLook ? "#1d3352" : Utils.mix(_mineCard, _fg, 0.3)
-    readonly property color _toolText: _ownLook ? "#e6ece8" : _palette.toolText
+    readonly property color _viewColor: _ownLook ? "#070b08" : _drawn(_bg)
+    readonly property color _toolCard: _ownLook ? "#0d1610" : _surface(_palette.toolCard)
+    readonly property color _mineCard: _ownLook ? "#0d1726" : _surface(_palette.mineCard)
+    readonly property color _toolEdge: _ownLook ? "#1d3a26" : Utils.mix(_toolCard, _drawn(_fg), 0.2)
+    readonly property color _mineEdge: _ownLook ? "#1d3352" : Utils.mix(_mineCard, _drawn(_fg), _tube && !_apart(_palette.toolCard, _palette.mineCard) ? 1 : 0.3)
+    readonly property color _toolText: _ownLook ? "#e6ece8" : _drawn(_palette.toolText)
     // What the terminal draws its ANSI colors from, for a code block's
     // tokens and a diagram's shapes in them where they are of several hues
     // (CodeHighlighter's terminalColors, MermaidRenderer's drawing()); none in
     // CRT Plus's own look. A new one, of a profile, scheme or chroma changed,
     // colors the blocks again once, and draws the diagrams again.
     readonly property var _terminalColors: _ownLook || !_profile ? ({}) : _terminalColorsOf(_profile, _fg, _bg)
+    // What they are drawn in: through the terminal's shaders, in its scheme's
+    // own colors, which those turn into the profile's.
+    readonly property var _drawnTerminalColors: {
+        if (!_tube) return _terminalColors
+        if (_diagramsMono) return ({})
+        var c = _terminalColorsOf(_profile, "#ffffff", "#000000")
+        c.asIs = true
+        return c
+    }
     // Those of profile `p` (ProfileSettings, or a profile's saved settings)
     // whose text and background are `fg` and `bg`.
     function _terminalColorsOf(p, fg, bg) {
@@ -2059,11 +2405,11 @@ FocusScope {
     /// The diagrams drawn in tones of the cards' text, not in color: in
     /// CRT Plus's own look, or a profile of one phosphor (drawsInColor).
     readonly property bool _diagramsMono: !diagrams.drawsInColor(_terminalColors)
-    /// Default and Color over each diagram (DiagramPart.offersColor).
-    readonly property bool _diagramsOfferColor: _diagramsMono && _colorLook !== null
-    // What a pane of the Cupertino Color profile shows a diagram in, in the
+    /// Color over each diagram and table (ColorPart.offersColor).
+    readonly property bool _partsOfferColor: _diagramsMono && _colorLook !== null
+    // What a pane of the Cupertino Color profile shows a part in, in the
     // profile's look, for one shown in color in a pane of one phosphor
-    // (DiagramPart's Color): its cards, their text and labels, its accent,
+    // (ColorPart's Color): its cards, their text and labels, its accent,
     // and its terminal's colors, worked out as above from its text and
     // background, which are ProfileSettings' fontColor and backgroundColor
     // of the profile as it is in the list. Null where it is not there.
@@ -2080,48 +2426,48 @@ FocusScope {
         var saturated = Utils.saturatedColor(s.fontColor, s.saturationColor)
         var fg = Utils.contrasted(s.backgroundColor, saturated, s.contrast)
         var bg = Utils.contrasted(saturated, s.backgroundColor, s.contrast)
-        var look = _paletteOf(fg, bg)
+        var look = _paletteOf(fg, bg, true)
         look.accent = fg
         look.terminalColors = _terminalColorsOf(s, fg, bg)
         return look
     }
-    // The diagrams shown in color, by their names (DiagramPart.colorKey):
-    // the pane's (TerminalContainer.repliesColorDiagrams).
-    readonly property var _colorDiagrams: terminal ? terminal.repliesColorDiagrams : ({})
-    function showDiagramInColor(key, on) {
-        var kept = ({}), was = terminal.repliesColorDiagrams
+    // The diagrams and tables shown in color, by their names (ColorPart.colorKey):
+    // the pane's (TerminalContainer.repliesColorParts).
+    readonly property var _colorParts: terminal ? terminal.repliesColorParts : ({})
+    function showInColor(key, on) {
+        var kept = ({}), was = terminal.repliesColorParts
         for (var k in was)
             if (k !== key) kept[k] = true
         if (on) kept[key] = true
-        terminal.repliesColorDiagrams = kept
+        terminal.repliesColorParts = kept
     }
-    readonly property color _mineText: _ownLook ? "#dbe9ff" : _palette.mineText
-    readonly property color _boxColor: _ownLook ? "#0f1612" : _shade(0.05)
-    readonly property color _boxEdge: _ownLook ? "#2e4a3a" : _shade(0.3)
-    readonly property color _boxFocusEdge: _ownLook ? "#4aa8ff" : _fg
-    readonly property color _boxText: _ownLook ? "#e6ece8" : _readable(_fg, _boxColor)
-    readonly property color _sendColor: _ownLook ? "#1f3a2a" : _shade(0.22)
-    readonly property color _sendText: _ownLook ? "#bff0cf" : _readable(_fg, _sendColor)
+    readonly property color _mineText: _ownLook ? "#dbe9ff" : _drawn(_palette.mineText)
+    readonly property color _boxColor: _ownLook ? "#0f1612" : _surface(_shade(0.05))
+    readonly property color _boxEdge: _ownLook ? "#2e4a3a" : _drawn(_shade(0.3))
+    readonly property color _boxFocusEdge: _ownLook ? "#4aa8ff" : _drawn(_fg)
+    readonly property color _boxText: _ownLook ? "#e6ece8" : _drawn(_readable(_fg, _shade(0.05)))
+    readonly property color _sendColor: _ownLook ? "#1f3a2a" : _surface(_shade(0.22))
+    readonly property color _sendText: _ownLook ? "#bff0cf" : _drawn(_readable(_fg, _shade(0.22)))
     // Labels and hints: nearer what they stand on than its text is, and, in
     // the profile's colors, readable there: the tool's card, the prompt box
     // and the rest near the background; the person's card's own.
-    readonly property color _dimColor: _ownLook ? "#8d978f" : _palette.toolDim
-    readonly property color _mineDim: _ownLook ? "#8d978f" : _palette.mineDim
+    readonly property color _dimColor: _ownLook ? "#8d978f" : _drawn(_palette.toolDim)
+    readonly property color _mineDim: _ownLook ? "#8d978f" : _drawn(_palette.mineDim)
     readonly property color _faintColor: _ownLook ? "#6f7873" : _dimColor
     // As a terminal shows a selection, in the profile's: its colors swapped.
-    readonly property color _selection: _ownLook ? "#2b5d94" : _fg
-    readonly property color _selectedText: _ownLook ? "#ffffff" : _bg
-    readonly property color _scrollColor: _ownLook ? "#2a332d" : _shade(0.25)
-    readonly property color _chipColor: _ownLook ? "#101511" : _shade(0.04)
-    readonly property color _chipEdge: _ownLook ? "#1a241d" : _shade(0.14)
-    readonly property color _jumpColor: _ownLook ? "#101a14" : _shade(0.1)
-    readonly property color _jumpHover: _ownLook ? "#16241b" : _shade(0.16)
-    readonly property color _jumpEdge: _ownLook ? "#2e4a3a" : _shade(0.32)
-    readonly property color _jumpText: _ownLook ? "#bff0cf" : _readable(_fg, _jumpHover)
-    readonly property color _dropColor: _ownLook ? "#4aa8ff" : _fg
+    readonly property color _selection: _ownLook ? "#2b5d94" : _drawn(_fg)
+    readonly property color _selectedText: _ownLook ? "#ffffff" : _drawn(_bg)
+    readonly property color _scrollColor: _ownLook ? "#2a332d" : _surface(_shade(0.25))
+    readonly property color _chipColor: _ownLook ? "#101511" : _surface(_shade(0.04))
+    readonly property color _chipEdge: _ownLook ? "#1a241d" : _drawn(_shade(0.14))
+    readonly property color _jumpColor: _ownLook ? "#101a14" : _surface(_shade(0.1))
+    readonly property color _jumpHover: _ownLook ? "#16241b" : _surface(_shade(0.16))
+    readonly property color _jumpEdge: _ownLook ? "#2e4a3a" : _drawn(_shade(0.32))
+    readonly property color _jumpText: _ownLook ? "#bff0cf" : _drawn(_readable(_fg, _shade(0.16)))
+    readonly property color _dropColor: _ownLook ? "#4aa8ff" : _drawn(_fg)
     // The Now line while the tool works: a little of its tone in the view's
     // color, or the tool's card.
-    readonly property color _workColor: _ownLook ? Qt.rgba(61 / 255, 220 / 255, 132 / 255, 1) : _fg
+    readonly property color _workColor: _ownLook ? Qt.rgba(61 / 255, 220 / 255, 132 / 255, 1) : _drawn(_fg)
     readonly property color _nowFill: _ownLook ? Utils.mix(_viewColor, _workColor, 0.07) : _toolCard
     readonly property color _nowText: _ownLook ? "#9fe8bd" : _toolText
     // Amber says the person is needed: the Now line's background a little
@@ -2129,6 +2475,14 @@ FocusScope {
     readonly property color _amber: Qt.rgba(1, 176 / 255, 32 / 255, 1)
     readonly property color _waitFill: Utils.mix(_viewColor, _amber, 0.08)
     readonly property color _waitColor: _readable(_amber, _waitFill)
+    // The text of a question's card, on that.
+    readonly property color _waitText: _onWait(_ownLook ? _toolText : _palette.toolText)
+    readonly property color _waitDim: _onWait(_ownLook ? _dimColor : _palette.toolDim)
+    function _onWait(c) {
+        // Its gray as terminal_dynamic.frag's rgb2grey() has it.
+        var on = _tube ? _shade(Math.min(1, (0.21 * _waitFill.r + 0.72 * _waitFill.g + 0.04 * _waitFill.b) * _light / _spread)) : _waitFill
+        return _drawn(_readable(c, on))
+    }
 
     // ---- its text
 
@@ -2244,10 +2598,18 @@ FocusScope {
     /// does; a reply's in the styles of its text too (MarkdownTable.styled),
     /// a table's cell's (`cell`) with no headings, what the person typed as
     /// typed. "" for a text with none, drawn as plain text, as most are.
-    function _richOf(text, mine, cell) {
+    /// A table in color (`colors`, TablePart._richColors) has its own fill
+    /// and colors for them.
+    function _richOf(text, mine, cell, colors) {
         var segments = mine ? MarkdownTable.spans(text) : MarkdownTable.styled(text, !cell), look = _textLook
-        return !segments ? "" : MarkdownTable.spansHtml(segments, look.codeFamily, look.spanSize,
-                                                        mine ? look.mineFill : look.toolFill, look.style)
+        if (!segments) return ""
+        var style = look.style, fill = mine ? look.mineFill : look.toolFill
+        if (colors) {
+            style = { strongWeight: style.strongWeight, strongFill: style.strongFill !== "" ? colors.fill : "",
+                      emColor: style.emColor !== "" ? colors.em : "", linkColor: colors.link }
+            fill = colors.fill
+        }
+        return MarkdownTable.spansHtml(segments, look.codeFamily, look.spanSize, fill, style)
     }
     // How a reply's styles are drawn (MarkdownTable.spansHtml): strong in a
     // table header's weight, or where the font has none (_boldless) on its
@@ -2255,7 +2617,7 @@ FocusScope {
     // terminal draws in none either, in the fainter tone of its text a code
     // block's strings are in (CodeHighlighter); a link's text in the text's
     // own color.
-    readonly property var _styleLook: ({ strongWeight: _strong, strongFill: _boldless ? String(Utils.mix(_toolCard, _toolText, 0.08)) : "",
+    readonly property var _styleLook: ({ strongWeight: _strong, strongFill: _boldless ? String(Utils.mix(_toolCard, _toolText, 0.08 * _spread)) : "",
                                          emColor: _bitmap ? String(Utils.mix(_toolText, _toolCard, 0.25)) : "", linkColor: String(_toolText) })
     // What of those, beside the font, sets how wide a reply's text is drawn,
     // as each measure reads it (_naturalWidth, _styledAdvance): each part as
@@ -2480,7 +2842,7 @@ FocusScope {
     }
     // A Markdown link's address under the pointer: its words can say
     // another, so the one a click opens is shown.
-    ToolTip {
+    StyledToolTip {
         id: linkTip
         objectName: "repliesLinkTip"
         parent: view
@@ -2490,7 +2852,7 @@ FocusScope {
         property Item edit: null
         onClosed: edit = null
         // An address as it opens: < > & in it shown as they are, not as markup.
-        Component.onCompleted: contentItem.textFormat = Text.PlainText
+        textFormat: Text.PlainText
     }
     // A code span's size. In the system's font, nine tenths of the text's:
     // at its own, Menlo makes some of its lines a pixel higher than the
@@ -2504,8 +2866,8 @@ FocusScope {
         font.pointSize: view._spanSize
     }
     // As a code block's panel's (CodePart), a little more: no rule round it.
-    readonly property color _toolSpanFill: Utils.mix(_toolCard, _toolText, 0.14)
-    readonly property color _mineSpanFill: Utils.mix(_mineCard, _mineText, 0.14)
+    readonly property color _toolSpanFill: Utils.mix(_toolCard, _toolText, 0.14 * _spread)
+    readonly property color _mineSpanFill: Utils.mix(_mineCard, _mineText, 0.14 * _spread)
     Component {
         id: textMeasure
         TextEdit {
@@ -2745,8 +3107,9 @@ FocusScope {
     // what the head is measured to take too (_headWidth).
     readonly property real _codeLabelGap: 6
     readonly property real _codeCopiedGap: 2
-    // Between a diagram's Default and Color and its Copy.
-    readonly property real _diagramToolsGap: 4
+    readonly property string _tableLabel: qsTr("Table")
+    // Between a diagram's or a table's Color and its Copy.
+    readonly property real _partToolsGap: 4
     FontMetrics {
         id: codeMetrics
         font.family: view.codeFontFamily
@@ -2759,8 +3122,8 @@ FocusScope {
     }
     /// The widths `parts` of a card's text (MarkdownTable.parts) take on one
     /// line in the cards' font, each { width }: a text's longest line's; a
-    /// table's grid's, with its columns' (MarkdownTable.measure) for
-    /// TablePart to fit them into the card; a code block's panel's, its
+    /// table's grid's or its head's, the wider, with its columns'
+    /// (MarkdownTable.measure) for TablePart to fit them into the card; a code block's panel's, its
     /// lines whole, its language and Copy over them (CodePart), with `code`;
     /// a diagram's, once it has been drawn, with `diagram`, as it is drawn
     /// (DiagramPart), its size and the panel's edge: until then, a block of
@@ -2783,7 +3146,7 @@ FocusScope {
         for (var i = 0; i < parts.length; i++) {
             var drawn = _isDiagram(parts[i]) ? diagrams.sizeOf(parts[i].code, textSize) : undefined
             if (drawn) {
-                out.push({ diagram: true, width: Math.ceil(Math.max(drawn.width + 2, _diagramHeadWidth(parts[i].lang))),
+                out.push({ diagram: true, width: Math.ceil(Math.max(drawn.width + 2, _partHeadWidth(parts[i].lang))),
                            natural: drawn.width,
                            height: drawn.height })
                 continue
@@ -2807,7 +3170,7 @@ FocusScope {
                 continue
             }
             var size = MarkdownTable.measure(parts[i], advance, headAdvance, _cellPadX, cellSegments, spanAdvance)
-            size.width = MarkdownTable.naturalWidth(size)
+            size.width = Math.max(MarkdownTable.naturalWidth(size), Math.ceil(_partHeadWidth(_tableLabel)))
             out.push(size)
         }
         return out
@@ -2818,12 +3181,12 @@ FocusScope {
         return _codePadX + labelWidth + _codeLabelGap + codeLabelMetrics.advanceWidth(qsTr("Copied"))
                + _codeCopiedGap + _codeCopySize
     }
-    /// What a diagram's head takes, its label `lang`: a code block's
-    /// (_headWidth), Default and Color where they are offered, and the
-    /// panel's edge on both sides.
-    function _diagramHeadWidth(lang) {
-        return _headWidth(codeLabelMetrics.advanceWidth(lang))
-               + (_diagramsOfferColor ? 2 * _codeCopySize + _diagramToolsGap : 0) + 2
+    /// What a diagram's or a table's head (PartHead) takes, its label
+    /// `label`: a code block's (_headWidth), Color where it is offered, and
+    /// the panel's edge on both sides.
+    function _partHeadWidth(label) {
+        return _headWidth(codeLabelMetrics.advanceWidth(label))
+               + (_partsOfferColor ? _codeCopySize + _partToolsGap : 0) + 2
     }
     /// Whether a part of a card's text (MarkdownTable.parts) is a ```mermaid
     /// block, which the app's renderer draws (DiagramPart).
@@ -2854,20 +3217,26 @@ FocusScope {
     PanelFrame {
         id: chatFrame
         objectName: "repliesFrame"
+        // Round the screen where the view is drawn as one, in its place: its
+        // size, and its fades.
+        readonly property bool around: view.screened && view.frameHolder !== null
+        parent: around ? view.frameHolder : view
+        opacity: around ? view.opacity : 1
         anchors.fill: parent
         z: 3
         readonly property real _ownSize: view.terminal ? view.terminal.chatFrameSize : -1
         readonly property real _ownRadius: view.terminal ? view.terminal.chatFrameRadius : -1
-        frameSizeSetting: _ownSize >= 0 ? _ownSize : appSettings.chatFrameSize
+        // Off where the profile's own frame is round it.
+        frameSizeSetting: view.terminal && view.terminal.repliesProfileFramed ? 0 : _ownSize >= 0 ? _ownSize : appSettings.chatFrameSize
         topBottomSetting: appSettings.chatFrameTopBottom
         frameColor: appSettings.chatFrameColor || appSettings.defaultChatFrameColor
         shininessSetting: appSettings.chatFrameShininess
         solid: appSettings.chatFrameSolid
         flat: appSettings.chatFrameFlat
-        panelColor: view._viewColor
-        panelDark: Utils.isDark(view._viewColor)
+        panelColor: view._ownLook ? view._viewColor : view._bg
+        panelDark: Utils.isDark(panelColor)
         radiusSetting: _ownRadius >= 0 ? _ownRadius : appSettings.chatFrameRadius
-        backingColor: view._viewColor
+        backingColor: panelColor
     }
     // Where the replies, the prompt box and what goes with them are: inside
     // the frame.
@@ -2875,10 +3244,12 @@ FocusScope {
         id: inside
         objectName: "repliesInside"
         anchors.fill: parent
-        anchors.leftMargin: chatFrame.frameSide
-        anchors.rightMargin: chatFrame.frameSide
-        anchors.topMargin: chatFrame.frameTopBottom
-        anchors.bottomMargin: chatFrame.frameTopBottom
+        readonly property real sides: (chatFrame.around ? 0 : chatFrame.frameSide) + view.screenMargin.width
+        readonly property real ends: (chatFrame.around ? 0 : chatFrame.frameTopBottom) + view.screenMargin.height
+        anchors.leftMargin: sides
+        anchors.rightMargin: sides
+        anchors.topMargin: ends
+        anchors.bottomMargin: ends
     }
     // Nothing reaches the terminal under the view, a pointer that moves
     // included, which a program that asked for mouse reports would be told
@@ -2890,15 +3261,19 @@ FocusScope {
         anchors.fill: parent
         acceptedButtons: Qt.AllButtons
         hoverEnabled: true
-        onPressed: function(mouse) {
-            view.selectCard(null)
-            box.forceActiveFocus()
-            if (mouse.button === Qt.RightButton) {
-                view._popUp(viewMenu, mouse.x, mouse.y)
-                view._letGo(backArea)
-            }
-        }
+        onPressed: function(mouse) { view.pressedAround(backArea, mouse) }
         onWheel: function(wheel) { wheel.accepted = true }
+    }
+    /// A press in `area` that nothing of the view takes: backArea, or the
+    /// frame round the view (ChatScreen).
+    function pressedAround(area, mouse) {
+        selectCard(null)
+        box.forceActiveFocus()
+        if (mouse.button === Qt.RightButton) {
+            var p = mapFromItem(area, mouse.x, mouse.y)
+            _popUp(viewMenu, p.x, p.y)
+            _letGo(area)
+        }
     }
 
     // A prompt or an answer: the person's on the right, the tool's on the left.
@@ -2922,8 +3297,32 @@ FocusScope {
         // table a grid (TablePart), each code block a panel of code
         // (CodePart), the lines between and after them as `body` draws its
         // own. Null for a text with neither, all of it in `body`, as is the
-        // most. Read again only for a new text (_choose).
+        // most. Read again only for a new text (_takeParts). While it prints
+        // (measured is not its text), a text grown only in its last lines,
+        // after its blocks, keeps its parts, those lines in `_lastText`: its
+        // tables and code blocks are not made again at each step. Their sizes
+        // are not read again either, the card's taken from all of the reply.
         property var _parts: null
+        property string _partsText: ""
+        property string _lastText: ""
+        function _takeParts() {
+            if (text === _partsText) return
+            var parts = MarkdownTable.parts(text)
+            if (measured !== text && _sameBlocks(_parts, parts)) _parts[_parts.length - 1].text = parts[parts.length - 1].text
+            else _parts = parts
+            _lastText = parts && parts[parts.length - 1].text !== undefined ? parts[parts.length - 1].text : ""
+            _partsText = text
+            _pickedIn = null
+            _pickedText = ""
+        }
+        // Whether parts `b` are parts `a` but for the text of their last.
+        function _sameBlocks(a, b) {
+            if (!a || !b || a.length !== b.length || a[a.length - 1].text === undefined || b[b.length - 1].text === undefined)
+                return false
+            for (var i = 0; i < a.length - 1; i++)
+                if (JSON.stringify(a[i]) !== JSON.stringify(b[i])) return false
+            return true
+        }
         readonly property bool _hasLead: !_parts || _parts[0].text !== undefined
         readonly property var _rest: _parts ? _parts.slice(_hasLead ? 1 : 0) : []
         // A diagram's size comes as it is drawn: read again as a drawing ends,
@@ -2936,8 +3335,8 @@ FocusScope {
         // What its text needs on one line, each table's grid with its
         // columns as wide as their cells.
         readonly property real _textNeeds: {
-            var most = _leadNeeds
-            for (var i = 0; i < _sizes.length; i++) most = Math.max(most, _sizes[i].width)
+            var most = _leadNeeds, sizes = measured === text ? _sizes : _measuredSizes
+            for (var i = 0; i < sizes.length; i++) most = Math.max(most, sizes[i].width)
             return most
         }
         // What is selected in its text: in `body`; its text in parts, in the
@@ -3007,6 +3406,9 @@ FocusScope {
         // The width of the feed it is laid out for: its row's (laidFeed).
         property real feed: view._feedWidth
         property real wants: 0
+        // What its width is chosen for: its text; while it prints, all of the
+        // reply, so that it keeps one width as it prints.
+        property string measured: text
         // While its text only grows (a reply read again as it is written), so
         // does its width, not jittering with each word; anything else chooses
         // it afresh. Measured again only for a new text or look
@@ -3020,7 +3422,7 @@ FocusScope {
         property string _measuredText: ""
         property string _measuredFont: ""
         property string _bounds: ""
-        readonly property var _wantsFrom: [text, room, widest, view._measureKey]
+        readonly property var _wantsFrom: [text, measured, room, widest, view._measureKey]
         // Not again from inside itself: a new text's parts give new sizes at
         // once, which it reads after.
         property bool _choosing: false
@@ -3031,29 +3433,33 @@ FocusScope {
         // these sizes again from inside their own change, a binding loop (as
         // they are first read, while the card is made); a new text has it
         // choose anyway (_wantsFrom, Component.onCompleted).
-        on_SizesChanged: if (!_choosing && text === _measuredText) _choose()
+        // While it prints, its width is chosen from all of the reply's
+        // sizes (_measuredSizes), not these.
+        on_SizesChanged: if (!_choosing && measured === text && text === _measuredText) _choose()
+        // The sizes of the blocks of what it is measured for, while that is
+        // not its text.
+        property var _measuredSizes: []
         function _choose() {
             _choosing = true
+            _takeParts()
             var font = view._measureKey, bounds = room + " " + widest
             var grew = font === _measuredFont && bounds === _bounds
-                       && text.length > _measuredText.length && text.startsWith(_measuredText)
-            if (text !== _measuredText) {
-                _parts = MarkdownTable.parts(text)
-                _pickedIn = null
-                _pickedText = ""
-            }
-            if (text !== _measuredText || font !== _measuredFont) {
-                _rigidText = view._rigidWidth(_parts ? MarkdownTable.textOf(_parts) : text, mine)
-                _leadNeeds = !_parts ? view._naturalWidth(text, mine)
-                                     : _parts[0].text !== undefined ? view._naturalWidth(_parts[0].text, mine) : 0
+                       && measured.length > _measuredText.length && measured.startsWith(_measuredText)
+            var parts = measured === text ? _parts : MarkdownTable.parts(measured)
+            if (measured !== _measuredText || font !== _measuredFont) {
+                _rigidText = view._rigidWidth(parts ? MarkdownTable.textOf(parts) : measured, mine)
+                _leadNeeds = !parts ? view._naturalWidth(measured, mine)
+                                    : parts[0].text !== undefined ? view._naturalWidth(parts[0].text, mine) : 0
+                _measuredSizes = measured === text || !parts ? []
+                                 : view._sizesOf(parts.slice(parts[0].text !== undefined ? 1 : 0), mine)
             }
             // A code block's lines do not wrap either.
-            var code = 0
-            for (var i = 0; i < _sizes.length; i++) if (_sizes[i].code) code = Math.max(code, _sizes[i].width)
+            var code = 0, sizes = measured === text ? _sizes : _measuredSizes
+            for (var i = 0; i < sizes.length; i++) if (sizes[i].code) code = Math.max(code, sizes[i].width)
             _rigid = Math.max(code, _rigidText)
             var chosen = Math.min(widest, Math.max(room, _rigid + 2 * view._textInset))
             wants = grew ? Math.max(wants, chosen) : chosen
-            _measuredText = text
+            _measuredText = measured
             _measuredFont = font
             _bounds = bounds
             _choosing = false
@@ -3224,6 +3630,8 @@ FocusScope {
                                     table: part.modelData
                                     size: bubble._sizes[part.index]
                                     owner: bubble
+                                    copyKey: bubble.selectKey === "" ? "" : bubble.selectKey + " code " + part.index
+                                    colorKey: bubble.pinKey === "" ? "" : bubble.pinKey + " " + part.index
                                     room: part.width
                                 }
                             }
@@ -3248,7 +3656,7 @@ FocusScope {
                             sourceComponent: Component {
                                 CodePart {
                                     block: part.modelData
-                                    natural: bubble._sizes[part.index].width
+                                    natural: bubble._sizes[part.index] ? bubble._sizes[part.index].width : 0
                                     owner: bubble
                                     copyKey: bubble.selectKey === "" ? "" : bubble.selectKey + " code " + part.index
                                     room: part.width
@@ -3260,7 +3668,8 @@ FocusScope {
                             owner: bubble
                             visible: !part.isTable && !part.isCode
                             width: parent.width
-                            written: part.isTable || part.isCode ? "" : part.modelData.text
+                            written: part.isTable || part.isCode ? ""
+                                     : part.index === bubble._rest.length - 1 ? bubble._lastText : part.modelData.text
                         }
                     }
                 }
@@ -3428,13 +3837,15 @@ FocusScope {
     // A slash command the tool ran itself, and what it wrote back, once it
     // has (a menu of its closed, a dialog dismissed; none for a skill, which
     // goes on as a prompt): dim and small, as the tool's own lines are, at the
-    // side of the person's prompts.
+    // side of the person's prompts. A compact the tool did by itself, its line
+    // no command's, is at the tool's side.
     component CommandCard: Rectangle {
         id: commandCard
         objectName: "repliesCommand"
         property string line
         property string output
-        anchors.right: parent ? parent.right : undefined
+        readonly property bool typed: line.charAt(0) === "/"
+        x: typed && parent ? parent.width - width : 0
         width: Math.min(parent ? parent.width * 0.92 : 0, view.readingColumn,
                         Math.max(commandLine.implicitWidth, commandOutput.visible ? commandOutput.implicitWidth : 0) + 20)
         height: commandColumn.height + 10
@@ -3475,10 +3886,71 @@ FocusScope {
             }
         }
         Accessible.role: Accessible.StaticText
-        Accessible.name: qsTr("Command %1").arg(line) + (output !== "" ? ": " + output : "")
+        Accessible.name: (typed ? qsTr("Command %1").arg(line) : line) + (output !== "" ? ": " + output : "")
     }
 
-    // A prompt sent from the box (`sent`): drawn by a Repeater above Now while
+    // What the tool said on its way, between two of its cards: quiet lines on
+    // the feed itself, the last few, and a line that shows those before them.
+    component NotesPart: Column {
+        id: notesPart
+        objectName: "repliesNotes"
+        // The notes, view._noteBreak between them; "" for none.
+        property string notes
+        property bool open: false
+        readonly property var said: notes === "" ? [] : notes.split(view._noteBreak)
+        // As many as show of more: one more is shown rather than hidden behind
+        // a line as tall.
+        readonly property int least: 4
+        readonly property int hiddenCount: open || said.length <= least + 1 ? 0 : said.length - least
+        readonly property bool folds: said.length > least + 1
+        width: Math.min(parent ? parent.width : 0, view.readingColumn)
+        spacing: 5
+        function toggle() {
+            // Those above come into sight where the person looks, not the end.
+            if (!open) view.following = false
+            open = !open
+        }
+        Text {
+            objectName: "repliesNotesMore"
+            visible: notesPart.folds
+            x: view._textInset
+            text: notesPart.open ? qsTr("Show fewer notes") : qsTr("Show %1 earlier notes").arg(notesPart.hiddenCount)
+            textFormat: Text.PlainText
+            color: moreMouse.containsMouse ? view._nowText : view._dimColor
+            font.family: view.fontFamily
+            font.pointSize: view._size(0.84)
+            font.underline: moreMouse.containsMouse
+            Accessible.role: Accessible.Button
+            Accessible.name: text
+            Accessible.onPressAction: notesPart.toggle()
+            MouseArea {
+                id: moreMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: notesPart.toggle()
+            }
+        }
+        Repeater {
+            model: notesPart.said.length - notesPart.hiddenCount
+            delegate: Text {
+                required property int index
+                objectName: "repliesNote"
+                x: view._textInset
+                width: notesPart.width - 2 * view._textInset
+                text: notesPart.said[notesPart.hiddenCount + index] || ""
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                color: view._dimColor
+                font.family: view.fontFamily
+                font.pointSize: view._size(0.92)
+                Accessible.role: Accessible.StaticText
+                Accessible.name: text
+            }
+        }
+    }
+
+    // A prompt sent from the box (`prompts`): drawn by a Repeater above Now while
     // on its way, by one below it (`below`) while it waits in the queue.
     component SentCard: Item {
         id: sentCard
@@ -3493,7 +3965,7 @@ FocusScope {
             id: sentBubble
             mine: true
             label: qsTr("You")
-            text: sentCard.text
+            text: prompts.unnumbered(sentCard.text)
             queued: sentCard.queued
             when: sentCard.since
             fresh: true
@@ -3506,7 +3978,7 @@ FocusScope {
         anchors.left: inside.left
         anchors.right: inside.right
         anchors.top: inside.top
-        anchors.bottom: promptArea.top
+        anchors.bottom: handsFreeLine.top
         anchors.bottomMargin: 6
         clip: true
         contentWidth: width
@@ -3584,12 +4056,16 @@ FocusScope {
                     required property bool fresh
                     required property bool command
                     required property string output
+                    required property bool note
+                    // Whether it prints: its text then is what is printed of it.
+                    readonly property bool printing: view._printKey !== "" && !mine && !command
+                                                     && view._printKey === view.cardKeyOf(at, replyAt)
                     // The feed's width, which it and its card are laid out
                     // for; held a while after the pane moved, out of sight
                     // (view._holdOutOfSight).
                     property real laidFeed: view._feedWidth
                     width: laidFeed
-                    height: command ? commandCard.height : cardBubble.height
+                    height: note ? notesPart.height : command ? commandCard.height : cardBubble.height
                     visible: text !== ""
                     // A text only for a command: hidden, a reply's would still
                     // be laid out on its one line, at every width the feed takes.
@@ -3597,18 +4073,25 @@ FocusScope {
                         id: commandCard
                         visible: cardRow.command
                         line: cardRow.command ? cardRow.text : ""
-                        output: cardRow.output
+                        output: cardRow.command && view._printKey === view._outputKeyOf(cardRow.at)
+                                ? view._printShown : cardRow.output
+                    }
+                    NotesPart {
+                        id: notesPart
+                        visible: cardRow.note
+                        notes: cardRow.note ? cardRow.text : ""
                     }
                     Bubble {
                         id: cardBubble
-                        visible: !cardRow.command
+                        visible: !cardRow.command && !cardRow.note
                         feed: cardRow.laidFeed
                         mine: cardRow.mine
                         // A reply to something that came after the tool had
                         // answered, not to the prompt above.
                         label: cardRow.mine ? cardRow.sender
                                             : cardRow.woken ? qsTr("%1 · after a background event").arg(view.tool) : view.tool
-                        text: cardRow.text
+                        text: cardRow.note ? "" : cardRow.printing ? view._printShown : cardRow.text
+                        measured: cardRow.note ? "" : cardRow.text
                         fresh: cardRow.fresh
                         at: cardRow.at
                         replyAt: cardRow.replyAt
@@ -3620,7 +4103,7 @@ FocusScope {
 
             // Prompts sent, on their way to the tool.
             Repeater {
-                model: sent
+                model: prompts.model
                 delegate: SentCard { }
             }
 
@@ -3636,8 +4119,8 @@ FocusScope {
                 readonly property var options: view._cardShown ? view.question.options : []
                 readonly property bool ticks: ToolQuestion.ticks(question)
                 readonly property int writeIn: ToolQuestion.writeIn(question)
-                readonly property color words: view._readable(view._toolText, view._waitFill)
-                readonly property color dim: view._readable(view._dimColor, view._waitFill)
+                readonly property color words: view._waitText
+                readonly property color dim: view._waitDim
                 // Skip and Next where its hints name their keys; not while the
                 // box takes the words of the answer.
                 readonly property bool skips: view._skipKeys !== "" && !view._writingIn
@@ -3675,13 +4158,26 @@ FocusScope {
                         font.pointSize: view._size(0.96)
                         font.weight: view._strong
                     }
+                    // All of its words, out of sight: the height they have
+                    // from the start as they print.
+                    Text {
+                        id: questionWhole
+                        visible: false
+                        width: parent.width
+                        text: questionCard.question.text || ""
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        font.family: view.fontFamily
+                        font.pointSize: view.textSize
+                    }
                     // As the tool shows it over its list: its rows kept, a
                     // command's indent too.
                     Text {
                         objectName: "repliesQuestionText"
-                        visible: text !== ""
+                        visible: questionWhole.text !== ""
                         width: parent.width
-                        text: questionCard.question.text || ""
+                        height: questionWhole.height
+                        text: view._printKey === "question" ? view._printShown : questionWhole.text
                         textFormat: Text.PlainText
                         wrapMode: Text.Wrap
                         color: questionCard.words
@@ -3813,8 +4309,8 @@ FocusScope {
                             objectName: "repliesQuestionSkip"
                             visible: questionCard.skips
                             enabled: !view.answering
-                            label: ToolQuestion.skipWord(questionCard.question)
-                                   + (view._skipKeys === "\x1d" ? " (\u2303])" : " (esc)")
+                            // Escape skips it here, whatever key the tool takes.
+                            label: ToolQuestion.skipWord(questionCard.question) + " (esc)"
                             onActivated: view.skipQuestion()
                         }
                         NoticeButton {
@@ -3907,7 +4403,7 @@ FocusScope {
                 readonly property bool ticking: nowClock.running
                 // The spinner, as tall as about the line's letters.
                 readonly property int spin: Math.max(11, Math.round(view._size(0.96) * 0.75))
-                visible: view.nowShown && !questionCard.visible
+                visible: view.nowShown && (view._nowDue || view.paused) && !questionCard.visible
                 width: Math.min(view.readingColumn, nowRow.implicitWidth + 22)
                 height: nowRow.height + 12
                 radius: 9
@@ -3984,19 +4480,30 @@ FocusScope {
                             font.pointSize: view._size(0.96)
                             font.weight: view._strong
                         }
+                        // All of its words, out of sight: the size the line
+                        // has from the start as they print.
                         Text {
+                            id: nowWhole
+                            visible: false
                             readonly property real room: view.readingColumn - 22 - nowLine.spin - 8 - nowHead.implicitWidth - 4
                                                          - (nowElapsed.visible ? nowElapsed.implicitWidth + nowWords.spacing : 0)
                             width: Math.min(implicitWidth, room)
                             text: view.paused ? view._pausedWords : view._nowWords
                             textFormat: Text.PlainText
                             wrapMode: Text.Wrap
-                            maximumLineCount: 3
-                            elide: Text.ElideRight
-                            color: view.paused ? view._waitColor : view._nowText
                             font.family: view.fontFamily
                             font.pointSize: view._size(0.96)
                             onTextChanged: if (nowLine.visible && view._moves()) nowChange.restart()
+                        }
+                        Text {
+                            objectName: "repliesNowWords"
+                            width: nowWhole.width
+                            height: nowWhole.height
+                            text: view._printKey === "now" ? view._printShown : nowWhole.text
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            color: view.paused ? view._waitColor : view._nowText
+                            font: nowWhole.font
                         }
                         // As a card's time is, on the first line's
                         // baseline, set off from words that may end in a
@@ -4038,31 +4545,37 @@ FocusScope {
                 border.color: Qt.rgba(view._dimColor.r, view._dimColor.g, view._dimColor.b, 0.2)
                 Accessible.role: Accessible.StaticText
                 Accessible.name: text
-                Text {
+                Column {
                     id: waitingText
                     x: 11
                     y: 6
-                    width: Math.min(implicitWidth, view.readingColumn - 22)
-                    text: waitingLine.text
-                    textFormat: Text.PlainText
-                    elide: Text.ElideRight
-                    color: view._dimColor
-                    font.family: view.fontFamily
-                    font.pointSize: view._size(0.96)
+                    Repeater {
+                        model: waitingLine.text.split("\n")
+                        Text {
+                            required property string modelData
+                            width: Math.min(implicitWidth, view.readingColumn - 22)
+                            text: modelData
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            color: view._dimColor
+                            font.family: view.fontFamily
+                            font.pointSize: view._size(0.96)
+                        }
+                    }
                 }
             }
 
             // Prompts sent that wait in the tool's queue, after the turn it
             // works on.
             Repeater {
-                model: sent
+                model: prompts.model
                 delegate: SentCard { below: true }
             }
 
             Rectangle {
                 objectName: "repliesEmpty"
                 readonly property string text: emptyText.text
-                visible: turns.count === 0 && sent.count === 0 && !view.nowShown
+                visible: turns.count === 0 && prompts.model.count === 0 && !view.nowShown
                 width: emptyText.implicitWidth + 18
                 height: emptyText.implicitHeight + 6
                 radius: 7
@@ -4208,7 +4721,7 @@ FocusScope {
         z: 2
         anchors.left: promptArea.left
         anchors.right: promptArea.right
-        anchors.bottom: promptArea.top
+        anchors.bottom: handsFreeLine.top
         anchors.bottomMargin: 6
         readonly property real rowHeight: slashMeasure.implicitHeight + 10
         height: Math.min(7, view.slashMatches.length) * rowHeight + 8
@@ -4430,7 +4943,12 @@ FocusScope {
         /// Its symbol's color while not `on`.
         property color symbolColor: view._dimColor
         property string tip: ""
+        /// Its words come over it; not for one with its own beside it.
+        property bool tipOver: true
         signal activated()
+        /// It has a menu, which a press held or a right click asks for.
+        property bool hasMenu: false
+        signal menuWanted()
         readonly property bool hovered: buttonMouse.containsMouse
         width: height
         height: sendButton.height
@@ -4456,12 +4974,27 @@ FocusScope {
             anchors.fill: parent
             hoverEnabled: true
             enabled: boxButton.enabled
+            acceptedButtons: boxButton.hasMenu ? Qt.LeftButton | Qt.RightButton : Qt.LeftButton
             cursorShape: Qt.PointingHandCursor
             onClicked: boxButton.activated()
+            onPressed: function(mouse) { if (mouse.button === Qt.RightButton) _askMenu() }
+            // Not taken by a button with no menu, which is clicked as it is
+            // let go.
+            onPressAndHold: function(mouse) {
+                mouse.accepted = boxButton.hasMenu
+                if (boxButton.hasMenu) _askMenu()
+            }
+            function _askMenu() {
+                boxButton.menuWanted()
+                view._letGo(buttonMouse)
+            }
         }
-        ToolTip.visible: buttonMouse.containsMouse && tip !== ""
-        ToolTip.delay: 600
-        ToolTip.text: tip
+        StyledToolTip {
+            objectName: boxButton.tipOver ? "repliesToolTip" : ""
+            visible: boxButton.tipOver && buttonMouse.containsMouse && boxButton.tip !== ""
+            delay: 600
+            text: boxButton.tip
+        }
         Accessible.role: Accessible.Button
         Accessible.onPressAction: if (enabled) activated()
     }
@@ -4515,6 +5048,136 @@ FocusScope {
         TextHover {}
     }
 
+    // A part of a card's text drawn on a panel of its own, its tools over it
+    // (PartHead): a diagram (DiagramPart) or a table (TablePart). Copy gives
+    // the picture of it shown; where it is drawn in tones of the text,
+    // Color too, on or off: on, it shows as a pane of Cupertino Color
+    // does.
+    component ColorPart: Item {
+        id: colorPart
+        /// Its card (a Bubble), and its name among what says "Copied"
+        /// (view.copiedCard); "" for none.
+        property Item owner: null
+        property string copyKey: ""
+        property real room: 0
+        // Its picture or its text copied, by Copy or the card's menu.
+        readonly property bool copied: copyKey !== "" && view.copiedCard === copyKey
+        /// Its name among the pane's parts shown in color (view._colorParts):
+        /// its card's pin key and its place in the card; "" in a prompt sent
+        /// whose turn is not read yet, which keeps its choice itself.
+        property string colorKey: ""
+        property bool _ownColor: false
+        /// Color on: kept with the pane for as long as the
+        /// app runs, through a change of profile too.
+        readonly property bool colorChosen: colorKey !== "" ? view._colorParts[colorKey] === true : _ownColor
+        function chooseColor(on) {
+            if (colorKey !== "") view.showInColor(colorKey, on)
+            else _ownColor = on
+        }
+        /// Color offered: where it is drawn in tones of the text
+        /// (view._diagramsMono); a profile of colors draws it in color.
+        readonly property bool offersColor: view._partsOfferColor
+        // Shown in Cupertino Color's (view._colorLook), which its panel takes
+        // on too, not in the pane's own.
+        property bool _shownColor: false
+        readonly property var _look: _shownColor ? view._colorLook : null
+        readonly property bool _mine: !!owner && owner.mine
+        function _textIn(look) { return look ? (_mine ? look.mineText : look.toolText) : (_mine ? view._mineText : view._toolText) }
+        function _cardIn(look) { return look ? (_mine ? look.mineCard : look.toolCard) : (_mine ? view._mineCard : view._toolCard) }
+        readonly property color textColor: _textIn(_look)
+        readonly property color _cardColor: _cardIn(_look)
+        readonly property color panelColor: Utils.mix(_cardColor, textColor, 0.08 * (_look ? 1 : view._spread))
+        readonly property color ruleColor: Utils.mix(_cardColor, textColor, 0.45)
+        readonly property color labelColor: _look ? (_mine ? _look.mineDim : _look.toolDim) : (_mine ? view._mineDim : view._dimColor)
+        readonly property color symbolColor: _look ? _look.toolDim : view._dimColor
+        readonly property color accentColor: _look ? _look.accent : view._boxFocusEdge
+        /// A head button's fill: chosen, under the pointer, or none.
+        function fillOf(chosen, hovered) {
+            return chosen ? Qt.rgba(textColor.r, textColor.g, textColor.b, 0.16)
+                 : hovered ? Qt.rgba(textColor.r, textColor.g, textColor.b, 0.1) : "transparent"
+        }
+    }
+
+    // What is over a part of a card's text (`part`, a ColorPart): its label,
+    // "Copied" while it says so, Color, on or off, where it is offered, and
+    // Copy. Its items' names in the tests start with `named`.
+    component PartHead: Item {
+        id: partHead
+        property ColorPart part: null
+        property string label: ""
+        property string named: ""
+        property bool copyEnabled: true
+        property string copyTip: qsTr("Copy")
+        /// Copy has a menu, for a press held.
+        property bool copyHasMenu: false
+        signal copyWanted()
+        signal menuWanted()
+        height: headCopy.height
+        Text {
+            id: headLabel
+            objectName: partHead.named + "Label"
+            x: view._codePadX
+            anchors.verticalCenter: parent.verticalCenter
+            width: Math.max(0, (headCopied.visible ? headCopied.x : headTools.x) - x - view._codeLabelGap)
+            text: partHead.label
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            color: partHead.part.labelColor
+            font.family: view.codeFontFamily
+            font.pointSize: view._codeLabelSize
+        }
+        Text {
+            id: headCopied
+            objectName: partHead.named + "Copied"
+            anchors.right: headTools.left
+            anchors.rightMargin: view._codeCopiedGap
+            anchors.verticalCenter: headTools.verticalCenter
+            visible: partHead.part.copied
+            opacity: headCopy.symbolOpacity
+            text: qsTr("Copied")
+            textFormat: Text.PlainText
+            color: headCopy.tint
+            font: headLabel.font
+        }
+        Row {
+            id: headTools
+            x: parent.width - width
+            spacing: view._partToolsGap
+            BoxButton {
+                objectName: partHead.named + "Color"
+                visible: partHead.part.offersColor
+                height: view._codeCopySize
+                symbol: "paintpalette"
+                on: partHead.part.colorChosen
+                tint: partHead.part.accentColor
+                symbolColor: partHead.part.symbolColor
+                color: partHead.part.fillOf(on, hovered)
+                tip: qsTr("Color")
+                Accessible.name: tip
+                Accessible.checkable: true
+                Accessible.checked: on
+                onActivated: partHead.part.chooseColor(!on)
+            }
+            BoxButton {
+                id: headCopy
+                objectName: partHead.named + "Copy"
+                height: view._codeCopySize
+                symbol: partHead.part.copied ? "checkmark" : "doc.on.doc"
+                on: partHead.part.copied
+                enabled: partHead.copyEnabled
+                hasMenu: partHead.copyHasMenu
+                tint: partHead.part.accentColor
+                symbolColor: partHead.part.symbolColor
+                color: partHead.part.fillOf(false, hovered && enabled)
+                symbolOpacity: view._copyFading !== "" && view._copyFading === partHead.part.copyKey ? view._copyShown : 1
+                tip: partHead.copyTip
+                Accessible.name: partHead.part.copied ? qsTr("Copied") : tip
+                onActivated: partHead.copyWanted()
+                onMenuWanted: partHead.menuWanted()
+            }
+        }
+    }
+
     // A table in a card's text (MarkdownTable.parts), drawn as a grid in the
     // card's colors, as a terminal draws one in box-drawing lines: thin
     // rules in a tone of the text's color, the header bold on a faint fill,
@@ -4526,24 +5189,42 @@ FocusScope {
     // under it. Only sideways: the wheel and a trackpad's scroll up or down
     // go on to the feed, a Flickable taking none along an axis it does not
     // flick (QQuickFlickable::wheelEvent); and a drag picks a cell's text
-    // rather than moving it (acceptedButtons).
-    component TablePart: Flickable {
+    // rather than moving it (acceptedButtons). Its tools over it (PartHead);
+    // Copy's menu, for a press held on it, and the card's have its text for other
+    // apps too. In color, its header is on a fill of the terminal's blue,
+    // every other row on a faint one, and its numbers in the yellow.
+    component TablePart: ColorPart {
         id: tablePart
         objectName: "repliesTable"
         property var table: null
         // Its columns' widths (Bubble._sizes, MarkdownTable.measure).
         property var size: null
-        // Its card (a Bubble).
-        property Item owner: null
-        property real room: 0
         readonly property int columns: table ? table.head.length : 0
         readonly property int rowCount: table ? table.rows.length + 1 : 0
         readonly property var fit: size ? MarkdownTable.fit(size, room) : { widths: [], width: 0, scrolls: false }
         readonly property real padX: view._cellPadX
         readonly property real padY: view._cellPadY
-        readonly property color textColor: owner && owner.mine ? view._mineText : view._toolText
-        readonly property color ruleColor: Utils.mix(owner && owner.mine ? view._mineCard : view._toolCard, textColor, 0.45)
+        readonly property alias flick: tableFlick
         readonly property alias sideBar: sideBar
+        _shownColor: colorChosen && offersColor
+        // The terminal's colors it is drawn in, none for tones of its text.
+        readonly property var _hues: diagrams.palette(_look ? _look.terminalColors : view._drawnTerminalColors)
+        readonly property bool _hued: _hues.length > 4
+        readonly property color headColor: _hued ? Utils.mix(_cardColor, _hues[4], 0.24) : panelColor
+        readonly property color headTextColor: _hued ? view._readable(_hues[4], headColor, !!_look) : textColor
+        readonly property color bandColor: Utils.mix(_cardColor, textColor, 0.07)
+        readonly property color figureColor: _hued ? view._readable(_hues[3], bandColor, !!_look) : textColor
+        readonly property var _richColors: _hued ? { fill: String(Utils.mix(_cardColor, textColor, 0.14)),
+                                                     em: String(Utils.mix(textColor, _cardColor, 0.25)),
+                                                     link: String(view._readable(_hues[4], bandColor, !!_look)) } : null
+        /// Copied as a picture once it is there (view.copyGrab), whole where
+        /// it is scrolled too; as a list; as a table (MarkdownTable).
+        readonly property bool pictured: grid.width > 0 && grid.height > 0
+        function copyImage() { view.copyGrab(owner, grid, copyKey, _shownColor) }
+        function copyList() { view.copyCode(owner, MarkdownTable.listed(table, _mine), copyKey) }
+        function copyTable() {
+            view.copyHtml(owner, MarkdownTable.html(table, _mine), MarkdownTable.listed(table, _mine), copyKey)
+        }
         /// Where the rule after column `column` stands.
         function _ruleAt(column) {
             var x = 1
@@ -4551,120 +5232,157 @@ FocusScope {
             return x - 1
         }
         width: Math.min(fit.width, room)
-        height: grid.height + (fit.scrolls ? sideBar.height + 3 : 0)
-        contentWidth: grid.width
-        contentHeight: height
-        flickableDirection: Flickable.HorizontalFlick
-        boundsBehavior: Flickable.StopAtBounds
-        acceptedButtons: Qt.NoButton
-        interactive: fit.scrolls
-        clip: fit.scrolls
-        ScrollBar.horizontal: ScrollBar {
-            id: sideBar
-            policy: tablePart.fit.scrolls ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
-            contentItem: Rectangle {
-                implicitHeight: 6
-                radius: 3
-                color: view._scrollColor
-            }
-        }
-        Item {
-            id: grid
-            width: tablePart.fit.width
-            height: rows.height + 2
-            Rectangle {
-                objectName: "repliesTableBox"
-                anchors.fill: parent
-                color: "transparent"
-                border.width: 1
-                border.color: tablePart.ruleColor
-            }
-            Column {
-                id: rows
+        height: tablePanel.height
+        Rectangle {
+            id: tablePanel
+            width: parent.width
+            height: tableFlick.y + tableFlick.height
+            color: tablePart._cardColor
+            border.width: 1
+            border.color: tablePart.ruleColor
+            PartHead {
+                id: tableHead
                 x: 1
                 y: 1
-                Repeater {
-                    model: tablePart.rowCount
-                    delegate: Column {
-                        id: tableRow
-                        required property int index
-                        readonly property var cells: index === 0 ? tablePart.table.head : tablePart.table.rows[index - 1]
-                        Item {
-                            width: grid.width - 2
-                            height: cellsRow.height
-                            Rectangle {
-                                objectName: "repliesTableHead"
-                                visible: tableRow.index === 0
-                                anchors.fill: parent
-                                color: Utils.mix(tablePart.owner && tablePart.owner.mine ? view._mineCard : view._toolCard,
-                                                 tablePart.textColor, 0.08)
-                            }
-                            Row {
-                                id: cellsRow
-                                spacing: 1
-                                Repeater {
-                                    model: tablePart.columns
-                                    delegate: Item {
-                                        id: cellBox
-                                        required property int index
-                                        width: tablePart.fit.widths[index] || 0
-                                        height: cellText.height + 2 * tablePart.padY
-                                        TextEdit {
-                                            id: cellText
-                                            objectName: "repliesCell"
-                                            readonly property int row: tableRow.index
-                                            readonly property int column: cellBox.index
-                                            readonly property string align: tablePart.table.aligns[cellBox.index]
-                                            readonly property string written: tableRow.cells[cellBox.index]
-                                            // A reply's in its styles, as its text is (_richOf).
-                                            readonly property string _rich: tablePart.owner && !tablePart.owner.mine
-                                                                            ? view._richOf(written, false, true) : ""
-                                            x: tablePart.padX
-                                            y: tablePart.padY
-                                            width: parent.width - 2 * tablePart.padX
-                                            text: _rich !== "" ? _rich : written
-                                            textFormat: _rich !== "" ? TextEdit.RichText : TextEdit.PlainText
-                                            wrapMode: TextEdit.Wrap
-                                            horizontalAlignment: align === "right" ? TextEdit.AlignRight
-                                                                 : align === "center" ? TextEdit.AlignHCenter : TextEdit.AlignLeft
-                                            readOnly: true
-                                            selectByMouse: true
-                                            color: tablePart.textColor
-                                            selectionColor: view._selection
-                                            selectedTextColor: view._selectedText
-                                            font.family: view.fontFamily
-                                            font.pointSize: view.textSize
-                                            font.weight: tableRow.index === 0 ? view._strong : Font.Normal
-                                            onSelectedTextChanged: if (tablePart.owner) tablePart.owner._picked(cellText)
-                                            TextTap { owner: tablePart.owner }
-                                            TextHover {}
+                width: parent.width - 2
+                part: tablePart
+                label: view._tableLabel
+                named: "repliesTable"
+                copyEnabled: tablePart.pictured
+                copyTip: qsTr("Copy (hold for text)")
+                copyHasMenu: true
+                onCopyWanted: tablePart.copyImage()
+                onMenuWanted: {
+                    var at = mapToItem(view, width, height)
+                    view.openCardMenu(tablePart.owner, at.x - height / 2, at.y, true)
+                }
+            }
+            Flickable {
+                id: tableFlick
+                y: tableHead.y + tableHead.height
+                width: parent.width
+                height: grid.height + (tablePart.fit.scrolls ? sideBar.height + 3 : 0)
+                contentWidth: grid.width
+                contentHeight: height
+                flickableDirection: Flickable.HorizontalFlick
+                boundsBehavior: Flickable.StopAtBounds
+                acceptedButtons: Qt.NoButton
+                interactive: tablePart.fit.scrolls
+                clip: tablePart.fit.scrolls
+                ScrollBar.horizontal: ScrollBar {
+                    id: sideBar
+                    policy: tablePart.fit.scrolls ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+                    contentItem: Rectangle {
+                        implicitHeight: 6
+                        radius: 3
+                        color: view._scrollColor
+                    }
+                }
+                Item {
+                    id: grid
+                    width: tablePart.fit.width
+                    height: rows.height + 2
+                    Rectangle {
+                        objectName: "repliesTableBox"
+                        anchors.fill: parent
+                        color: tablePart._cardColor
+                        border.width: 1
+                        border.color: tablePart.ruleColor
+                    }
+                    Column {
+                        id: rows
+                        x: 1
+                        y: 1
+                        Repeater {
+                            model: tablePart.rowCount
+                            delegate: Column {
+                                id: tableRow
+                                required property int index
+                                readonly property var cells: index === 0 ? tablePart.table.head : tablePart.table.rows[index - 1]
+                                Item {
+                                    width: grid.width - 2
+                                    height: cellsRow.height
+                                    Rectangle {
+                                        objectName: "repliesTableHead"
+                                        visible: tableRow.index === 0 || tablePart._hued && tableRow.index % 2 === 0
+                                        anchors.fill: parent
+                                        color: tableRow.index === 0 ? tablePart.headColor : tablePart.bandColor
+                                    }
+                                    Row {
+                                        id: cellsRow
+                                        spacing: 1
+                                        Repeater {
+                                            model: tablePart.columns
+                                            delegate: Item {
+                                                id: cellBox
+                                                required property int index
+                                                width: tablePart.fit.widths[index] || 0
+                                                height: cellText.height + 2 * tablePart.padY
+                                                TextEdit {
+                                                    id: cellText
+                                                    objectName: "repliesCell"
+                                                    readonly property int row: tableRow.index
+                                                    readonly property int column: cellBox.index
+                                                    readonly property string align: tablePart.table.aligns[cellBox.index]
+                                                    readonly property string written: tableRow.cells[cellBox.index]
+                                                    // A reply's in its styles, as its text is (_richOf).
+                                                    readonly property string _rich: tablePart.owner && !tablePart.owner.mine
+                                                                                    ? view._richOf(written, false, true, tablePart._richColors) : ""
+                                                    x: tablePart.padX
+                                                    y: tablePart.padY
+                                                    width: parent.width - 2 * tablePart.padX
+                                                    text: _rich !== "" ? _rich : written
+                                                    textFormat: _rich !== "" ? TextEdit.RichText : TextEdit.PlainText
+                                                    wrapMode: TextEdit.Wrap
+                                                    horizontalAlignment: align === "right" ? TextEdit.AlignRight
+                                                                         : align === "center" ? TextEdit.AlignHCenter : TextEdit.AlignLeft
+                                                    readOnly: true
+                                                    selectByMouse: true
+                                                    color: row === 0 ? tablePart.headTextColor
+                                                           : MarkdownTable.isFigure(written) ? tablePart.figureColor : tablePart.textColor
+                                                    selectionColor: view._selection
+                                                    selectedTextColor: view._selectedText
+                                                    font.family: view.fontFamily
+                                                    font.pointSize: view.textSize
+                                                    font.weight: tableRow.index === 0 ? view._strong : Font.Normal
+                                                    onSelectedTextChanged: if (tablePart.owner) tablePart.owner._picked(cellText)
+                                                    TextTap { owner: tablePart.owner }
+                                                    TextHover {}
+                                                }
+                                            }
                                         }
                                     }
                                 }
+                                Rectangle {
+                                    objectName: "repliesTableRule"
+                                    visible: tableRow.index < tablePart.rowCount - 1
+                                    width: grid.width - 2
+                                    height: 1
+                                    color: tablePart.ruleColor
+                                }
                             }
                         }
-                        Rectangle {
+                    }
+                    Repeater {
+                        model: Math.max(0, tablePart.columns - 1)
+                        delegate: Rectangle {
+                            required property int index
                             objectName: "repliesTableRule"
-                            visible: tableRow.index < tablePart.rowCount - 1
-                            width: grid.width - 2
-                            height: 1
+                            x: tablePart._ruleAt(index)
+                            y: 1
+                            width: 1
+                            height: grid.height - 2
                             color: tablePart.ruleColor
                         }
                     }
                 }
             }
-            Repeater {
-                model: Math.max(0, tablePart.columns - 1)
-                delegate: Rectangle {
-                    required property int index
-                    objectName: "repliesTableRule"
-                    x: tablePart._ruleAt(index)
-                    y: 1
-                    width: 1
-                    height: grid.height - 2
-                    color: tablePart.ruleColor
-                }
-            }
+        }
+        // As a diagram in color through the terminal's shaders (OwnColors).
+        Loader {
+            anchors.fill: tablePanel
+            active: tablePart._shownColor && view._tube
+            sourceComponent: OwnColors { of: tablePanel }
         }
     }
 
@@ -4703,7 +5421,7 @@ FocusScope {
         width: Math.min(natural, room)
         height: codeHead.height + codeFlick.height + 2
         radius: 6
-        color: Utils.mix(_cardColor, textColor, 0.08)
+        color: Utils.mix(_cardColor, textColor, 0.08 * view._spread)
         border.width: 1
         border.color: Utils.mix(_cardColor, textColor, 0.45)
         Item {
@@ -4783,7 +5501,7 @@ FocusScope {
             textColor: codePart.textColor
             backColor: codePart.color
             styled: !view._bitmap
-            terminalColors: view._terminalColors
+            terminalColors: view._drawnTerminalColors
         }
         Rectangle {
             visible: !codePart.headed && codePart.scrolls
@@ -4824,81 +5542,40 @@ FocusScope {
 
     // A ```mermaid block (MarkdownTable.parts) drawn as its diagram by the
     // app's one renderer (diagrams, MermaidRenderer): a picture of it on a
-    // code block's panel, in the card's text color, its language and Copy
-    // over it as CodePart has them, Copy giving the picture shown (its source
-    // from the card's menu); where it is drawn in tones of the text, Default
-    // and Color too, Color showing it as a pane of Cupertino Color does. As
-    // wide as the diagram within `room`, made smaller past it. Until it has been drawn,
-    // and for good where mermaid cannot read it, or it is too long or takes
+    // code block's panel, in the card's text color, its language and its
+    // tools over it (PartHead), its source copied from the card's menu. As
+    // wide as the diagram within `room`, made smaller past it. Until it has
+    // been drawn, and for good where mermaid cannot read it, or it is too long or takes
     // too long, the block as code (CodePart), `size` a code block's then. A
     // drawing in other colors or at another text size is asked for as they
     // change, the one there shown until it comes. The picture is asked for,
     // and held, only near the feed's sight: every card of the feed is there,
     // and a picture can take some MB.
-    component DiagramPart: Item {
+    component DiagramPart: ColorPart {
         id: diagramPart
         /// { code, lang } (MarkdownTable.parts).
         property var block: null
         /// Its Bubble._sizes': { diagram, width, natural, height } once drawn,
         /// a code block's before.
         property var size: null
-        /// Its card (a Bubble), and its name among what says "Copied"
-        /// (view.copiedCard); "" for none.
-        property Item owner: null
-        property string copyKey: ""
-        property real room: 0
         readonly property bool drawn: !!size && size.diagram === true
         readonly property string source: block ? block.code : ""
-        // Its picture or its source copied, by Copy or the card's menu.
-        readonly property bool copied: copyKey !== "" && view.copiedCard === copyKey
         /// Its picture shown, which Copy copies.
         readonly property bool pictured: drawn && diagramPicture.status === Image.Ready
         function copyImage() {
-            if (pictured) view.copyImage(owner, String(diagramPicture.source), copyKey)
+            if (pictured) view.copyImage(owner, String(diagramPicture.source), copyKey, _shownColor)
         }
         function copyCode() { view.copyCode(owner, source, copyKey) }
-        /// Its name among the pane's diagrams shown in color
-        /// (view._colorDiagrams): its card's pin key and its place in the
-        /// card; "" in a prompt sent whose turn is not read yet, which keeps
-        /// its choice itself.
-        property string colorKey: ""
-        property bool _ownColor: false
-        /// Color chosen, not Default: kept with the pane for as long as the
-        /// app runs, through a change of profile too.
-        readonly property bool colorChosen: colorKey !== "" ? view._colorDiagrams[colorKey] === true : _ownColor
-        function chooseColor(on) {
-            if (colorKey !== "") view.showDiagramInColor(colorKey, on)
-            else _ownColor = on
-        }
-        /// Default and Color offered: where it is drawn in tones of the text
-        /// (view._diagramsMono); a profile of colors draws it in color.
-        readonly property bool offersColor: view._diagramsOfferColor
         // What it is asked for in (_ask): Cupertino Color's where Color is
-        // chosen and offered (view._colorLook), null for the pane's own. And
-        // what the picture shown was asked for in, which the panel round it
-        // takes on as that picture comes, not before.
+        // chosen and offered (view._colorLook), null for the pane's own. What
+        // the picture shown was asked for in (_shownColor), the panel round
+        // it takes on as that picture comes, not before.
         readonly property var _askLook: colorChosen && offersColor ? view._colorLook : null
-        property bool _shownColor: false
-        readonly property var _look: _shownColor ? view._colorLook : null
-        readonly property bool _mine: !!owner && owner.mine
-        function _textIn(look) { return look ? (_mine ? look.mineText : look.toolText) : (_mine ? view._mineText : view._toolText) }
-        function _cardIn(look) { return look ? (_mine ? look.mineCard : look.toolCard) : (_mine ? view._mineCard : view._toolCard) }
-        readonly property color textColor: _textIn(_look)
-        readonly property color _cardColor: _cardIn(_look)
-        readonly property color panelColor: Utils.mix(_cardColor, textColor, 0.08)
-        readonly property color labelColor: _look ? (_mine ? _look.mineDim : _look.toolDim) : (_mine ? view._mineDim : view._dimColor)
-        readonly property color symbolColor: _look ? _look.toolDim : view._dimColor
-        readonly property color accentColor: _look ? _look.accent : view._boxFocusEdge
-        /// A head button's fill: chosen, under the pointer, or none.
-        function fillOf(chosen, hovered) {
-            return chosen ? Qt.rgba(textColor.r, textColor.g, textColor.b, 0.16)
-                 : hovered ? Qt.rgba(textColor.r, textColor.g, textColor.b, 0.1) : "transparent"
-        }
         readonly property color askedText: _textIn(_askLook)
-        readonly property color askedPanel: Utils.mix(_cardIn(_askLook), askedText, 0.08)
+        readonly property color askedPanel: Utils.mix(_cardIn(_askLook), askedText, 0.08 * (_askLook ? 1 : view._spread))
         // Its shapes in the terminal's colors, where it has them, as a code
         // block's tokens.
-        readonly property var askedColors: _askLook ? _askLook.terminalColors : view._terminalColors
+        readonly property var askedColors: _askLook ? _askLook.terminalColors : view._drawnTerminalColors
         // Within a view's height of the feed's sight, by its card's row in
         // the feed's column.
         readonly property Item _row: owner ? owner.parent : null
@@ -4969,104 +5646,17 @@ FocusScope {
             radius: 6
             color: diagramPart.panelColor
             border.width: 1
-            border.color: Utils.mix(diagramPart._cardColor, diagramPart.textColor, 0.45)
-            Item {
+            border.color: diagramPart.ruleColor
+            PartHead {
                 id: diagramHead
                 x: 1
                 y: 1
                 width: parent.width - 2
-                height: diagramCopy.height
-                Text {
-                    id: diagramLang
-                    objectName: "repliesDiagramLabel"
-                    x: view._codePadX
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: Math.max(0, (diagramCopied.visible ? diagramCopied.x : diagramTools.x) - x - view._codeLabelGap)
-                    text: diagramPart.block ? diagramPart.block.lang : ""
-                    textFormat: Text.PlainText
-                    elide: Text.ElideRight
-                    color: diagramPart.labelColor
-                    font.family: view.codeFontFamily
-                    font.pointSize: view._codeLabelSize
-                }
-                Text {
-                    id: diagramCopied
-                    objectName: "repliesDiagramCopied"
-                    anchors.right: diagramTools.left
-                    anchors.rightMargin: view._codeCopiedGap
-                    anchors.verticalCenter: diagramTools.verticalCenter
-                    visible: diagramPart.copied
-                    opacity: diagramCopy.symbolOpacity
-                    text: qsTr("Copied")
-                    textFormat: Text.PlainText
-                    color: diagramCopy.tint
-                    font: diagramLang.font
-                }
-                Row {
-                    id: diagramTools
-                    x: parent.width - width
-                    spacing: view._diagramToolsGap
-                    // Default and Color, the one chosen filled, as the
-                    // segments of a control; its edge over them.
-                    Item {
-                        visible: diagramPart.offersColor
-                        width: diagramDefault.width + diagramColor.width
-                        height: diagramCopy.height
-                        BoxButton {
-                            id: diagramDefault
-                            objectName: "repliesDiagramDefault"
-                            height: parent.height
-                            symbol: "circle.lefthalf.filled"
-                            on: !diagramPart.colorChosen
-                            tint: diagramPart.accentColor
-                            symbolColor: diagramPart.symbolColor
-                            color: diagramPart.fillOf(on, hovered)
-                            tip: qsTr("Default")
-                            Accessible.name: tip
-                            Accessible.checkable: true
-                            Accessible.checked: on
-                            onActivated: diagramPart.chooseColor(false)
-                        }
-                        BoxButton {
-                            id: diagramColor
-                            objectName: "repliesDiagramColor"
-                            x: diagramDefault.width
-                            height: parent.height
-                            symbol: "paintpalette"
-                            on: diagramPart.colorChosen
-                            tint: diagramPart.accentColor
-                            symbolColor: diagramPart.symbolColor
-                            color: diagramPart.fillOf(on, hovered)
-                            tip: qsTr("Color")
-                            Accessible.name: tip
-                            Accessible.checkable: true
-                            Accessible.checked: on
-                            onActivated: diagramPart.chooseColor(true)
-                        }
-                        Rectangle {
-                            anchors.fill: parent
-                            radius: 7
-                            color: "transparent"
-                            border.width: 1
-                            border.color: Utils.mix(diagramPart.panelColor, diagramPart.textColor, 0.3)
-                        }
-                    }
-                    BoxButton {
-                        id: diagramCopy
-                        objectName: "repliesDiagramCopy"
-                        height: view._codeCopySize
-                        symbol: diagramPart.copied ? "checkmark" : "doc.on.doc"
-                        on: diagramPart.copied
-                        enabled: diagramPart.pictured
-                        tint: diagramPart.accentColor
-                        symbolColor: diagramPart.symbolColor
-                        color: diagramPart.fillOf(false, hovered && enabled)
-                        symbolOpacity: view._copyFading !== "" && view._copyFading === diagramPart.copyKey ? view._copyShown : 1
-                        tip: qsTr("Copy")
-                        Accessible.name: diagramPart.copied ? qsTr("Copied") : tip
-                        onActivated: diagramPart.copyImage()
-                    }
-                }
+                part: diagramPart
+                label: diagramPart.block ? diagramPart.block.lang : ""
+                named: "repliesDiagram"
+                copyEnabled: diagramPart.pictured
+                onCopyWanted: diagramPart.copyImage()
             }
             Image {
                 id: diagramPicture
@@ -5093,6 +5683,13 @@ FocusScope {
                     onTapped: view.selectCard(diagramPart.owner)
                 }
             }
+        }
+        // In color through the terminal's shaders, which draw the rest in
+        // the profile's two: the panel again, over itself, marked for them.
+        Loader {
+            anchors.fill: diagramPanel
+            active: diagramPart.drawn && diagramPart._shownColor && view._tube
+            sourceComponent: OwnColors { of: diagramPanel }
         }
     }
 
@@ -5122,7 +5719,7 @@ FocusScope {
         property real toolsRight: parent ? parent.width - x : width
         // Its words beside it (sideTip), not over it as a box's button has
         // them: the tools stand in a column, where over one is on the next.
-        ToolTip.visible: false
+        tipOver: false
         // Right of it, level with it, past the tools beside it (cardTools'
         // second column, or the rest of their row inside the card), so they
         // cover none of them; left of them where the view has no room for
@@ -5130,7 +5727,7 @@ FocusScope {
         // are not pushed onto it by the window's edge (the popup's margins)
         // either. The side is settled as they open, the tools where they
         // then are: they open a moment after the pointer stops on one.
-        ToolTip {
+        StyledToolTip {
             id: sideTip
             objectName: "repliesToolTip"
             readonly property real gap: 6
@@ -5148,27 +5745,6 @@ FocusScope {
                 var pastLeft = margins - cardTool.mapToItem(view, toolsLeft - gap - implicitWidth, 0).x
                 onLeft = cardTool.tipLeft ? !(pastLeft > 0 && pastRight < pastLeft) : pastRight > 0 && pastLeft < pastRight
             }
-            // Fusion's, on the view's own color: they stand on the card's
-            // time or its text, which its see-through fill (the palette's
-            // tool tip base, a quarter of white in the dark) let show through
-            // their words. Over the view's color they look as they did.
-            background: Rectangle {
-                color: view._viewColor
-                Rectangle {
-                    anchors.fill: parent
-                    color: sideTip.palette.toolTipBase
-                    border.color: sideTip.palette.toolTipText
-                }
-                Rectangle {
-                    z: -1
-                    x: 1
-                    y: 1
-                    width: parent.width
-                    height: parent.height
-                    color: sideTip.palette.shadow
-                    opacity: 0.5
-                }
-            }
         }
     }
 
@@ -5182,7 +5758,7 @@ FocusScope {
         z: 2
         anchors.left: promptArea.left
         anchors.right: promptArea.right
-        anchors.bottom: promptArea.top
+        anchors.bottom: handsFreeLine.top
         anchors.bottomMargin: 6
         height: noticeColumn.implicitHeight + 16
         radius: 10
@@ -5224,6 +5800,57 @@ FocusScope {
         }
         Accessible.role: Accessible.AlertMessage
         Accessible.name: message
+    }
+    // Hands-free is on (handsFree): over the box for as long as it is, what
+    // its microphone does, and a button that ends it. The replies, the
+    // commands' list and a notice stand on it.
+    Rectangle {
+        id: handsFreeLine
+        objectName: "repliesHandsFree"
+        visible: view.handsFree
+        anchors.left: promptArea.left
+        anchors.right: promptArea.right
+        anchors.bottom: promptArea.top
+        anchors.bottomMargin: view.handsFree ? 6 : 0
+        height: view.handsFree ? Math.max(handsFreeText.implicitHeight, handsFreeStop.height) + 12 : 0
+        radius: 10
+        color: view._waitFill
+        border.width: 1
+        border.color: view._waitColor
+        readonly property string text: view._micPause === "question" ? qsTr("Hands-Free: the microphone is off until the question is answered.")
+                                     : view._micPause === "reading" ? qsTr("Hands-Free: the microphone is off while a reply is read aloud.")
+                                     : speech.dictationState === "authorizing" ? qsTr("Hands-Free: macOS asks whether CRT Plus may use the microphone.")
+                                     : qsTr("Hands-Free: listening, also while another pane or app is in front. Stop talking for 2 seconds to send.")
+        Text {
+            id: handsFreeText
+            objectName: "repliesHandsFreeText"
+            anchors.left: parent.left
+            anchors.leftMargin: view._textInset
+            anchors.right: handsFreeStop.left
+            anchors.rightMargin: 8
+            anchors.verticalCenter: parent.verticalCenter
+            text: handsFreeLine.text
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            color: view._boxText
+            font.family: view.fontFamily
+            font.pointSize: view._size(0.86)
+        }
+        NoticeButton {
+            id: handsFreeStop
+            objectName: "repliesHandsFreeStop"
+            anchors.right: parent.right
+            anchors.rightMargin: 8
+            anchors.verticalCenter: parent.verticalCenter
+            label: qsTr("Stop")
+            onActivated: {
+                view.stopHandsFree()
+                box.forceActiveFocus()
+            }
+            Accessible.name: qsTr("Stop hands-free")
+        }
+        Accessible.role: Accessible.StaticText
+        Accessible.name: text
     }
     component NoticeButton: Rectangle {
         id: noticeButton
@@ -5303,6 +5930,12 @@ FocusScope {
             anchors.bottomMargin: 8
             width: (hint.visible ? hint.x : boxButtons.x) - 8 - x
             height: Math.min(sendButton.height + 4 * boxLine.contentHeight, Math.max(sendButton.height, box.implicitHeight))
+            clip: true
+            // With the prompts that change places in it (promptSlide).
+            Behavior on height {
+                enabled: promptSlide.running && !promptSlide.still
+                NumberAnimation { duration: 220; easing.type: Easing.OutCubic }
+            }
             // The style's scroll bars lie over the text, unseen, and take a
             // press there even with nothing to scroll: the foot of the text's
             // last line and its right end would not take the caret. None
@@ -5312,11 +5945,12 @@ FocusScope {
             ScrollBar.vertical.policy: box.implicitHeight > input.height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
             TextArea {
                 id: box
-                readOnly: view.locked || view._dictating || view.answering
+                readOnly: view.locked || view._boxTaken || view.answering
                 placeholderText: view._writingIn ? qsTr("Your answer to %1's question…").arg(view.tool)
                                : view.locked && view._cardShown ? qsTr("Answer %1's question above").arg(view.tool)
                                : view.locked && view.question.menu ? qsTr("Close %1's menu in the terminal first").arg(view.tool)
                                : view.locked ? qsTr("Answer %1's question in the terminal first").arg(view.tool)
+                               : view._queueEdits ? qsTr("Press ↑ to edit queued messages")
                                : qsTr("Ask %1…").arg(view.tool)
                 placeholderTextColor: view._faintColor
                 color: view._boxText
@@ -5333,11 +5967,21 @@ FocusScope {
                 topPadding: promptArea._sendBaseline - boxLine.baselineOffset
                 bottomPadding: sendButton.height - boxLine.contentHeight - topPadding
                 background: null
+                transform: Translate { id: boxShift }
                 Accessible.name: qsTr("Prompt for %1").arg(view.tool)
                 onPressed: view.selectCard(null)
                 // Emptied, sent too, it starts a new prompt: its pictures
-                // numbered from 1.
-                onTextChanged: if (text === "") { view._pictures = ({}); view._nextPicture = 1 }
+                // numbered from 1; not while Undo can bring its marks back.
+                onTextChanged: {
+                    if (text === "" && !canUndo) { view._pictures = ({}); view._nextPicture = 1 }
+                    if (!view._walking) view._walk = null
+                    view._boxEdited()
+                }
+                onCursorPositionChanged: if (view._walk && !view._walking) view._walk.moved = true
+                onInputMethodComposingChanged: if (inputMethodComposing) view._boxEdited()
+                // To its own microphone, not to another pane's; Tab, which
+                // types one here, comes back from there.
+                KeyNavigation.backtab: micButton
                 // Return sends, Shift+Return goes to a new line; and Return
                 // ends what an input method is composing first. ⌘V pastes
                 // with paste(), a picture too: the box takes the key from
@@ -5346,10 +5990,14 @@ FocusScope {
                 // down (Qt.ControlModifier is the Control key:
                 // AA_MacDontSwapCtrlAndMeta, main.cpp). Backspace and Delete
                 // take a picture's mark away whole, as Claude Code does.
+                // ↑ in the empty box takes the prompts queued back to edit
+                // (editQueue), as at the tool's own prompt; else ↑ and ↓ go
+                // through the prompts sent before (walkPrompts), ↓ to the
+                // caption only once past the newest.
                 // ⌃X ⌃S has the tool take its queue now (sendNow), as at its
-                // own prompt; Escape lets a reply selected go, and, with none,
-                // stops the tool's turn while it works, what the box holds
-                // left in it (interrupt). The list of slash commands, while
+                // own prompt; Escape lets a reply selected go; with none, it
+                // clears what is typed; with nothing typed, it stops the
+                // tool's turn while it works (interrupt). The list of slash commands, while
                 // it shows, takes ↑, ↓, Tab, Return and Escape first. ↓ on the
                 // text's last line, where it moves nothing, gives the keyboard
                 // to the caption under the box, when it has agents to list, as
@@ -5360,10 +6008,11 @@ FocusScope {
                 // to the card; while the box takes the words of its answer,
                 // Escape lets them go (stopWords).
                 Keys.onPressed: function(event) {
+                    if (view.printing && view._printSkips(event)) view.skipPrinting()
                     if (event.key === Qt.Key_Escape && !(event.modifiers & ~Qt.KeypadModifier)) {
-                        if (view._dictating) {
+                        if (view._micOn) {
                             event.accepted = true
-                            view.stopDictation()
+                            view.closeMicrophone()
                             return
                         }
                         if (view.speechNotice) {
@@ -5385,6 +6034,10 @@ FocusScope {
                         questionCard.forceActiveFocus()
                         return
                     }
+                    if (event.key === Qt.Key_Up && !(event.modifiers & ~Qt.KeypadModifier) && !box.inputMethodComposing && view.editQueue()) {
+                        event.accepted = true
+                        return
+                    }
                     if (view.slashShown && !box.inputMethodComposing && !(event.modifiers & ~Qt.KeypadModifier)) {
                         var count = view.slashMatches.length
                         if (event.key === Qt.Key_Down || event.key === Qt.Key_Up) {
@@ -5403,6 +6056,11 @@ FocusScope {
                             view._slashClosedAt = box.text
                             return
                         }
+                    }
+                    if ((event.key === Qt.Key_Up || event.key === Qt.Key_Down) && !(event.modifiers & ~Qt.KeypadModifier)
+                            && view.walkPrompts(event.key === Qt.Key_Up)) {
+                        event.accepted = true
+                        return
                     }
                     if (event.key === Qt.Key_Down && !(event.modifiers & ~Qt.KeypadModifier) && view._captionOpens
                             && box.positionToRectangle(box.cursorPosition).y >= box.positionToRectangle(box.length).y) {
@@ -5423,6 +6081,12 @@ FocusScope {
                     } else if (event.key === Qt.Key_Escape && event.modifiers === Qt.NoModifier && view.selectedCard !== "") {
                         event.accepted = true
                         view.selectCard(null)
+                    } else if (event.key === Qt.Key_Escape && event.modifiers === Qt.NoModifier && box.text !== ""
+                            && !box.readOnly && !box.inputMethodComposing) {
+                        // What is typed goes first, Undo bringing it back; the
+                        // next stops the tool (_escapeStops).
+                        event.accepted = true
+                        box.remove(0, box.length)
                     } else if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
                             && !(event.modifiers & Qt.ShiftModifier) && !box.inputMethodComposing) {
                         event.accepted = true
@@ -5442,6 +6106,47 @@ FocusScope {
                     }
                 }
             }
+        }
+        // The words another prompt took the place of (walkPrompts), as they
+        // slide out: down for one sent before it, up for one after, the new
+        // ones coming in from the other side. With Reduce Motion both fade
+        // where they are.
+        Item {
+            anchors.fill: input
+            clip: true
+            visible: promptSlide.running
+            TextEdit {
+                id: wordsLeaving
+                objectName: "repliesWordsLeaving"
+                width: box.width
+                enabled: false
+                readOnly: true
+                textFormat: TextEdit.PlainText
+                wrapMode: TextEdit.Wrap
+                font: box.font
+                topPadding: box.topPadding
+                transform: Translate { id: leavingShift }
+                Accessible.ignored: true
+            }
+        }
+        ParallelAnimation {
+            id: promptSlide
+            property bool still: false
+            property real side: 1
+            /// Before the box's words change, for one sent before (`back`) or after.
+            function go(back) {
+                complete()
+                still = !view._moves()
+                side = still ? 0 : back ? 1 : -1
+                wordsLeaving.text = box.text !== "" ? box.text : box.placeholderText
+                wordsLeaving.color = box.text !== "" ? box.color : box.placeholderTextColor
+                wordsLeaving.y = box.mapToItem(input, 0, 0).y
+                start()
+            }
+            NumberAnimation { target: leavingShift; property: "y"; from: 0; to: 16 * promptSlide.side; duration: 120; easing.type: Easing.OutCubic }
+            NumberAnimation { target: wordsLeaving; property: "opacity"; from: 1; to: 0; duration: 120; easing.type: Easing.OutCubic }
+            NumberAnimation { target: boxShift; property: "y"; from: -16 * promptSlide.side; to: 0; duration: 220; easing.type: Easing.OutCubic }
+            NumberAnimation { target: box; property: "opacity"; from: 0; to: 1; duration: 220; easing.type: Easing.OutCubic }
         }
         // A press anywhere in the box but on the rows of its text that show
         // and on its buttons (its margins, the text's own padding, past the
@@ -5506,8 +6211,8 @@ FocusScope {
         }
         // The box's buttons before Send, on its foot, 8 from it: the
         // microphone's, which says a prompt into the box, lit while it
-        // listens, its ring as loud as what it hears; and the speaker's, which
-        // turns reading the replies aloud on and off.
+        // listens, its ring as loud as what it hears, Hands-Free in its menu;
+        // and the speaker's, which turns reading the replies aloud on and off.
         Row {
             id: boxButtons
             objectName: "repliesBoxButtons"
@@ -5520,14 +6225,27 @@ FocusScope {
             BoxButton {
                 id: micButton
                 objectName: "repliesMic"
-                symbol: view._dictating ? "mic.fill" : "mic"
-                on: view._dictating
+                symbol: view._micPause !== "" ? "mic.slash" : view._micOn ? "mic.fill" : "mic"
+                on: view._micOn
                 tint: view._waitColor
-                enabled: view._dictating || !view.locked && view._micFree
-                tip: view._dictating ? qsTr("Stop Dictating (Esc)") : qsTr("Dictate")
+                enabled: view._micOn || !view.locked && view._micFree
+                tip: view.handsFree ? qsTr("Stop Hands-Free (Esc)")
+                   : view._dictating ? qsTr("Stop Dictating (Esc)") : qsTr("Dictate (hold for Hands-Free)")
                 onActivated: view.toggleDictation()
-                Accessible.name: view._dictating ? qsTr("Stop dictating") : qsTr("Dictate")
-                Accessible.description: view._dictating ? qsTr("Listening") : qsTr("Say a prompt into the box")
+                hasMenu: true
+                onMenuWanted: view.openMicMenu()
+                // Shift+Tab in the box reaches it, Return and Space do what a
+                // click does, and ↓ opens its menu.
+                activeFocusOnTab: true
+                border.width: activeFocus ? 2 : 0
+                border.color: view._boxFocusEdge
+                Keys.onReturnPressed: activated()
+                Keys.onEnterPressed: activated()
+                Keys.onSpacePressed: activated()
+                Keys.onDownPressed: view.openMicMenu()
+                Accessible.name: view.handsFree ? qsTr("Stop hands-free") : view._dictating ? qsTr("Stop dictating") : qsTr("Dictate")
+                Accessible.description: view.handsFree ? handsFreeLine.text
+                                      : view._dictating ? qsTr("Listening") : qsTr("Say a prompt into the box")
                 Rectangle {
                     objectName: "repliesMicLevel"
                     visible: view.listening && !view._still
@@ -5552,6 +6270,24 @@ FocusScope {
                 Accessible.checkable: true
                 Accessible.checked: aloud
             }
+        }
+        // The microphone button's menu for VoiceOver, which is told of no
+        // menu a button of Qt Quick's has: its one item as a checkbox where
+        // the button is. Nothing to see or click.
+        Item {
+            objectName: "repliesHandsFreeAccess"
+            x: boxButtons.x + micButton.x
+            y: boxButtons.y + micButton.y
+            width: micButton.width
+            height: micButton.height
+            enabled: micButton.enabled
+            Accessible.role: Accessible.CheckBox
+            Accessible.name: qsTr("Hands-Free")
+            Accessible.description: qsTr("Say prompts one after another, each sent when you stop talking")
+            Accessible.checkable: true
+            Accessible.checked: view.handsFree
+            Accessible.onPressAction: view.toggleHandsFree()
+            Accessible.onToggleAction: view.toggleHandsFree()
         }
         Rectangle {
             id: sendButton
@@ -5686,6 +6422,19 @@ FocusScope {
                 if (paths.length > 0)
                     view.insertPaths(paths)
             }
+        }
+    }
+
+    // A press anywhere in the view, while a reply prints, shows the rest of
+    // it (skipPrinting). On top of all, holding nothing: the press goes on
+    // to what is under it.
+    Item {
+        anchors.fill: parent
+        z: 1000
+        PointHandler {
+            enabled: view.printing
+            acceptedButtons: Qt.AllButtons
+            onActiveChanged: if (active) view.skipPrinting()
         }
     }
 }

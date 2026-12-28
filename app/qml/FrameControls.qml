@@ -28,7 +28,7 @@ import "Components"
 // and the panels' (Settings > Sidebar > Sidebar Frame, Web > Web Frame,
 // Simulator > Simulator Frame): Size,
 // Top/bottom (only with a frame), Solid color and Flat (only solid). Radius,
-// Shininess and the colour are rows here only where the page asks for them: a
+// Shininess and the color are rows here only where the page asks for them: a
 // profile has them in Settings > Appearance > Screen, Effects and Appearance >
 // Colors.
 //

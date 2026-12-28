@@ -8,8 +8,8 @@
 // a drag; the moment after a prompt's Return, before the tool tells of its
 // turn; while a /compact runs (Compacting…), the tool's title at rest. A
 // card selected takes the first Escape (let go, the keyboard to the box), the
-// second stops; with text in the box it stops too, the text kept; with Shift
-// held it reaches no tool. Dictation and a notice over the box take it first
+// second stops; with text in the box the first clears it, Undo bringing it
+// back with its pictures, and the second stops; with Shift held it reaches no tool. Dictation and a notice over the box take it first
 // from a reply's text too, as in the box. Codex stops with Escape too
 // (AiCatalog); Copilot CLI with two, which one Escape sends, the second on
 // its own 0.3 s after the first, another press meanwhile sending no more (a
@@ -30,20 +30,17 @@ DashboardDriver {
     property real firstAt: 0
     property real secondAt: 0
     property var ai: null
-    property var view: null
     property int escWas: 0
     property int stopWas: 0
     property int task: 0
     property int readWas: 0
     readonly property string pictures: probe.env("PICTURES")
-    function windowRoot() { var r = a.contentItem; while (r.parent) r = r.parent; return r }
     function picture(name) {
         if (pictures === "") return
         var path = pictures + "/escape-" + name + ".png"
         windowRoot().grabToImage(function(result) { say((result.saveToFile(path) ? "      drawn: " : "FAIL  not drawn: ") + path) })
     }
 
-    function named(v, name) { return all(v, function(i) { return i.objectName === name }, true)[0] || null }
     function standinRead() { return probe.run("cat ~/.claude/standin-" + standinId + ".input") }
     function transcript() { return probe.run("cat ~/.claude/projects/-standin/" + standinId + ".jsonl") }
     function times(text, part) { return text.split(part).length - 1 }
@@ -52,11 +49,6 @@ DashboardDriver {
     function stops() { return times(transcript(), "[Request interrupted by user]") }
     function pressEscape() { probe.press(a, "\u001b", "\u001b", 53, 0) }
     function working() { return ai.terminal.aiState === "working" }
-    function laidOut(item) {
-        for (var i = item; i && i !== view.feed; i = i.parent)
-            if (i.forceLayout !== undefined) i.forceLayout()
-        return item
-    }
     function clickAt(p) {
         probe.mouse(a, 1, p.x, p.y)
         probe.mouse(a, 0, p.x, p.y)
@@ -158,6 +150,7 @@ DashboardDriver {
     }
     function atRest() { return !working() && !view._works }
     function atWork() { return working() && view._works }
+    property string draft: ""
     function before() { escWas = escapes(); stopWas = stops() }
     function stopped() { return stops() > stopWas }
     /// The turn going on at work, Escape in `where`: it stops, the tool
@@ -218,18 +211,35 @@ DashboardDriver {
         function() { before(); pressEscape(); stopsFrom("the empty box") },
         function() { oneEscape("the empty box") }
     ], aTurn("a draft"), [
-        // ---- a draft in the box: the turn stopped, the draft kept
+        // ---- a draft in the box: the first Escape clears it, the second stops
         function() {
-            view.promptBox.text = "a draft"
-            before()
-            pressEscape()
-            stopsFrom("the box with a draft")
+            view.promptBox.text = ""
+            view.promptBox.insert(0, "a draft ")
+            probe.copyPicture(32, 24)
+            view.paste()
+            draft = view.promptBox.text
+            check(/^a draft \[Image.*\] $/.test(draft), "a draft with a picture: " + draft)
+            picture("draft")
+            pause(400)
         },
         function() {
-            oneEscape("the box with a draft")
-            same(view.promptBox.text, "a draft", "the draft kept")
-            view.promptBox.text = ""
-        }
+            before()
+            pressEscape()
+            pause(1000)
+        },
+        function() {
+            same(view.promptBox.text, "", "the first Escape: the box cleared")
+            same(escapes() - escWas, 0, "the first Escape reaches no tool")
+            check(atWork(), "the turn goes on")
+            view.promptBox.undo()
+            same(view.promptBox.text, draft, "Undo: the draft back")
+            same(view._partsOf(view.promptBox.text).filter(function(p) { return p.picture !== undefined }).length, 1, "its picture with it")
+            pressEscape()
+            same(view.promptBox.text, "", "cleared again")
+            pressEscape()
+            stopsFrom("the box just cleared")
+        },
+        function() { oneEscape("the box just cleared") }
     ], aTurn("a card selected"), [
         // ---- a card selected: the first Escape lets it go, the second stops
         function() {
@@ -336,16 +346,15 @@ DashboardDriver {
             pressEscape()
             pause(300)
         },
-        // The stand-in reads no key while it compacts, as it tells nothing of
-        // what Claude Code does with one then: the Escape is read once it is
-        // done.
+        // Called off, as Claude Code does (measured, 2.1.357).
         function() {
             check(view._interruptedAt > 0 && Date.now() - view._interruptedAt < 1500, "Escape while Compacting…: the tool told to stop")
             patience = 20000
-            until(function() { return transcript().indexOf("compact_boundary") >= 0 }, "the compact done")
+            until(function() { return transcript().indexOf("Compaction canceled.") >= 0 }, "the compact called off")
         },
         function() { pause(800) },
-        function() { patience = 10000; same(escapes() - escWas, 1, "Escape while Compacting…: one Escape the tool read") },
+        function() { patience = 10000; same(escapes() - escWas, 1, "Escape while Compacting…: one Escape the tool read")
+                       same(transcript().indexOf("compact_boundary"), -1, "nothing compacted") },
         // ---- Copilot CLI: a stand-in by its name, beside
         function() {
             ai.split(Qt.Horizontal)

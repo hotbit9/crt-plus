@@ -59,6 +59,8 @@ Item{
     property int paneCount: 1
     // Whether this is its tab's main pane, the one the tab was split from.
     property bool paneMain: false
+    // Who made it the tab's Orchestrator; "" when it is not (SplitPane.orchestratorSetBy).
+    property string paneOrchestrator: ""
     property string panePlace: ""
     property string paneName: ""
     signal sessionFinished()
@@ -197,6 +199,10 @@ Item{
     // When the person last typed here, a drop as well (typedInto), in ms
     // since the epoch; 0 not since the pane was made. For the Dashboard.
     property double lastTypedMs: 0
+    // When a prompt was last sent here, in the same way: from the Chat View or
+    // a remote client, or typed here, the AI tool starting to work on it.
+    property double lastPromptMs: 0
+    onAiStateChanged: if (aiState === "working" && lastPromptMs < lastTypedMs && Date.now() - lastTypedMs < 5000) lastPromptMs = Date.now()
     // The daemon session aiSession was last kept under, "" before it was.
     property string _aiSessionKeptUnder: ""
     // Set once the pane's session has ended: nothing is kept for it after.
@@ -207,7 +213,10 @@ Item{
     onAiRunningChanged: {
         ksession.setSkipRepaintedHistory(aiRunning)
         _publishAiSession()
-        if (!aiRunning) _aiHookTurn = 0
+        if (!aiRunning) {
+            _aiHookTurn = 0
+            compacted = null
+        }
         aiTask = aiRunning ? AiCatalog.taskOfTitle(title) : ""
     }
     // The name of the AI tool last seen in the foreground. It stays once the
@@ -239,11 +248,27 @@ Item{
     // The turn its hooks report: 1 under way, -1 ended, 0 none reported yet.
     // Claude Code alone reports them.
     property int _aiHookTurn: 0
+    // The compact Claude Code made by itself in the middle of its turn here, as
+    // the daemon tells it (sessionManager.sessionCompacted): { at, before,
+    // after, reminded } -- when, in ms since the epoch; the conversation's
+    // tokens before and after, 0 for those not told; and whether Claude Code
+    // was told again that it is its tab's Orchestrator. Null for none: for a
+    // /compact the person typed, once the next turn begins there (the person
+    // has sent another prompt), once Claude Code has quit, and once the person
+    // has clicked its mark in the pane's header (SplitPane, paneHeaderCompacted).
+    property var compacted: null
     // Whether anything has been typed into this pane on this Mac since it was
     // built: a key, a paste, a scroll sent as arrow keys (termKeyPressed), or
     // a drop. Never cleared. A pane Reopen Closed Tab puts back resumes its AI
     // session only before (TerminalTabs._resumeAiSessionOnceAtPrompt).
     property bool typedInto: false
+    /// The person typed here, or sent a prompt here from the Chat View or a
+    /// remote client (`prompt`): the Dashboard notes it.
+    function noteTyped(prompt) {
+        typedInto = true
+        lastTypedMs = Date.now()
+        if (prompt) lastPromptMs = lastTypedMs
+    }
     // The question about a new AI session found here while aiSession works in
     // another folder: { old, new, group }, old and new as aiSession holds a
     // session and group the foreground process group new runs in; null when
@@ -394,11 +419,12 @@ Item{
         // own automatic title too: with a custom tab title, dt does not show it.
         var pane = {}
         if (sessionManager.panesSupported) {
-            pane = { tabId: tabUuid, index: paneIndex, count: paneCount, main: paneMain, place: panePlace, name: paneName,
+            pane = { tabId: tabUuid, index: paneIndex, count: paneCount, main: paneMain,
+                     orchestrator: paneOrchestrator, place: panePlace, name: paneName,
                      autoTitle: terminalTabs.paneAutoTitle(title, currentDir, foregroundProcessName,
                                                            foregroundProcessLabel) }
-            key += "|" + pane.tabId + "|" + pane.index + "|" + pane.count + "|" + pane.main + "|" + pane.place
-                   + "|" + pane.name + "|" + pane.autoTitle
+            key += "|" + pane.tabId + "|" + pane.index + "|" + pane.count + "|" + pane.main + "|" + pane.orchestrator
+                   + "|" + pane.place + "|" + pane.name + "|" + pane.autoTitle
         }
         if (key === _lastSentMeta) return
         var sent = ksession.updateSessionMeta(windowId, tabIndex, customTitle, customWindowTitle, dt,
@@ -427,14 +453,23 @@ Item{
     Connections {
         target: sessionManager
         function onPanesSupportedChanged() { Qt.callLater(_sendMeta) }
-        function onSessionTurn(session, busy) { if (session === ksession.sessionId) _aiHookTurn = busy ? 1 : -1 }
+        function onSessionTurn(session, busy) {
+            if (session !== ksession.sessionId) return
+            _aiHookTurn = busy ? 1 : -1
+            // The next turn begins: the person has sent another prompt.
+            if (busy) compacted = null
+        }
+        function onSessionCompacted(session, unixMs, automatic, reminded, before, after) {
+            if (session === ksession.sessionId && automatic)
+                compacted = { at: unixMs, before: before, after: after, reminded: reminded }
+        }
         // The daemon tells the turns under way again, after this.
         function onDaemonConnected() { if (_aiHookTurn === 1) _aiHookTurn = 0 }
     }
-    // The frame's colour for remote clients, sent in the META: as TerminalFrame
-    // draws it (frameTint, which follows the frame colour, solidFrameColor,
-    // ambientLight and the font and background colours), or the screen's
-    // background colour when the pane has no frame (frameSize: from the
+    // The frame's color for remote clients, sent in the META: as TerminalFrame
+    // draws it (frameTint, which follows the frame color, solidFrameColor,
+    // ambientLight and the font and background colors), or the screen's
+    // background color when the pane has no frame (frameSize: from the
     // pane's own Size when it has one, else the profile's).
     readonly property color metaFrameColor: profileSettings && profileSettings.frameSize > 0
                                             ? profileSettings.frameTint : profileSettings.backgroundColor
@@ -449,6 +484,7 @@ Item{
     }
     // A turn later, as for tabUuid: broadcastAllTabMetadata() sets both.
     onPaneMainChanged: Qt.callLater(_keepTabAiSession)
+    onPaneOrchestratorChanged: Qt.callLater(_sendMeta)
     onPaneIndexChanged: Qt.callLater(_sendMeta)
     onPaneCountChanged: Qt.callLater(_sendMeta)
     onPanePlaceChanged: Qt.callLater(_sendMeta)
@@ -498,125 +534,30 @@ Item{
     }
     property alias kterminal: kterminal
 
+    /// The terminal's columns and rows, and how many of the columns are in view
+    /// where the pane is too narrow for them (kterminal.minimumColumns). Read
+    /// as it is asked: terminalSize is not told of a size taken while the pane
+    /// was hidden or its tab was not in front.
+    function grid() {
+        var size = kterminal.terminalSize       // the lines for its width
+        var hidden = Math.ceil(kterminal.panRange / Math.max(1, kterminal.fontMetrics.width))
+        return { columns: size.height, inView: Math.max(1, size.height - hidden), rows: size.width }
+    }
     property size terminalSize: kterminal.terminalSize
     property size fontMetrics: kterminal.fontMetrics
 
-    // ----------------------------------------------------------------------
-    // Activity-driven render gating (per pane)
-    //
-    // The global timeManager advances the `time` uniform that drives the
-    // continuously-animated CRT effects and the burn-in decay. Running it
-    // forever re-renders the full-screen shader every effects-frame even when
-    // idle, starving the GUI thread under CPU contention (typing lag). This pane
-    // registers with timeManager (acquire/release) ONLY while it actually needs
-    // `time` to keep advancing; otherwise the timer stops and the scene
-    // graph goes idle.
-    //
-    // `time` must keep advancing while ANY of these holds:
-    //   (1) recent terminal activity — the window after the last kterminal paint
-    //       (imagePainted), so the echo settles and burn-in can begin decaying;
-    //   (2) a continuously-time-animated effect is enabled (strength > 0):
-    //       flickering, horizontalSync, staticNoise, jitter, glowingLine — the
-    //       only terms in terminal_dynamic.{vert,frag} whose output changes with
-    //       `time` for identical content;
-    //   (3) burn-in is still decaying — within burnInFadeDuration after the last
-    //       paint (so we never quiesce mid-fade and freeze a ghost).
-    //
-    // CORRECTNESS: quiescing only freezes `time`. A keystroke echo / any PTY
-    // output repaints kterminal -> its live ShaderEffectSource re-captures and
-    // the dynamic shader re-composites with the current (frozen) `time` on that
-    // same frame, so the paint is NEVER delayed by the gate. The same
-    // imagePainted re-arms the activity window below, which re-acquires and
-    // resumes the animation for the burn-in decay that follows. Because an
-    // enabled animated effect keeps the pane permanently registered (predicate
-    // term 2), `time` only ever freezes when it is irrelevant to output, so the
-    // freeze is invisible.
-    //
-    // A blinking cursor toggles via update(cursorRect) -> paintEvent ->
-    // imagePainted every ~0.5-1s; each toggle is an on-demand repaint through
-    // the live source. It re-arms the short activity window (term 1) so `time`
-    // ticks briefly then re-quiesces between blinks — NOT a continuous full
-    // render.
-    QtObject {
+    // The shaders' `time` moves only while this pane needs it (RenderGate).
+    RenderGate {
         id: renderGate
-
-        // (2) any continuously-time-animated effect enabled for this pane.
-        readonly property bool hasAnimatedEffect:
-            profileSettings.flickering > 0
-            || profileSettings.horizontalSync > 0
-            || profileSettings.staticNoise > 0
-            || profileSettings.jitter > 0
-            || profileSettings.glowingLine > 0
-
-        // (1) recent-activity window and (3) burn-in fade window, expressed as
-        // the running state of their respective timers.
-        property bool activityActive: false
-        property bool burnInDecaying: false
-
-        // Combined "this pane needs `time` to keep advancing" predicate. A pane
-        // in a tab that is not showing never needs it, so only shown panes keep
-        // the shared timer running.
-        readonly property bool renderActive:
-            terminalContainer.visible
-            && (hasAnimatedEffect || activityActive || burnInDecaying)
-
-        // Register/deregister with the single global timeManager on each edge of
-        // renderActive. One acquire is paired with exactly one release.
-        property bool _registered: false
-        function _sync() {
-            if (renderActive === _registered) return
-            if (renderActive) timeManager.acquire()
-            else timeManager.release()
-            _registered = renderActive
-        }
-        onRenderActiveChanged: _sync()
-        Component.onCompleted: _sync()
-        Component.onDestruction: { if (_registered) { timeManager.release(); _registered = false } }
+        profileSettings: terminalContainer.profileSettings
+        shown: terminalContainer.visible
+        burnInEffect: terminalContainer.burnInEffect
     }
-
-    // Short window kept alive (re-armed) after every kterminal paint. Long
-    // enough to bridge several effectsFrameSkip `time` updates so the echo
-    // settles and burn-in starts decaying; short enough that an idle blinking
-    // cursor re-quiesces between blinks.
-    Timer {
-        id: _activityTimer
-        interval: 350
-        repeat: false
-        onRunningChanged: renderGate.activityActive = running
-    }
-
-    // Keeps `time` advancing until the burn-in fade fully completes after the
-    // last paint. burnInFadeTime = 1 / fadeDurationSeconds (see BurnInEffect),
-    // so the fade lasts 1000 / burnInFadeTime ms. A small margin guarantees the
-    // final (fully-decayed) frame is rendered past the shader's clamp threshold.
-    // Clamped to >= 1ms so the timer never degenerates into the Qt "interval 0 =
-    // fire continuously" spin if burnInFadeTime is momentarily huge.
-    Timer {
-        id: _burnInDecayTimer
-        interval: Math.max(1, (1000 / Math.max(burnInEffect.burnInFadeTime, 0.0001)) + 120)
-        repeat: false
-        onRunningChanged: renderGate.burnInDecaying = running
-    }
-    // If burn-in is turned off mid-fade, stop holding `time` for a decay that no
-    // longer renders (the burn-shader variant is unloaded). Re-arm happens on the
-    // next paint once burnIn > 0 again.
-    Connections {
-        target: profileSettings
-        function onBurnInChanged() {
-            if (profileSettings.burnIn <= 0)
-                _burnInDecayTimer.stop()
-        }
-    }
-
-    // Re-arm on EVERY real terminal paint. imagePainted fires after the FBO is
-    // drawn (keystroke echo, PTY output, scroll, cursor-blink toggle), so this
-    // re-acquires immediately with zero added paint latency.
     Connections {
         target: kterminal
         function onImagePainted() {
-            _activityTimer.restart()
-            if (profileSettings.burnIn > 0)
-                _burnInDecayTimer.restart()
+            renderGate.painted()
+            burnInEffect.painted()
         }
     }
 
@@ -786,7 +727,8 @@ Item{
         backgroundSizeActive: terminalContainer.backgroundSizeActive
 
         // For preserveAnsiColors profiles, the profile "Font color" drives BOTH
-        // the default (uncolored) text foreground and the cursor color, while
+        // the default (uncolored) text foreground and the cursor color, and its
+        // "Background" the default background, while
         // explicit ANSI/256/truecolor cells keep their real colors.  When the
         // profile is NOT preserveAnsiColors (CRT profiles) the override is
         // cleared (enabled == false) so the color scheme foreground and the
@@ -801,6 +743,7 @@ Item{
         readonly property bool _nativeFgOverrideEnabled: profileSettings.preserveAnsiColors
         defaultForegroundColorEnabled: _nativeFgOverrideEnabled
         defaultForegroundColor: profileSettings.fontColor
+        defaultBackgroundColor: profileSettings.backgroundColor
         keyboardCursorColorEnabled: _nativeFgOverrideEnabled
         keyboardCursorColor: profileSettings.fontColor
 
@@ -902,8 +845,7 @@ Item{
             onBellRequest: terminalContainer.bellRequested()
             onActivity: terminalContainer.activityDetected()
             onTermKeyPressed: {
-                terminalContainer.typedInto = true
-                terminalContainer.lastTypedMs = Date.now()
+                noteTyped()
             }
             onSessionReplaced: terminalContainer.sessionReplaced()
             onAttentionAcknowledged: terminalContainer.attentionAcknowledged()
@@ -1105,7 +1047,7 @@ Item{
 
             // The device's name at the right end of a prompt a paired device typed to
             // Claude Code (TerminalDisplay::promptTags, which also says where). Drawn
-            // inside kterminal in the colours of its plain text, so the CRT effects
+            // inside kterminal in the colors of its plain text, so the CRT effects
             // take it as they take the text. The name is plain text, never markup.
             Repeater {
                 // A count, not the list: the list is a new one each time a tag
@@ -1787,8 +1729,7 @@ Item{
             var escaped = []
             for (var i = 0; i < paths.length; i++)
                 escaped.push(escapeShellPath(paths[i]))
-            terminalContainer.typedInto = true
-            terminalContainer.lastTypedMs = Date.now()
+            noteTyped()
             var text = escaped.join(" ") + " "
             kterminal.followTyping(text)
             ksession.sendText(text)
@@ -1882,6 +1823,12 @@ Item{
         var dir = ksession.currentDir
         return dir !== "" ? dir : currentDir
     }
+    /// Whether the pane is connected to another computer, by its process now
+    /// rather than at the last poll (runsElsewhere).
+    function runsElsewhereNow() { return terminalTabs.isRemoteProcess(ksession.foregroundProcessName) }
+    /// The process group in front of the terminal.
+    function foregroundGroup() { return ksession.foregroundProcessGroup() }
+
     /// Bring aiRunning, aiSession and aiSessionChange up to date with the
     /// foreground process. Beyond reading the program's name, only an AI
     /// program costs anything.
@@ -2105,7 +2052,7 @@ Item{
     }
 
     /// Give `text` to the program in front as a paste of it would, then press
-    /// Return: the Dashboard's prompt box, which the person sends. As a paste,
+    /// Return: a prompt of the Chat View, which the person sends. As a paste,
     /// a line break in it does not send what comes before it (bracketed, while
     /// the program asks for that), and of the control characters only tabs and
     /// line breaks go, as TerminalDisplay::emitSelection lets them. Return
@@ -2121,14 +2068,15 @@ Item{
             _promptReturn.stop()
             ksession.sendText("\r")
         }
-        // Not lastTypedMs: the Dashboard notes this line as sent from it.
-        terminalContainer.typedInto = true
+        noteTyped(true)
         ksession.sendText(text)
         _promptReturn.restart()
     }
+    /// How long after a prompt its Return comes, ms.
+    readonly property int returnDelay: 400
     Timer {
         id: _promptReturn
-        interval: 400
+        interval: returnDelay
         onTriggered: ksession.sendText("\r")
     }
 
@@ -2141,8 +2089,7 @@ Item{
     }
 
     /// The last `lines` rows of what the pane shows, the screen and the history
-    /// above it, as plain text (KSession::getRecentPlainText): read once, when
-    /// the Dashboard shows the pane's details.
+    /// above it, as plain text (KSession::getRecentPlainText).
     function recentText(lines) {
         return ksession.getRecentPlainText(lines)
     }
@@ -2547,6 +2494,7 @@ Item{
 
         BurnInEffect {
             id: burnInEffect
+            source: kterminalSource
         }
     }
 }

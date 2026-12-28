@@ -19,6 +19,7 @@
 * along with this program.  If not, see <http://www.gnu.org/licenses/>.
 *******************************************************************************/
 #include "aisessionlookup.h"
+#include "crtplusnotes.h"
 
 #include <QDate>
 #include <QDateTime>
@@ -1192,6 +1193,8 @@ constexpr qsizetype kTurnsTextMax = 20000;
 // The most replies kept of a turn, the last ones (57 measured in one turn of
 // Claude Code's woken again and again by its tasks).
 constexpr qsizetype kTurnRepliesMax = 100;
+// The most notes kept of a turn, the last ones.
+constexpr qsizetype kTurnNotesMax = 200;
 // The most prompts given as waiting in a tool's queue, the first ones.
 constexpr qsizetype kTurnQueuedMax = 20;
 // The most slash commands kept, the last ones, and the longest of what one
@@ -1252,6 +1255,18 @@ struct Turn {
         bool woken;
     };
     QList<Reply> replies;
+    // What the tool said on its way in the turn, and what it did with CRT
+    // Plus's own tools (CrtPlusNotes), the oldest first, each named
+    // by where it is in the file; `note` is the last while it stands: words
+    // until something comes after them, a call until it has ended (`noteCall`,
+    // its id, "" for words).
+    struct Note {
+        qint64 at;
+        qint64 when;
+        QString text;
+    };
+    QList<Note> notes;
+    QString noteCall;
     bool woken = false;
     // The turn's prompt was taken in while the tool worked, and the tool has
     // said nothing since: the first words it says, also on its way, answer it
@@ -1267,9 +1282,12 @@ struct Turn {
         qint64 when;
         QString prompt;
         QList<Reply> replies;
+        QList<Note> notes;
         bool ended;
     };
     QList<Past> earlier;
+    // This turn, as one of those.
+    Past current() const { return {at, when, prompt, replies, notes, ended}; }
     // What waits in the tool's queue as the file ends, the first first: the
     // words of each, as the person's prompts and the tool's own notes went
     // in, and when it went in (ms since the epoch, -1 for none). Of the file,
@@ -1282,6 +1300,10 @@ struct Turn {
     // A "dequeue" read whose record of what it took has not come yet: it
     // names none itself (takeDequeued()).
     bool dequeued = false;
+    // A slash command taken from the queue that has not written its records
+    // yet, its line; "" for none. Claude Code writes them once it is done, a
+    // minute or more for a /compact.
+    QString commandTaken;
     // Claude Code's slash commands that it ran itself, not its model, the
     // last kTurnCommandsMax: where each is in the file and its time, its line
     // as given, and what it wrote back once it did, `outAt` where (-1
@@ -1294,6 +1316,11 @@ struct Turn {
         qint64 outAt;
     };
     QList<Command> commands;
+    // When the tool last compacted the conversation by itself in the turn
+    // (ms since the epoch, -1 for not), and the tokens it had before and has
+    // after (compacted()).
+    qint64 compactedWhen = -1;
+    qint64 compactedFrom = 0, compactedTo = 0;
     // The tool's last answer: the one of the turn before until this turn
     // gives its own. And what it said last on its way to it, while the turn
     // goes on: words that came with a call of a tool, or that the tool marks
@@ -1306,6 +1333,7 @@ struct Turn {
     qint64 read = 0, written = 0;
     bool counted = false;   // read and written are known
     qint64 context = -1, contextWindow = -1;
+    QVariantList limits;   // Codex's (codexLimits)
     // The files, the last touched last: path, edited.
     QList<QPair<QString, bool>> files;
 
@@ -1339,7 +1367,9 @@ struct Turn {
         for (qsizetype i = 0; i < queued.size() && taken < 0 && sentAt > 0; i++)
             if (queued.at(i).since == sentAt)
                 taken = i;
-        queued.removeAt(qMax<qsizetype>(0, taken));
+        const QString went = queued.takeAt(qMax<qsizetype>(0, taken)).words.trimmed();
+        if (went.startsWith(QLatin1Char('/')))
+            commandTaken = went;
     }
     void begin(const QString &text)
     {
@@ -1348,7 +1378,7 @@ struct Turn {
     void beginAt(const QString &text, qint64 promptAt, qint64 promptWhen)
     {
         if (hasPrompt) {
-            earlier.append({at, when, prompt, replies, ended});
+            earlier.append(current());
             if (earlier.size() > kTurnsEarlierMax)
                 earlier.removeFirst();
         }
@@ -1357,13 +1387,16 @@ struct Turn {
         at = promptAt;
         when = promptWhen;
         ended = false;
+        commandTaken.clear();
         promptParent.clear();
         promptPlace = QJsonObject();
         begun = false;
         replies.clear();
+        notes.clear();
         woken = false;
         awaitsAnswer = false;
         wokenWhen = -1;
+        compactedWhen = -1;
         note.clear();
         calls.clear();
         read = written = 0;
@@ -1387,23 +1420,50 @@ struct Turn {
         }
         files.append({path, edited});
     }
+    void addCommand(const Command &command)
+    {
+        commands.append(command);
+        if (commands.size() > kTurnCommandsMax)
+            commands.removeFirst();
+    }
     void command(const QString &line)
     {
         if (line.isEmpty())
             return;
-        commands.append({lineAt, lineTime(), line, QString(), -1});
-        if (commands.size() > kTurnCommandsMax)
-            commands.removeFirst();
+        commandTaken.clear();
+        addCommand({lineAt, lineTime(), line, QString(), -1});
     }
     // What the last command wrote back: its own, once, the next of its kind
     // in the file, which a command run while the model works can leave a
     // while for (a dialog of its own, closed later).
     void commandSaid(const QString &text)
     {
-        if (commands.isEmpty() || commands.last().outAt >= 0)
+        // A compact of its own in between is no command's (compacted()).
+        auto last = commands.rbegin();
+        while (last != commands.rend() && !last->line.startsWith(QLatin1Char('/')))
+            ++last;
+        if (last == commands.rend() || last->outAt >= 0)
             return;
-        commands.last().output = text.left(kTurnCommandOutputMax);
-        commands.last().outAt = lineAt;
+        last->output = text.left(kTurnCommandOutputMax);
+        last->outAt = lineAt;
+    }
+    // The tool compacted the conversation by itself, with no command: told as
+    // one is, its line saying so, with no "/".
+    void compacted(qint64 from, qint64 to)
+    {
+        const bool midTurn = hasPrompt && !ended;
+        const auto thousands = [](qint64 tokens) { return QString::number((tokens + 500) / 1000) + QLatin1Char('k'); };
+        QString output;
+        if (from > 0 && to > 0)
+            output = QObject::tr("From %1 to %2 tokens. ").arg(thousands(from), thousands(to));
+        output += QObject::tr("Details from earlier may be lost.");
+        addCommand({lineAt, lineTime(), midTurn ? QObject::tr("Compacted in the middle of this task")
+                                                : QObject::tr("Compacted by itself"), output, lineAt});
+        if (!midTurn)
+            return;
+        compactedWhen = lineTime();
+        compactedFrom = from;
+        compactedTo = to;
     }
     void call(const QString &id, qint64 in, qint64 out)
     {
@@ -1416,8 +1476,7 @@ struct Turn {
         if (final) {
             answer = text;
             replies.append({lineAt, lineTime(), text, woken && !replies.isEmpty()});
-            if (replies.size() > kTurnRepliesMax)
-                replies.removeFirst();
+            trimReplies();
             woken = false;
             awaitsAnswer = false;
             wokenWhen = -1;
@@ -1426,9 +1485,48 @@ struct Turn {
         } else {
             // Words on its way: the turn goes on, also after it seemed to
             // have ended.
-            note = text;
             ended = false;
+            noteCall.clear();
+            // Written again, as with a record of its own for each block of
+            // one message, it is the same note, which stands no more if it
+            // did not; not after a reply.
+            const qint64 before = qMax(notes.isEmpty() ? -1 : notes.last().at,
+                                       replies.isEmpty() ? -1 : replies.last().at);
+            // Each its own place, its identity to whom it is told, also of
+            // several in one record.
+            if (notes.isEmpty() || notes.last().text != text || before > notes.last().at) {
+                notes.append({qMax(lineAt, before + 1), lineTime(), text});
+                note = text;
+            }
+            if (notes.size() > kTurnNotesMax)
+                notes.removeFirst();
         }
+    }
+    // The tool calls a tool of CRT Plus's, `call`, which `words` tell of
+    // (CrtPlusNotes); "" for another's.
+    void callsTool(const QString &words, const QString &call)
+    {
+        if (words.isEmpty())
+            return;
+        say(words, false);
+        noteCall = call;
+    }
+    // `call` has ended: its note stands no more.
+    void called(const QString &call)
+    {
+        if (noteCall.isEmpty() || noteCall != call)
+            return;
+        note.clear();
+        noteCall.clear();
+    }
+    // The last replies only, and no notes from before the first of them.
+    void trimReplies()
+    {
+        if (replies.size() <= kTurnRepliesMax)
+            return;
+        replies.removeFirst();
+        while (!notes.isEmpty() && notes.first().at < replies.first().at)
+            notes.removeFirst();
     }
     // The first words after a prompt taken in while the tool works: its
     // reply, the turn going on, not a note that the next one replaces.
@@ -1438,8 +1536,7 @@ struct Turn {
             return;
         answer = text;
         replies.append({lineAt, lineTime(), text, false});
-        if (replies.size() > kTurnRepliesMax)
-            replies.removeFirst();
+        trimReplies();
         woken = false;
         awaitsAnswer = false;
         note.clear();
@@ -1553,6 +1650,25 @@ qint64 number(const QJsonObject &o, const char *key)
     return qint64(o.value(QLatin1String(key)).toDouble());
 }
 
+// What is used of a plan for one span of time, as readTurn()'s "limits" has it.
+QVariantMap limitOf(double minutes, double used, double resetsAt)
+{
+    return {{QStringLiteral("minutes"), minutes}, {QStringLiteral("used"), used}, {QStringLiteral("resetsAt"), resetsAt}};
+}
+
+// Codex's, as the "rate_limits" of a token_count record says it.
+QVariantList codexLimits(const QJsonObject &limits)
+{
+    QVariantList list;
+    for (const char *span : {"primary", "secondary"}) {
+        const QJsonObject limit = limits.value(QLatin1String(span)).toObject();
+        if (limit.contains(QStringLiteral("used_percent")))
+            list.append(limitOf(double(number(limit, "window_minutes")), limit.value(QStringLiteral("used_percent")).toDouble(),
+                                double(number(limit, "resets_at") * 1000)));
+    }
+    return list;
+}
+
 // A slash command's record in Claude Code's file, "<command-name>/effort
 // </command-name> ... <command-args>max</command-args>": its line as given,
 // "/effort max".
@@ -1637,7 +1753,15 @@ void claudeRecord(const QJsonObject &r, Turn &turn)
         // Some commands are written so, others as records of the person's
         // (below), by the same versions; a command's line and what it wrote
         // back can be one of each.
-        if (r.value(QStringLiteral("subtype")).toString() != QLatin1String("local_command"))
+        const QString subtype = r.value(QStringLiteral("subtype")).toString();
+        if (subtype == QLatin1String("compact_boundary")) {
+            // A /compact ("manual") has its command's records.
+            const QJsonObject compact = r.value(QStringLiteral("compactMetadata")).toObject();
+            if (compact.value(QStringLiteral("trigger")).toString() == QLatin1String("auto"))
+                turn.compacted(number(compact, "preTokens"), number(compact, "postTokens"));
+            return;
+        }
+        if (subtype != QLatin1String("local_command"))
             return;
         const QString text = r.value(QStringLiteral("content")).toString();
         if (text.contains(QLatin1String("<command-name>")))
@@ -1650,9 +1774,13 @@ void claudeRecord(const QJsonObject &r, Turn &turn)
     if (type == QLatin1String("user")) {
         bool toolResult = false;
         const QJsonArray blocks = content.toArray();
-        for (const QJsonValue &block : blocks)
-            toolResult = toolResult
-                         || block.toObject().value(QStringLiteral("type")).toString() == QLatin1String("tool_result");
+        for (const QJsonValue &value : blocks) {
+            const QJsonObject block = value.toObject();
+            if (block.value(QStringLiteral("type")).toString() != QLatin1String("tool_result"))
+                continue;
+            toolResult = true;
+            turn.called(block.value(QStringLiteral("tool_use_id")).toString());
+        }
         // What a dequeue just before took, the person's or not: this one
         // ("sentAtMs" when it went in, for one taken from the queue), not a
         // tool's result.
@@ -1728,10 +1856,10 @@ void claudeRecord(const QJsonObject &r, Turn &turn)
     if (!stop.isEmpty() && !onItsWay)
         turn.stop();
     // Under the display "updates", a thinking block with words is a note to
-    // the person, drawn as text is: one such answers a prompt taken in while
-    // the tool works. Its reasoning comes empty. Under any other display, or
-    // none, a block's words can be that reasoning, summed up or whole: never
-    // shown.
+    // the person, drawn as text is: said on its way, and one such answers a
+    // prompt taken in while the tool works. Its reasoning comes empty. Under
+    // any other display, or none, a block's words can be that reasoning,
+    // summed up or whole: never shown.
     const bool updates = r.value(QStringLiteral("thinkingDisplay")).toString() == QLatin1String("updates");
     const QJsonArray blocks = content.toArray();
     for (const QJsonValue &value : blocks) {
@@ -1744,8 +1872,11 @@ void claudeRecord(const QJsonObject &r, Turn &turn)
             else
                 turn.say(text, !onItsWay);
         } else if (kind == QLatin1String("thinking")) {
-            if (updates && turn.awaitsAnswer)
-                turn.answerMidTurn(block.value(QStringLiteral("thinking")).toString().trimmed());
+            const QString words = updates ? block.value(QStringLiteral("thinking")).toString().trimmed() : QString();
+            if (turn.awaitsAnswer)
+                turn.answerMidTurn(words);
+            else if (onItsWay || stop.isEmpty())
+                turn.say(words, false);
         } else if (kind == QLatin1String("tool_use")) {
             const QString name = block.value(QStringLiteral("name")).toString();
             const QJsonObject input = block.value(QStringLiteral("input")).toObject();
@@ -1755,6 +1886,7 @@ void claudeRecord(const QJsonObject &r, Turn &turn)
                 turn.touch(input.value(QStringLiteral("notebook_path")).toString(), true);
             else if (name == QLatin1String("Read"))
                 turn.touch(input.value(QStringLiteral("file_path")).toString(), false);
+            turn.callsTool(CrtPlusNotes::noteOf(name, input), block.value(QStringLiteral("id")).toString());
         }
     }
 }
@@ -1810,7 +1942,21 @@ void codexRecord(const QJsonObject &r, Turn &turn, CodexTotals &last, CodexTotal
         // the person reads it, a reply of its own only in a turn with none.
         turn.restate(payload.value(QStringLiteral("last_agent_message")).toString().trimmed());
         turn.stop();
+    } else if (type == QLatin1String("event_msg") && kind == QLatin1String("item_completed")) {
+        // A tool of an MCP server's, called by its model or from inside the
+        // script of its exec tool: told as it has ended.
+        const QJsonObject item = payload.value(QStringLiteral("item")).toObject();
+        if (item.value(QStringLiteral("type")).toString() == QLatin1String("McpToolCall")) {
+            const QString id = item.value(QStringLiteral("id")).toString();
+            turn.callsTool(CrtPlusNotes::noteOf(item.value(QStringLiteral("server")).toString(),
+                                                item.value(QStringLiteral("tool")).toString(),
+                                                item.value(QStringLiteral("arguments")).toObject()), id);
+            turn.called(id);
+        }
     } else if (type == QLatin1String("event_msg") && kind == QLatin1String("token_count")) {
+        const QJsonObject limits = payload.value(QStringLiteral("rate_limits")).toObject();
+        if (!limits.isEmpty())
+            turn.limits = codexLimits(limits);
         const QJsonObject info = payload.value(QStringLiteral("info")).toObject();
         if (info.isEmpty())
             return;
@@ -1847,9 +1993,18 @@ void copilotRecord(const QJsonObject &r, Turn &turn)
         // Its answer is in the phase "final_answer", or in none for a message
         // that calls no tool; the rest is on its way to it.
         const QString phase = data.value(QStringLiteral("phase")).toString();
-        const bool calls = !data.value(QStringLiteral("toolRequests")).toArray().isEmpty();
+        const QJsonArray calls = data.value(QStringLiteral("toolRequests")).toArray();
         turn.say(data.value(QStringLiteral("content")).toString().trimmed(),
-                 phase == QLatin1String("final_answer") || (phase.isEmpty() && !calls));
+                 phase == QLatin1String("final_answer") || (phase.isEmpty() && calls.isEmpty()));
+        for (const QJsonValue &value : calls) {
+            const QJsonObject call = value.toObject();
+            turn.callsTool(CrtPlusNotes::noteOf(call.value(QStringLiteral("mcpServerName")).toString(),
+                                                call.value(QStringLiteral("mcpToolName")).toString(),
+                                                call.value(QStringLiteral("arguments")).toObject()),
+                       call.value(QStringLiteral("toolCallId")).toString());
+        }
+    } else if (type == QLatin1String("tool.execution_complete")) {
+        turn.called(data.value(QStringLiteral("toolCallId")).toString());
     } else if (type == QLatin1String("abort")) {
         turn.stop();
     } else if (type == QLatin1String("system.notification")) {
@@ -1877,8 +2032,12 @@ void antigravityRecord(const QJsonObject &r, Turn &turn)
         turn.begin(text);
         return;
     }
-    if (type != QLatin1String("PLANNER_RESPONSE"))
+    // A step's calls have no ids: what they gave is the step after it.
+    const QString anyCall = QStringLiteral("call");
+    if (type != QLatin1String("PLANNER_RESPONSE")) {
+        turn.called(anyCall);
         return;
+    }
     // A step's words that come with calls of tools are on the way to its
     // answer, the words of one with none.
     const QJsonArray calls = r.value(QStringLiteral("tool_calls")).toArray();
@@ -1902,6 +2061,12 @@ void antigravityRecord(const QJsonObject &r, Turn &turn)
             turn.touch(args.value(QStringLiteral("AbsolutePath")).toString(), false);
         else if (name == QLatin1String("read_file"))
             turn.touch(args.value(QStringLiteral("Path")).toString(), false);
+        else if (name == QLatin1String("call_mcp_tool"))
+            // Each value is written as JSON of its own: "\"crt-plus\"".
+            turn.callsTool(CrtPlusNotes::noteOf(args.value(QStringLiteral("ServerName")).toString().remove(QLatin1Char('"')),
+                                                args.value(QStringLiteral("ToolName")).toString().remove(QLatin1Char('"')),
+                                                QJsonDocument::fromJson(args.value(QStringLiteral("Arguments")).toString().toUtf8())
+                                                    .object()), anyCall);
     }
 }
 
@@ -2007,6 +2172,12 @@ QVariantMap turnMap(const Turn &turn, const QString &folder)
         out.insert(QStringLiteral("context"), double(turn.context));
     if (turn.contextWindow > 0)
         out.insert(QStringLiteral("contextWindow"), double(turn.contextWindow));
+    if (!turn.limits.isEmpty())
+        out.insert(QStringLiteral("limits"), turn.limits);
+    if (turn.compactedWhen >= 0)
+        out.insert(QStringLiteral("compacted"), QVariantMap{{QStringLiteral("when"), double(turn.compactedWhen)},
+                                                            {QStringLiteral("from"), double(turn.compactedFrom)},
+                                                            {QStringLiteral("to"), double(turn.compactedTo)}});
     QVariantList files;
     const QString base = folder.endsWith(QLatin1Char('/')) ? folder : folder + QLatin1Char('/');
     for (qsizetype i = turn.files.size() - 1; i >= 0 && files.size() < kTurnFilesMax; i--) {
@@ -2029,6 +2200,8 @@ QVariantMap turnMap(const Turn &turn, const QString &folder)
         out.insert(QStringLiteral("queued"), queued);
         out.insert(QStringLiteral("queuedAt"), queuedAt);
     }
+    if (!turn.commandTaken.isEmpty())
+        out.insert(QStringLiteral("commandTaken"), turn.commandTaken.left(kTurnsTextMax));
     return out;
 }
 
@@ -2041,21 +2214,23 @@ QVariantList turnsList(const Turn &turn, int earlier)
     const auto cut = [](const QString &text) {
         return text.size() > kTurnsTextMax ? text.left(kTurnsTextMax) + QStringLiteral("\u2026") : text;
     };
-    const auto item = [&cut](qint64 at, qint64 when, const QString &prompt, const QList<Turn::Reply> &replies,
-                             bool ended) {
+    const auto item = [&cut](const Turn::Past &one) {
         QVariantList said;
-        for (const Turn::Reply &reply : replies)
+        for (const Turn::Reply &reply : one.replies)
             said.append(QVariantMap{{QStringLiteral("at"), double(reply.at)}, {QStringLiteral("when"), double(reply.when)},
                                     {QStringLiteral("text"), cut(reply.text)}, {QStringLiteral("woken"), reply.woken}});
-        return QVariantMap{{QStringLiteral("at"), double(at)}, {QStringLiteral("when"), double(when)},
-                           {QStringLiteral("prompt"), cut(prompt)}, {QStringLiteral("replies"), said},
-                           {QStringLiteral("ended"), ended}};
+        QVariantList onItsWay;
+        for (const Turn::Note &note : one.notes)
+            onItsWay.append(QVariantMap{{QStringLiteral("at"), double(note.at)}, {QStringLiteral("when"), double(note.when)},
+                                        {QStringLiteral("text"), note.text.left(kTurnTextMax)}});
+        return QVariantMap{{QStringLiteral("at"), double(one.at)}, {QStringLiteral("when"), double(one.when)},
+                           {QStringLiteral("prompt"), cut(one.prompt)}, {QStringLiteral("replies"), said},
+                           {QStringLiteral("notes"), onItsWay},
+                           {QStringLiteral("ended"), one.ended}};
     };
-    for (qsizetype i = qMax<qsizetype>(0, turn.earlier.size() - earlier); i < turn.earlier.size(); i++) {
-        const Turn::Past &past = turn.earlier.at(i);
-        out.append(item(past.at, past.when, past.prompt, past.replies, past.ended));
-    }
-    QVariantMap last = item(turn.at, turn.when, turn.prompt, turn.replies, turn.ended);
+    for (qsizetype i = qMax<qsizetype>(0, turn.earlier.size() - earlier); i < turn.earlier.size(); i++)
+        out.append(item(turn.earlier.at(i)));
+    QVariantMap last = item(turn.current());
     last.insert(QStringLiteral("wokenWhen"), double(turn.wokenWhen));
     out.append(last);
     return out;
@@ -2213,6 +2388,62 @@ QJsonObject jsonFile(const QString &path)
     return file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll()).object() : QJsonObject();
 }
 
+// How many tokens have Claude Code compact a conversation by itself, with the
+// window its settings give; 0 with none there, its own being each model's.
+// It keeps 33,000 of the window free, as measured with 2.1.358: with one of
+// 300,000 it compacted at 267,089 to 268,926.
+qint64 claudeCompactAt()
+{
+    constexpr qint64 kKeptFree = 33000;
+    const qint64 window = number(jsonFile(QDir::homePath() + QStringLiteral("/.claude/settings.json")), "autoCompactWindow");
+    return window > kKeptFree ? window - kKeptFree : 0;
+}
+
+// What is used of Claude Code's plan, as its status line last told the
+// `crtplus statusline` that Settings > AI puts there; none until it has.
+QVariantList claudeLimits()
+{
+    QVariantList list;
+    const QJsonArray limits = jsonFile(QDir::homePath() + QStringLiteral("/Library/Application Support/CRT Plus/claude-usage.json"))
+                                  .value(QStringLiteral("limits")).toArray();
+    for (const QJsonValue &value : limits) {
+        const QJsonObject limit = value.toObject();
+        list.append(limitOf(limit.value(QStringLiteral("minutes")).toDouble(), limit.value(QStringLiteral("used")).toDouble(),
+                            limit.value(QStringLiteral("resetsAt")).toDouble()));
+    }
+    return list;
+}
+
+// What is used of Codex's plan, as the one of `sessions` that last went on and
+// has it in the end of its file says.
+QVariantList codexLimitsOf(const QStringList &sessions)
+{
+    constexpr qint64 kEnd = 1024 * 1024;
+    constexpr char kLimits[] = "\"rate_limits\":{";
+    QList<QFileInfo> files;
+    for (const QString &id : sessions) {
+        const QFileInfo file(turnFileOf(QStringLiteral("codex"), id));
+        if (file.isFile())
+            files << file;
+    }
+    std::sort(files.begin(), files.end(), [](const QFileInfo &a, const QFileInfo &b) { return a.lastModified() > b.lastModified(); });
+    for (const QFileInfo &info : std::as_const(files)) {
+        QFile file(info.filePath());
+        if (!file.open(QIODevice::ReadOnly) || !file.seek(qMax<qint64>(0, file.size() - kEnd)))
+            continue;
+        const QByteArray data = file.read(kEnd);
+        for (qsizetype at = data.lastIndexOf(kLimits); at >= 0; at = at > 0 ? data.lastIndexOf(kLimits, at - 1) : -1) {
+            const qsizetype start = data.lastIndexOf('\n', at) + 1, end = data.indexOf('\n', at);
+            const QJsonObject record = QJsonDocument::fromJson(data.mid(start, end < 0 ? -1 : end - start)).object();
+            const QVariantList limits = codexLimits(record.value(QStringLiteral("payload")).toObject()
+                                                        .value(QStringLiteral("rate_limits")).toObject());
+            if (!limits.isEmpty())
+                return limits;
+        }
+    }
+    return {};
+}
+
 // Claude Code's: the project's first, as it takes them over the person's of
 // the same name; then its plugins' that are turned on, each named after its
 // plugin ("/codex:rescue").
@@ -2283,6 +2514,23 @@ void AiSessionLookup::readTurns(int requestId, const QString &reader, const QStr
     startTurnRead(requestId, reader, program, sessionId, folder, qBound(0, earlier, int(kTurnsEarlierMax)));
 }
 
+qint64 AiSessionLookup::claudeStartedMs(const QString &sessionId)
+{
+    double startedMs = 0;
+    const QDir dir(QDir::homePath() + QStringLiteral("/.claude/sessions"));
+    for (const QFileInfo &file : dir.entryInfoList({QStringLiteral("*.json")}, QDir::Files)) {
+        const QJsonObject session = jsonFile(file.filePath());
+        if (session.value(QStringLiteral("sessionId")).toString() == sessionId)
+            startedMs = qMax(startedMs, session.value(QStringLiteral("startedAt")).toDouble());
+    }
+    return qint64(startedMs);
+}
+
+QString AiSessionLookup::transcriptOf(const QString &program, const QString &sessionId)
+{
+    return turnFileOf(program, sessionId);
+}
+
 void AiSessionLookup::takeBackPrompt(const QString &program, const QString &sessionId, double at)
 {
     if (program != QLatin1String("claude") || sessionId.isEmpty() || !(at >= 0))
@@ -2303,6 +2551,16 @@ void AiSessionLookup::listCommands(int requestId, const QString &program, const 
                                                                            : QVariantList();
         QMetaObject::invokeMethod(this, [this, requestId, commands] {
             emit commandsListed(requestId, commands);
+        }, Qt::QueuedConnection);
+    });
+}
+
+void AiSessionLookup::readUsage(int requestId, const QStringList &codexSessions)
+{
+    m_turnReader.start([this, requestId, codexSessions] {
+        const QVariantMap usage{{QStringLiteral("claude"), claudeLimits()}, {QStringLiteral("codex"), codexLimitsOf(codexSessions)}};
+        QMetaObject::invokeMethod(this, [this, requestId, usage] {
+            emit usageRead(requestId, usage);
         }, Qt::QueuedConnection);
     });
 }
@@ -2342,6 +2600,10 @@ void AiSessionLookup::startTurnRead(int requestId, const QString &reader, const 
                     break;
             }
             turn = turnMap(read, folder);
+            if (const qint64 at = program == QLatin1String("claude") ? claudeCompactAt() : 0; at > 0)
+                turn.insert(QStringLiteral("compactAt"), double(at));
+            if (const QVariantList limits = program == QLatin1String("claude") ? claudeLimits() : QVariantList(); !limits.isEmpty())
+                turn.insert(QStringLiteral("limits"), limits);
             if (program == QLatin1String("claude") && read.hasPrompt) {
                 turn.insert(QStringLiteral("promptAt"), double(read.at));
                 turn.insert(QStringLiteral("untouched"), !read.ended && !read.begun && !read.awaitsAnswer);

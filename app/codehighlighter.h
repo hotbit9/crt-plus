@@ -75,6 +75,11 @@ public:
     /// several hues; empty otherwise. What a diagram is drawn in too
     /// (MermaidRenderer).
     static QList<QColor> terminalPalette(const QVariantMap &terminalColors);
+    /// `color` of a terminal's picture as the CRT's shader draws it
+    /// (terminal_dynamic.frag's convertWithChroma) in a profile's { font,
+    /// back, chroma }: its text color from its background as far as `color`
+    /// is bright, its hue brought back as far as the chroma goes.
+    static QColor throughScreen(const QColor &color, const QVariantMap &profile);
     /// `color` brought toward `text` as little as it takes to read on `back`
     /// at 3:1, as the tokens are; WCAG's contrast ratio of two colors.
     static QColor readable(const QColor &color, const QColor &text, const QColor &back);

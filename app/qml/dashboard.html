@@ -33,12 +33,18 @@ body>header{flex:none;display:flex;align-items:center;gap:14px;padding:12px 18px
 .crumb{display:contents;font-weight:600;font-size:15px;white-space:nowrap}
 .crumb>span{flex:1 1 6ch;min-width:0;max-width:max-content;overflow:hidden;text-overflow:ellipsis}
 /* 6px from the back button, as in a crumb of its own, not the header's 14 */
-.crumb>button+span{margin-left:-8px}
+.crumb>button+*{margin-left:-8px}
+.crumb button span{max-width:22ch;overflow:hidden;text-overflow:ellipsis}
 .crumb button{display:flex;align-items:center;gap:6px;font-weight:600;font-size:13px;color:#cfe4ff;background:#13233a;border:1px solid #284468;border-radius:8px;padding:4px 10px 4px 8px}.crumb button:hover{background:#1a3050}
 .counts{margin-left:auto;flex-shrink:1000;display:flex;flex-wrap:wrap;justify-content:flex-end;gap:2px 14px}
 .k{display:flex;align-items:center;gap:6px;color:var(--dim);font-variant-numeric:tabular-nums;white-space:nowrap}.k::before{content:"";width:8px;height:8px;border-radius:50%;background:rgb(var(--c))}
 .legend{display:flex;gap:12px;color:var(--dim);font-size:11px;padding:0 18px 8px;margin-top:8px}
 .legend span{display:flex;align-items:center;gap:5px}.legend i{width:8px;height:8px;border-radius:50%}
+.plans{flex:none;display:flex;flex-wrap:wrap;gap:6px 8px;padding:0 18px 8px}.plans[hidden]{display:none}
+.plan{display:flex;align-items:center;gap:8px;padding:3px 10px;border:1px solid #1f2924;border-radius:8px;background:#0e1310;color:var(--dim);font-size:11.5px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.plan b{color:var(--text);font-weight:600}
+.lim{display:flex;align-items:center;gap:5px}.lim i{width:44px;height:5px;border-radius:3px;background:#1a221d;overflow:hidden}.lim u{display:block;height:100%;background:rgb(var(--work))}
+.lim.low{color:rgb(var(--wait))}.lim.low u{background:rgb(var(--wait))}
 .canvas{flex:1;overflow:auto;position:relative;z-index:1}
 /* What the canvas scrolls over: the drawing at its zoom, the window at least
    (dashboard.js place). */
@@ -50,27 +56,49 @@ svg.wires{position:absolute;left:0;top:0;pointer-events:none;overflow:visible;z-
 .wire.ask{stroke:rgba(var(--wait),.6);stroke-dasharray:4 4}
 .wire.cross{stroke-dasharray:2 5}
 .wire.link{stroke:rgba(var(--work),.8);stroke-width:2}
+.wire.use{stroke:rgba(var(--in),.55);stroke-dasharray:2 4}
+/* what a session uses that no pane shows, beside its card (dashboard.js
+   wireUses) */
+div.use{position:absolute;z-index:3;display:flex;align-items:center;gap:6px;max-width:280px;padding:4px 10px 4px 8px;border:1px solid rgba(var(--in),.6);border-radius:14px;background:#0d1522;color:#cfe4ff;font-size:11px;line-height:16px;white-space:nowrap}
+div.use svg{flex:none;width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.2;stroke-linecap:round;stroke-linejoin:round}
+div.use p{display:flex;flex-wrap:wrap;column-gap:6px;min-width:0;margin:0}
+div.use b{flex:none;font-weight:600}
+div.use span,div.use small{overflow:hidden;text-overflow:ellipsis;color:#9db4d3}div.use span{flex:0 1 auto;max-width:180px}
+div.use small{flex:none;width:100%;font-size:10px;line-height:14px;color:#8199ba;white-space:normal;overflow-wrap:anywhere}
+div.use span:empty,div.use small:empty{display:none}
 .empty{color:var(--dim);text-align:center;margin-top:60px}
 /* tab groups */
 .groups{display:flex;flex-wrap:wrap;gap:26px;align-items:flex-start;justify-content:center}
-.group{position:relative;flex:none;border:1px solid #3a4a40;border-radius:14px;--ground:#19231d;background:var(--ground);padding:34px 16px 16px;cursor:default}
+.group{position:relative;flex:none;display:flex;flex-direction:column;align-items:center;border:1px solid #3a4a40;border-radius:14px;--ground:#19231d;background:var(--ground);padding:34px 16px 16px;cursor:default}
 .group:hover{border-color:#52665a}
 .group>h3{position:absolute;top:9px;left:14px;right:14px;margin:0;font-size:12px;font-weight:600;color:var(--dim);display:flex;gap:8px;white-space:nowrap}
 .group>h3 b{font-weight:600;overflow:hidden;text-overflow:ellipsis}
 .group>h3 span{margin-left:auto;font-weight:400}
 .group.focus{--ground:#070a08;border:0;background:none;padding:10px 0 0}
 .group.focus>h3{display:none}
-.tree{position:relative;margin:0 auto}
+/* A tab's cards, in the rows and columns its panes are in (dashboard.js
+   layoutCards). The gap between two is half of it around each, not the grid's
+   own, which every row and column would add, also those only wider cards
+   cross; the half around all of them is taken back. */
+.tree{--half:15px;display:grid;width:max-content;margin:calc(-1*var(--half));place-items:center}
+.group.focus .tree{--half:24px}
+.tree .n{margin:var(--half)}
 /* nodes */
-.n{position:absolute;z-index:2;text-align:left;transition:box-shadow .3s,border-color .3s;--c:var(--quiet)}
+.n{position:relative;z-index:2;text-align:left;transition:box-shadow .3s,border-color .3s;--c:var(--quiet)}
 .n.working{--c:var(--work)}.n.waiting{--c:var(--wait)}.n.done{--c:var(--done)}
 .n:focus-visible{outline:2px solid #4aa8ff;outline-offset:3px}
+.n.hover{filter:brightness(1.25);box-shadow:0 0 0 2px rgba(74,168,255,.5),0 0 16px rgba(74,168,255,.3)}
 .n.picked{box-shadow:0 0 0 2px #4aa8ff}
+/* the one whose window is open: outside the picked one's ring */
+.n.windowed{outline:2px solid #b794ff;outline-offset:4px}
 .n .t{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
 .n .m{color:var(--dim);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
 .n .s{display:block;font-size:12px;color:rgb(var(--c));white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .n .s::before{content:"";display:inline-block;width:7px;height:7px;margin-right:6px;border-radius:50%;background:currentColor;vertical-align:1px}
 .n.waiting{animation:ask 2.4s ease-in-out infinite}
+/* one the person just made, until it is clicked: well above the rest */
+.n.fresh{z-index:3;box-shadow:0 0 0 4px #8fd0ff,0 0 30px 10px rgba(74,168,255,.7);animation:fresh 1.5s ease-in-out infinite}
+@keyframes fresh{50%{box-shadow:0 0 0 8px #8fd0ff,0 0 60px 24px rgba(74,168,255,.85)}}
 @keyframes ask{50%{box-shadow:0 0 0 5px rgba(var(--wait),.18)}}
 /* a session: a terminal card */
 .n.ai,.n.shell{padding:9px 11px 9px 14px;border:1px solid rgba(var(--c),.55);border-radius:10px;background:linear-gradient(rgba(var(--c),.10),rgba(var(--c),.03)),#0b0f0c}
@@ -110,6 +138,8 @@ svg.wires{position:absolute;left:0;top:0;pointer-events:none;overflow:visible;z-
 .n.prof.away{opacity:1}
 /* a node in another tab, at the edge of a tab's view */
 .n.away{opacity:.75;border-style:dashed}
+/* the tab's Orchestrator, said on its card's top edge */
+.n .role{position:absolute;top:-9px;left:11px;padding:0 7px;border:1px solid #4aa8ff;border-radius:8px;background:#0d1522;color:#cfe4ff;font-size:10px;font-weight:600;line-height:15px}
 .n .tabname{display:block;color:#4aa8ff;font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 /* overview: small */
 .group:not(.focus) .n .hide-small{display:none}
@@ -123,13 +153,14 @@ svg.wires{position:absolute;left:0;top:0;pointer-events:none;overflow:visible;z-
 .drawer .scroll{flex:1;overflow:auto;display:flex;flex-direction:column}
 .drawer .say{margin:0 18px;padding:8px 10px;border-radius:8px;font-size:12px;line-height:1.45;white-space:pre-wrap;max-height:120px;overflow:auto;overflow-wrap:anywhere}
 .drawer .say.you{background:#0d1726;border:1px solid #1d3352}
-.drawer .say.ai{background:#0d1610;border:1px solid #1d3a26}
+.drawer .say.ai{background:#0d1610;border:1px solid #1d3a26;max-height:160px;flex:none}
 .drawer .say small{display:block;color:var(--dim);font-size:10.5px;margin-bottom:3px}
 .drawer .src{margin:4px 18px 0;color:var(--dim);font-size:10.5px}
 .drawer .now{margin:6px 18px 0;font-size:12px;line-height:1.45;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}.drawer .now b{color:rgb(var(--work));font-weight:600}
 .tok{margin:0 18px;display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
 .tok div{background:#0a0e0b;border:1px solid #1a221d;border-radius:8px;padding:6px 8px}
 .tok b{display:block;font-size:14px;font-variant-numeric:tabular-nums}.tok span{color:var(--dim);font-size:10.5px}
+.left{margin:6px 18px 0;color:var(--text);font-size:12px}.left.low{color:rgb(var(--wait))}
 .ctx{margin:6px 18px 0;height:5px;border-radius:3px;background:#1a221d;overflow:hidden}.ctx i{display:block;height:100%;background:rgb(var(--work))}
 .files{list-style:none;margin:0;padding:0 18px;font-size:12px}
 .files li{display:flex;gap:8px;padding:3px 0;font-family:Menlo,monospace;font-size:11px;overflow-wrap:anywhere}
@@ -144,28 +175,34 @@ svg.wires{position:absolute;left:0;top:0;pointer-events:none;overflow:visible;z-
 .zoom #zfit{min-width:46px;padding:2px 4px;text-align:center;font-variant-numeric:tabular-nums;border:solid #2a332d;border-width:0 1px}
 .qbtn{position:absolute;z-index:4;width:28px;height:28px;border-radius:50%;background:#13233a;border:1px solid #3d6aa3;color:#cfe4ff;font:700 10px/26px Menlo,monospace;text-align:center;box-shadow:0 3px 10px rgba(0,0,0,.5)}
 .qbtn:hover{background:#1d3558}
+.qbtn.lit{background:#6b45c4;border-color:#cdb5ff;color:#fff;animation:lit 1.8s ease-in-out infinite}
+@keyframes lit{50%{scale:1.22;box-shadow:0 0 0 4px rgba(183,148,255,.35),0 0 18px 6px rgba(183,148,255,.6)}}
+.choices{position:fixed;z-index:60;min-width:150px;padding:5px;background:#121a24;border:1px solid #3d6aa3;border-radius:10px;box-shadow:0 14px 40px rgba(0,0,0,.6)}
+.choices button{display:block;width:100%;padding:6px 10px;border-radius:6px;text-align:left;font-size:13px;color:#e8f1ff}
+.choices button:hover,.choices button:focus-visible{background:#2563b8;color:#fff;outline:none}
 .qp{position:fixed;z-index:50;width:340px;background:#0f1612;border:1px solid #2e4a3a;border-radius:12px;box-shadow:0 14px 40px rgba(0,0,0,.6);padding:10px 12px 12px}
-.qp h5{margin:0 0 2px;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.qp .sub{color:var(--dim);font-size:11px;margin-bottom:8px}
+.qp h5{margin:0 0 2px;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.qp .sub{color:var(--dim);font-size:11px;margin-bottom:8px;overflow-wrap:anywhere}
 .qp .askn{margin:0 0 8px;padding:6px 8px;border-radius:7px;background:rgba(var(--wait),.12);color:rgb(var(--wait));font-size:12px}
 .qp textarea{width:100%;min-height:58px;max-height:140px;resize:vertical;background:#070a08;color:var(--text);border:1px solid #2a3a30;border-radius:8px;padding:7px 8px;font:12.5px/1.45 Menlo,monospace;outline:none}
 .qp textarea:focus{border-color:#4aa8ff}
 .qp .row{display:flex;align-items:center;gap:8px;margin-top:8px;color:var(--dim);font-size:11px}
 .qp .row button{margin-left:auto;padding:5px 12px;border-radius:7px;background:#1f3a2a;color:#bff0cf;font-weight:600}.qp .row button:disabled{opacity:.4}
+.toast{position:fixed;left:50%;bottom:60px;transform:translateX(-50%);background:#1f3a2a;color:#d6f5e1;padding:8px 14px;border-radius:8px;z-index:60;pointer-events:none}
+.qbtn svg{display:block;width:14px;height:14px;margin:auto;fill:none;stroke:currentColor;stroke-width:1.2;stroke-linecap:round;stroke-linejoin:round}
 .drawer dt{color:var(--dim)}.drawer dd{margin:0;overflow-wrap:anywhere}
 .drawer dd .dirty{display:block;color:#e8c46a;font-size:11px}
 .drawer h4{margin:14px 18px 6px;font-size:11px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em}
 .flow{margin:0 18px;height:46px;border-radius:8px;background:#0a0e0b;border:1px solid #1a221d;flex:none}
-.log{list-style:none;margin:0;padding:0 18px;font-size:12px;overflow:auto;flex:1}
-.log li{padding:5px 0;border-bottom:1px solid #161d19;display:flex;gap:8px}
+.log{list-style:none;margin:0;padding:0 18px;font-size:12px;overflow:auto;flex:none;max-height:104px}
+.log li{padding:4px 0;border-bottom:1px solid #161d19;display:flex;gap:8px}
 .log li time{color:var(--dim);font-variant-numeric:tabular-nums;flex:none}
 .log li b{font-weight:600;flex:none;width:28px}.log li b.i{color:rgb(var(--in))}.log li b.o{color:rgb(var(--work))}
 .log li span{overflow-wrap:anywhere}.log li .count{font-variant-numeric:tabular-nums}
 .drawer .go{margin:12px 18px 16px;padding:8px;border-radius:8px;background:#1f3a2a;color:#bff0cf;text-align:center;font-weight:600;flex:none}
 .drawer .go:hover{background:#264a35}
-.toast{position:fixed;left:50%;bottom:60px;transform:translateX(-50%);background:#1f3a2a;color:#d6f5e1;padding:8px 14px;border-radius:8px;z-index:60;pointer-events:none}
 /* out of sight: nothing pulses */
-.asleep .n.waiting{animation-play-state:paused}
-@media (prefers-reduced-motion:reduce){.n.waiting{animation:none}}
+.asleep .n.waiting,.asleep .n.fresh,.asleep .qbtn.lit{animation-play-state:paused}
+@media (prefers-reduced-motion:reduce){.n.waiting,.n.fresh,.qbtn.lit{animation:none}}
 </style>
 </head>
 <body aria-label="Dashboard">
@@ -180,6 +217,7 @@ svg.wires{position:absolute;left:0;top:0;pointer-events:none;overflow:visible;z-
   </div>
 </header>
 <div class="legend"><span><i style="background:rgb(var(--in))"></i>going in</span><span><i style="background:rgb(var(--work))"></i>coming out</span><span>A path still: nothing flows</span></div>
+<div class="plans" id="plans" role="group" aria-label="AI tools in use" hidden></div>
 <div class="canvas" id="canvas"><div class="room" id="room"><div class="content" id="content"><svg class="wires" id="wires"></svg><div class="groups" id="groups"></div></div></div></div>
 <aside class="drawer" id="drawer" aria-label="Details">
   <button class="x" id="dx" aria-label="Close details">✕</button>
@@ -191,7 +229,7 @@ svg.wires{position:absolute;left:0;top:0;pointer-events:none;overflow:visible;z-
   <h4>In and out, last minute</h4>
   <svg class="flow" id="flow" viewBox="0 0 284 46" preserveAspectRatio="none"></svg>
   <h4>Recent</h4>
-  <ul class="log" id="log" style="flex:none"></ul>
+  <ul class="log" id="log"></ul>
   </div>
   <button class="go" id="go">Go to this pane</button>
 </aside>

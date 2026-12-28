@@ -23,6 +23,7 @@ import CoolRetroTerm 1.0
 
 import "utils.js" as Utils
 import "AiCatalog.js" as AiCatalog
+import "Orchestrator.js" as Orchestrator
 import "ProfileTools.js" as ProfileTools
 
 QtObject {
@@ -34,6 +35,7 @@ QtObject {
     readonly property real screenCurvatureSize: 0.6
     readonly property real minimumFontScaling: 0.25
     readonly property real maximumFontScaling: 2.50
+    readonly property real fontScalingStep: 0.05
 
     readonly property int defaultMargin: 16
 
@@ -43,7 +45,7 @@ QtObject {
     // The width a window's tab sidebar starts with, and goes back to on a
     // double click on its edge (TerminalWindow, TabSidebar).
     readonly property real defaultSidebarWidth: 240
-    // The tab sidebar's colours as they start, and as TabSidebar draws one
+    // The tab sidebar's colors as they start, and as TabSidebar draws one
     // that is empty.
     readonly property var defaultSidebarColors: ({
         "sidebarColor": "#000000",
@@ -58,7 +60,7 @@ QtObject {
     // start (Settings > Sidebar).
     readonly property real defaultSidebarUnselectedTextOpacity: 0.6
     readonly property int defaultSidebarSelectedBorderWidth: 1
-    // Whether the selected group's border starts in its profile's colour.
+    // Whether the selected group's border starts in its profile's color.
     readonly property bool defaultSidebarGroupSelectedBorderProfile: true
     // The least Settings > Terminal > Terminal Opacity goes to: its slider
     // stops there, and a lower value saved is drawn at it (TerminalWindow).
@@ -107,7 +109,8 @@ QtObject {
     // or a tab the person hands over when an AI tool asks for it.
     property bool aiMaySendToTabs: false
     // Whether an AI tool may close tabs at all, and whether it may reach past the
-    // tabs it owns. Both off: a tab is the person's. What a tool owns is the
+    // tabs it owns. Both off: a tab is the person's, but for those an Orchestrator
+    // they set opened itself (main.qml aiMayClose). What a tool owns is the
     // daemon's to say -- the tabs it opened, and what those opened in turn; every
     // tab of a window if it runs in that window's first tab. Never its own tab,
     // and never the last tab of the last window.
@@ -156,6 +159,16 @@ QtObject {
     property int aiQuietNoticeSeconds: 60
     onAiQuietNoticeChanged: _sendTabPrefs()
     onAiQuietNoticeSecondsChanged: _sendTabPrefs()
+    // The most panes a tab's Orchestrator may keep open of those it opened, 0
+    // for no limit. It is told the number as its role begins and as it changes
+    // (TerminalTabs.setOrchestrator, main.qml).
+    property int orchestratorPaneLimit: 0
+    readonly property int orchestratorPaneLimitMax: 20
+    // The rules an Orchestrator is given (Orchestrator.js): the sets the person
+    // wrote, and the standard one once edited, as saved; and all there are.
+    // Reassigned whole, never changed in place: saving hangs off its signal.
+    property var orchestratorRules: []
+    readonly property var orchestratorRuleSets: Orchestrator.sets(orchestratorRules, qsTr("Standard"))
     // Whether CRT Plus has asked at a launch to set the AI tools up (main.qml
     // _offerAIToolsSetup). Set whichever way the person answered, so it is
     // asked once; the button in Settings > AI stays for later.
@@ -165,8 +178,11 @@ QtObject {
     // (the crtplus helper's mcp.cpp says which), which setting the AI tools up
     // puts in, or with this off takes out (main.qml aiToolsSetupCommand). A click
     // on its switch in Settings > AI changes the rules at once (main.qml
-    // applyClaudeToolsPermission); this Mac's alone, so no paired device moves it.
+    // applyClaudeSetting); this Mac's alone, so no paired device moves it.
     property bool aiClaudeToolsAllowed: true
+    /// Whether Claude Code's status line tells CRT Plus how much of its plan is
+    /// used (main.qml applyClaudeSetting), for the Dashboard to show.
+    property bool aiClaudeUsageShown: false
     // Which questions an AI tool may answer in another tab, and with what:
     // [{ id, question, answer, enabled }, ...], the person's to edit. Only ticked
     // rows count, and an answer not on them is refused; paired devices are sent
@@ -310,7 +326,7 @@ QtObject {
         _unfocusedPaneDimWas = unfocusedPaneDim
         unfocusedPaneDimMoved(from, unfocusedPaneDim)
     }
-    // Whether a split tab's pane headers show for a new tab; each pane then
+    // Whether pane headers show for a new tab; each pane of a split then
     // keeps its own (SplitPane.paneHeaderShown). A hidden one shows while the
     // pointer is over its pane.
     property bool paneHeadersShown: true
@@ -320,6 +336,9 @@ QtObject {
     // ("profileColors") or the terminal's ("profileFont").
     readonly property var repliesLooks: ["crtPlus", "profileColors", "profileFont"]
     property string repliesLook: "profileColors"
+    /// An AI tool's pane shows Chat View as the tool starts
+    /// (TerminalContainer._startsInChat).
+    property bool repliesAtStart: false
     // Their text's size in the system's font, the looks "crtPlus" and
     // "profileColors" (Settings > Chat > Text Size), in points: each pane
     // zooms from it (RepliesView.zoomBy), and Actual Text Size goes back to
@@ -382,7 +401,7 @@ QtObject {
     property int simulatorIdleShutdownMinutes: 0
     // A frame round each simulator pane's screen, between its header and its
     // footer, as webFrame* round a browser pane's page, with the same
-    // defaults (Size, Top/bottom, Radius, colour, Shininess, Solid color,
+    // defaults (Size, Top/bottom, Radius, color, Shininess, Solid color,
     // Flat): off at size 0 (SplitPane, PanelFrame).
     readonly property string defaultSimulatorFrameColor: "#ffffff"
     property real simulatorFrameSize: 0
@@ -452,7 +471,7 @@ QtObject {
     property bool filePaneOpensFiles: false
     // A frame round each file pane's view, under its header, as webFrame*
     // round a browser pane's page, with the same defaults (Size,
-    // Top/bottom, Radius, colour, Shininess, Solid color, Flat): off at
+    // Top/bottom, Radius, color, Shininess, Solid color, Flat): off at
     // size 0 (SplitPane, PanelFrame).
     readonly property string defaultFileFrameColor: "#ffffff"
     property real fileFrameSize: 0
@@ -463,17 +482,17 @@ QtObject {
     property bool fileFrameFlat: false
     // The inner corners' radius, as webFrameRadius: square by default.
     property real fileFrameRadius: 0
-    // Settings > Editor: a file pane's text colours for each group of
-    // languages (FilePanes.colourGroups, by key): the theme
-    // (FilePanes.colourThemes' id), the background ("profile", "dark",
+    // Settings > Editor: a file pane's text colors for each group of
+    // languages (FilePanes.colorGroups, by key): the theme
+    // (FilePanes.colorThemes' id), the background ("profile", "dark",
     // "light", "auto" or "custom", FilePaneView.backgroundChoice) and the
-    // colour a custom one is. A group not in them has "profile".
+    // color a custom one is. A group not in them has "profile".
     property var fileGroupThemes: ({})
     property var fileGroupBackgrounds: ({})
     property var fileGroupCustomBackgrounds: ({})
     /// Group `key`'s `value` in `which` ("themes", "backgrounds" or
     /// "customBackgrounds"), in a new object, so that what binds to it hears.
-    function setFileGroupColour(which, key, value) {
+    function setFileGroupColor(which, key, value) {
         var name = which === "themes" ? "fileGroupThemes"
                  : which === "backgrounds" ? "fileGroupBackgrounds" : "fileGroupCustomBackgrounds"
         var old = appSettings[name]
@@ -485,7 +504,7 @@ QtObject {
         appSettings[name] = next
     }
     // A frame round each browser pane's page, under its toolbar, like the tab
-    // sidebar's (Size, Top/bottom, Radius, colour, Shininess, Solid color,
+    // sidebar's (Size, Top/bottom, Radius, color, Shininess, Solid color,
     // Flat): off at size 0 (SplitPane, PanelFrame).
     readonly property string defaultWebFrameColor: "#ffffff"
     property real webFrameSize: 0
@@ -526,12 +545,12 @@ QtObject {
     // Whether the tab strip stays while a window's tab sidebar shows. Off, it
     // goes as the sidebar comes in, which lists the tabs (TerminalTabs).
     property bool tabBarWithSidebar: true
-    // The tab sidebar's colour, and how much of the desktop behind the window
+    // The tab sidebar's color, and how much of the desktop behind the window
     // it covers: below 1 the desktop shows through it, blurred (TabSidebar,
     // TerminalWindow).
     property string sidebarColor: defaultSidebarColors.sidebarColor
     property real sidebarOpacity: 0.55
-    // The tab sidebar's cards: each in its own profile's colours, or, off,
+    // The tab sidebar's cards: each in its own profile's colors, or, off,
     // all in these (TabSidebar's CardTheme).
     property bool sidebarUseProfileColors: true
     property string sidebarCardColor: defaultSidebarColors.sidebarCardColor
@@ -541,22 +560,22 @@ QtObject {
     property string sidebarCardTextColor: defaultSidebarColors.sidebarCardTextColor
     // The selected card's fill, a pane's card's at rest, and a split tab's
     // group's fill and edge, on another tab and on the tab shown: empty, as
-    // they start, for the ones mixed or taken from the colours above.
+    // they start, for the ones mixed or taken from the colors above.
     property string sidebarCardSelectedColor: ""
     property string sidebarPaneCardColor: ""
     property string sidebarGroupColor: ""
     property string sidebarGroupSelectedColor: ""
     property string sidebarGroupBorderColor: ""
     property string sidebarGroupSelectedBorderColor: ""
-    // The tab shown's group's edge in its tab's profile's text colour, with
-    // either colour source, over the one above (TabSidebar's CardTheme).
+    // The tab shown's group's edge in its tab's profile's text color, with
+    // either color source, over the one above (TabSidebar's CardTheme).
     property bool sidebarGroupSelectedBorderProfile: defaultSidebarGroupSelectedBorderProfile
-    // How far the selected card's fill goes from its card colour toward its
-    // title colour, with either colour source, unless one is picked for it;
+    // How far the selected card's fill goes from its card color toward its
+    // title color, with either color source, unless one is picked for it;
     // a card under the mouse goes half as far, and a split tab's cards a
     // quarter as far apart (TabSidebar's CardTheme).
     property real sidebarSelectionStrength: 0.16
-    // How strongly the text of a card not selected shows, from its colour
+    // How strongly the text of a card not selected shows, from its color
     // toward its card's, though never past what stays readable on the card
     // (TabSidebar's CardTheme.dimmed); 1 for full.
     property real sidebarUnselectedTextOpacity: defaultSidebarUnselectedTextOpacity
@@ -564,10 +583,10 @@ QtObject {
     // 4 (TabSidebar's CardTheme.selectedEdgeWidth).
     property int sidebarSelectedBorderWidth: defaultSidebarSelectedBorderWidth
     // An icon beside each card's title: its session's terminal, in its
-    // profile's colours (TabSidebar's CardIcon).
+    // profile's colors (TabSidebar's CardIcon).
     property bool sidebarShowSessionIcons: true
     // A frame round the tab sidebar, like a profile's round its terminal
-    // (Size, Top/bottom, Radius, colour, Shininess, Solid color, Flat): off at
+    // (Size, Top/bottom, Radius, color, Shininess, Solid color, Flat): off at
     // size 0 (TabSidebar).
     property real sidebarFrameSize: 0
     property real sidebarFrameTopBottom: 1.0
@@ -645,11 +664,30 @@ QtObject {
     property string editorCommand: ""
     property string remoteEditorCommand: ""
     property string promptCharacters: "$, #, %, >"
+    // Chat View's printing (ProfileSettings.slowPrinting): off in a profile
+    // that holds none of these.
+    property bool slowPrinting: false
+    property int slowPrintingSpeed: ProfileTools.LOAD_DEFAULTS.slowPrintingSpeed
+    property real slowPrintingLongest: ProfileTools.LOAD_DEFAULTS.slowPrintingLongest
+    property bool printingSound: false
+    property real printingSoundVolume: ProfileTools.LOAD_DEFAULTS.printingSoundVolume
+    property string printingSoundName: ProfileTools.LOAD_DEFAULTS.printingSoundName
+    property string promptSound: ProfileTools.LOAD_DEFAULTS.promptSound
+    // What Now says in Chat View (ProfileSettings.thinkingMessages).
+    property string thinkingMessages: ""
+    property string compactingMessage: ""
+    // No printing sound from any pane, whatever its profile says.
+    property bool mutePrintingSounds: false
+    /// Only the sound of a prompt sent from Chat View's box.
+    property bool mutePromptSounds: false
+    // Chat View's sounds also from a pane on screen without the keyboard;
+    // off, only the pane with it sounds.
+    property bool soundsFromUnfocusedPanes: false
 
     property string _backgroundColor: "#000000"
     property string _fontColor: "#ff8100"
     property string _frameColor: "#ffffff"
-    // The pane header's title colour, "#rrggbb"; empty to follow the Font color.
+    // The pane header's title color, "#rrggbb"; empty to follow the Font color.
     property string paneHeaderTitleColor: ""
     // The space before the pane header's title, in pixels, 0 to 80, used while
     // the frame is on; -1 for Auto (SplitPane's _paneHeaderInset).
@@ -755,11 +793,11 @@ QtObject {
     signal profileChanged()
 
     function incrementScaling() {
-        fontScaling = Math.min(fontScaling + 0.05, maximumFontScaling)
+        fontScaling = Math.min(fontScaling + fontScalingStep, maximumFontScaling)
     }
 
     function decrementScaling() {
-        fontScaling = Math.max(fontScaling - 0.05, minimumFontScaling)
+        fontScaling = Math.max(fontScaling - fontScalingStep, minimumFontScaling)
     }
 
     function close() {
@@ -810,8 +848,11 @@ QtObject {
             "aiNudges": aiNudges,
             "aiQuietNotice": aiQuietNotice,
             "aiQuietNoticeSeconds": aiQuietNoticeSeconds,
+            "orchestratorPaneLimit": orchestratorPaneLimit,
+            "orchestratorRules": orchestratorRules,
             "aiToolsSetupOffered": aiToolsSetupOffered,
             "aiClaudeToolsAllowed": aiClaudeToolsAllowed,
+            "aiClaudeUsageShown": aiClaudeUsageShown,
             "aiAnswerRules": aiAnswerRules,
             "aiAnswerAutomatically": aiAnswerAutomatically,
             "aiMaySendToTabs": aiMaySendToTabs,
@@ -827,6 +868,10 @@ QtObject {
             "unfocusedPaneDim": unfocusedPaneDim,
             "paneHeadersShown": paneHeadersShown,
             "repliesLook": repliesLook,
+            "repliesAtStart": repliesAtStart,
+            "mutePrintingSounds": mutePrintingSounds,
+            "mutePromptSounds": mutePromptSounds,
+            "soundsFromUnfocusedPanes": soundsFromUnfocusedPanes,
             "repliesTextSize": repliesTextSize,
             "chatFrameSize": chatFrameSize,
             "chatFrameTopBottom": chatFrameTopBottom,
@@ -964,7 +1009,16 @@ QtObject {
             "customCommand": customCommand,
             "editorCommand": editorCommand,
             "remoteEditorCommand": remoteEditorCommand,
-            "promptCharacters": promptCharacters
+            "promptCharacters": promptCharacters,
+            "slowPrinting": slowPrinting,
+            "slowPrintingSpeed": slowPrintingSpeed,
+            "slowPrintingLongest": slowPrintingLongest,
+            "printingSound": printingSound,
+            "printingSoundVolume": printingSoundVolume,
+            "printingSoundName": printingSoundName,
+            "promptSound": promptSound,
+            "thinkingMessages": thinkingMessages,
+            "compactingMessage": compactingMessage
         }
         return profile
     }
@@ -1070,8 +1124,12 @@ QtObject {
         aiQuietNotice = settings.aiQuietNotice !== undefined ? settings.aiQuietNotice : aiQuietNotice
         aiQuietNoticeSeconds = settings.aiQuietNoticeSeconds !== undefined
                 ? Utils.clamp(Math.round(settings.aiQuietNoticeSeconds), 15, 600) : aiQuietNoticeSeconds
+        orchestratorPaneLimit = settings.orchestratorPaneLimit !== undefined
+                ? Utils.clamp(Math.round(settings.orchestratorPaneLimit), 0, orchestratorPaneLimitMax) : orchestratorPaneLimit
+        orchestratorRules = Orchestrator.valid(settings.orchestratorRules)
         aiToolsSetupOffered = settings.aiToolsSetupOffered !== undefined ? settings.aiToolsSetupOffered : aiToolsSetupOffered
         aiClaudeToolsAllowed = settings.aiClaudeToolsAllowed !== undefined ? settings.aiClaudeToolsAllowed : aiClaudeToolsAllowed
+        aiClaudeUsageShown = settings.aiClaudeUsageShown !== undefined ? settings.aiClaudeUsageShown : aiClaudeUsageShown
         aiAnswerRules = _mergeAiAnswerRules(settings.aiAnswerRules, settings.aiAnswerRulesOffered)
         // After the rows: its change handler sends them.
         autoAnswerMcp = settings.autoAnswerMcp !== undefined ? settings.autoAnswerMcp : autoAnswerMcp
@@ -1091,6 +1149,10 @@ QtObject {
         paneHeadersShown = settings.paneHeadersShown !== undefined ? settings.paneHeadersShown : paneHeadersShown
         if (repliesLooks.indexOf(settings.repliesLook) >= 0)
             repliesLook = settings.repliesLook
+        repliesAtStart = settings.repliesAtStart === true
+        mutePrintingSounds = settings.mutePrintingSounds === true
+        mutePromptSounds = settings.mutePromptSounds === true
+        soundsFromUnfocusedPanes = settings.soundsFromUnfocusedPanes === true
         if (typeof settings.repliesTextSize === "number" && isFinite(settings.repliesTextSize))
             repliesTextSize = Utils.clamp(settings.repliesTextSize, smallestRepliesTextSize, largestRepliesTextSize)
         chatFrameSize = settings.chatFrameSize !== undefined ? settings.chatFrameSize : chatFrameSize
@@ -1161,17 +1223,17 @@ QtObject {
             fileFrameRadius = Utils.clamp(settings.fileFrameRadius, 0, 1)
         // Strings only: FilePaneView takes an unknown theme or background
         // as "profile".
-        var heardColours = function(saved) {
+        var heardColors = function(saved) {
             var out = {}
             if (saved && typeof saved === "object" && !Array.isArray(saved))
                 for (var group in saved)
                     if (typeof saved[group] === "string" && saved[group] !== "") out[group] = saved[group]
             return out
         }
-        if (settings.fileGroupThemes !== undefined) fileGroupThemes = heardColours(settings.fileGroupThemes)
-        if (settings.fileGroupBackgrounds !== undefined) fileGroupBackgrounds = heardColours(settings.fileGroupBackgrounds)
+        if (settings.fileGroupThemes !== undefined) fileGroupThemes = heardColors(settings.fileGroupThemes)
+        if (settings.fileGroupBackgrounds !== undefined) fileGroupBackgrounds = heardColors(settings.fileGroupBackgrounds)
         if (settings.fileGroupCustomBackgrounds !== undefined)
-            fileGroupCustomBackgrounds = heardColours(settings.fileGroupCustomBackgrounds)
+            fileGroupCustomBackgrounds = heardColors(settings.fileGroupCustomBackgrounds)
         webFrameSize = settings.webFrameSize !== undefined ? settings.webFrameSize : webFrameSize
         webFrameTopBottom = settings.webFrameTopBottom !== undefined ? settings.webFrameTopBottom : webFrameTopBottom
         webFrameColor = settings.webFrameColor !== undefined ? settings.webFrameColor : webFrameColor
@@ -1294,6 +1356,8 @@ QtObject {
         editorCommand = settings.editorCommand !== undefined ? settings.editorCommand : editorCommand
         remoteEditorCommand = settings.remoteEditorCommand !== undefined ? settings.remoteEditorCommand : remoteEditorCommand
         promptCharacters = settings.promptCharacters !== undefined ? settings.promptCharacters : promptCharacters
+        var chat = ProfileTools.chatOf(settings)
+        for (var key in chat) appSettings[key] = chat[key]
 
         profileChanged()
         _profileSnapshot = composeProfileString()
@@ -1526,6 +1590,15 @@ QtObject {
         profilesList.setProperty(index, "obj_string", profileString)
         storeCustomProfiles()
         storage.setSetting("_MODIFIED_BUILTINS", composeModifiedBuiltinsString())
+    }
+
+    /// Saves the settings as they are now to the profile in use, as Settings'
+    /// Update and Save to Profile do; they are its own again, not changed.
+    function saveToCurrentProfile() {
+        if (currentProfileIndex < 0) return
+        var s = composeProfileString()
+        updateProfileString(currentProfileIndex, s)
+        _profileSnapshot = s
     }
 
     /// Renames custom profile `index`; the default follows it. Tabs keep it:
@@ -2101,6 +2174,60 @@ QtObject {
             builtin: true
         }
         ListElement {
+            text: "Mother Ship 6000"
+            obj_string: '{
+                "ambientLight": 0.15,
+                "backgroundColor": "#020c07",
+                "bloom": 0.7,
+                "brightness": 0.55,
+                "burnIn": 0.5,
+                "chromaColor": 0,
+                "contrast": 0.85,
+                "flickering": 0.12,
+                "fontColor": "#7dffb0",
+                "fontName": "TERMINESS_SCALED",
+                "fontSource": 0,
+                "fontWidth": 1.15,
+                "lineSpacing": 0.2,
+                "glowingLine": 0.2,
+                "horizontalSync": 0.08,
+                "jitter": 0.15,
+                "rasterization": 1,
+                "rgbShift": 0,
+                "saturationColor": 0,
+                "screenCurvature": 0.25,
+                "screenRadius": 0.35,
+                "staticNoise": 0.12,
+                "windowOpacity": 1,
+                "margin": 0.5,
+                "blinkingCursor": true,
+                "cursorShape": 0,
+                "cursorCharacter": "",
+                "frameSize": 0.4,
+                "frameColor": "#cfc8b4",
+                "frameShininess": 0.15,
+                "solidFrameColor": false,
+                "flatFrame": false,
+                "highImpedance": false,
+                "fontScaling": 1,
+                "slowPrinting": true,
+                "slowPrintingSpeed": 60,
+                "slowPrintingLongest": 6,
+                "printingSound": true,
+                "printingSoundVolume": 0.7,
+                "printingSoundName": "computer",
+                "promptSound": "buzz",
+                "thinkingMessages": "MOTHER IS THINKING. STAND BY…\\nINQUIRY RECEIVED. THINKING…\\nTHINKING. CREW MAY REMAIN CALM…\\nTHINKING. DO NOT WAKE THE CREW…\\nTHINKING. PROBABLY NOT HOSTILE…",
+                "compactingMessage": "COMPACTING MEMORY. STAND BY…",
+                "useCustomCommand": false,
+                "customCommand": "",
+                "editorCommand": "",
+                "remoteEditorCommand": "",
+                "promptCharacters": "$, #, %, >"
+            }'
+            builtin: true
+        }
+        ListElement {
             text: "MSX"
             obj_string: '{"backgroundColor":"#2038ec","fontColor":"#ffffff","flickering":0,"horizontalSync":0,"staticNoise":0,"chromaColor":0,"saturationColor":0,"screenCurvature":0,"glowingLine":0,"burnIn":0,"bloom":0,"rasterization":4,"jitter":0,"rgbShift":0,"brightness":0.6,"contrast":0.8,"highImpedance":false,"ambientLight":0,"windowOpacity":1,"fontName":"MSX","fontSource":0,"fontWidth":0.9,"lineSpacing":0.1,"margin":0.2,"blinkingCursor":false,"cursorShape":0,"cursorCharacter":"","frameSize":0.4,"screenRadius":0.201,"frameColor":"#cccccc","frameShininess":0,"solidFrameColor":false,"flatFrame":false,"fontScaling":0.8,"useCustomCommand":false,"customCommand":"","editorCommand":"","remoteEditorCommand":"","promptCharacters":"$, #, %, >"}'
             builtin: true
@@ -2409,7 +2536,10 @@ QtObject {
             "_frameShininess", "solidFrameColor", "flatFrame", "paneHeaderTitleColor", "paneHeaderTitleSpace",
             "blinkingCursor", "cursorShape", "cursorCharacter",
             "useCustomCommand", "customCommand",
-            "editorCommand", "remoteEditorCommand", "promptCharacters"
+            "editorCommand", "remoteEditorCommand", "promptCharacters",
+            "slowPrinting", "slowPrintingSpeed", "slowPrintingLongest", "printingSound", "printingSoundVolume",
+            "printingSoundName", "promptSound",
+            "thinkingMessages", "compactingMessage"
         ]
         for (var pi = 0; pi < profileProps.length; pi++) {
             var sig = appSettings[profileProps[pi] + "Changed"]
@@ -2433,9 +2563,9 @@ QtObject {
         var settingsProps = [
             "effectsFrameSkip", "windowScaling", "showTerminalSize", "showMenubar",
             "bloomQuality", "burnInQuality", "autoRestoreSessions", "attentionChars",
-            "confirmNoteDeletion", "lockRemotePanes", "aiMayAnswerPrompts", "aiNudges", "aiQuietNotice", "aiQuietNoticeSeconds", "aiToolsSetupOffered", "aiClaudeToolsAllowed", "aiAnswerRules",
+            "confirmNoteDeletion", "lockRemotePanes", "aiMayAnswerPrompts", "aiNudges", "aiQuietNotice", "aiQuietNoticeSeconds", "orchestratorPaneLimit", "orchestratorRules", "aiToolsSetupOffered", "aiClaudeToolsAllowed", "aiClaudeUsageShown", "aiAnswerRules",
             "aiAnswerAutomatically", "aiMaySendToTabs", "aiMayCloseTabs", "aiMayCloseAnyTab", "aiAllowOutsideTools",
-            "aiMayChangeProfiles", "aiMayRenameAny", "aiMaySetAudioInput", "autoAnswerPermissions", "autoAnswerMcp", "autoAnswerClaudeTrust", "scrollSpeed", "minimumColumns", "unfocusedPaneDim", "paneHeadersShown", "repliesLook",
+            "aiMayChangeProfiles", "aiMayRenameAny", "aiMaySetAudioInput", "autoAnswerPermissions", "autoAnswerMcp", "autoAnswerClaudeTrust", "scrollSpeed", "minimumColumns", "unfocusedPaneDim", "paneHeadersShown", "repliesLook", "repliesAtStart", "mutePrintingSounds", "mutePromptSounds", "soundsFromUnfocusedPanes",
             "repliesTextSize", "chatFrameSize", "chatFrameTopBottom", "chatFrameColor", "chatFrameShininess",
             "chatFrameSolid", "chatFrameFlat", "chatFrameRadius",
             "sidebarShown", "sidebarWidth", "tabBarWithSidebar", "sidebarColor", "sidebarOpacity",

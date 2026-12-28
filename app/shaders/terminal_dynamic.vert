@@ -31,6 +31,7 @@ layout(std140, binding = 0) uniform ubuf {
     vec2 marginFraction;
     vec4 profileFrameColor;
     float screenOpacity;     // TerminalWindow.terminalOpacity, via ShaderTerminal
+    float ownColors;         // 1: what the picture holds with no alpha keeps its colors
 };
 
 layout(binding = 0) uniform sampler2D noiseSource;

@@ -28,7 +28,7 @@ import "utils.js" as Utils
 // as Split with Browser makes one without a home page, or at about:blank,
 // where Home goes without one. Drawn in the scene over the page, whose native
 // view is hidden meanwhile (SplitPane _browserFrozen), as a screen in the
-// colours of the pane's profile: its text glowing, scanlines over it. It
+// colors of the pane's profile: its text glowing, scanlines over it. It
 // holds a field that opens what is typed in it as the address field does
 // (Utils.browserUrl), this Mac's server at the port used last, the pages
 // opened last (BrowsingStore.history; none for a private page), the time and

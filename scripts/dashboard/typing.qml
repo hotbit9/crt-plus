@@ -25,11 +25,9 @@ DashboardDriver {
     id: t
     readonly property string aiId: "77777777-8888-4999-8aaa-bbbbbbbbbbbb"
     property var ai: null
-    property var view: null
     property var box: null
     property real feedWas: 0
 
-    function named(v, name) { return all(v, function(i) { return i.objectName === name }, true)[0] || null }
     function press(characters, bare, code, held) { probe.press(a, characters, bare, code, held) }
 
     // ---- the cards' texts, synthetic
@@ -53,11 +51,6 @@ DashboardDriver {
     function body() { var b = bubbleOf(longText); return b ? named(b, "repliesBody") : null }
     function tool(name) { var b = bubbleOf(longText), k = b ? named(b, "repliesCardTools") : null; return k ? named(k, "repliesTool" + name) : null }
     readonly property string replyKey: "1000:1001"
-    function laidOut(item) {
-        for (var i = item; i && i !== view.feed; i = i.parent)
-            if (i.forceLayout !== undefined) i.forceLayout()
-        return item
-    }
     function clickMiddle(item) {
         var p = laidOut(item).mapToItem(null, item.width / 2, item.height / 2)
         probe.clickInView(a, p.x, p.y, false, 0, 1)

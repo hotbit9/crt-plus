@@ -28,11 +28,8 @@ DashboardDriver {
     readonly property string aiId: "77777777-8888-4aaa-8bbb-dddddddddddd"
     readonly property string pictures: probe.env("PICTURES")
     property var ai: null
-    property var view: null
     property string lookWas: ""
     property int feedWas: 0
-
-    function named(v, name) { return all(v, function(i) { return i.objectName === name }, true)[0] || null }
 
     // ---- the cards' texts, synthetic
     readonly property var vocabulary: ["the", "pane", "keeps", "its", "session", "while", "a", "reply", "is", "read",
@@ -81,11 +78,6 @@ DashboardDriver {
     function cardOf(text) { var b = bubbleOf(text); return b ? named(b, "repliesCard") : null }
     function bodyOf(text) { var b = bubbleOf(text); return b ? named(b, "repliesBody") : null }
     function linesOf(text) { return text.split("\n").length }
-    function laidOut(item) {
-        for (var i = item; i && i !== view.feed; i = i.parent)
-            if (i.forceLayout !== undefined) i.forceLayout()
-        return item
-    }
     function near(a, b, what) { return check(Math.abs(a - b) <= 0.5, what + (Math.abs(a - b) <= 0.5 ? "" : ": " + a + " / " + b)) }
     /// How many characters of prose a line of a card `width` wide holds.
     function charactersIn(width) {

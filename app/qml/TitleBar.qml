@@ -44,24 +44,10 @@ Rectangle {
     visible: height > 0
     color: palette.window
 
-    // AppKit gives a press on the empty title bar to the window's view, which
-    // neither moves nor zooms the window by itself.
-    MouseArea {
+    // A double-click on it zooms the window, or as System Settings has it.
+    WindowDragArea {
         anchors.fill: parent
-        property point _pressedAt
-        property bool _moving: false
-        onPressed: function(mouse) {
-            _pressedAt = Qt.point(mouse.x, mouse.y)
-            _moving = false
-        }
-        onPositionChanged: function(mouse) {
-            if (_moving || !pressed) return
-            if (Math.abs(mouse.x - _pressedAt.x) + Math.abs(mouse.y - _pressedAt.y) <= 3) return
-            _moving = true
-            // Here and now, not on a later turn: AppKit moves the window only
-            // while the mouse event that led here is the one it is handling.
-            terminalWindow.startSystemMove()
-        }
+        movedWindow: terminalWindow
         onDoubleClicked: windowChrome.titleBarDoubleClicked(terminalWindow)
     }
 
@@ -163,7 +149,6 @@ Rectangle {
             visible: barButton.hovered && !barButton.pressed && barButton.text !== ""
             delay: 700
             text: barButton._tipText
-            dark: barButton.dark
         }
     }
 

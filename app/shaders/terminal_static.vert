@@ -13,6 +13,7 @@ layout(std140, binding = 0) uniform ubuf {
     float screen_brightness;
     float bloom;
     float preserveAnsiColors;
+    vec4 backgroundColor;
 };
 
 layout(location = 0) out vec2 qt_TexCoord0;

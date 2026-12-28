@@ -62,12 +62,27 @@ Flickable {
                 name: qsTr("Chroma Color")
                 onNewValue: function(newValue) { appSettings.chromaColor = newValue }
                 value: appSettings.chromaColor
+                enabled: !appSettings.preserveAnsiColors
             }
             CheckableSlider {
                 name: qsTr("Saturation Color")
                 onNewValue: function(newValue) { appSettings.saturationColor = newValue }
                 value: appSettings.saturationColor
-                enabled: appSettings.chromaColor !== 0
+                enabled: appSettings.preserveAnsiColors || appSettings.chromaColor !== 0
+            }
+            // All of programs' own colors, untouched by the profile's: what
+            // Chroma Color, off meanwhile, only brings nearer.
+            StyledCheckBox {
+                objectName: "exactColors"
+                text: qsTr("Full color")
+                onClicked: appSettings.preserveAnsiColors = checked
+                Binding on checked { value: appSettings.preserveAnsiColors }
+            }
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                opacity: 0.7
+                text: qsTr("Text keeps its original colors, as in a plain terminal. Text without a color uses the Font color.")
             }
         }
         RowLayout {

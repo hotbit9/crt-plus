@@ -29,6 +29,7 @@ Q_FORWARD_DECLARE_OBJC_CLASS(CRTWebViewBridge);
 Q_FORWARD_DECLARE_OBJC_CLASS(CRTWebPopup);
 Q_FORWARD_DECLARE_OBJC_CLASS(CRTLoginFrame);
 Q_FORWARD_DECLARE_OBJC_CLASS(NSMutableArray);
+Q_FORWARD_DECLARE_OBJC_CLASS(NSURL);
 Q_FORWARD_DECLARE_OBJC_CLASS(NSURLRequest);
 Q_FORWARD_DECLARE_OBJC_CLASS(NSURLResponse);
 Q_FORWARD_DECLARE_OBJC_CLASS(WKFrameInfo);
@@ -127,6 +128,12 @@ Q_FORWARD_DECLARE_OBJC_CLASS(WKUserContentController);
 /// scheme that is not the one the item has just started, of that kind, is
 /// refused: a page's link, form, script or refresh to it, a redirect to it,
 /// a page's move in its history onto it, a frame of it, a new window on it.
+///
+/// The help, crtplus://help/, is a page of the app's own too, brought up in the
+/// same way alone. Its script is an ordinary page's, with no way to reach the
+/// app, and it loads nothing. Once shown, it goes from one place in it to
+/// another (its address with the #fragment of a section or topic) as any page
+/// does.
 class NativeWebView : public QQuickItem
 {
     Q_OBJECT
@@ -437,6 +444,9 @@ public:
     bool nativeAppAsked(WKNavigationAction *action);
     // A click or key the person gave the page itself, or a window it opened.
     void nativePersonInput();
+    /// Whether a click that brings its window forward is the page's too, as it
+    /// is not in Safari.
+    virtual bool takesFirstClick() const { return false; }
     // Whether a frame of the page shows a login field, as its script reports
     // it; and none does, as a new page replaces it. Each call also looks for
     // the AutoFill item again (canFillPasswords).
@@ -450,10 +460,11 @@ public:
     void nativeLoadSent(NSObject *load, NSURLRequest *request);
     void nativeLoadAnswered(NSObject *load, NSURLResponse *response);
     void nativeLoadEnded(NSObject *load);
-    // Whether a navigation of the page to the bookmarks manager's scheme, of
-    // `navigationType` (a WKNavigationType), may go ahead: only as the one
-    // the item has just started itself (willNavigate).
-    bool nativeMayShowBookmarks(long navigationType);
+    // Whether a navigation of the page to `url`, of the scheme of the app's
+    // own pages, of `navigationType` (a WKNavigationType), may go ahead: only
+    // as the one the item has just started itself (willNavigate), or from one
+    // place in the help to another.
+    bool nativeMayShowAppPage(NSURL *url, long navigationType);
     // A request of the bookmarks manager's script, its sender checked: the
     // answer to send back, or, with `error` set, none.
     QVariant nativeBookmarksRequest(const QVariant &body, QString *error);
@@ -629,8 +640,9 @@ private:
     void runBookmarksScript();
     // The kinds of navigation the item starts itself, as WebKit tells them
     // apart (WKNavigationType): a load, a move in the history, a reload.
-    enum class BookmarksNavigation { None, Load, History, Reload };
-    void willNavigate(BookmarksNavigation kind, bool toBookmarks);
+    enum class AppPageNavigation { None, Load, History, Reload };
+    void willNavigate(AppPageNavigation kind, NSURL *to);
+    bool helpCommitted() const;
 
     // The page's dialog and file chooser (nativeDialogOpened,
     // nativeFileChooserOpened).
@@ -730,10 +742,12 @@ private:
     bool m_bookmarksShown = false;
     bool m_bookmarksMayShow = false;
     quint64 m_bookmarksVisits = 0;
-    // The navigation to the manager's scheme the item has just started, of
-    // that kind, if it has (willNavigate): the one such navigation let go
-    // ahead (nativeMayShowBookmarks), once.
-    BookmarksNavigation m_bookmarksNavigation = BookmarksNavigation::None;
+    // The navigation to one of the app's own pages the item has just started,
+    // if it has (willNavigate), of that kind and to that address, without its
+    // #fragment: the one such navigation let go ahead (nativeMayShowAppPage),
+    // once.
+    AppPageNavigation m_appPageNavigation = AppPageNavigation::None;
+    QString m_appPageAddress;
     QJSValue m_bookmarksHandler;
     // Set while the handler runs: the answer carries the bookmarks, so the
     // change it makes need not be told (refreshBookmarks).

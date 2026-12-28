@@ -21,23 +21,26 @@
 import QtQuick
 import QtQuick.Controls
 
-// A tooltip in the tab strip's and the title bar's colours, `dark` or light,
-// its text drawn as plain text. ToolTip has no textFormat of its own; this one
-// lets a tooltip showing untrusted text, such as a tab's title, state
+// The app's tooltip: white on a fill of its own that nothing under it shows
+// through, so that it reads the same over a light or a dark bar, or over a
+// page, its text drawn as plain text. ToolTip has no textFormat of its own;
+// this one lets a tooltip showing untrusted text, such as a tab's title, state
 // Text.PlainText where it sets that text (the security tests check for it
-// there).
+// there). The system's own colors are not used: in the dark its fill is a
+// quarter of white and its text black.
 ToolTip {
     id: tip
-    property bool dark: false
     property int textFormat: Text.PlainText
+    /// Its text's color, for a contentItem of another kind.
+    readonly property color textColor: "#FFFFFF"
     contentItem: Text {
         textFormat: tip.textFormat
         text: tip.text
-        color: tip.dark ? "#E0E0E0" : "#333333"
+        color: tip.textColor
     }
     background: Rectangle {
-        color: tip.dark ? "#3A3C38" : "#F5F5F5"
-        border.color: tip.dark ? "#505350" : "#CCCCCC"
+        color: "#3A3C38"
+        border.color: "#505350"
         radius: 4
     }
 }

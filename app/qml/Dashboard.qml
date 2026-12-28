@@ -16,23 +16,70 @@ import "utils.js" as Utils
 // a node being a pane:
 //   id       its terminal's session id, or the id its page, file or device has
 //   tab      its tab's id; up: the id of the AI tool that opened it, "you"
+//   place    its pane's place among its tab's, which its card has among
+//            theirs: [column, its end, row, its end] (TerminalTabs._gridPlaces);
+//            none for the tab's Orchestrator, whose card is above them
+//   orchestrator  whether its pane is its tab's Orchestrator; only for one
+//            that is, or can be made it (SplitPane.canOrchestrate)
 //   kind     "ai", "shell", "web", "editor" or "sim"
 //   name, tool, task, dir, url, address, lang, app: what its card shows
 //   state    "working", "waiting" (it needs the person), "quiet" or "done"
-//   asking   true while its AI tool's question waits on its screen, which
-//            takes no prompt meanwhile (KSession::questionOnScreen)
-//   session  true for a terminal, which the prompt box may send a line to
+//   asking   true while its AI tool's question waits on its screen, as its
+//            details say then (KSession::questionOnScreen)
+//   compactLeft  the percent of its context left until its AI tool compacts
+//            it by itself, while the tool's footer says it
+//   session  true for a terminal
 //   colors   its card's, in its pane's profile's colors (_colorsOf)
 // The page is told besides that it opens and closes ({ open }), what goes in
 // and out of panes as it does ({ events }), one tab acting on or writing to
 // another as it does ({ links }: from, to), the details of the pane picked
-// ({ details }) and the git repository its folder is in ({ git }), how a line
-// sent from it went ({ sent }), and the View menu's zoom ({ zoom }).
+// ({ details }) and the git repository its folder is in ({ git }), a pane just
+// made ({ fresh }), the cards whose windows are open and where those are
+// ({ windows }, { windowsAt }), how a prompt sent went ({ sent }), what AI
+// tools use that no pane shows ({ uses }), the AI tools in use ({ ais }), and
+// the View menu's zoom ({ zoom }).
 DashboardView {
     id: dashboard
 
     /// The window's TerminalTabs.
     property Item tabs: null
+    ruleSets: appSettings.orchestratorRuleSets.map(function(s) { return { id: s.id, name: s.name } })
+
+    // The windows on a pane that its card's button opens, by the kind of what
+    // they show: one of each, made when the first of it opens.
+    property var _panels: ({})
+    Component {
+        id: panelComponent
+        DashboardPanel { }
+    }
+    // The one for what `leaf` shows, null for nothing.
+    function _panelFor(leaf) {
+        var kind = !leaf ? "" : leaf.terminal ? "terminal" : leaf.browser ? "page" : leaf.fileView ? "file"
+                 : leaf.simulator || leaf.android ? "device" : ""
+        if (kind === "") return null
+        if (!_panels[kind]) _panels[kind] = panelComponent.createObject(dashboard, { dashboard: dashboard, kind: kind })
+        return _panels[kind]
+    }
+    /// The pane of `leaf` in its window, beside the one `from`.
+    function openBeside(from, leaf) {
+        var panel = _panelFor(leaf), screen = from.screen
+        if (panel) panel.openOn(leaf, Qt.rect(from.x, from.y, from.width, from.height),
+                                Qt.rect(screen.virtualX, screen.virtualY, screen.width, screen.height))
+    }
+    readonly property var _shownPanels: appRoot.dashboardPanels.filter(function(p) { return p.dashboard === dashboard && p.visible })
+    // The cards they are open on, which the page marks.
+    readonly property string _windowed: JSON.stringify(_shownPanels.map(function(p) { return p._id }).sort())
+    on_WindowedChanged: tell({ windows: JSON.parse(_windowed) })
+    // Where they are over the page: a prompt being written keeps clear of them.
+    readonly property var _windowsAt: {
+        // Not told by mapFromGlobal: the sidebar moving the Dashboard.
+        void [width, tabs._besideSidebarShift]
+        return _shownPanels.map(function(p) {
+            var from = mapFromGlobal(p.x, p.y)
+            return [from.x, from.y, p.width, p.height]
+        })
+    }
+    on_WindowsAtChanged: tell({ windowsAt: _windowsAt })
 
     /// Whether it is open, as TerminalTabs says (setOpen).
     property bool isOpen: false
@@ -44,6 +91,8 @@ DashboardView {
     // onOpen).
     function setOpen(open) {
         isOpen = open
+        // The one used last comes last, and has the keyboard.
+        appRoot.dashboardPanels.forEach(function(p) { if (p.dashboard === dashboard) p.setDashboardOpen(open) })
         // Its canvas goes as the page fades out (TerminalTabs).
         if (!open) {
             tell({ open: false })
@@ -63,8 +112,10 @@ DashboardView {
     // were. What was moved, zoomed and scrolled by hand is gone with the page
     // that ended.
     onPageLoaded: {
+        _usesTold = "[]"
+        _aisTold = "[]"
         if (!isOpen) return
-        tell({ open: true, view: tabs.dashboardView, pick: _picked })
+        tell({ open: true, view: tabs.dashboardView, pick: _picked, windows: JSON.parse(_windowed), windowsAt: _windowsAt })
         if (_picked === "") return
         if (_details) tell({ details: _details })
         if (_git) tell({ git: _git })
@@ -169,6 +220,8 @@ DashboardView {
         var now = Date.now()
         var built = appRoot.dashboardModel(now)
         var events = []
+        var tools = []
+        var ais = []
         var pickedThere = false
         var pickedWorks = false
         for (var i = 0; i < built.nodes.length; i++) {
@@ -180,17 +233,28 @@ DashboardView {
                         events.push({ id: node.id, d: "o", text: "output" })
                         seen.told = now
                     }
-                    if (node["in"] > seen["in"]) events.push({ id: node.id, d: "i", text: "typed" })
+                    if (node.prompt > seen.prompt) events.push({ id: node.id, d: "i", text: "prompt" })
+                    else if (node["in"] > seen["in"]) events.push({ id: node.id, d: "i", text: node.ai ? "keys" : "typed" })
                     seen.out = node.out
                     seen["in"] = node["in"]
+                    seen.prompt = node.prompt
                 } else {
-                    _seen[node.id] = { out: node.out, "in": node["in"], told: 0 }
+                    _seen[node.id] = { out: node.out, "in": node["in"], prompt: node.prompt, told: 0 }
                 }
                 delete node.out
                 delete node["in"]
+                delete node.prompt
             }
             if (node.profile) node.colors = _colorsOf(node.profile.backgroundColor, node.profile.fontColor, node.state)
             delete node.profile
+            if (node.ai) {
+                tools.push({ id: node.id, service: node.service, session: node.ai.program === "claude" ? node.ai.session : "",
+                             works: node.state === "working", background: node.background || "" })
+                ais.push(node.ai)
+            }
+            delete node.service
+            delete node.ai
+            delete node.background
             if (node.id === _picked) {
                 pickedThere = true
                 pickedWorks = node.state === "working"
@@ -211,11 +275,149 @@ DashboardView {
             tabs.dashboardView = "all"
             tell({ view: "all" })
         }
+        _tellAis(ais, now)
         model = built
+        _pickAwaited(built.nodes)
         if (events.length > 0) tell({ events: events })
+        _readUses(tools, now)
         if (_links.length > 0) {
             tell({ links: _links })
             _links = []
+        }
+    }
+
+    // What the person is making (appRoot.dashboardAwaits), null for nothing:
+    // { known, found, left }, the panes there were, by id, the new one's id
+    // once it is there, and for how many readings more it is looked for. A
+    // terminal's id becomes another as its session starts.
+    property var _awaited: null
+    function _await() {
+        var known = {}, nodes = model.nodes || []
+        nodes.forEach(function(n) { known[n.id] = true })
+        _awaited = { known: known, found: "", left: 60 }
+    }
+    // Picked once there, and made to stand out until it is clicked (dashboard.js
+    // onFresh): in all the work where that is shown, else in its tab's view.
+    // Not a pane an AI tool opened meanwhile.
+    function _pickAwaited(nodes) {
+        if (!_awaited) return
+        var wait = _awaited
+        if (--wait.left <= 0) _awaited = null
+        if (nodes.some(function(n) { return n.id === wait.found })) return
+        var made = nodes.filter(function(n) { return !wait.known[n.id] && (!n.up || n.up === "you") })[0]
+        if (!made) return
+        wait.found = made.id
+        if (tabs.dashboardView !== "all") tabs.dashboardView = made.tab
+        tell({ fresh: made.id })
+        _readDetails(made.id)
+    }
+
+    // What the AI tools use that no pane shows, told the page as { id, uses:
+    // [{ kind, name, act, detail, folder, path }] } for each that uses any, as
+    // it changes. The web, this Mac's files, a device, for a tool at work, as
+    // its transcript tells it (AiUses): Claude Code's only, which writes an
+    // action as it starts. Most take under a second: each is shown for _useStays after it
+    // ended. The last of a kind stands for all of it, a device for itself.
+    // And "background", what the tool's footer says it left running ("1
+    // shell"), at work or at rest, for as long as it says so. And "cloud", the
+    // service it asks for its answers, while it works with no action of its
+    // own going on, which only Claude Code's transcript tells: another tool's
+    // whole turn. The network itself is not looked at.
+    readonly property int _useStays: 5000
+    property var _tools: []
+    // When each was last asking its service, by id.
+    property var _askedAt: ({})
+    property int _usesRequest: 0
+    property string _usesTold: "[]"
+    /// What shows a file in Finder, a property so that another can stand in
+    /// for it.
+    property QtObject finder: shareHelper
+    function _readUses(tools, now) {
+        _tools = tools
+        if (_usesRequest !== 0) return
+        var sessions = tools.filter(function(t) { return t.session !== "" }).map(function(t) { return t.session })
+        if (sessions.length === 0) {
+            _tellUses({}, now)
+            return
+        }
+        _usesRequest = appRoot.nextTurnRequest()
+        aiUses.read(_usesRequest, sessions)
+    }
+    function _tellUses(read, now) {
+        var told = [], askedAt = {}
+        for (var i = 0; i < _tools.length; i++) {
+            var tool = _tools[i], last = {}
+            var uses = read[tool.session] || []
+            var acts = uses.some(function(use) { return use.endedAt === 0 })
+            if (tool.works) askedAt[tool.id] = acts ? _askedAt[tool.id] || 0 : now
+            for (var j = 0; j < uses.length; j++) {
+                var use = uses[j]
+                if (use.kind === "") continue
+                // One not ended in a tool at rest was left so, or waits for
+                // the person's leave.
+                if (use.endedAt === 0 ? tool.works : now - use.endedAt < _useStays)
+                    last[use.kind + " " + use.name] = { kind: use.kind, name: use.name, act: use.act, detail: use.detail, folder: use.folder, path: use.path }
+            }
+            if (tool.works && now - askedAt[tool.id] < _useStays) last.cloud = { kind: "cloud", name: tool.service, detail: "" }
+            if (tool.background !== "") last.background = { kind: "background", name: "", detail: tool.background }
+            var shown = Object.keys(last).sort().map(function(key) { return last[key] })
+            if (shown.length > 0) told.push({ id: tool.id, uses: shown })
+        }
+        _askedAt = askedAt
+        var text = JSON.stringify(told)
+        if (text === _usesTold) return
+        _usesTold = text
+        tell({ uses: told })
+    }
+    Connections {
+        target: aiUses
+        function onUsesRead(requestId, uses) {
+            if (requestId !== dashboard._usesRequest) return
+            dashboard._usesRequest = 0
+            if (dashboard._live) dashboard._tellUses(uses, Date.now())
+        }
+    }
+
+    // The AI tools in use in any tab, told the page as [{ name, sessions,
+    // limits }] as that changes, for All Work: how many sessions of each there
+    // are, and how much of its plan is used, where that is known (AiSessionLookup
+    // readUsage), read every _usageEvery and as a tool or session comes or goes.
+    // One down a remote login is counted; its plan may be another.
+    readonly property int _usageEvery: 10000
+    property var _usage: ({})
+    property int _usageRequest: 0
+    property double _usageReadAt: 0
+    property string _usageReadFor: ""
+    property string _aisTold: "[]"
+    function _tellAis(ais, now) {
+        var found = {}, told = []
+        for (var i = 0; i < ais.length; i++) {
+            var ai = ais[i]
+            if (!found[ai.name]) told.push(found[ai.name] = { name: ai.name, sessions: 0, limits: [] })
+            found[ai.name].sessions++
+            if (ai.program !== "" && _usage[ai.program])
+                found[ai.name].limits = _usage[ai.program].filter(function(l) { return l.resetsAt > now })
+        }
+        told.sort(function(a, b) { return b.sessions - a.sessions || (a.name < b.name ? -1 : 1) })
+        var text = JSON.stringify(told)
+        if (text !== _aisTold) {
+            _aisTold = text
+            tell({ ais: told })
+        }
+        var wanted = ais.map(function(ai) { return ai.program + ai.session }).sort().join(" ")
+        if (_usageRequest !== 0 || ais.length === 0 || (wanted === _usageReadFor && now - _usageReadAt < _usageEvery)) return
+        _usageReadFor = wanted
+        _usageReadAt = now
+        _usageRequest = appRoot.nextTurnRequest()
+        aiSessions.readUsage(_usageRequest, ais.filter(function(ai) { return ai.program === "codex" && ai.session !== "" })
+                                               .map(function(ai) { return ai.session }))
+    }
+    Connections {
+        target: aiSessions
+        function onUsageRead(requestId, usage) {
+            if (requestId !== dashboard._usageRequest) return
+            dashboard._usageRequest = 0
+            dashboard._usage = usage
         }
     }
 
@@ -227,6 +429,7 @@ DashboardView {
         enabled: dashboard._live
         function onDashboardEvent(event) { dashboard.tell({ events: [event] }) }
         function onDashboardLink(link) { dashboard._links.push(link) }
+        function onDashboardAwaits() { dashboard._await() }
     }
 
     // A pane's details, and the git repository its folder is in.
@@ -265,7 +468,7 @@ DashboardView {
     }
     // The fields of `turn` that `details` does not have yet, read from `source`.
     function _takeTurn(details, turn, source) {
-        var fields = ["prompt", "answer", "note", "read", "written", "context", "contextWindow", "files"]
+        var fields = ["prompt", "answer", "note", "read", "written", "context", "contextWindow", "compactAt", "limits", "compacted", "files"]
         for (var i = 0; i < fields.length; i++) {
             var f = fields[i]
             if (turn[f] === undefined || turn[f] === "" || details[f] !== undefined) continue
@@ -277,6 +480,7 @@ DashboardView {
             var from = LastTurn.fromOf(details.prompt)
             details.prompt = from.text
             details.promptFrom = from.from
+            details.promptFromName = from.name
         }
     }
 
@@ -354,6 +558,41 @@ DashboardView {
     }
     function _rgb(c) { return [c.r, c.g, c.b].map(_channel).join(",") }
 
+    /// Close the pane of card `id`, the person asked first.
+    function _close(id) {
+        var node = (model.nodes || []).filter(function(n) { return n.id === id })[0]
+        var found = appRoot.dashboardLeaf(id)
+        if (!node || !found) return
+        found.tabs.closePaneAsking(found.leaf, node.name)
+        if (!tabs || !tabs.dashboardShown) return
+        _tick()
+        tabs.focusDashboard()
+    }
+
+    // The prompt box's line to the session in `leaf`: how it went.
+    function _send(leaf, request) {
+        var terminal = leaf ? leaf.terminal : null
+        if (!terminal) return { ok: false }
+        // Read again as it goes, the page's model being up to half a second
+        // old: a prompt and its Return would be run by the shell once the tool
+        // has ended, and would answer a question waiting there, out of sight.
+        if (request.ai && !terminal.aiRunningNow()) return { ok: false, ended: true }
+        if (request.ai && terminal.questionOnScreen()) {
+            // The page's model says so before it hears of this.
+            _tick()
+            return { ok: false, asking: true }
+        }
+        terminal.sendPrompt(request.text)
+        if (!request.ai) return { ok: true }
+        terminal.promptSentAt = Date.now()
+        terminal.promptGiven(request.text, dashboard)
+        var profile = leaf.paneProfileSettings
+        if (profile && profile.printingSound && !appSettings.mutePromptSounds)
+            printingSound.sent("dashboard", profile.printingSoundVolume, profile.promptSound)
+        if (request.id === _picked) turnFollower.afterSend()
+        return { ok: true }
+    }
+
     onAsked: function(request) {
         switch (request["do"]) {
         case "view":
@@ -379,22 +618,40 @@ DashboardView {
             tabs.dashboardShown = false
             appRoot.showDashboardPane(request.id)
             break
+        case "finder":
+            finder.showInFinder(request.path)
+            break
+        case "chat":
+            var wanted = appRoot.dashboardLeaf(request.id)
+            var panel = wanted ? _panelFor(wanted.leaf) : null
+            if (!panel) break
+            var card = mapToGlobal(request.x, request.y), page = mapToGlobal(0, 0)
+            panel.openOn(wanted.leaf, Qt.rect(card.x, card.y, request.w, request.h),
+                         Qt.rect(page.x, page.y, request.right, height))
+            break
         case "send":
             var found = appRoot.dashboardLeaf(request.id)
-            var terminal = found ? found.leaf.terminal : null
-            // Read again as it goes, the page's model being up to half a
-            // second old: the prompt and its Return would answer a question
-            // waiting there, out of sight (asking).
-            var asking = !!terminal && terminal.aiRunning && terminal.questionOnScreen()
-            var sent = !!terminal && !asking
-            if (sent) terminal.sendPrompt(request.text)
-            // Its turn read a moment after, and once more, should its tool not
-            // be seen to work on it.
-            if (sent && request.id === _picked) turnFollower.afterSend()
-            // Held back: the model read now, the page given it before it hears
-            // of the send (DashboardView::flush), to show its box saying so.
-            if (asking) _tick()
-            tell({ sent: { id: request.id, ok: sent, asking: asking } })
+            tell({ sent: Object.assign({ id: request.id }, _send(found ? found.leaf : null, request)) })
+            break
+        case "close":
+            // Not from inside the menu's own loop: the question runs another.
+            Qt.callLater(_close, request.id)
+            break
+        case "newPane":
+            appRoot.addPaneTo(request.tab)
+            _tick()
+            tabs.focusDashboard()
+            break
+        case "newTab":
+            tabs.addTab()
+            _tick()
+            tabs.focusDashboard()
+            break
+        case "orchestrator":
+            var chosen = appRoot.dashboardLeaf(request.id)
+            if (!chosen) break
+            chosen.tabs.setOrchestrator(chosen.leaf, request.on ? "person" : "", request.rules)
+            _tick()
             break
         }
     }

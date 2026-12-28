@@ -24,10 +24,12 @@ import QtQuick.Layouts 1.1
 
 import "Components"
 import "AiCatalog.js" as AiCatalog
+import "Orchestrator.js" as Orchestrator
 
 // The tab is a stack of two pages: the root page holds every section, and a
 // row of its Auto-Answers by AI section pushes a page with that one AI's
 // trigger phrases and questions. The working copies below serve both pages.
+// A row of its Orchestrator section pushes one with that set of rules.
 StackView {
     id: aiTab
 
@@ -167,6 +169,26 @@ StackView {
 
     function showAi(ai) {
         push(aiPage, { "prefix": ai.prefix, "aiName": ai.name })
+    }
+
+    // The set of an Orchestrator's rules with this id saved with other words, in
+    // its place or after the others; or, `rules` being "", deleted: for the
+    // standard one, back as it is built in.
+    function saveOrchestratorSet(id, name, rules) {
+        var set = { "id": id, "name": name, "rules": rules }
+        var saved = appSettings.orchestratorRules
+        var at = saved.findIndex(function(s) { return s.id === id })
+        appSettings.orchestratorRules = Orchestrator.valid(
+            at < 0 ? saved.concat([set]) : saved.map(function(s) { return s.id === id ? set : s }))
+    }
+    // A set of the person's own, which starts as a copy of the standard one.
+    function newOrchestratorSet() {
+        var names = appSettings.orchestratorRuleSets.map(function(s) { return s.name })
+        var name = qsTr("New Rules")
+        for (var n = 2; names.indexOf(name) >= 0; n++) name = qsTr("New Rules %1").arg(n)
+        var id = "user." + Date.now()
+        saveOrchestratorSet(id, name, appSettings.orchestratorRuleSets[0].rules)
+        push(orchestratorPage, { "setId": id })
     }
 
     // ROOT PAGE /////////////////////////////////////////////////////////////////
@@ -399,7 +421,7 @@ StackView {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 opacity: 0.6
-                text: qsTr("When ON, an AI tool in one tab can give the AI tool in another tab a further instruction, by typing one line there and pressing Enter exactly as you would — you see the line in that tab. CRT Plus types it only where an AI tool is running, never while a question is on the screen, never while you are typing there, and never at a shell prompt, except in a tab an AI tool opened (until you take it back) or a tab you hand over when an AI tool asks for it. Leave OFF unless you want one AI to direct others; with it off, tools can still leave each other messages, which carry no authority.")
+                text: qsTr("When ON, an AI tool in one tab can give the AI tool in another tab a further instruction, by typing one line there and pressing Enter exactly as you would — you see the line in that tab. CRT Plus types it only where an AI tool is running, never while a question is on the screen, never while you are typing there, and never at a shell prompt, except in a tab an AI tool opened (until you take it back) or a tab you hand over when an AI tool asks for it. It also covers asking you to hand over a tab or pane, typing and running scripts in web pages, typing in simulated devices, and the further work an Orchestrator gives to its panes. Leave OFF unless you want one AI to direct others; with it off, tools can still leave each other messages, which carry no authority.")
             }
 
             SectionHeader {
@@ -417,7 +439,7 @@ StackView {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 opacity: 0.6
-                text: qsTr("A tab is yours. When ON, an AI tool can close the tabs it opened, and the tabs those opened in turn; from the tab the window was opened from, any tab in that window while it remains there. Which tabs are its own is worked out from the running programs, not from what the tool says. It can never close the tab it is running in, nor the last tab of the last window. What a closed tab had opened keeps running.")
+                text: qsTr("A tab is yours. When ON, an AI tool can close the tabs it opened, and the tabs those opened in turn; from the tab the window was opened from, any tab in that window while it remains there. Which tabs are its own is worked out from the running programs, not from what the tool says. It can never close the tab it is running in, nor the last tab of the last window. What a closed tab had opened keeps running. With it OFF, only an Orchestrator you set can still close panes, and only those it opened itself.")
             }
 
             StyledCheckBox {
@@ -544,6 +566,72 @@ StackView {
                 text: qsTr("When ON, an AI tool that gave a task to a tab or pane it opened, or one you handed over to it, gets a message from CRT Plus once that tab has printed nothing for this long and the tool has not looked at it since. One message each time it goes quiet, none while its screen still shows what it showed at the last message, and none while the tab is asking for your attention.")
             }
 
+            SectionHeader {
+                text: qsTr("Orchestrator")
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Label {
+                    text: qsTr("Panes an Orchestrator may keep open")
+                }
+                StyledSlider {
+                    Layout.fillWidth: true
+                    id: orchestratorLimitChanger
+                    objectName: "orchestratorLimit"
+                    onValueChanged: appSettings.orchestratorPaneLimit = Math.round(value)
+                    Binding on value { value: appSettings.orchestratorPaneLimit }
+                    stepSize: 1
+                    snapMode: Slider.SnapAlways
+                    from: 0
+                    to: appSettings.orchestratorPaneLimitMax
+                }
+                SizedLabel {
+                    text: orchestratorLimitChanger.value > 0 ? Math.round(orchestratorLimitChanger.value) : qsTr("Unlimited")
+                }
+            }
+
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                opacity: 0.6
+                text: qsTr("One pane of a tab can be its Orchestrator: choose Orchestrator in the pane's menu while an AI tool runs there. The tool is then told to give every task to other panes, opening one only when none that is free fits, and to do none itself. It may keep this many of the panes it opened open at once, and is told so. Panes you opened or handed over to it do not count. Being the Orchestrator gives it no right over your panes.")
+            }
+
+            Repeater {
+                model: appSettings.orchestratorRuleSets
+                RowLayout {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 4
+                    Layout.rightMargin: 4
+                    spacing: 8
+                    Label {
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
+                        text: modelData.id !== "" || modelData.rules === Orchestrator.RULES
+                              ? modelData.name : qsTr("%1 (edited)").arg(modelData.name)
+                    }
+                    Button {
+                        objectName: "editOrchestratorRules"
+                        text: qsTr("Edit Rules…")
+                        Accessible.name: qsTr("Edit the rules \"%1\"").arg(modelData.name)
+                        onClicked: aiTab.push(orchestratorPage, { "setId": modelData.id })
+                    }
+                }
+            }
+            Button {
+                objectName: "newOrchestratorRules"
+                text: qsTr("New Rules…")
+                onClicked: aiTab.newOrchestratorSet()
+            }
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                opacity: 0.6
+                text: qsTr("The rules an Orchestrator is given. Write a set of its own for each kind of work, such as tickets or a release; it starts as a copy of Standard. With more than one, the pane's menu has Orchestrator Rules to pick from; Orchestrator alone gives Standard. An Orchestrator at work is told when its rules change.")
+            }
+
             // The same words as the note editor's help button.
             SectionHeader {
                 text: qsTr("Notes for AI Tools")
@@ -599,7 +687,7 @@ StackView {
                 onCheckedChanged: appSettings.aiClaudeToolsAllowed = checked
                 // A click, and only a click, changes Claude Code's settings: not
                 // the Binding putting the stored value back.
-                onToggled: appRoot.applyClaudeToolsPermission()
+                onToggled: appRoot.applyClaudeSetting("aiClaudeToolsAllowed")
                 Binding on checked { value: appSettings.aiClaudeToolsAllowed }
             }
 
@@ -610,7 +698,157 @@ StackView {
                 text: qsTr("When ON, Claude Code does not ask you before it uses the tools that list your tabs and panes and read what is in any of them, read and write notes, pass messages between tabs, name, show and arrange tabs and panes, ask you to hand one over, look at the browser, simulator and editor panes it opened or was handed over, and the like. It asks before it uses the others, such as those that open or close a tab, type in one, save a file or click in a web page, unless its own settings allow them or CRT Plus answers its prompts for you (Permission Prompts, above). What the tools may do still goes by the switches above. Setting the AI tools up adds a rule for each harmless tool to Claude Code's user settings. Changing this opens a tab that adds or removes those rules, and changes nothing else.")
             }
 
+            SectionHeader {
+                text: qsTr("Plan Usage")
+            }
+
+            StyledCheckBox {
+                objectName: "aiClaudeUsageShown"
+                text: qsTr("Show how much of Claude Code's plan is used")
+                Layout.fillWidth: true
+                onCheckedChanged: appSettings.aiClaudeUsageShown = checked
+                // As the switch above.
+                onToggled: appRoot.applyClaudeSetting("aiClaudeUsageShown")
+                Binding on checked { value: appSettings.aiClaudeUsageShown }
+            }
+
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                opacity: 0.6
+                text: qsTr("When ON, the Dashboard shows how much of your session and week Claude Code has used, as it already does for Codex. Claude Code tells these numbers only to its status line, so changing this opens a tab that adds one to Claude Code's user settings, or takes it out. It shows nothing of its own, and a status line you already have works as before. The numbers stay on this Mac.")
+            }
+
             Item { height: 20 }
+        }
+    }
+
+    // AN ORCHESTRATOR'S RULES //////////////////////////////////////////////////
+    // One set of them, as text. Saved as the page goes or the window closes,
+    // as ONE AI'S PAGE below, or with its Save button.
+
+    Component {
+        id: orchestratorPage
+
+        Item {
+            id: rulesPage
+
+            property string setId
+            readonly property bool standard: setId === ""
+            readonly property var set: Orchestrator.setOf(appSettings.orchestratorRuleSets, setId)
+            // Left empty, a name or the rules stay as they were.
+            readonly property string newName: Orchestrator.cleanName(nameField.text) || set.name
+            readonly property string newRules: Orchestrator.cleanRules(rulesText.text) || set.rules
+            readonly property bool edited: newName !== set.name || newRules !== set.rules
+            property bool asksDelete: false
+
+            function save() { if (edited) aiTab.saveOrchestratorSet(setId, newName, newRules) }
+            function goBack() {
+                save()
+                aiTab.pop()
+            }
+
+            StackView.onActivating: forceActiveFocus()
+            Keys.onEscapePressed: goBack()
+            Component.onCompleted: {
+                nameField.text = set.name
+                rulesText.text = set.rules
+                settings_window.closing.connect(save)
+            }
+            Component.onDestruction: settings_window.closing.disconnect(save)
+
+            ColumnLayout {
+                anchors.fill: parent
+                spacing: 8
+
+                RowLayout {
+                    spacing: 12
+                    Button {
+                        text: "‹ " + qsTr("AI")
+                        onClicked: rulesPage.goBack()
+                    }
+                    Label {
+                        text: qsTr("Orchestrator Rules")
+                        font.bold: true
+                        font.pixelSize: 15
+                    }
+                    TextField {
+                        id: nameField
+                        objectName: "orchestratorRulesName"
+                        Layout.fillWidth: true
+                        readOnly: rulesPage.standard
+                        enabled: !rulesPage.standard
+                        maximumLength: Orchestrator.NAME_MAX
+                        placeholderText: qsTr("Name")
+                        Accessible.name: qsTr("Name of these rules")
+                    }
+                }
+                ScrollView {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    TextArea {
+                        id: rulesText
+                        objectName: "orchestratorRulesText"
+                        textFormat: TextEdit.PlainText
+                        wrapMode: TextEdit.Wrap
+                        selectByMouse: true
+                        Accessible.name: qsTr("Rules")
+                    }
+                }
+                Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    opacity: 0.6
+                    text: rulesPage.standard
+                        ? qsTr("What every Orchestrator is given unless you pick other rules. Once edited, an update of CRT Plus no longer changes them, until you restore the default ones.")
+                        : qsTr("Saved when you leave this page. Whatever you write here, the Orchestrator is also told to delegate and do no task itself, and the limit on its panes still holds.")
+                }
+                RowLayout {
+                    spacing: 8
+                    Button {
+                        objectName: "saveOrchestratorRules"
+                        text: qsTr("Save")
+                        enabled: rulesPage.edited
+                        onClicked: rulesPage.save()
+                    }
+                    Button {
+                        objectName: "restoreOrchestratorRules"
+                        visible: rulesPage.standard
+                        enabled: rulesText.text !== Orchestrator.RULES
+                        text: qsTr("Restore Default Rules")
+                        onClicked: rulesText.text = Orchestrator.RULES
+                    }
+                    Button {
+                        objectName: "deleteOrchestratorRules"
+                        visible: !rulesPage.standard && !rulesPage.asksDelete
+                        text: qsTr("Delete…")
+                        onClicked: rulesPage.asksDelete = true
+                    }
+                    Label {
+                        visible: rulesPage.asksDelete
+                        text: qsTr("Delete these rules? This cannot be undone.")
+                    }
+                    Button {
+                        objectName: "deleteOrchestratorRulesNow"
+                        visible: rulesPage.asksDelete
+                        text: qsTr("Delete")
+                        onClicked: {
+                            // Popped first: with its set gone the page would
+                            // show, and save, the standard one's.
+                            var tab = aiTab, id = rulesPage.setId
+                            settings_window.closing.disconnect(rulesPage.save)
+                            tab.pop()
+                            tab.saveOrchestratorSet(id, "", "")
+                        }
+                    }
+                    Button {
+                        visible: rulesPage.asksDelete
+                        text: qsTr("Cancel")
+                        onClicked: rulesPage.asksDelete = false
+                    }
+                    Item { Layout.fillWidth: true }
+                }
+            }
         }
     }
 

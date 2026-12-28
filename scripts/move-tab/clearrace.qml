@@ -17,7 +17,6 @@ Driver {
     property var a
     property var leaf
     property int cleared: 0
-    function done(text) { say(t.failures ? "FAILED: " + t.failures : text); t.patience = 20000; probe.quit(); until(function() { return false }, "the quit") }
     function text() { return probe.historyOf(session(leaf)) }
     // The numbers of the program's lines in the pane, in order.
     function numbers() {

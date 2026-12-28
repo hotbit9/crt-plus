@@ -48,14 +48,12 @@ RowLayout {
                                 qsTr("%1 cannot be removed while CRT Plus restores your last session. Try again once it is done.").arg(name))
     }
 
-    /// The profile list's rows, for ProfileTools.findCustomProfile.
-    function profileRows() {
-        var rows = []
-        for (var i = 0; i < appSettings.profilesList.count; i++) {
-            var row = appSettings.profilesList.get(i)
-            rows.push({ text: row.text, obj_string: row.obj_string, builtin: row.builtin })
-        }
-        return rows
+    /// The profile list's rows with each one's settings, for
+    /// ProfileTools.findCustomProfile.
+    function rowsWithSettings() {
+        return ProfileTools.profileRows(appSettings.profilesList).map(function(row, i) {
+            return { text: row.text, obj_string: appSettings.profilesList.get(i).obj_string, builtin: row.builtin }
+        })
     }
 
     // PROFILE LISTS ////////////////////////////////////////////////////////
@@ -216,10 +214,8 @@ RowLayout {
             enabled: appSettings.currentProfileIndex >= 0
                      && appSettings.profileDirty
             onClicked: {
-                var idx = appSettings.currentProfileIndex
-                appSettings.updateProfileString(idx, appSettings.composeProfileString())
-                appSettings._profileSnapshot = appSettings.composeProfileString()
-                selectedIndex = idx
+                appSettings.saveToCurrentProfile()
+                selectedIndex = appSettings.currentProfileIndex
                 feedbackLabel.text = qsTr("\u2713 Updated"); feedbackTimer.restart()
             }
         }
@@ -255,7 +251,7 @@ RowLayout {
                     // Found and checked again: an AI tool may have changed
                     // the list, or chosen this profile, while the alert was
                     // up. Found by what it is: a built-in may have its name.
-                    var index = ProfileTools.findCustomProfile(profileRows(), profileName, profileString, selectedIndex)
+                    var index = ProfileTools.findCustomProfile(rowsWithSettings(), profileName, profileString, selectedIndex)
                     if (index < 0) return
                     problem = appSettings.removeCustomProfile(index)
                     if (problem) {

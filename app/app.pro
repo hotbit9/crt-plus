@@ -25,7 +25,9 @@ HEADERS += \
     remoteaccessbackend.h \
     scrollbackcrypto.h \
     scrollbackhelper.h \
-    aisessionlookup.h
+    aisessionlookup.h \
+    aiuses.h \
+    crtplusnotes.h
 
 SOURCES += main.cpp \
     fileio.cpp \
@@ -39,9 +41,11 @@ SOURCES += main.cpp \
     scrollbackcrypto.cpp \
     scrollbackhelper.cpp \
     hangwatchdog.cpp \
-    aisessionlookup.cpp
+    aisessionlookup.cpp \
+    aiuses.cpp \
+    crtplusnotes.cpp
 
-HEADERS += macutils.h macapps.h badgehelper.h sfsymbolprovider.h nativealert.h windowchrome.h hangwatchdog.h nativewebview.h dashboardview.h drophelper.h touchscreenitem.h simulatorview.h sharehelper.h optiongrip.h
+HEADERS += macutils.h macapps.h badgehelper.h sfsymbolprovider.h nativealert.h windowchrome.h hangwatchdog.h nativewebview.h dashboardview.h drophelper.h touchscreenitem.h simulatorview.h simulatorturn.h sharehelper.h optiongrip.h
 OBJECTIVE_SOURCES += macutils.mm macapps.mm sfsymbolprovider.mm nativealert.mm windowchrome.mm nativewebview.mm dashboardview.mm drophelper.mm touchscreenitem.mm simulatorview.mm sharehelper.mm optiongrip.mm
 LIBS += -framework AppKit -framework Security -framework WebKit -framework IOSurface -framework Metal -framework IOKit
 
@@ -49,6 +53,10 @@ LIBS += -framework AppKit -framework Security -framework WebKit -framework IOSur
 # (keepTextClickTimes).
 HEADERS += clicktimes.h
 SOURCES += clicktimes.cpp
+
+# The pointer over a Chat View drawn curved, as its profile's screen is.
+HEADERS += curvedpointer.h
+SOURCES += curvedpointer.cpp
 
 # How a file an AI tool saves is written, which crtplus shares.
 HEADERS += ../shared/file_save.h
@@ -100,6 +108,10 @@ HEADERS += speechservice.h
 SOURCES += speechservice.cpp
 OBJECTIVE_SOURCES += applespeech.mm
 LIBS += -framework Speech -framework NaturalLanguage -framework Accessibility
+
+# Chat View's printing sound, made here (PrintingSound, `printingSound` of QML).
+HEADERS += printingsound.h
+OBJECTIVE_SOURCES += printingsound.mm
 
 # A code block's keywords, strings and comments in a Chat View's card, in
 # tones of its text's color (CodeHighlighter, RepliesView's CodePart).

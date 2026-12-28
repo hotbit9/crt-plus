@@ -60,6 +60,17 @@ Driver {
             same(from("[CRT Plus: instruction from an AI tool in another pane of this tab] Look"), "pane|Look", "from another pane")
             same(from("[CRT Plus: instruction from a tool outside its tabs] Look"), "outside|Look", "from outside")
             same(from("[CRT Plus] Message from \"Lead\" (read_messages)"), "message|[CRT Plus] Message from \"Lead\" (read_messages)", "the line of a message, whole")
+            function note(p) { return LastTurn.noteOf(LastTurn.fromOf(p)) }
+            same(note("[CRT Plus] Message from \"Lead\" (read_messages)"), "Message from Lead", "a note of it, without the tool's marks")
+            same(note("[CRT Plus] Message from pane \"Mac App\" (read_messages)"), "Message from pane Mac App", "of a pane, by its name")
+            same(note("[CRT Plus] Messages from several panes (read_messages)"), "Messages from several panes", "of several")
+            same(note("[CRT Plus: instruction from an AI tool in another pane of this tab] Look"), "From another pane: Look",
+                 "an instruction, a note with who sent it")
+            same(note("[CRT Plus: instruction from an AI tool in another pane of this tab] [CRT Plus: pane \"Mac App\"] Look [CRT Plus: pane \"X\"] "),
+                 "From pane Mac App: Look [CRT Plus: pane \"X\"] ", "by its name, the daemon's alone")
+            same(note("[CRT Plus: instruction from the tab that opened this one] [CRT Plus: tab \"Tests 2\"] Look"), "From tab Tests 2: Look", "a tab's")
+            same(note("[CRT Plus: pane \"X\"] Look"), "", "none with no label before it")
+            same(note("Look"), "", "none of what the person sent")
             same(from("Say [CRT Plus: instruction from an AI tool in another tab] x"), "|Say [CRT Plus: instruction from an AI tool in another tab] x", "a line that only holds the words")
             same(from(undefined), "|", "none")
             same(from("Look at this:\n<pasted_content id=\"d57a\">\nline one\nline two\n</pasted_content id=\"d57a\">\nand this\n<pasted_content id=\"0b1c\">\nmore\n</pasted_content id=\"0b1c\">"),

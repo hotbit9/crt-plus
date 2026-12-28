@@ -24,8 +24,8 @@ from devqa.scheduler import Runner  # noqa: E402
 from devqa.util import Busy, Fail, Unsupported, pick  # noqa: E402
 
 
-def picture(width, height, colour=(255, 255, 255, 255), boxes=()):
-    image = imagediff.Image(width, height, bytearray(bytes(colour) * (width * height)))
+def picture(width, height, color=(255, 255, 255, 255), boxes=()):
+    image = imagediff.Image(width, height, bytearray(bytes(color) * (width * height)))
     for (x, y, w, h), fill in boxes:
         for row in range(y, y + h):
             start = (row * width + x) * 4

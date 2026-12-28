@@ -7,6 +7,7 @@
 #include <QUrl>
 #include <QGuiApplication>
 #include <QClipboard>
+#include <QMimeData>
 #include <QQuickItem>
 #include <QDir>
 #include <QFileInfo>
@@ -138,6 +139,16 @@ public:
     /** Puts text on the system clipboard. */
     Q_INVOKABLE void setClipboardText(const QString &text) {
         if (QGuiApplication::clipboard()) QGuiApplication::clipboard()->setText(text);
+    }
+
+    /** Puts `html` on the system clipboard, with `text` for an app that takes
+     *  only that. */
+    Q_INVOKABLE void setClipboardHtml(const QString &html, const QString &text) {
+        if (!QGuiApplication::clipboard()) return;
+        auto *data = new QMimeData;
+        data->setHtml(html);
+        data->setText(text);
+        QGuiApplication::clipboard()->setMimeData(data);
     }
 
     /** Transfer QObject ownership of an item to a new parent.

@@ -51,9 +51,10 @@ public:
     /// `kind` says which sort of note it is ("Tab Note"), shown beneath it.
     /// `label` is the hint shown at the bottom, beside Close.
     ///
-    /// `ai` describes an AI session running in what the note belongs to, and
-    /// adds a section for it beneath the title. Keys, all strings:
+    /// `ai` describes the AI session last seen in what the note belongs to,
+    /// and adds a section for it beneath the title. Keys, all strings:
     ///   "tool"          display name, e.g. "Claude Code"
+    ///   "heading"       the section's first line; the tool's name when empty
     ///   "sessionId"     the section is shown only when this is not empty
     ///   "folder"        the session's folder; its row is shown only when set
     ///   "resumeCommand" e.g. "claude --resume <id>"; the Resume Session menu

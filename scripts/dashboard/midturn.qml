@@ -8,7 +8,7 @@
 // before a call of a tool, or a thinking block with words on a record that
 // says "thinkingDisplay": "updates", which Claude Code draws as text;
 // whichever comes first, also after calls of tools with none. Later ones are
-// not replies, the text among them what it says Now. Never a thinking block
+// not replies, but what it says Now. Never a thinking block
 // with no words, nor one with words under another display or none (its
 // reasoning, summed up), nor one after a prompt of its own (a task's end) or
 // after a prompt the person stopped, nor one in a turn begun as a prompt
@@ -48,7 +48,6 @@ DashboardDriver {
     property int request: 0
     property var ai: null
     property var codexPane: null
-    property var view: null
     property var seen: []
     property int hidden: 0
     property int before: 0
@@ -144,7 +143,6 @@ DashboardDriver {
     function lastTurn() { var list = turns[request].turns || []; return list[list.length - 1] }
 
     // ---- the view
-    function named(v, name) { return all(v, function(i) { return i.objectName === name }, true)[0] || null }
     function nowLine() { return named(view, "repliesNow") }
     function elapsed() { return nowLine().elapsed }
     function seconds() { return parseInt(elapsed(), 10) }
@@ -229,6 +227,8 @@ DashboardDriver {
         function() {
             same(told(), "Second ask:  | Text first: The text came first. | Update first: The update came first.",
                  "whichever comes first, words before a call or a thinking block with words, the reply; the other not")
+            same(turns[request].turns.map(function(u) { return u.notes.map(function(n) { return n.text }).join(",") }).join(" | "),
+                 " | An update after the text. | Then this text.", "each turn's notes, what it said on its way but its replies")
             request = read(bothId)
             until(function() { return turns[request] !== undefined }, "its last turn")
         },
@@ -339,6 +339,7 @@ DashboardDriver {
         },
         function() {
             same(answers().join(" | "), "Yes, it is installed.", "a second update: no reply")
+            same(view._nowWords, "Still checking the rest.", "but what it says Now")
             append(takenIn("Another, taken in").concat([thinking("Its reasoning, summed up.", "summarized")]))
             until(function() { return prompted("Another, taken in") }, "another prompt taken in, read")
         },

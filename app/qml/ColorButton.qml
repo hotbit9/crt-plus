@@ -27,12 +27,12 @@ Item {
     signal colorSelected(color color)
     property color color
     property string name
-    // Shown in place of the hex value when set, as for a colour that follows
+    // Shown in place of the hex value when set, as for a color that follows
     // another one.
     property string valueText: ""
     // A control shown at the button's right end, inside it, such as a check
     // box: it takes its own clicks, and the rest of the button opens the
-    // colour dialog.
+    // color dialog.
     property alias accessory: accessoryLoader.sourceComponent
 
     ColorDialog {

@@ -29,11 +29,12 @@ import QtQuick.Layouts
 // SimulatorSharing.js): Allow or Deny.
 // One ask at a time, the others waiting behind it in the order they came --
 // except the asks one AI made together for several tabs (a group), shown and
-// answered as one, Allow All or Deny. An ask also closes when it ends elsewhere -- answered on a paired device, out
-// of time, cancelled -- and when its time runs out here. A browser or simulator
-// pane's ask is the app's own, not the daemon's: it carries `settle`, which hears the answer
-// ("allow" or "deny") or that its time ran out ("expired") in place of the
-// backend.
+// answered as one, Allow All or Deny. An ask also closes when it ends elsewhere
+// -- answered on a paired device, out of time, cancelled -- and when its time
+// runs out here. All but the asks for a tab are the app's own, not the daemon's:
+// such an ask carries `settle`, which hears the answer ("allow" or "deny") or
+// that its time ran out ("expired") in place of the backend. The backend has
+// remote clients show it too; the first answer, given here or there, settles it.
 //
 // NOT modal, and never a native modal alert: while the person decides, the app
 // has to go on answering the daemon's reads of its tabs' screens.
@@ -48,6 +49,8 @@ ApplicationWindow {
 
     /// Where the asks come from and the answers go: the app's sessionManager.
     property var backend: null
+    /// The app's windowChrome, which has this window show over other apps' too.
+    property var chrome: null
     /// True while the app quits. Its windows are closed then, and closing this
     /// one is nobody's answer.
     property bool appQuitting: false
@@ -77,6 +80,7 @@ ApplicationWindow {
         function onHandoverAsked(ask) { dialog.enqueue(ask) }
         function onHandoverDone(askId, outcome) { dialog.drop(askId) }
         function onHandoverGrouped(groupId, askIds) { dialog.group(groupId, askIds) }
+        function onAskAnsweredRemotely(id, allow) { dialog._answeredRemotely(id, allow) }
     }
 
     function group(groupId, askIds) {
@@ -111,30 +115,51 @@ ApplicationWindow {
             holderAi: ask.holderAi || "",
             holderTitle: ask.holderTitle || "",
             held: ask.held === true,
-            settle: ask.settle || null
+            settle: ask.settle || null,
+            remoteId: 0   // the backend's number for it, while remote clients may show it
         }
         // The same ask again takes its old place, with the time it has now.
         var next = queue.slice()
         var at = -1
         for (var i = 0; i < next.length; i++)
             if (next[i].askId === entry.askId) at = i
-        if (at >= 0) next[at] = entry
-        else next.push(entry)
+        if (at >= 0) {
+            _endRemotely(next[at], "gone")
+            next[at] = entry
+        } else {
+            next.push(entry)
+        }
+        if (entry.settle && backend)
+            entry.remoteId = backend.showAskRemotely({
+                kind: entry.kind, secondsLeft: ask.secondsLeft || 0, askerSession: ask.askerSession || "",
+                askerAi: entry.askerAi, askerTitle: entry.askerTitle,
+                targetTitle: entry.kind === "share" ? "" : entry.targetTitle,
+                showing: entry.targetUrl || entry.targetDevice || entry.targetPath, reason: entry.reason,
+                held: entry.held, holderAi: entry.holderAi, holderTitle: entry.holderTitle
+            })
         queue = next
         _update()
         if (!current) return
+        if (chrome) chrome.showOverOtherApps(dialog)
         show()
         raise()
         requestActivate()
     }
 
     /// The ask is over, however it ended: it leaves the queue unanswered.
-    function drop(askId) {
+    /// `outcome`: "allow", "deny" or "expired" when it ended so, for what still
+    /// shows it on remote clients.
+    function drop(askId, outcome) {
         delete _groupOf[askId]
-        var next = queue.filter(function(a) { return a.askId !== askId })
-        if (next.length === queue.length) return
-        queue = next
+        var over = queue.filter(function(a) { return a.askId === askId })
+        if (over.length === 0) return
+        queue = queue.filter(function(a) { return a.askId !== askId })
+        _endRemotely(over[0], outcome || "gone")
         _update()
+    }
+
+    function _endRemotely(ask, outcome) {
+        if (ask.remoteId !== 0 && backend) backend.endAskRemotely(ask.remoteId, outcome)
     }
 
     /// The person's answer to the asks shown, all of them.
@@ -142,10 +167,29 @@ ApplicationWindow {
         var asks = shown
         if (asks.length === 0 || (allow && !allowArmed)) return
         for (var i = 0; i < asks.length; i++) {
-            if (asks[i].settle) asks[i].settle(allow ? "allow" : "deny")
-            else if (backend) backend.answerHandover(asks[i].askId, allow)
-            drop(asks[i].askId)
+            if (asks[i].settle) {
+                _settle(asks[i], allow)
+            } else {
+                if (backend) backend.answerHandover(asks[i].askId, allow)
+                drop(asks[i].askId)
+            }
         }
+    }
+
+    // The person answered an ask of the app's own. It is out of the queue
+    // before it is carried out, so no second answer finds it.
+    function _settle(ask, allow) {
+        var outcome = allow ? "allow" : "deny"
+        drop(ask.askId, outcome)
+        ask.settle(outcome)
+    }
+
+    // The person answered on a remote client. An ask out of time is over first,
+    // but `allowArmed` does not hold this back: it is for clicks on this window.
+    function _answeredRemotely(id, allow) {
+        _update()
+        var asked = queue.filter(function(a) { return a.remoteId !== 0 && a.remoteId === id })
+        if (asked.length > 0) _settle(asked[0], allow)
     }
 
     // Show the ask at the head of the queue, or go away when none is left. An
@@ -156,7 +200,10 @@ ApplicationWindow {
         if (live.length !== queue.length) {
             var expired = queue.filter(function(a) { return a.deadline <= now && a.settle })
             queue = live
-            for (var i = 0; i < expired.length; i++) expired[i].settle("expired")
+            for (var i = 0; i < expired.length; i++) {
+                _endRemotely(expired[i], "expired")
+                expired[i].settle("expired")
+            }
         }
         if (!current) {
             _shownKey = ""
@@ -346,7 +393,7 @@ ApplicationWindow {
             wrapMode: Text.WordWrap
             textFormat: Text.PlainText
             text: dialog.shown.length > 1
-                  ? qsTr("If you allow it, it may type commands in those tabs and run them, start AI tools there, read them and close them, until its own tab closes or you take them back.")
+                  ? qsTr("If you allow it, it may type commands in those tabs and run them, start AI tools there, read them and, as Settings > AI allows, close them, until its own tab closes or you take them back.")
                   : dialog.current && dialog.current.kind === "share"
                   ? qsTr("If you allow it, it uses the device now, and the other AI tool's simulator tools wait until it comes back, when this one's task ends. If you deny it, it gets another device if one is free, or waits in line. If you do not answer, CRT Plus asks the AI tool that has it.")
                   : dialog.current && dialog.current.kind === "browser"
@@ -355,7 +402,7 @@ ApplicationWindow {
                   ? qsTr("If you allow it, it may take screenshots of the device there, touch its screen, press its buttons, turn, fold and shake it, boot it, shut it down, show another device in the pane, and, as Settings > AI allows, type and close the pane. The device's apps may be signed in to your accounts.")
                   : dialog.current && dialog.current.kind === "file"
                   ? qsTr("If you allow it, it may read the file there, with your changes not saved, move the caret, select, change the text, save it to this file or another, read the file again from disk and change how it shows, and, as Settings > AI allows, close the pane, also without the changes not saved. It may do so until its own tab closes, you open another file there or you take the pane back.")
-                  : qsTr("If you allow it, it may type commands in that tab and run them, start AI tools there, read it and close it, until its own tab closes or you take the tab back.")
+                  : qsTr("If you allow it, it may type commands in that tab and run them, start AI tools there, read it and, as Settings > AI allows, close it, until its own tab closes or you take the tab back.")
         }
 
         RowLayout {

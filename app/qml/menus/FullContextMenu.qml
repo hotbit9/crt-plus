@@ -275,7 +275,7 @@ Menu {
     readonly property bool _expandItemsShown: expandPaneWideAction.enabled || expandPaneTallAction.enabled
                                               || expandPaneWholeAction.enabled
     MenuSeparator {
-        visible: contextmenu._expandItemsShown || movePaneAction.enabled
+        visible: contextmenu._expandItemsShown || movePaneAction.enabled || orchestratorAction.enabled
         height: visible ? implicitHeight : 0
     }
     // The pane to another place of its tab (TerminalTabs.startPaneMove):
@@ -285,6 +285,12 @@ Menu {
         visible: movePaneAction.enabled
         height: visible ? implicitHeight : 0
     }
+    MenuItem {
+        action: orchestratorAction
+        visible: orchestratorAction.enabled
+        height: visible ? implicitHeight : 0
+    }
+    OrchestratorRulesMenu { host: contextmenu }
     // One of them, shown with the others (`shown`).
     component ExpandItem: MenuItem {
         property bool shown: false

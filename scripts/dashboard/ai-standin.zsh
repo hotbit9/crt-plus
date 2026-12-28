@@ -34,7 +34,9 @@
 # model each second, its box drawn again with no agent under it, before its
 # reply "Agent done: <prompt>". A line typed while the agent works is the next
 # prompt at once, its turn as any other, the agent's row still drawn above it
-# (its end not told after that). One that starts with "notified" works
+# (its end not told after that). One that starts with "shell" ends as with a
+# shell left running, "✻ Cooked for 1s · done 11:33 AM · 1 shell still
+# running", its title at rest. One that starts with "notified" works
 # 150 ms, then two tasks end as Claude Code's were measured to: both wait in
 # its queue, the second taken first (its record names it by "sentAtMs", its
 # enqueue's time), it works 300 ms and replies "Notified: <prompt>", the first
@@ -90,8 +92,9 @@
 # then its prompt, which names it by "sentAtMs", when it was sent); ⌃X ⌃S takes
 # them all at once ("remove", then the "attachment" "queued_command" of each),
 # the turn going on with the last; Up takes them all back ("popAll"), dropped
-# here; Escape alone stops the turn ("[Request
-# interrupted by user]"). ⌃X and ⌃S at its prompt do nothing.
+# here, but in a "ponder" turn into its prompt, a line each, which Backspace
+# takes from; a turn whose prompt has "lasting" in it lasts 9 s; Escape alone
+# stops the turn ("[Request interrupted by user]"). ⌃X and ⌃S at its prompt do nothing.
 # A line that starts with "/" and a letter is a slash command, which Claude
 # Code runs itself, no turn of its model's: written as its three records, the
 # caveat, the command and what it wrote back, once it is done; for /agents
@@ -106,7 +109,9 @@
 # which waits in its queue with no words ("enqueue" with no "content", as
 # Claude Code 2.1.355 writes it); then the first of them taken ("dequeue"),
 # the boundary and the summary, before the command's records, and its prompt,
-# named by "sentAtMs", after them.
+# named by "sentAtMs", after them. A slash command sent meanwhile waits with
+# its words, and Escape alone calls the compact off: "Compaction canceled.",
+# a record of the program's own, no boundary nor summary.
 # Backspace (DEL) takes the last character typed, at its prompt and while a
 # turn works. With "composer" after "pictures", its prompt is Claude Code's
 # box as a turn ends: what is typed is drawn in it, each line of it a row two
@@ -170,6 +175,9 @@ if [[ $pictures == pictures ]]; then
     TRAPINT() { exit 130 }
 fi
 integer taken=0
+# A "ponder" turn's prompt while it holds what Up took back.
+editing=
+integer editRow=0
 # What is typed drawn at the cursor; in the box ("composer"), with the rest
 # of the box under it drawn again, the cursor back after it (by rows, as the
 # screen may scroll).
@@ -267,7 +275,7 @@ sentAt=
 meanwhile=
 integer chordX=0 stopped=0 absorbed=0 wordless=0 dequeuedEarly=0
 takeMeanwhile() {
-    local c
+    local c seq
     while zselect -t 0 -r 0; do
         IFS= read -r -k 1 -u 0 c || return
         print -rn -- "$c" >> $input
@@ -277,12 +285,17 @@ takeMeanwhile() {
         fi
         # Up; any other sequence (a paste's marks) goes on as typed.
         if [[ $c == $'\e' ]]; then
-            local seq
             IFS= read -r -k 2 -u 0 seq || return
             print -rn -- "$seq" >> $input
             if [[ $seq == '[A' ]]; then
                 if (( ${#queue} )); then
                     record '{"type":"queue-operation","operation":"popAll"}'
+                    if (( ponder )); then
+                        editing=${(pj:\n:)queue}
+                        print -rn -- $'\r\e[2B'
+                        editRow=0
+                        edited
+                    fi
                     queue=() queueSent=()
                 fi
                 continue
@@ -300,6 +313,12 @@ takeMeanwhile() {
         fi
         chordX=0
         if [[ $c == $'\x7f' ]]; then
+            if [[ -n $editing ]]; then
+                editing=${editing[1,-2]}
+                edited
+                [[ -z $editing ]] && print -rn -- $'\r\e[2A'
+                continue
+            fi
             meanwhile=${meanwhile[1,-2]}
             continue
         fi
@@ -308,7 +327,7 @@ takeMeanwhile() {
             meanwhile=${meanwhile//$'\e[201~'/}
             if [[ -n ${meanwhile//[[:space:]]/} ]]; then
                 queue+=("$meanwhile")
-                if (( wordless )); then
+                if (( wordless )) && [[ $meanwhile != /* ]]; then
                     record '{"type":"queue-operation","operation":"enqueue"}'
                 else
                     record '{"type":"queue-operation","operation":"enqueue","content":'"$(json "$meanwhile")"'}'
@@ -320,6 +339,14 @@ takeMeanwhile() {
         fi
         meanwhile+=$c
     done
+}
+# What was taken back into the prompt of a "ponder" turn drawn there again,
+# the cursor after it.
+edited() {
+    local -a rows=("${(@ps:\n:)editing}")
+    (( editRow )) && print -rn -- $'\e['$editRow'A'
+    print -rn -- $'\r\e[J❯ '"${(pj:\r\n  :)rows}"$'\r\n'"$rule"$'\e[1A\e['$(( 3 + ${#rows[-1]} ))'G'
+    editRow=$(( ${#rows} - 1 ))
 }
 sendNow() {
     local q
@@ -386,9 +413,14 @@ compacting() {
         wordless=1
         while (( (EPOCHREALTIME - from) * 1000 < ms )); do
             workAWhile
+            (( stopped )) && break
         done
         wordless=0
         print -rn -- $'\r\e[2K'
+        if (( stopped )); then
+            stopped=0
+            return 1
+        fi
     fi
     if (( ${#queue} )); then
         record '{"type":"queue-operation","operation":"dequeue"}'
@@ -596,7 +628,7 @@ slash() {
         print -rn -- $'\r\e[3A\e[J'
     elif [[ $name == compact ]]; then
         out=$'\e[2mCompacted (ctrl+o to see full summary)\e[22m'
-        compacting
+        compacting || out="Compaction canceled."
     elif [[ $name == model ]]; then
         out="Set model to \`$args\`"
     else
@@ -615,7 +647,7 @@ slash() {
     else
         record '{"type":"user","message":{"role":"user","content":'"$(json "$cmd")"'}}'
     fi
-    if [[ $name == agents || $name == context ]]; then
+    if [[ $name == agents || $name == context || $out == "Compaction canceled." ]]; then
         record '{"type":"system","subtype":"local_command","content":'"$(json "$said")"',"level":"info","commandRun":{"command":'"$(json "$name")"',"args":'"$(json "$args")"'},"isMeta":false}'
     else
         record '{"type":"user","message":{"role":"user","content":'"$(json "$said")"'}}'
@@ -700,6 +732,7 @@ while dequeue || nextLine; do
     sentAt=
     float works=$turnMs started=$EPOCHREALTIME
     [[ $line == (quick|later|woken|agent|notified|asks|chooses)* ]] && works=150
+    [[ $line == *lasting* ]] && works=9000
     integer frame=0 calls=0 silent=0 ponder=0
     [[ $line == silent* ]] && silent=1
     [[ $line == ponder* ]] && ponder=1
@@ -707,7 +740,7 @@ while dequeue || nextLine; do
     (( ponder )) && print -rn -- $'\r\n'"$rule"$'\r\n❯ \r\n'"$rule"$'\e[3A\r'
     while (( (EPOCHREALTIME - started) * 1000 < works )); do
         title "${marks[frame % 2 + 1]} Stand-in"
-        print -rn -- $'\r\e[2K'"${marks[frame % 2 + 1]} Working on it… $frame"
+        [[ -z $editing ]] && print -rn -- $'\r\e[2K'"${marks[frame % 2 + 1]} Working on it… $frame"
         (( frame++ ))
         if (( ! ponder && (EPOCHREALTIME - started) >= calls + 1 )); then
             (( calls++ ))
@@ -773,6 +806,8 @@ while dequeue || nextLine; do
     print
     if [[ $line == agent* ]]; then
         print -r -- "✻ Waiting for 1 background agent to finish"
+    elif [[ $line == shell* ]]; then
+        print -r -- "✻ Cooked for 1s · done 11:33 AM · 1 shell still running"
     else
         print -r -- "✻ Cooked for 1s"
     fi

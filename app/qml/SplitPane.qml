@@ -25,6 +25,7 @@ import QtQuick.Window
 import CoolRetroTerm 1.0
 
 import "Components"
+import "menus" as Menus
 import "utils.js" as Utils
 import "AiCatalog.js" as AiCatalog
 
@@ -52,6 +53,11 @@ Item {
     // A simulator pane's screen (simulatorComponent), which goes with its
     // pane as a page does.
     property Item simulator: null
+    // The controls of its device, or its Android pane's, in the footer, each
+    // as { control, symbol, label, failed }: the Dashboard's window has some
+    // of them too (DashboardPanel).
+    readonly property var deviceControls: simulator ? simulatorDeviceButtons.controls
+                                        : android ? androidDeviceButtons.controls : []
     // An Android pane's screen (androidComponent), which goes with its pane
     // as a simulated device's does. Laid out and drawn as a simulator pane
     // is, with its header, its footer and its frame (Settings > Simulator);
@@ -63,6 +69,12 @@ Item {
     // one is (_browserFrozen, _browserOpacity); where a browser pane's page
     // is named below for that, so is a file pane's view.
     property Item fileView: null
+    // Whether the Dashboard's window shows its page, screen or file meanwhile
+    // (ContentPlace), and this pane says so in its place.
+    readonly property bool contentAway: {
+        var content = browser || simulator || android || fileView
+        return !!content && !!content.place.host
+    }
     // Whether this pane, or one inside it, is a simulator or Android pane: the
     // window bar's simulator button is lit while the tab in front has one.
     readonly property bool hasSimulatorPane: isLeaf ? !!simulator || !!android
@@ -144,6 +156,11 @@ Item {
     // split's new pane at its pane's; it then goes with the pane's terminal as
     // paneName does, and the tab's Dim Unfocused Panes sets every pane at once.
     property real paneDim: 0.5
+    // Where the Dashboard's window on this pane was last, from the top left of
+    // the terminal window under it, and its size when it has one of its own:
+    // { x, y, width, height }; null for never opened (DashboardPanel). Goes
+    // with what the pane shows as paneDim does, and is saved in the split tree.
+    property var dashboardWindow: null
     // The pane's own frame Size and corner Radius (0 to 1 each), set by
     // dragging its frame's corners (frameCornerDrag); -1 for none: the
     // profile's (a terminal pane's) or Settings' (a browser, simulator or
@@ -158,8 +175,9 @@ Item {
     // unless it has its own (TerminalContainer.chatFrameSize,
     // chatFrameRadius): the frame shown is the one dragged and the one
     // Reset Frame resets. The terminal's stay as they are meanwhile, and are
-    // its frame's again once it shows.
-    readonly property bool _chatFramed: !!terminal && terminal.repliesShown
+    // its frame's again once it shows. A Chat View in its profile's own frame
+    // (TerminalContainer.repliesProfileFramed) has the terminal's.
+    readonly property bool _chatFramed: !!terminal && terminal.repliesHere && !terminal.repliesProfileFramed
     readonly property real paneFrameSize: browser || simulator || android || fileView ? _panelFrameSize
         : _chatFramed ? terminal.chatFrameSize
         : paneProfileSettings ? paneProfileSettings.paneFrameSize : -1
@@ -185,21 +203,38 @@ Item {
     // pane has the focus. It goes with its terminal as paneName does; when it
     // closes, the first pane left takes over.
     property bool isMainPane: false
+    // Who made this pane, a terminal, its tab's Orchestrator
+    // (TerminalTabs.setOrchestrator): "person", "ai" for an AI tool, or ""
+    // while it is not. It goes with the terminal as paneName does, is saved
+    // with the pane, and stays when the AI tool quits.
+    property string orchestratorSetBy: ""
+    // Its set of rules (ApplicationSettings.orchestratorRuleSets), "" the
+    // standard one. Goes along with orchestratorSetBy.
+    property string orchestratorRules: ""
+    // Whether the menus offer to make it that, or to end it.
+    readonly property bool canOrchestrate: !!terminal && (terminal.aiRunning || orchestratorSetBy !== "")
     // Set by TerminalTabs while text written for this pane's note is waiting
     // to be saved; the header's badge shows it.
     property bool paneNoteUnsaved: false
+    // Whether the header's note glyph is of the pane's own note: a terminal's
+    // in a split tab, and one kept from a split by what is now a tab's only
+    // pane. Any other's is of its tab's note: a pane that runs no shell has
+    // none of its own.
+    readonly property bool paneNoteOwn: !!terminal && (!!parentSplitPane || paneNoteUnsaved || terminal.hasNote())
     // Whether this pane's header shows. Hidden, it takes no room and shows over
     // the top of the pane while the pointer is over the pane. A new tab's pane
     // starts at the Settings default, a split's new pane at its pane's; it then
     // goes with the pane's terminal as paneName does.
     property bool paneHeaderShown: true
-    // A header names each pane of a split tab. A tab's only pane has none, and
-    // neither has a promoted survivor's wrapper (it has no parent pane). A
-    // browser pane always has one: it is the page's toolbar; so has a
-    // simulator pane, for its device and its buttons.
+    // A header names each pane of a split tab. A tab's only pane has one while
+    // an AI tool runs in it or it is the tab's Orchestrator, for its mark and
+    // the Chat View's glyph; not a promoted survivor's wrapper, whose terminal
+    // is another pane's by then. A browser pane always has one: it is the
+    // page's toolbar; so has a simulator pane, for its device and its buttons.
     readonly property bool paneHeaderVisible: isLeaf && _alive
                                               && (!!parentSplitPane || !!browser || !!simulator || !!android
-                                                  || !!fileView)
+                                                  || !!fileView
+                                                  || (canOrchestrate && terminal._owningPane === splitPaneRoot))
     // A browser's toolbar is taller, for its buttons and address field, and
     // a simulator or file pane's for its buttons.
     readonly property int _paneHeaderBarHeight: browser || simulator || android || fileView ? 36
@@ -243,9 +278,10 @@ Item {
     // under its screen; none for any other pane.
     readonly property int simulatorFooterHeight: isLeaf && (!!simulator || !!android) ? 30 : 0
 
-    // Never the tab's name: that one belongs to the tab.
+    // Never the tab's name: that one belongs to the tab. A name kept from when
+    // the tab was split does not show on its only pane.
     readonly property string paneHeaderTitle: {
-        if (paneName !== "") return paneName
+        if (paneName !== "" && (!terminal || parentSplitPane)) return paneName
         if (browser) return browser.startPageShown ? qsTr("Start Page") : (browser.title || browser.address)
         if (simulator) return simulator.shownName
         if (android) return android.shownName
@@ -1577,25 +1613,25 @@ Item {
 
     /// A web link opened in this pane's terminal: in its tab's browser pane,
     /// the first if it has more, or else in a new one beside this pane.
-    /// False when it could be opened in neither.
+    /// Returns the pane it is in, null when it could be opened in neither.
     function _openWebLink(url) {
         var leaves = _rootPane().allLeaves()
         for (var i = 0; i < leaves.length; i++) {
             if (leaves[i].isBrowser && leaves[i].browser) {
                 leaves[i].browser.openAddress(url)
-                return true
+                return leaves[i]
             }
         }
-        if (!split(Qt.Horizontal, { paneKind: "browser", url: url })) return false
-        terminalTabs.broadcastAllTabMetadata()
-        return true
+        var made = split(Qt.Horizontal, { paneKind: "browser", url: url })
+        if (made) terminalTabs.broadcastAllTabMetadata()
+        return made
     }
 
     /// A file clicked (Settings > Editor > Open files in an editor pane) or
     /// dropped in this pane's terminal, or opened beside from this file pane's
     /// explorer: shown in its tab's file pane that has it open, at line `line`
-    /// when there is one, or else in a new file pane beside this pane. False
-    /// when it could be shown in neither.
+    /// when there is one, or else in a new file pane beside this pane. Returns
+    /// the pane it is in, null when it could be shown in neither.
     function _openFileBeside(path, line) {
         var leaves = _rootPane().allLeaves()
         for (var i = 0; i < leaves.length; i++) {
@@ -1603,12 +1639,12 @@ Item {
             if (f && leaves[i]._alive && f.path === path) {
                 _rootPane().focusPane(leaves[i])
                 if (line > 0) f.showLine(line)
-                return true
+                return leaves[i]
             }
         }
-        if (!split(Qt.Horizontal, { paneKind: "file", path: path, line: line || 0 })) return false
-        terminalTabs.broadcastAllTabMetadata()
-        return true
+        var made = split(Qt.Horizontal, { paneKind: "file", path: path, line: line || 0 })
+        if (made) terminalTabs.broadcastAllTabMetadata()
+        return made
     }
 
     function _getSplitPaneComponent() {
@@ -1680,7 +1716,7 @@ Item {
     /// by "\n".
     readonly property string repliesTooltip: {
         var t = terminal
-        if (t && t.repliesShown) return qsTr("Show Terminal (⌃⌘R)") + "\n" + qsTr("Pane > Chat View (on)")
+        if (t && t.repliesHere) return qsTr("Show Terminal (⌃⌘R)") + "\n" + qsTr("Pane > Chat View (on)")
         if (t && t.repliesEligible) return qsTr("Chat View (⌃⌘R)") + "\n" + qsTr("Pane > Chat View")
         if (repliesRawTool !== "")
             return qsTr("Chat View unavailable") + "\n"
@@ -1806,19 +1842,16 @@ Item {
             leaves[i]._easeDim = false
         }
         if (expandLocked) terminalTabs._expandLockFocused(leaf)
+        // What it shows takes the keys of the Dashboard's window while it is
+        // there: here nothing does, rather than the pane focused before.
+        if (leaf && leaf.contentAway && !leaf._addressEditing()) leaf.forceActiveFocus()
         if (leaf && leaf.terminal && leaf._alive) {
             leaf.terminal.activate()
             _emitFocusedSignals(leaf)
             if (showBorder !== false && leaves.length > 1)
                 leaf.flashBorder()
             _syncPaneToWindow(leaf)
-            if (acknowledge !== false) {
-                leaf._aaCancelIdleBadge()
-                if (leaf.paneBadgeCount > 0) {
-                    leaf.paneBadgeCount = 0
-                    badgeCountChanged()
-                }
-            }
+            if (acknowledge !== false) leaf.markSeen()
         }
         // A browser pane: its page takes the keyboard, unless the person is
         // typing an address. No profile goes to the window: the page has none.
@@ -2002,9 +2035,10 @@ Item {
         _rootPane()._settleSlides()
         _rootPane()._retractAll(false)
         var wasFocused = isFocused
-        // A tab's only pane has no header to take the choice from (a browser's
-        // toolbar always shows, whatever the choice).
-        var headerShown = paneHeaderVisible && !!parentSplitPane ? paneHeaderShown : appSettings.paneHeadersShown
+        // A tab's only pane without a header has no choice to take (a
+        // browser's toolbar always shows, whatever the choice).
+        var headerShown = paneHeaderVisible && (!!parentSplitPane || !!terminal) ? paneHeaderShown
+                                                                                 : appSettings.paneHeadersShown
         var existingTerminal = terminal
         var existingBrowser = browser
         var existingSimulator = simulator
@@ -2051,6 +2085,7 @@ Item {
         c1.paneName = (paneName === "" && !parentSplitPane && existingTerminal)
                 ? (existingTerminal.customTitle || "") : paneName
         c1.paneDim = paneDim
+        c1.dashboardWindow = dashboardWindow
         c1._panelFrameSize = _panelFrameSize
         c1._panelFrameRadius = _panelFrameRadius
         c1.paneHeightShare = heightShare
@@ -2059,6 +2094,8 @@ Item {
         c1.paneLeftShare = leftShare
         c1.paneHeaderShown = headerShown
         c1.isMainPane = isMainPane || !parentSplitPane
+        c1.orchestratorSetBy = orchestratorSetBy
+        c1.orchestratorRules = orchestratorRules
         existingContent.anchors.fill = undefined
         fileIO.reparentItem(existingContent, c1)
         existingContent.anchors.fill = c1
@@ -2225,6 +2262,9 @@ Item {
         paneKind = "terminal"  // c1 shows what this pane showed
         _terminalWrapper = null
         paneName = ""          // moved to c1 with the terminal
+        dashboardWindow = null
+        orchestratorSetBy = ""
+        orchestratorRules = ""
         splitView = sv
         child1 = before ? c2 : c1
         child2 = before ? c1 : c2
@@ -2383,6 +2423,7 @@ Item {
             // only pane, the name is kept without showing.
             paneName = survivor.paneName
             paneDim = survivor.paneDim
+            dashboardWindow = survivor.dashboardWindow
             _panelFrameSize = survivor._panelFrameSize
             _panelFrameRadius = survivor._panelFrameRadius
             // A tab's only pane fills it: no share kept unseen, to come back
@@ -2394,6 +2435,8 @@ Item {
             paneLeftShare = inSplit ? survivor.paneLeftShare : 0
             paneHeaderShown = survivor.paneHeaderShown
             isMainPane = survivor.isMainPane
+            orchestratorSetBy = survivor.orchestratorSetBy
+            orchestratorRules = survivor.orchestratorRules
             _terminalWrapper = survivor
             splitOrientation = -1
             _restoredRatio = 0
@@ -2658,6 +2701,7 @@ Item {
         swap("paneProfileSettings")
         swap("paneName")
         swap("paneDim")
+        swap("dashboardWindow")
         swap("_panelFrameSize")
         swap("_panelFrameRadius")
         if (edgesStay !== true) {
@@ -2668,6 +2712,8 @@ Item {
         }
         swap("paneHeaderShown")
         swap("isMainPane")
+        swap("orchestratorSetBy")
+        swap("orchestratorRules")
         swap("paneNoteUnsaved")
         swap("isFocused")
         swap("paneKind")
@@ -3475,9 +3521,11 @@ Item {
     // drops them). A field missing, as in a tree saved before there were
     // any, or outside a setting's 0 to 1, is none. A terminal's chat view's
     // apart (chatFrameSize, chatFrameRadius), whichever of the two it shows,
-    // and its look (repliesLook), read back once the terminal is made
-    // (_restoreChatFrame).
+    // and its look (repliesLook, repliesEffects), read back once the terminal
+    // is made (_restoreChatFrame), as the zooms of its texts are. With them,
+    // the place of the Dashboard's window on it (dashboardWindow).
     function _saveOwnFrame(node) {
+        if (dashboardWindow) node.dashboardWindow = dashboardWindow
         var panel = browser || simulator || android || fileView
         var size = panel ? _panelFrameSize : paneProfileSettings ? paneProfileSettings.paneFrameSize : -1
         var radius = panel ? _panelFrameRadius : paneProfileSettings ? paneProfileSettings.paneScreenRadius : -1
@@ -3487,9 +3535,16 @@ Item {
         if (terminal.chatFrameSize >= 0) node.chatFrameSize = terminal.chatFrameSize
         if (terminal.chatFrameRadius >= 0) node.chatFrameRadius = terminal.chatFrameRadius
         if (terminal.repliesLook !== "") node.repliesLook = terminal.repliesLook
+        if (!terminal.repliesEffects) node.repliesEffects = false
+        for (var zoom of _textZooms) if (terminal[zoom] !== 0) node[zoom] = terminal[zoom]
     }
+    readonly property var _textZooms: ["repliesZoom", "repliesTerminalZoom", "sessionZoom"]
     function _validFrameSetting(v) { return typeof v === "number" && v >= 0 && v <= 1 }
     function _restoreOwnFrame(leafData) {
+        var place = leafData.dashboardWindow
+        dashboardWindow = place && Number.isFinite(place.x) && Number.isFinite(place.y)
+                ? place.width > 0 && place.height > 0 ? { x: place.x, y: place.y, width: place.width, height: place.height }
+                                                      : { x: place.x, y: place.y } : null
         setPaneFrame(_validFrameSetting(leafData.paneFrameSize) ? leafData.paneFrameSize : -1,
                      _validFrameSetting(leafData.paneFrameRadius) ? leafData.paneFrameRadius : -1)
     }
@@ -3497,6 +3552,8 @@ Item {
         t.chatFrameSize = _validFrameSetting(leafData.chatFrameSize) ? leafData.chatFrameSize : -1
         t.chatFrameRadius = _validFrameSetting(leafData.chatFrameRadius) ? leafData.chatFrameRadius : -1
         t.repliesLook = appSettings.repliesLooks.indexOf(leafData.repliesLook) >= 0 ? leafData.repliesLook : ""
+        t.repliesEffects = leafData.repliesEffects !== false
+        for (var zoom of _textZooms) t[zoom] = Number.isFinite(leafData[zoom]) ? Utils.clamp(leafData[zoom], -20, 20) : 0
     }
 
     // Capture the split tree structure for session persistence
@@ -3514,6 +3571,7 @@ Item {
             if (browser.openedBy !== "") {
                 page.openedBy = browser.openedBy
                 page.openedOrder = browser.openedOrder
+                if (browser.handedOver) page.handedOver = true
             }
             if (browser.fixedViewport.width > 0 && browser.fixedViewport.height > 0)
                 page.viewport = { "width": browser.fixedViewport.width, "height": browser.fixedViewport.height }
@@ -3550,6 +3608,7 @@ Item {
             if (fileView.openedBy !== "") {
                 doc.openedBy = fileView.openedBy
                 doc.openedOrder = fileView.openedOrder
+                if (fileView.handedOver) doc.handedOver = true
                 if (fileView.linkedTo() !== "") doc.linkedTo = fileView.linkedTo()
             }
             if (paneName !== "")
@@ -3579,6 +3638,7 @@ Item {
             if (simulator.openedBy !== "") {
                 device.openedBy = simulator.openedBy
                 device.openedOrder = simulator.openedOrder
+                if (simulator.handedOver) device.handedOver = true
             }
             if (paneName !== "")
                 device.paneName = paneName
@@ -3605,6 +3665,7 @@ Item {
             if (android.openedBy !== "") {
                 avdNode.openedBy = android.openedBy
                 avdNode.openedOrder = android.openedOrder
+                if (android.handedOver) avdNode.handedOver = true
             }
             if (paneName !== "")
                 avdNode.paneName = paneName
@@ -3634,6 +3695,10 @@ Item {
             node.paneHeaderShown = paneHeaderShown
             if (isMainPane)
                 node.isMainPane = true
+            if (orchestratorSetBy !== "")
+                node.orchestratorSetBy = orchestratorSetBy
+            if (orchestratorRules !== "")
+                node.orchestratorRules = orchestratorRules
             // A note lineage that never got confirmed. The sessionId above is
             // the NEW id, which has no record of its own, so without this the
             // note would be stranded under an id nothing remembers.
@@ -3751,6 +3816,15 @@ Item {
         _aaIdleBadged = false
     }
 
+    /// The person looks at this leaf: its badge goes, and one about to be
+    /// raised for auto-answer's "done, waiting" with it.
+    function markSeen() {
+        _aaCancelIdleBadge()
+        if (paneBadgeCount === 0) return
+        paneBadgeCount = 0
+        _rootPane().badgeCountChanged()
+    }
+
     // A tab shows the indicator when ANY of its panes carries a note.
     function anyLeafHasNote() {
         return leavesWithNotes().length > 0
@@ -3779,12 +3853,14 @@ Item {
     }
 
     /// Whether this leaf's output is on someone's screen right now: it is the
-    /// focused pane of the Mac's active tab, or a remote client attached to its
-    /// session has its app in the foreground. A badge is for output nobody is
-    /// looking at, so none is raised for a leaf that is seen.
+    /// focused pane of the Mac's active tab, the Dashboard's window has the
+    /// keyboard and shows it (DashboardPanel), or a remote client attached to
+    /// its session has its app in the foreground. A badge is for output nobody
+    /// is looking at, so none is raised for a leaf that is seen.
     function _isSeen() {
         var root = _rootPane()
         if (root.shouldHaveFocus && isFocused) return true
+        if (appRoot.dashboardPanel && appRoot.dashboardPanel.leafInUse === splitPaneRoot) return true
         return !!(terminal && terminal.remoteWatching)
     }
 
@@ -3920,14 +3996,7 @@ Item {
             // badges are not raised at all -- see _isSeen(). Attached alone does
             // not count: a remote client can stay attached for a while after its
             // app is backgrounded, and nobody is looking then.
-            if (t.remoteWatching) {
-                var root = pane._rootPane()
-                pane._aaCancelIdleBadge()
-                if (pane.paneBadgeCount > 0) {
-                    pane.paneBadgeCount = 0
-                    root.badgeCountChanged()
-                }
-            }
+            if (t.remoteWatching) pane.markSeen()
         })
         t.noteStateChanged.connect(function() {
             if (!token.valid) return
@@ -3963,11 +4032,7 @@ Item {
             // this pane survived. Reset both ownership layers -- KSession already
             // cleared its own flag before emitting, and the pending done-waiting
             // timer must not fire a badge for a session that no longer exists.
-            pane._aaCancelIdleBadge()
-            if (pane.paneBadgeCount > 0) {
-                pane.paneBadgeCount = 0
-                pane._rootPane().badgeCountChanged()
-            }
+            pane.markSeen()
         })
         t.attentionAcknowledged.connect(function() {
             if (!token.valid) return
@@ -3975,11 +4040,7 @@ Item {
             // attention: clear exactly as focusing the pane does (focusPane's
             // acknowledge), including a pending done-waiting badge. KSession
             // asks only when no question is on the screen.
-            pane._aaCancelIdleBadge()
-            if (pane.paneBadgeCount > 0) {
-                pane.paneBadgeCount = 0
-                pane._rootPane().badgeCountChanged()
-            }
+            pane.markSeen()
         })
         t.activated.connect(function() {
             if (!token.valid) return
@@ -4014,11 +4075,11 @@ Item {
         })
         t.webLinkRequested.connect(function(url) {
             if (!token.valid) return
-            pane._openWebLink(url)
+            appRoot.openBesideDashboardPanel(t, pane._openWebLink(url))
         })
         t.fileOpenRequested.connect(function(path, line) {
             if (!token.valid) return
-            pane._openFileBeside(path, line)
+            appRoot.openBesideDashboardPanel(t, pane._openFileBeside(path, line))
         })
 
         // SAMPLE the note state once, now that we are listening for changes to
@@ -4048,11 +4109,12 @@ Item {
         if (b._connectionToken) b._connectionToken.valid = false
         b._connectionToken = token
         // A click in the page gave it the keyboard: its item takes the focus
-        // from the address field or a terminal, and its pane the tab's.
+        // from the address field or a terminal, and its pane the tab's, but
+        // for a page shown in the Dashboard's window.
         b.pageFocused.connect(function() {
             if (!token.valid) return
             b.forceActiveFocus()
-            if (!pane.isFocused) pane._rootPane().focusPane(pane)
+            if (!pane.isFocused && !b.place.host) pane._rootPane().focusPane(pane)
         })
         b.titleChanged.connect(function() {
             if (!token.valid) return
@@ -4070,10 +4132,11 @@ Item {
         var token = { valid: true }
         if (d._connectionToken) d._connectionToken.valid = false
         d._connectionToken = token
-        // A press on the screen focuses its pane.
+        // A press on the screen focuses its pane, but for one shown in the
+        // Dashboard's window.
         d.pressed.connect(function() {
             if (!token.valid) return
-            if (!pane.isFocused) pane._rootPane().focusPane(pane)
+            if (!pane.isFocused && !d.place.host) pane._rootPane().focusPane(pane)
             else d.forceActiveFocus()
         })
         d.shownNameChanged.connect(function() {
@@ -4092,10 +4155,11 @@ Item {
         var token = { valid: true }
         if (d._connectionToken) d._connectionToken.valid = false
         d._connectionToken = token
-        // A press on the screen focuses its pane.
+        // A press on the screen focuses its pane, but for one shown in the
+        // Dashboard's window.
         d.pressed.connect(function() {
             if (!token.valid) return
-            if (!pane.isFocused) pane._rootPane().focusPane(pane)
+            if (!pane.isFocused && !d.place.host) pane._rootPane().focusPane(pane)
             else d.forceActiveFocus()
         })
         d.shownNameChanged.connect(function() {
@@ -4115,11 +4179,12 @@ Item {
         if (f._connectionToken) f._connectionToken.valid = false
         f._connectionToken = token
         // A click in the view gave it the keyboard: its item takes the focus,
-        // and its pane the tab's.
+        // and its pane the tab's, but for a view shown in the Dashboard's
+        // window.
         f.pageFocused.connect(function() {
             if (!token.valid) return
             f.forceActiveFocus()
-            if (!pane.isFocused) pane._rootPane().focusPane(pane)
+            if (!pane.isFocused && !f.place.host) pane._rootPane().focusPane(pane)
         })
         // Saved As another file, or another opened in it: the tab's title
         // follows, should it be its main pane.
@@ -4200,15 +4265,15 @@ Item {
     // sparkles glyph while the pane is handed over to an AI
     // tool, binoculars while a remote client is attached to a pane left
     // unlocked (appSettings.lockRemotePanes off), a red dot while it asks
-    // for attention, a badge while it holds a note,
+    // for attention, a note glyph, its sheet blank while there is no note,
     // the expand glyphs of a terminal, browser, simulator or Android pane (wide, tall and whole,
     // each shown where it applies: toggleExpanded), and a close glyph. It is drawn
-    // as part of the pane's frame, in the colour of
+    // as part of the pane's frame, in the color of
     // the frame's top edge, with the title in the profile's pane header title
-    // colour, or without one in the screen's text colour, dimmed while another
+    // color, or without one in the screen's text color, dimmed while another
     // pane has the focus. Clicking focuses the pane,
-    // double-clicking renames it, the note badge opens its note as the tab
-    // strip's note glyph does, an expand glyph expands the pane or puts it
+    // double-clicking renames it, the note glyph opens its note as the tab
+    // strip's does (paneNoteOwn: the pane's own, or its tab's), an expand glyph expands the pane or puts it
     // back (wide's and tall's one pane at a time with Option or Command
     // held), the binoculars disconnect the device from the pane, and the
     // close glyph closes the pane.
@@ -4232,19 +4297,19 @@ Item {
                                              : splitPaneRoot.fileView ? Utils.isDark(splitPaneRoot.fileView.backgroundColor)
                                              : Utils.isDark(frameColor)
         readonly property color barColor: _toolbar ? (darkBackground ? "#39393b" : "#ffffff") : frameColor
-        // The screen's text colour, unless the frame is too close to it to
+        // The screen's text color, unless the frame is too close to it to
         // read: then plain white or near black. A browser's, its own.
         readonly property color textColor: _toolbar
             ? (darkBackground ? "#e8e8ea" : "#1c1c1e")
             : darkBackground
             ? (Utils.luma(fg) >= 0.45 ? fg : "white")
             : "#1c1c1e"
-        // The title: the profile's pane header title colour as chosen, or,
-        // while it has none (empty), the text colour above.
+        // The title: the profile's pane header title color as chosen, or,
+        // while it has none (empty), the text color above.
         readonly property color titleColor: ps && ps.paneHeaderTitleColor ? ps.paneHeaderTitleColor : textColor
         // The expand glyph that is on: in the system's blue, as the title
-        // bar's and the toolbar's lit buttons are, unless the frame's colour
-        // is too near that blue to read it on; then in the text colour. As
+        // bar's and the toolbar's lit buttons are, unless the frame's color
+        // is too near that blue to read it on; then in the text color. As
         // hex digits, for the symbol's address.
         readonly property color _litBlue: darkBackground ? "#0a84ff" : "#007aff"
         readonly property string litTint: {
@@ -4281,9 +4346,9 @@ Item {
             id: paneHeaderLabel
             visible: !splitPaneRoot.browser && !splitPaneRoot.simulator && !splitPaneRoot.android
                      && !splitPaneRoot.fileView
-            anchors.left: parent.left
+            anchors.left: paneHeaderOrchestrator.visible ? paneHeaderOrchestrator.right : parent.left
             anchors.right: paneHeaderRepo.visible ? paneHeaderRepo.left : paneHeaderGlyphs.left
-            anchors.leftMargin: splitPaneRoot._paneHeaderTitleInset
+            anchors.leftMargin: paneHeaderOrchestrator.visible ? 7 : splitPaneRoot._paneHeaderTitleInset
             anchors.rightMargin: 8
             anchors.verticalCenter: parent.verticalCenter
             textFormat: Text.PlainText
@@ -4293,6 +4358,35 @@ Item {
             font.pixelSize: 11
             color: paneHeader.titleColor
             opacity: splitPaneRoot.isFocused || paneHeaderMouse.containsMouse ? 1.0 : 0.6
+        }
+
+        // The tab's Orchestrator, before its title.
+        Rectangle {
+            id: paneHeaderOrchestrator
+            objectName: "paneHeaderOrchestrator"
+            visible: splitPaneRoot.orchestratorSetBy !== ""
+            anchors.left: parent.left
+            anchors.leftMargin: splitPaneRoot._paneHeaderTitleInset
+            anchors.verticalCenter: parent.verticalCenter
+            width: Math.min(paneHeaderOrchestratorText.implicitWidth + 12, Math.floor(paneHeader.width * 0.4))
+            height: Math.min(15, paneHeader.height)
+            radius: height / 2
+            color: Qt.alpha(border.color, 0.2)
+            border.width: 1
+            border.color: "#" + paneHeader.litTint
+            Accessible.role: Accessible.StaticText
+            Accessible.name: paneHeaderOrchestratorText.text
+            Text {
+                id: paneHeaderOrchestratorText
+                anchors.centerIn: parent
+                width: Math.min(implicitWidth, parent.width - 12)
+                textFormat: Text.PlainText
+                text: qsTr("Orchestrator")
+                elide: Text.ElideRight
+                font.pixelSize: 10
+                font.weight: Font.Medium
+                color: paneHeader.textColor
+            }
         }
 
         // The repository: its host's mark, then "owner/name • branch", a *
@@ -4319,6 +4413,8 @@ Item {
                 width: 10
                 anchors.verticalCenter: parent.verticalCenter
                 color: paneHeader.titleColor
+                scale: paneHeaderMouse.overRepo ? Utils.headerGlyphHoverScale : 1
+                Behavior on scale { HoverGrowth {} }
             }
             Text {
                 id: paneHeaderRepoText
@@ -4341,18 +4437,53 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             spacing: 6
 
+            // Claude Code compacted its conversation by itself in the middle
+            // of its turn here (TerminalContainer.compacted): the word and
+            // when; in its tooltip, what that means, from how many tokens to
+            // how many, and that an Orchestrator was told its role again when
+            // it was. No badge and no sound: there is nothing to answer. A
+            // click takes it away, as the person's next prompt there does.
+            Text {
+                id: paneHeaderCompacted
+                objectName: "paneHeaderCompacted"
+                readonly property var fact: splitPaneRoot.terminal ? splitPaneRoot.terminal.compacted : null
+                /// 267000 as "267k".
+                function _tokens(n) { return n >= 1000 ? Math.round(n / 1000) + "k" : String(n) }
+                // The tooltip's lines.
+                readonly property var lines: {
+                    if (!fact) return []
+                    var said = [fact.before > 0 && fact.after > 0
+                                ? qsTr("Claude compacted this conversation in the middle of its task: from %1 to %2 tokens.")
+                                      .arg(_tokens(fact.before)).arg(_tokens(fact.after))
+                                : qsTr("Claude compacted this conversation in the middle of its task."),
+                                qsTr("Details from earlier may be lost.")]
+                    if (fact.reminded) said.push(qsTr("It was reminded that it is the Orchestrator."))
+                    return said
+                }
+                visible: !!fact
+                text: fact ? qsTr("Compacted %1").arg(new Date(fact.at).toLocaleTimeString(Qt.locale(), Locale.ShortFormat))
+                           : ""
+                textFormat: Text.PlainText
+                font.italic: true
+                font.pixelSize: 10
+                color: paneHeader.textColor
+                opacity: paneHeaderMouse.overCompacted ? 1.0 : 0.7
+                anchors.verticalCenter: parent.verticalCenter
+                Accessible.role: Accessible.Button
+                Accessible.name: text
+                Accessible.description: lines.join(" ")
+            }
+
             // Handed over to an AI tool: the tab strip's marker.
-            Image {
+            HeaderGlyph {
                 id: paneHandoverGlyph
                 visible: splitPaneRoot.handedOver.length > 0
-                source: visible ? "image://sfsymbol/sparkles?size=12&mono=1&dark="
-                                  + (paneHeader.darkBackground ? "1" : "0") : ""
-                sourceSize: Qt.size(24, 24)
-                width: 12
-                height: 12
-                fillMode: Image.PreserveAspectFit
+                symbol: "sparkles"
+                pointSize: 12
+                dark: paneHeader.darkBackground
+                hovered: paneHeaderMouse.overHandover
                 anchors.verticalCenter: parent.verticalCenter
-                opacity: 0.7
+                opacity: hovered ? 1.0 : 0.7
             }
 
             // A remote client attached to this pane's session, while Settings >
@@ -4386,19 +4517,23 @@ Item {
 
             HeaderGlyph {
                 id: paneNoteBadge
+                objectName: "paneNoteGlyph"
+                readonly property bool own: splitPaneRoot.paneNoteOwn
+                readonly property bool noted: own ? splitPaneRoot.terminal.hasNote() : !!tabHost && tabHost.noted
+                readonly property bool unsaved: own ? splitPaneRoot.paneNoteUnsaved : !!tabHost && tabHost.noteUnsaved
                 // Only a daemon that keeps tab notes has pane notes; with any
                 // other, a pane's note is its tab's, shown on the tab strip.
                 visible: sessionManager.panesSupported
-                         && (splitPaneRoot.paneNoteUnsaved
-                             || (splitPaneRoot.terminal ? splitPaneRoot.terminal.hasNote() : false))
-                // The tab strip's glyphs: a different one while text is waiting to
-                // be saved.
-                symbol: splitPaneRoot.paneNoteUnsaved ? "note.text.badge.plus" : "note.text"
+                // The tab strip's glyphs, a different one while text is waiting
+                // to be saved; and a blank sheet while there is no note.
+                symbol: unsaved ? "note.text.badge.plus" : noted ? "note.text" : "note"
                 pointSize: 12
                 dark: paneHeader.darkBackground
                 hovered: paneHeaderMouse.overNoteBadge
                 anchors.verticalCenter: parent.verticalCenter
                 opacity: hovered ? 1.0 : 0.7
+                Accessible.role: Accessible.Button
+                Accessible.name: own ? qsTr("Pane Note") : qsTr("Tab Note")
             }
 
             // The pane's pinned replies (TerminalContainer.repliesPins): a pin
@@ -4451,7 +4586,7 @@ Item {
                 id: paneRepliesGlyph
                 objectName: "paneRepliesGlyph"
                 readonly property bool eligible: !!splitPaneRoot.terminal && splitPaneRoot.terminal.repliesEligible
-                readonly property bool on: !!splitPaneRoot.terminal && splitPaneRoot.terminal.repliesShown
+                readonly property bool on: !!splitPaneRoot.terminal && splitPaneRoot.terminal.repliesHere
                 visible: !!splitPaneRoot.terminal
                 symbol: "text.bubble"
                 pointSize: 12
@@ -4540,22 +4675,16 @@ Item {
         }
 
         // A right click on the header, its address field but (addressMenu):
-        // the pane's menu (paneHeaderMenu). Under the header's MouseArea and
+        // the pane's menu (openPaneMenu). Under the header's MouseArea and
         // its buttons, which take the left button alone. A page or a
-        // simulated screen has a right click of its own, or none: this is
-        // where Move to is for a browser, simulator or Android pane.
+        // simulated screen has a right click of its own, or none: for a
+        // browser, simulator, Android or file pane the menu, with Move to,
+        // is here, on its frame (paneFrameMenu), and on a simulator or
+        // Android pane's room around the device and its footer too.
         MouseArea {
             anchors.fill: parent
             acceptedButtons: Qt.RightButton
-            onPressed: function(mouse) {
-                // On a tab's only pane, nothing it holds applies.
-                if (!splitPaneRoot.parentSplitPane) return
-                // The menu's items act on the focused pane, as the Pane
-                // menu's do.
-                splitPaneRoot._rootPane().focusPane(splitPaneRoot)
-                paneHeaderMenu.active = true
-                paneHeaderMenu.item.popup(this, mouse.x, mouse.y)
-            }
+            onPressed: function(mouse) { splitPaneRoot.openPaneMenu(this, mouse.x, mouse.y) }
         }
 
         MouseArea {
@@ -4580,7 +4709,8 @@ Item {
             readonly property bool overRepo: _over(paneHeaderRepo)
             readonly property bool overReplies: _over(paneRepliesGlyph)
             readonly property bool overPins: _over(panePins)
-            cursorShape: (overNoteBadge || overClose || overExpand || overRemote || overPins
+            readonly property bool overCompacted: _over(paneHeaderCompacted)
+            cursorShape: (overNoteBadge || overClose || overExpand || overRemote || overPins || overCompacted
                           || (overReplies && paneRepliesGlyph.eligible))
                          ? Qt.PointingHandCursor : Qt.ArrowCursor
             // The Chat View glyph's tooltip, at once after a click on it
@@ -4628,13 +4758,18 @@ Item {
                 var remote = overRemote
                 var replies = overReplies
                 var pins = overPins
+                var compacted = overCompacted
+                var note = overNoteBadge
                 splitPaneRoot._rootPane().focusPane(splitPaneRoot)
                 if (pins) {
                     panePinsPopup.open()
+                } else if (compacted) {
+                    // Seen: the mark goes.
+                    if (splitPaneRoot.terminal) splitPaneRoot.terminal.compacted = null
                 } else if (replies) {
                     var t = splitPaneRoot.terminal
                     if (t && t.repliesEligible) {
-                        t.repliesOnly = !t.repliesShown
+                        t.repliesOnly = !t.repliesHere
                     } else {
                         paneRepliesGlyph.nudge()
                         repliesTipNow = true
@@ -4644,8 +4779,10 @@ Item {
                     // Detaches every remote client from this pane's session
                     // only; the daemon's reply clears the glyph.
                     if (splitPaneRoot.terminal) splitPaneRoot.terminal.restoreSessionControl()
-                } else if (overNoteBadge)
-                    terminalTabs.openPaneNoteDialog(splitPaneRoot)
+                } else if (note) {
+                    if (splitPaneRoot.paneNoteOwn) terminalTabs.openPaneNoteDialog(splitPaneRoot)
+                    else terminalTabs.openNoteDialog(terminalTabs._indexOfRootPane(splitPaneRoot._rootPane()), false)
+                }
                 else if (keys === Utils.expandStepBoth)
                     terminalTabs.restorePaneExpanded(splitPaneRoot)
                 else if (keys !== 0)
@@ -4662,17 +4799,21 @@ Item {
             onDoubleClicked: function(mouse) {
                 if ((overExpandWide || overExpandTall) && _stepKeysOf(mouse.modifiers) !== 0)
                     _click(mouse.modifiers)
-                else if (!overClose && !overExpand && !overRemote && !overReplies && !overPins)
-                    terminalTabs.openRenamePaneDialog(splitPaneRoot)
+                else if (!overClose && !overExpand && !overRemote && !overReplies && !overPins && !overCompacted
+                         && !overNoteBadge)
+                    splitPaneRoot.parentSplitPane ? terminalTabs.openRenamePaneDialog(splitPaneRoot)
+                                                  : terminalTabs.openRenameDialog(terminalTabs.currentIndex)
             }
 
             // The repository's remote url, whole.
             HeaderGlyphTip {
+                id: paneRepoTip
                 glyph: paneHeaderRepo
                 headerHeight: paneHeader.height
                 visible: paneHeaderMouse.overRepo && paneHeaderRepo.url !== ""
                 contentItem: Text {
                     textFormat: Text.PlainText
+                    color: paneRepoTip.textColor
                     text: paneHeaderRepo.url
                 }
             }
@@ -4683,12 +4824,14 @@ Item {
             // Command do there, and, while one is held, what a click does
             // then, and its key (expandPaneLeftAction and the others).
             HeaderGlyphTip {
+                id: paneExpandTip
                 glyph: paneHeaderMouse.overExpandWide ? paneExpandWideGlyph
                      : paneHeaderMouse.overExpandTall ? paneExpandTallGlyph : paneExpandWholeGlyph
                 headerHeight: paneHeader.height
                 visible: paneHeaderMouse.overExpand
                 contentItem: Text {
                     textFormat: Text.PlainText
+                    color: paneExpandTip.textColor
                     text: {
                         var m = paneHeaderMouse
                         if (m.overExpandWide || m.overExpandTall) {
@@ -4732,23 +4875,67 @@ Item {
                     readonly property var lines: splitPaneRoot.repliesTooltip.split("\n")
                     Text {
                         textFormat: Text.PlainText
+                        color: paneRepliesTip.textColor
                         text: parent.lines[0]
                     }
                     Text {
                         textFormat: Text.PlainText
+                        color: paneRepliesTip.textColor
                         text: parent.lines.length > 1 ? parent.lines[1] : ""
                         font.pointSize: 10.5
-                        opacity: 0.65
+                        opacity: 0.8
                     }
                 }
             }
 
+            // The compact's: what it means first, the rest below it.
             HeaderGlyphTip {
+                id: paneCompactedTip
+                glyph: paneHeaderCompacted
+                headerHeight: paneHeader.height
+                visible: paneHeaderMouse.overCompacted
+                contentItem: Column {
+                    spacing: 1
+                    Text {
+                        textFormat: Text.PlainText
+                        color: paneCompactedTip.textColor
+                        text: paneHeaderCompacted.lines.length > 0 ? paneHeaderCompacted.lines[0] : ""
+                    }
+                    Repeater {
+                        model: paneHeaderCompacted.lines.slice(1)
+                        Text {
+                            required property string modelData
+                            textFormat: Text.PlainText
+                            color: paneCompactedTip.textColor
+                            text: modelData
+                            font.pointSize: 10.5
+                            opacity: 0.8
+                        }
+                    }
+                }
+            }
+
+            // Whose note it is, and its key (the menu's Pane Note…, Tab Note…).
+            HeaderGlyphTip {
+                id: paneNoteTip
+                glyph: paneNoteBadge
+                headerHeight: paneHeader.height
+                visible: paneHeaderMouse.overNoteBadge
+                contentItem: Text {
+                    textFormat: Text.PlainText
+                    color: paneNoteTip.textColor
+                    text: paneNoteBadge.own ? qsTr("Pane Note (⌥⌘N)") : qsTr("Tab Note (⇧⌘N)")
+                }
+            }
+
+            HeaderGlyphTip {
+                id: panePinsTip
                 glyph: panePins
                 headerHeight: paneHeader.height
                 visible: paneHeaderMouse.overPins && !panePinsPopup.visible
                 contentItem: Text {
                     textFormat: Text.PlainText
+                    color: panePinsTip.textColor
                     text: qsTr("Pinned Messages")
                 }
             }
@@ -4894,11 +5081,13 @@ Item {
             // The handed-over marker's tooltip, worded as the tab strip's. The
             // owner's title is a tab's own text, drawn as plain text.
             HeaderGlyphTip {
+                id: paneHandoverTip
                 glyph: paneHandoverGlyph
                 headerHeight: paneHeader.height
                 visible: paneHeaderMouse.overHandover
                 contentItem: Text {
                     textFormat: Text.PlainText
+                    color: paneHandoverTip.textColor
                     text: terminalTabs.handoverTooltip(splitPaneRoot.handedOver)
                 }
             }
@@ -4907,6 +5096,7 @@ Item {
             // (TerminalContainer), and what a click does. The device's name
             // comes from the remote client, drawn as plain text.
             HeaderGlyphTip {
+                id: paneRemoteTip
                 glyph: paneRemoteGlyph
                 headerHeight: paneHeader.height
                 visible: paneHeaderMouse.overRemote
@@ -4914,6 +5104,7 @@ Item {
                     readonly property string device: splitPaneRoot.terminal
                                                      ? (splitPaneRoot.terminal.remoteControllerName || "") : ""
                     textFormat: Text.PlainText
+                    color: paneRemoteTip.textColor
                     text: device !== "" ? qsTr("Connected to %1 — click to disconnect").arg(device)
                                         : qsTr("Remote device connected — click to disconnect")
                 }
@@ -4971,6 +5162,8 @@ Item {
                 height: 9
                 fillMode: Image.PreserveAspectFit
                 opacity: simulatorDeviceName.opacity * 0.8
+                scale: simulatorDeviceButton.hovered ? Utils.headerGlyphHoverScale : 1
+                Behavior on scale { HoverGrowth {} }
             }
             MouseArea {
                 id: simulatorDeviceMouse
@@ -4986,7 +5179,6 @@ Item {
                 visible: simulatorDeviceButton.hovered && !simulatorDeviceButton.pressed
                 delay: 700
                 text: qsTr("Choose Device")
-                dark: paneHeader.darkBackground
             }
         }
 
@@ -5093,7 +5285,6 @@ Item {
                         visible: headerControlButton.hovered && !headerControlButton.pressed
                         delay: 700
                         text: headerControlButton.label
-                        dark: paneHeader.darkBackground
                     }
                 }
             }
@@ -5114,7 +5305,6 @@ Item {
                     visible: simulatorMoreButton.hovered && !simulatorMoreButton.pressed
                     delay: 700
                     text: simulatorMoreButton.label
-                    dark: paneHeader.darkBackground
                 }
             }
         }
@@ -5166,7 +5356,6 @@ Item {
                     visible: audioInputButton.hovered && !audioInputButton.pressed
                     delay: 700
                     text: audioInputButton.label
-                    dark: paneHeader.darkBackground
                 }
             }
             BrowserButton {
@@ -5190,7 +5379,6 @@ Item {
                     visible: deviceAppearanceButton.hovered && !deviceAppearanceButton.pressed
                     delay: 700
                     text: deviceAppearanceButton.label
-                    dark: paneHeader.darkBackground
                 }
             }
             BrowserButton {
@@ -5209,7 +5397,6 @@ Item {
                     visible: screenshotButton.hovered && !screenshotButton.pressed
                     delay: 700
                     text: screenshotButton.label
-                    dark: paneHeader.darkBackground
                 }
             }
         }
@@ -5267,6 +5454,8 @@ Item {
                 height: 9
                 fillMode: Image.PreserveAspectFit
                 opacity: androidDeviceName.opacity * 0.8
+                scale: androidDeviceButton.hovered ? Utils.headerGlyphHoverScale : 1
+                Behavior on scale { HoverGrowth {} }
             }
             MouseArea {
                 id: androidDeviceMouse
@@ -5282,7 +5471,6 @@ Item {
                 visible: androidDeviceButton.hovered && !androidDeviceButton.pressed
                 delay: 700
                 text: qsTr("Choose Virtual Device")
-                dark: paneHeader.darkBackground
             }
         }
 
@@ -5362,7 +5550,6 @@ Item {
                         visible: androidHeaderControlButton.hovered && !androidHeaderControlButton.pressed
                         delay: 700
                         text: androidHeaderControlButton.label
-                        dark: paneHeader.darkBackground
                     }
                 }
             }
@@ -5382,7 +5569,6 @@ Item {
                     visible: androidMoreButton.hovered && !androidMoreButton.pressed
                     delay: 700
                     text: androidMoreButton.label
-                    dark: paneHeader.darkBackground
                 }
             }
         }
@@ -5437,7 +5623,6 @@ Item {
                     visible: androidAudioButton.hovered && !androidAudioButton.pressed
                     delay: 700
                     text: androidAudioButton.label
-                    dark: paneHeader.darkBackground
                 }
             }
             BrowserButton {
@@ -5461,7 +5646,6 @@ Item {
                     visible: androidAppearanceButton.hovered && !androidAppearanceButton.pressed
                     delay: 700
                     text: androidAppearanceButton.label
-                    dark: paneHeader.darkBackground
                 }
             }
             BrowserButton {
@@ -5480,7 +5664,6 @@ Item {
                     visible: androidScreenshotButton.hovered && !androidScreenshotButton.pressed
                     delay: 700
                     text: androidScreenshotButton.label
-                    dark: paneHeader.darkBackground
                 }
             }
         }
@@ -5505,7 +5688,6 @@ Item {
                 visible: fileFilesButton.hovered && !fileFilesButton.pressed
                 delay: 700
                 text: fileFilesButton.shown ? qsTr("Hide Files (⇧⌘E)") : qsTr("Show Files (⇧⌘E)")
-                dark: paneHeader.darkBackground
             }
         }
 
@@ -5614,7 +5796,6 @@ Item {
                     visible: fileOpenButton.hovered && !fileOpenButton.pressed
                     delay: 700
                     text: fileOpenButton.label
-                    dark: paneHeader.darkBackground
                 }
             }
             // A 3.5" diskette (SFSymbolProvider draws it: SF Symbols has none).
@@ -5635,7 +5816,6 @@ Item {
                     visible: fileSaveButton.hovered && !fileSaveButton.pressed
                     delay: 700
                     text: fileSaveButton.label
-                    dark: paneHeader.darkBackground
                 }
             }
             // The file as saved, edits not saved left out: a new file not
@@ -5657,7 +5837,6 @@ Item {
                     visible: fileShareButton.hovered && !fileShareButton.pressed
                     delay: 700
                     text: fileShareButton.label
-                    dark: paneHeader.darkBackground
                 }
             }
             // The text's background, as its symbol shows (Utils.fileBackgrounds):
@@ -5682,7 +5861,6 @@ Item {
                     visible: fileBackgroundButton.hovered && !fileBackgroundButton.pressed
                     delay: 700
                     text: fileBackgroundButton.label
-                    dark: paneHeader.darkBackground
                 }
             }
             BrowserButton {
@@ -5699,7 +5877,6 @@ Item {
                     visible: filePreviewButton.hovered && !filePreviewButton.pressed
                     delay: 700
                     text: filePreviewButton.label
-                    dark: paneHeader.darkBackground
                 }
             }
             BrowserButton {
@@ -5716,7 +5893,6 @@ Item {
                     visible: fileMoreButton.hovered && !fileMoreButton.pressed
                     delay: 700
                     text: fileMoreButton.label
-                    dark: paneHeader.darkBackground
                 }
             }
         }
@@ -5832,6 +6008,8 @@ Item {
                     height: 14
                     fillMode: Image.PreserveAspectFit
                     opacity: siteMouse.containsMouse ? 1.0 : 0.7
+                    scale: siteMouse.containsMouse ? Utils.toolbarGlyphHoverScale : 1
+                    Behavior on scale { HoverGrowth {} }
                 }
                 MouseArea {
                     id: siteMouse
@@ -5866,14 +6044,14 @@ Item {
                 Accessible.name: qsTr("Address")
                 // The page's address, shown while nothing is being typed in:
                 // without "https://", "www." and a lone trailing "/", as a
-                // browser shows it, and the bookmarks manager's as its name.
-                // Typing in starts from the whole address. None for the start
-                // page: the field is empty, with its placeholder.
+                // browser shows it, and the bookmarks manager's and the help's
+                // as their names. Typing in starts from the whole address.
+                // None for the start page: the field is empty, with its
+                // placeholder.
                 readonly property string pageUrl: splitPaneRoot.browser && !splitPaneRoot.browser.startPageShown
                                                   ? splitPaneRoot.browser.address : ""
-                readonly property string shownUrl: splitPaneRoot.browser && splitPaneRoot.browser.bookmarksShown
-                                                   ? qsTr("Bookmarks")
-                                                   : Utils.shownUrl(pageUrl)
+                readonly property string shownUrl: Utils.pageLabel(pageUrl, !!splitPaneRoot.browser
+                                                                            && splitPaneRoot.browser.bookmarksShown)
                 onShownUrlChanged: if (!activeFocus && !_menuUp) text = shownUrl
                 Component.onCompleted: text = shownUrl
                 // Set while the address menu (TerminalTabs showAddressMenu) is
@@ -6044,7 +6222,6 @@ Item {
                     delay: 700
                     textFormat: Text.PlainText
                     text: addressFillButton.label
-                    dark: addressBox.dark
                 }
             }
         }
@@ -6081,10 +6258,18 @@ Item {
         z: 99
         clip: true
         color: paneHeader.barColor
-        // A click beside its buttons focuses the pane, as the header's does.
+        // A click beside its buttons focuses the pane, as the header's does;
+        // a right click, there or on a button, opens the pane's menu
+        // (openPaneMenu), the buttons taking the left button alone.
         MouseArea {
             anchors.fill: parent
-            onClicked: splitPaneRoot._rootPane().focusPane(splitPaneRoot)
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
+            onPressed: function(mouse) {
+                if (mouse.button === Qt.RightButton) splitPaneRoot.openPaneMenu(this, mouse.x, mouse.y)
+            }
+            onClicked: function(mouse) {
+                if (mouse.button === Qt.LeftButton) splitPaneRoot._rootPane().focusPane(splitPaneRoot)
+            }
         }
         Row {
             id: simulatorZoomBar
@@ -6118,7 +6303,6 @@ Item {
                             visible: zoomButton.hovered && !zoomButton.pressed
                             delay: 700
                             text: zoomButton.label
-                            dark: paneHeader.darkBackground
                         }
                     }
                 }
@@ -6199,7 +6383,6 @@ Item {
                         visible: deviceButton.hovered && !deviceButton.pressed
                         delay: 700
                         text: deviceButton.label
-                        dark: paneHeader.darkBackground
                     }
                 }
             }
@@ -6257,7 +6440,6 @@ Item {
                         visible: androidButton.hovered && !androidButton.pressed
                         delay: 700
                         text: androidButton.label
-                        dark: paneHeader.darkBackground
                     }
                 }
             }
@@ -6308,7 +6490,7 @@ Item {
     // whole header, far from a glyph at its end, and over the tab strip. The
     // glyphs are centered on the header's height, so its bottom is
     // (headerHeight + glyph.height) / 2 below a glyph's top.
-    component HeaderGlyphTip: ToolTip {
+    component HeaderGlyphTip: StyledToolTip {
         required property Item glyph
         required property real headerHeight
         parent: glyph
@@ -6330,18 +6512,22 @@ Item {
         property bool dark: false
         property string tint: ""
         property bool hovered: false
-        readonly property real _hoverScale: 1.45
-        readonly property int _drawnSize: hovered || scale > 1 ? Math.ceil(pointSize * _hoverScale) : pointSize
+        readonly property int _drawnSize: hovered || scale > 1 ? Math.ceil(pointSize * Utils.headerGlyphHoverScale)
+                                                              : pointSize
         source: "image://sfsymbol/" + symbol + "?size=" + _drawnSize + "&mono=1"
                 + (tint !== "" ? "&color=" + tint : "&dark=" + (dark ? "1" : "0"))
         sourceSize: Qt.size(_drawnSize * 2, _drawnSize * 2)
         width: pointSize
         height: pointSize
         fillMode: Image.PreserveAspectFit
-        scale: hovered ? _hoverScale : 1
-        Behavior on scale {
-            NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
-        }
+        scale: hovered ? Utils.headerGlyphHoverScale : 1
+        Behavior on scale { HoverGrowth {} }
+    }
+
+    // How a glyph of a header grows under the pointer, and shrinks back.
+    component HoverGrowth: NumberAnimation {
+        duration: 140
+        easing.type: Easing.OutCubic
     }
 
     // A pane header's wide expand glyph (`horizontal`), or its tall one,
@@ -6380,7 +6566,8 @@ Item {
     }
 
     // A browser pane's toolbar button: an SF Symbol in a round hover spot,
-    // faint while it can do nothing. A disabled one leaves its clicks to the
+    // larger while the pointer is over it, as HeaderGlyph is, faint while it
+    // can do nothing. A disabled one leaves its clicks to the
     // header (focus the pane). `lit` draws the symbol in the system's blue,
     // as for a mode that is on, as the window bar's buttons do (TitleBar).
     component BrowserButton: Item {
@@ -6405,11 +6592,16 @@ Item {
             color: button.dark ? "#ffffff" : "#000000"
             opacity: !button.enabled ? 0 : button.pressed ? 0.16 : button.hovered ? 0.09 : 0
         }
+        // How large its symbol is drawn, and the size it is rendered at then
+        // (HeaderGlyph).
+        property real symbolScale: enabled && hovered ? Utils.toolbarGlyphHoverScale : 1
+        Behavior on symbolScale { HoverGrowth {} }
+        readonly property int _drawnSize: (enabled && hovered) || symbolScale > 1
+                                          ? Math.ceil(symbolSize * Utils.toolbarGlyphHoverScale) : symbolSize
         // Its symbol, lit or not. A change of either, once it is shown,
         // cross-faded from what it was (as Background's symbol changing, or
         // Show Files lit), at once with Reduce Motion.
-        readonly property string symbolSource: "image://sfsymbol/" + button.symbol + "?size=" + button.symbolSize
-                                               + "&mono=1"
+        readonly property string symbolSource: "image://sfsymbol/" + button.symbol + "?mono=1"
                                                + (button.lit ? "&color=" + (button.dark ? "0a84ff" : "007aff")
                                                              : "&dark=" + (button.dark ? "1" : "0"))
         property string shownSource: ""
@@ -6434,8 +6626,9 @@ Item {
         }
         Image {
             anchors.centerIn: parent
-            source: button.symbolSource
-            sourceSize: Qt.size(button.symbolSize * 2, button.symbolSize * 2)
+            source: button.symbolSource + "&size=" + button._drawnSize
+            sourceSize: Qt.size(button._drawnSize * 2, button._drawnSize * 2)
+            scale: button.symbolScale
             width: button.symbolSize
             height: button.symbolSize
             fillMode: Image.PreserveAspectFit
@@ -6444,8 +6637,9 @@ Item {
         Image {
             visible: button.symbolChange < 1
             anchors.centerIn: parent
-            source: button.fadingSource
-            sourceSize: Qt.size(button.symbolSize * 2, button.symbolSize * 2)
+            source: button.fadingSource !== "" ? button.fadingSource + "&size=" + button._drawnSize : ""
+            sourceSize: Qt.size(button._drawnSize * 2, button._drawnSize * 2)
+            scale: button.symbolScale
             width: button.symbolSize
             height: button.symbolSize
             fillMode: Image.PreserveAspectFit
@@ -6573,6 +6767,27 @@ Item {
         z: -1
         visible: !!splitPaneRoot.browser || !!splitPaneRoot.fileView
     }
+    // In the place of its page, screen or file while the Dashboard's window
+    // shows it (contentAway), in the colors of a simulator pane.
+    Rectangle {
+        anchors.fill: paneFrame
+        anchors.leftMargin: splitPaneRoot._paneFrameSide
+        anchors.rightMargin: splitPaneRoot._paneFrameSide
+        anchors.topMargin: splitPaneRoot._paneFrameTopBottom
+        anchors.bottomMargin: splitPaneRoot._paneFrameTopBottom
+        color: paneHeader.darkBackground ? "#1c1c1d" : "#ececef"
+        visible: splitPaneRoot.contentAway
+        Text {
+            anchors.centerIn: parent
+            width: Math.min(parent.width - 32, 360)
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
+            text: qsTr("Shown in the Dashboard's window")
+            font.pixelSize: 13
+            color: paneHeader.textColor
+            opacity: 0.7
+        }
+    }
     // The frame's borders and inner corners, which a browser pane's page or
     // a simulator pane's screen goes inside (browserComponent,
     // simulatorComponent): 0 for a terminal pane, whose frame is at Size 0.
@@ -6639,6 +6854,56 @@ Item {
         backingColor: _simulator ? "black" : "transparent"
     }
 
+    // A right click on paneFrame's borders, and, in a simulator or Android
+    // pane, on the room around the device, inside them: the pane's menu
+    // (openPaneMenu). Not on the device (its body, deviceBody, and screen),
+    // whose screen takes no right click, nor inside a page's or a file's
+    // frame, where the page or the editor is, a native view over the window
+    // that takes it before this does: a press there goes on to what is
+    // under. Over the content, which takes the left button: the right one
+    // alone, and the wheel goes on.
+    MouseArea {
+        id: paneFrameMenu
+        objectName: "paneFrameMenu"
+        x: paneFrame.x
+        y: paneFrame.y
+        width: paneFrame.width
+        height: paneFrame.height
+        z: paneFrame.z
+        enabled: paneFrame.visible
+        acceptedButtons: Qt.RightButton
+        function _takes(px, py) {
+            var side = paneFrame.frameSide, ends = paneFrame.frameTopBottom
+            var inside = px >= side && px < width - side && py >= ends && py < height - ends
+            if (!inside) return true
+            var content = splitPaneRoot.simulator || splitPaneRoot.android
+            if (!content || !content.deviceBody) return false
+            var body = content.deviceBody
+            if (!body.visible) return true
+            var p = body.mapFromItem(paneFrameMenu, px, py)
+            return !(p.x >= 0 && p.y >= 0 && p.x < body.width && p.y < body.height)
+        }
+        onPressed: function(mouse) {
+            if (!_takes(mouse.x, mouse.y)) {
+                mouse.accepted = false
+                return
+            }
+            splitPaneRoot.openPaneMenu(this, mouse.x, mouse.y)
+        }
+        onWheel: function(wheel) { wheel.accepted = false }
+    }
+
+    /// The pane's menu (paneHeaderMenu) at (x, y) of `item`, its header's,
+    /// frame's or footer's, the pane focused first: its items act on the
+    /// focused pane, as the Pane menu's do. None on a tab's only pane, but
+    /// where it can be the Orchestrator: nothing else it holds applies there.
+    function openPaneMenu(item, x, y) {
+        if (!parentSplitPane && !canOrchestrate) return
+        _rootPane().focusPane(splitPaneRoot)
+        paneHeaderMenu.active = true
+        paneHeaderMenu.item.popup(item, x, y)
+    }
+
     // Move to (TerminalTabs.startPaneMove): this pane while a pane of its tab
     // is being moved (_moveOn), and "from", the pane being moved, or "to",
     // the pane under the pointer that a click moves it to; else "".
@@ -6698,7 +6963,7 @@ Item {
     // drag: a branch, one closing, or a promoted survivor's wrapper, whose
     // content the pane that took it over shows. While the terminal shows
     // its Chat View, the frame round that view (RepliesView.frame), where the
-    // terminal is.
+    // terminal is, unless that is the profile's.
     readonly property var _frameEdges: {
         var content = terminal || browser || simulator || android || fileView
         if (!isLeaf || !_alive || !content || content._owningPane !== splitPaneRoot) return null
@@ -7105,7 +7370,7 @@ Item {
                 // A terminal whose pane shows its Chat View: the view's.
                 function _toScene() {
                     var t = splitPaneRoot.terminal
-                    return !!t && t.repliesShown && !!t.repliesView
+                    return !!t && t.repliesHere && !!t.repliesView
                 }
                 onReleased: function(mouse) {
                     if (_given) {
@@ -7338,6 +7603,7 @@ Item {
     // The pane header's, right clicked. Made once it is first asked for.
     Loader {
         id: paneHeaderMenu
+        objectName: "paneHeaderMenu"
         active: false
         sourceComponent: Menu {
             id: headerMenu
@@ -7345,6 +7611,12 @@ Item {
             // open (TerminalTabs.browsersFrozen), or it would hide it.
             onVisibleChanged: terminalTabs.paneMenuShown(headerMenu, visible)
             MenuItem { action: movePaneAction }
+            MenuItem {
+                action: orchestratorAction
+                visible: orchestratorAction.enabled
+                height: visible ? implicitHeight : 0
+            }
+            Menus.OrchestratorRulesMenu { host: headerMenu }
         }
     }
 
@@ -7564,12 +7836,53 @@ Item {
         }
     }
 
+    // Where `content`, a browser pane's page, a simulator or Android pane's
+    // screen or a file pane's view, is shown (its `place`): in its pane, or
+    // meanwhile in the Dashboard's window (DashboardPanel), which takes the
+    // item itself, live as it is. It is its pane's in both, so it goes with
+    // its pane and stays as that window goes; and its pane may be split,
+    // promoted, swapped or moved with its tab meanwhile.
+    component ContentPlace: QtObject {
+        id: contentPlace
+        required property Item content
+        /// The item of that window it fills; null while it is in its pane.
+        property Item host: null
+        /// The pane it is laid out in and drawn with: null in that window,
+        /// which has no header, frame, dim or expand for it.
+        readonly property Item pane: host ? null : content._owningPane
+        /// The window it is in.
+        readonly property QtObject window: host ? host.Window.window : terminalWindow
+        /// Fill `item`, of that window; or, for null, its pane again.
+        function setHost(item) {
+            if (item === host) return
+            var owner = content._owningPane
+            if (item) {
+                splitPaneRoot._moveTerminalInto(content, item)
+                fileIO.reparentObject(content, owner)
+                host = item
+            } else {
+                host = null
+                if (owner) splitPaneRoot._moveTerminalInto(content, owner)
+            }
+        }
+        // What puts it in a pane, a split or a swap of its own, has it back
+        // with that: the one point where that window lets go of it.
+        property Connections _taken: Connections {
+            target: contentPlace.content
+            function onParentChanged() {
+                if (contentPlace.host && contentPlace.content.parent !== contentPlace.host) contentPlace.host = null
+            }
+        }
+    }
+
     Component {
         id: browserComponent
         NativeWebView {
             id: webPage
             // The pane showing this page, as a terminal's (terminalComponent).
             property Item _owningPane: null
+            // In that pane, or in the Dashboard's window (ContentPlace).
+            readonly property ContentPlace place: ContentPlace { content: webPage }
             property var _connectionToken: null
             // The page as AI tools know it (main.qml carryOutBrowserRequest).
             // Its id, minted once as the page is made: the page goes with its
@@ -7580,9 +7893,11 @@ Item {
             // in it, and how many pages AI tools had opened by then, so that
             // the one a tool opened last is found; "" and 0 for a page the
             // person opened. Saved with the layout (captureSplitTree), so a
-            // page put back is still its tool's.
+            // page put back is still its tool's. `handedOver`: the tool did
+            // not open it, the person handed it over (BrowserTools._ask).
             property string openedBy: ""
             property int openedOrder: 0
+            property bool handedOver: false
             // The page is going with its pane or tab: an AI tool's action
             // still running in it is answered then, not at the daemon's
             // deadline.
@@ -7640,7 +7955,7 @@ Item {
             }
             // Below the pane's toolbar, and inside the focus border of a pane
             // of a split: the page is drawn over anything there.
-            readonly property real _inset: _owningPane && _owningPane.parentSplitPane ? 1 : 0
+            readonly property real _inset: place.pane && place.pane.parentSplitPane ? 1 : 0
             // `url` is the address the page shows, set once it has opened:
             // before the first one has, the address asked for stands for it.
             property string _requestedUrl: ""
@@ -7650,6 +7965,8 @@ Item {
             // the page's it was opened over, where Close goes back to, so
             // that a paired device stays on that page; opening the manager
             // is each side's own. AI tools are shown `url` and `title`.
+            // The help is sent with its title and no address
+            // (SessionManagerBackend's remoteBrowserUrlBytes).
             // The start page's, as about:blank, which remote clients open as
             // the home page when there is none they can open
             // (main.qml _remoteBrowserEnv).
@@ -7811,23 +8128,24 @@ Item {
             }
             anchors.fill: parent
             // Inside the pane's Web Frame, when it has one.
-            readonly property real _frameSide: _owningPane ? _owningPane._paneFrameSide : 0
-            readonly property real _frameTopBottom: _owningPane ? _owningPane._paneFrameTopBottom : 0
+            readonly property real _frameSide: place.pane ? place.pane._paneFrameSide : 0
+            readonly property real _frameTopBottom: place.pane ? place.pane._paneFrameTopBottom : 0
             // While the pane is expanded, over the part of the tab it covers
             // (its paneArea).
-            anchors.topMargin: (_owningPane ? _owningPane.paneHeaderHeight - _owningPane._expandUp : 0)
+            anchors.topMargin: (place.pane ? place.pane.paneHeaderHeight - place.pane._expandUp : 0)
                                + _frameTopBottom
-            anchors.leftMargin: _inset + _frameSide - (_owningPane ? _owningPane._expandLeft : 0)
-            anchors.rightMargin: _inset + _frameSide - (_owningPane ? _owningPane._expandRight : 0)
-            anchors.bottomMargin: _inset + _frameTopBottom - (_owningPane ? _owningPane._expandDown : 0)
-            cornerRadius: _owningPane ? _owningPane._paneFrameRadius : 0
+            anchors.leftMargin: _inset + _frameSide - (place.pane ? place.pane._expandLeft : 0)
+            anchors.rightMargin: _inset + _frameSide - (place.pane ? place.pane._expandRight : 0)
+            anchors.bottomMargin: _inset + _frameTopBottom - (place.pane ? place.pane._expandDown : 0)
+            cornerRadius: place.pane ? place.pane._paneFrameRadius : 0
             // Option-dragging the pane's edge from the page (edgeGrip): the
             // pane's quarters that have it, in the page. Its parent is the
             // pane, or a wrapper filling it (_reparentAsWrapper): the pane's
             // place, less the page's.
-            optionGripAreas: _owningPane ? _owningPane._edgeGripAreasAt(x, y) : []
-            frozen: !!_owningPane && _owningPane._browserFrozen
-            nativeOpacity: _owningPane ? _owningPane._browserOpacity : 1
+            optionGripAreas: place.pane ? place.pane._edgeGripAreasAt(x, y) : []
+            // In the Dashboard's window only under its own start page.
+            frozen: place.pane ? place.pane._browserFrozen : startPageShown
+            nativeOpacity: place.pane ? place.pane._browserOpacity : 1
             contentBlocking: appSettings.browserBlockAds
             defaultZoom: shownZoomPercent / 100
         }
@@ -7836,42 +8154,45 @@ Item {
     // A file pane's view (FilePaneView): a native view over the window, as a
     // page is (browserComponent), frozen and dimmed as one is, below the
     // pane's header and inside the focus border of a pane of a split. Text
-    // is drawn in the font and colours of the profile the pane is drawn in
+    // is drawn in the font and colors of the profile the pane is drawn in
     // (effectiveProfile: the window's, as the pane has none of its own),
     // without the profile's screen effects; the font at 13 points, scaled
     // as the profile scales its own.
     Component {
         id: fileComponent
         FilePaneView {
+            id: filePaneView
             // The pane showing this file, as a page's (browserComponent).
             property Item _owningPane: null
+            // In that pane, or in the Dashboard's window (ContentPlace).
+            readonly property ContentPlace place: ContentPlace { content: filePaneView }
             property var _connectionToken: null
             readonly property QtObject _profile: _owningPane ? _owningPane.effectiveProfile : null
-            readonly property real _inset: _owningPane && _owningPane.parentSplitPane ? 1 : 0
+            readonly property real _inset: place.pane && place.pane.parentSplitPane ? 1 : 0
             anchors.fill: parent
             // Inside the pane's File Frame, when it has one, as a page is in
             // its Web Frame.
-            readonly property real _frameSide: _owningPane ? _owningPane._paneFrameSide : 0
-            readonly property real _frameTopBottom: _owningPane ? _owningPane._paneFrameTopBottom : 0
+            readonly property real _frameSide: place.pane ? place.pane._paneFrameSide : 0
+            readonly property real _frameTopBottom: place.pane ? place.pane._paneFrameTopBottom : 0
             // While the pane is expanded, over the part of the tab it covers
             // (its paneArea).
-            anchors.topMargin: (_owningPane ? _owningPane.paneHeaderHeight - _owningPane._expandUp : 0)
+            anchors.topMargin: (place.pane ? place.pane.paneHeaderHeight - place.pane._expandUp : 0)
                                + _frameTopBottom
-            anchors.leftMargin: _inset + _frameSide - (_owningPane ? _owningPane._expandLeft : 0)
-            anchors.rightMargin: _inset + _frameSide - (_owningPane ? _owningPane._expandRight : 0)
-            anchors.bottomMargin: _inset + _frameTopBottom - (_owningPane ? _owningPane._expandDown : 0)
-            cornerRadius: _owningPane ? _owningPane._paneFrameRadius : 0
+            anchors.leftMargin: _inset + _frameSide - (place.pane ? place.pane._expandLeft : 0)
+            anchors.rightMargin: _inset + _frameSide - (place.pane ? place.pane._expandRight : 0)
+            anchors.bottomMargin: _inset + _frameTopBottom - (place.pane ? place.pane._expandDown : 0)
+            cornerRadius: place.pane ? place.pane._paneFrameRadius : 0
             // Option-dragging the pane's edge from the view (edgeGrip), as
             // from a page.
-            optionGripAreas: _owningPane ? _owningPane._edgeGripAreasAt(x, y) : []
-            frozen: !!_owningPane && _owningPane._browserFrozen
-            nativeOpacity: _owningPane ? _owningPane._browserOpacity : 1
+            optionGripAreas: place.pane ? place.pane._edgeGripAreasAt(x, y) : []
+            frozen: !!place.pane && place.pane._browserFrozen
+            nativeOpacity: place.pane ? place.pane._browserOpacity : 1
             fontFamily: _profile && _profile.fontManager ? _profile.fontManager.fontFamily(_profile.fontName) : ""
             fontSource: _profile && _profile.fontManager ? _profile.fontManager.fontFilePath(_profile.fontName) : ""
             fontSize: 13 * (_profile && _profile.fontScaling > 0 ? _profile.fontScaling : 1)
             textColor: _profile ? _profile.fontColor : "#d8d8d8"
             backgroundColor: _profile ? _profile.backgroundColor : "#1e1e1e"
-            // Settings > Editor > Text Colours, by group of languages.
+            // Settings > Editor > Text Colors, by group of languages.
             groupThemes: appSettings.fileGroupThemes
             groupBackgrounds: appSettings.fileGroupBackgrounds
             groupCustomBackgrounds: appSettings.fileGroupCustomBackgrounds
@@ -7880,11 +8201,12 @@ Item {
             // with it through splits, promotions and swaps; the session of
             // the AI tool that opened it or was handed it, which alone may
             // act in it, and how many file panes AI tools had opened by then;
-            // "" and 0 for the person's. Saved with the layout
-            // (captureSplitTree).
+            // "" and 0 for the person's; and whether it was handed it. Saved
+            // with the layout (captureSplitTree).
             readonly property string fileId: appRoot.mintUuid()
             property string openedBy: ""
             property int openedOrder: 0
+            property bool handedOver: false
             // The pane is the person's again: they took it back
             // (TerminalTabs.takeBackFromAI), or chose another file to show in
             // it, which the AI tool was not given. Saved now rather than by
@@ -7941,6 +8263,8 @@ Item {
             id: simPane
             // The pane showing this screen, as a terminal's (terminalComponent).
             property Item _owningPane: null
+            // In that pane, or in the Dashboard's window (ContentPlace).
+            readonly property ContentPlace place: ContentPlace { content: simPane }
             property var _connectionToken: null
             // The device shown, by its identifier; "" while one is picked.
             property string udid: ""
@@ -8075,9 +8399,13 @@ Item {
             // The session of the AI tool that opened it, which alone may act
             // in it, and how many simulator panes AI tools had opened by then,
             // so that the one a tool opened last is found; "" and 0 for one
-            // the person opened. Saved with the layout (captureSplitTree).
+            // the person opened; and whether they handed it over to the tool.
+            // Saved with the layout (captureSplitTree).
             property string openedBy: ""
             property int openedOrder: 0
+            property bool handedOver: false
+            // The width of its screen to its height, 0 before it is shown.
+            readonly property real screenShape: Utils.shapeOf(screen.screenSize)
             // The pane is going with its tab or its pane: an AI tool's action
             // still waiting on it is answered then.
             signal gone()
@@ -8536,17 +8864,20 @@ Item {
             // Inside the focus border, which a pane in a split has, between
             // the header and the footer, which cover the border. Where its
             // pane is drawn while it slides, grows or is expanded (paneArea).
-            readonly property real _inset: _owningPane && _owningPane.parentSplitPane ? 1 : 0
+            readonly property real _inset: place.pane && place.pane.parentSplitPane ? 1 : 0
             anchors.fill: parent
-            anchors.topMargin: _owningPane ? _owningPane.paneHeaderHeight - _owningPane._expandUp : 0
-            anchors.leftMargin: _inset - (_owningPane ? _owningPane._expandLeft : 0)
-            anchors.rightMargin: _inset - (_owningPane ? _owningPane._expandRight : 0)
-            anchors.bottomMargin: _owningPane ? _owningPane.simulatorFooterHeight - _owningPane._expandDown : _inset
+            anchors.topMargin: place.pane ? place.pane.paneHeaderHeight - place.pane._expandUp : 0
+            anchors.leftMargin: _inset - (place.pane ? place.pane._expandLeft : 0)
+            anchors.rightMargin: _inset - (place.pane ? place.pane._expandRight : 0)
+            anchors.bottomMargin: place.pane ? place.pane.simulatorFooterHeight - place.pane._expandDown : _inset
             // The pane's Simulator Frame's borders, drawn over the edges of
             // this item (SplitPane's paneFrame): the room for the screen is
             // inside them.
-            readonly property real _frameSide: _owningPane ? _owningPane._paneFrameSide : 0
-            readonly property real _frameTopBottom: _owningPane ? _owningPane._paneFrameTopBottom : 0
+            readonly property real _frameSide: place.pane ? place.pane._paneFrameSide : 0
+            readonly property real _frameTopBottom: place.pane ? place.pane._paneFrameTopBottom : 0
+            // The device drawn, its body round its screen: a right click on
+            // it is not the pane's (SplitPane's paneFrameMenu).
+            readonly property Item deviceBody: simBody
 
             // Settings > Simulator > Pane.
             Rectangle {
@@ -8588,6 +8919,8 @@ Item {
                 // differ from the rest) grown by the bezel, so the bezel is
                 // as wide round the corners as along the sides.
                 Rectangle {
+                    id: simBody
+                    objectName: "deviceBody"
                     readonly property real _scale: screen.screenSize.width > 0 && screen.screenSize.height > 0
                             ? Math.min(screen.width / screen.screenSize.width, screen.height / screen.screenSize.height) : 0
                     readonly property real _w: screen.screenSize.width * _scale
@@ -8618,8 +8951,8 @@ Item {
                     // Its screen is followed while it shows: not while its tab is
                     // not in front (hidden), nor while its window is minimised,
                     // but for an AI tool that uses it (agentCurrent).
-                    active: terminalWindow.visibility !== Window.Minimized
-                            && terminalWindow.visibility !== Window.Hidden
+                    active: simPane.place.window.visibility !== Window.Minimized
+                            && simPane.place.window.visibility !== Window.Hidden
                     // A press on the screen; the view takes it too, as a touch.
                     TapHandler {
                         onPressedChanged: if (pressed) simPane.pressed()
@@ -8676,7 +9009,7 @@ Item {
     // runs AVD `avd` (AndroidEmulatorView), between the pane's header and its
     // footer, fitted in the room, and, while it is not shown, what is
     // happening, in the middle. Laid out and drawn as a simulator pane's
-    // (simulatorComponent), in Settings > Simulator's colours and frame.
+    // (simulatorComponent), in Settings > Simulator's colors and frame.
     // Made with no AVD, it picks one once the AVDs are known
     // (Utils.pickAndroidDevice); one picked, or chosen from the header's AVD menu
     // (showDevice), is booted if no emulator runs it, and is the one Split
@@ -8691,6 +9024,8 @@ Item {
             id: androidPane
             // The pane showing this screen, as a terminal's (terminalComponent).
             property Item _owningPane: null
+            // In that pane, or in the Dashboard's window (ContentPlace).
+            readonly property ContentPlace place: ContentPlace { content: androidPane }
             property var _connectionToken: null
             // The AVD shown, by its name; "" while one is picked.
             property string avd: ""
@@ -8770,10 +9105,14 @@ Item {
             readonly property string simulatorId: appRoot.mintUuid()
             // The session of the AI tool that opened it, which alone may act
             // in it, and how many simulator panes, of either kind, AI tools
-            // had opened by then; "" and 0 for one the person opened. Saved
-            // with the layout (captureSplitTree).
+            // had opened by then; "" and 0 for one the person opened; and
+            // whether they handed it over to the tool. Saved with the layout
+            // (captureSplitTree).
             property string openedBy: ""
             property int openedOrder: 0
+            property bool handedOver: false
+            // The width of its screen to its height, 0 before it is shown.
+            readonly property real screenShape: Utils.shapeOf(screen.screenSize)
             // The screen is always fitted in the pane: the zoom an AI tool
             // reads.
             readonly property string zoom: "fit"
@@ -9276,19 +9615,21 @@ Item {
             // Inside the focus border, which a pane in a split has, between
             // the header and the footer, which cover the border, as a
             // simulator pane's screen is; drawn where its pane is (paneArea).
-            readonly property real _inset: _owningPane && _owningPane.parentSplitPane ? 1 : 0
+            readonly property real _inset: place.pane && place.pane.parentSplitPane ? 1 : 0
             anchors.fill: parent
-            anchors.topMargin: _owningPane ? _owningPane.paneHeaderHeight - _owningPane._expandUp : 0
-            anchors.leftMargin: _inset - (_owningPane ? _owningPane._expandLeft : 0)
-            anchors.rightMargin: _inset - (_owningPane ? _owningPane._expandRight : 0)
-            anchors.bottomMargin: _owningPane ? _owningPane.simulatorFooterHeight - _owningPane._expandDown : _inset
+            anchors.topMargin: place.pane ? place.pane.paneHeaderHeight - place.pane._expandUp : 0
+            anchors.leftMargin: _inset - (place.pane ? place.pane._expandLeft : 0)
+            anchors.rightMargin: _inset - (place.pane ? place.pane._expandRight : 0)
+            anchors.bottomMargin: place.pane ? place.pane.simulatorFooterHeight - place.pane._expandDown : _inset
             // The pane's Simulator Frame's borders, drawn over the edges of
             // this item (SplitPane's paneFrame): the room for the screen is
             // inside them.
-            readonly property real _frameSide: _owningPane ? _owningPane._paneFrameSide : 0
-            readonly property real _frameTopBottom: _owningPane ? _owningPane._paneFrameTopBottom : 0
+            readonly property real _frameSide: place.pane ? place.pane._paneFrameSide : 0
+            readonly property real _frameTopBottom: place.pane ? place.pane._paneFrameTopBottom : 0
             // Room for the body round the screen.
             readonly property real _bodyRoom: 22
+            // As a simulator pane's (simulatorComponent).
+            readonly property Item deviceBody: androidBody
 
             // Settings > Simulator > Pane.
             Rectangle {
@@ -9310,11 +9651,13 @@ Item {
 
                 // A plain body round the screen, as a simulator pane draws
                 // one, so the screen reads as a device whatever the pane's
-                // colours. The screen is fitted in `screen` as
+                // colors. The screen is fitted in `screen` as
                 // AndroidEmulatorView fits it, turned as the device is held;
                 // its corners are rounded by the view (cornerRadius), and
                 // the body's by as much more as the bezel is wide.
                 Rectangle {
+                    id: androidBody
+                    objectName: "deviceBody"
                     readonly property real _scale: screen.screenSize.width > 0 && screen.screenSize.height > 0
                             ? Math.min(screen.width / screen.screenSize.width, screen.height / screen.screenSize.height) : 0
                     readonly property real _w: screen.screenSize.width * _scale
@@ -9350,8 +9693,8 @@ Item {
                     // Its screen is followed while it shows: not while its tab is
                     // not in front (hidden), nor while its window is minimised,
                     // but for an AI tool that uses it (agentCurrent).
-                    active: terminalWindow.visibility !== Window.Minimized
-                            && terminalWindow.visibility !== Window.Hidden
+                    active: androidPane.place.window.visibility !== Window.Minimized
+                            && androidPane.place.window.visibility !== Window.Hidden
                     // A press on the screen; the view takes it too, as a touch.
                     TapHandler {
                         onPressedChanged: if (pressed) androidPane.pressed()
@@ -9509,6 +9852,10 @@ Item {
         paneHeaderShown = typeof leafData.paneHeaderShown === "boolean"
                 ? leafData.paneHeaderShown : appSettings.paneHeadersShown
         isMainPane = leafData.isMainPane === true
+        orchestratorSetBy = leafData.orchestratorSetBy === "person" || leafData.orchestratorSetBy === "ai"
+                ? leafData.orchestratorSetBy : ""
+        orchestratorRules = orchestratorSetBy !== "" && typeof leafData.orchestratorRules === "string"
+                ? leafData.orchestratorRules : ""
         var props = {
             profileSettings: ps,
             _attachSessionId: leafData.sessionId || "",
@@ -9585,6 +9932,7 @@ Item {
         }
         var b = _createBrowser(splitPaneRoot, typeof leafData.url === "string" ? leafData.url : "",
                                openedBy, openedOrder)
+        b.handedOver = leafData.handedOver === true
         // Whole numbers; the page itself takes only sizes within
         // BROWSER_VIEWPORT_MIN_SIDE..MAX_SIDE (NativeWebView.fixedViewport).
         var v = leafData.viewport
@@ -9628,7 +9976,10 @@ Item {
         isMainPane = leafData.isMainPane === true
         var props = _restoredExplorer(leafData.explorer)
         var openedBy = _validSessionId(leafData.openedBy) ? leafData.openedBy : ""
-        if (openedBy !== "") props.openedBy = openedBy
+        if (openedBy !== "") {
+            props.openedBy = openedBy
+            props.handedOver = leafData.handedOver === true
+        }
         // At most what an int property holds (fileComponent.openedOrder).
         if (openedBy !== "" && Number.isInteger(leafData.openedOrder) && leafData.openedOrder > 0
                 && leafData.openedOrder <= 2147483647) {
@@ -9682,6 +10033,7 @@ Item {
                 appRoot._simulatorPanesOpened = openedOrder
         }
         var d = _createSimulator(splitPaneRoot, udid, name, appearance, zoom, openedBy, openedOrder)
+        d.handedOver = leafData.handedOver === true
         simulator = d
         _restoreOwnFrame(leafData)
         _restoreOwnEdges(leafData)
@@ -9717,6 +10069,7 @@ Item {
                 appRoot._simulatorPanesOpened = openedOrder
         }
         var d = _createAndroid(splitPaneRoot, avd, appearance, openedBy, openedOrder)
+        d.handedOver = leafData.handedOver === true
         android = d
         _restoreOwnFrame(leafData)
         _restoreOwnEdges(leafData)

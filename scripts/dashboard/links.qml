@@ -30,7 +30,7 @@ DashboardDriver {
     /// above, sorted; not the path of two panes that hang from neither.
     function drawn() {
         var n = names()
-        return inPage("return [...document.querySelectorAll('#wires path:not(.link)')].map(p => p.dataset.up + '>' + p.dataset.id).join()")
+        return inPage("return [...document.querySelectorAll('#wires path:not(.link, .use)')].map(p => p.dataset.up + '>' + p.dataset.id).join()")
                .split(",").filter(function(x) { return x }).map(function(x) { return x.split(">").map(function(id) { return n[id] || id }).join(">") }).sort().join()
     }
     function topOf(id) { return Number(inPage("const e = " + card(id) + "; return e ? e.getBoundingClientRect().top : -1")) }
@@ -76,14 +76,14 @@ DashboardDriver {
         function() { until(function() { return drawn() === "lead>far,lead>file,lead>near" }, "a path to each") },
         function() {
             check(topOf(s.near) > topOf(s.lead), "the pane beside it under it, in its tab's tree")
-            same(inPage("return [...document.querySelectorAll('#wires path')].filter(p => p.dataset.id === '" + s.far + "')[0].classList.contains('cross') ? 1 : 0"), "1", "the other tab's, a path across")
+            same(inPage("return [...document.querySelectorAll('#wires path:not(.use)')].filter(p => p.dataset.id === '" + s.far + "')[0].classList.contains('cross') ? 1 : 0"), "1", "the other tab's, a path across")
             dots("lead>far from its start,lead>near from its start", "the handover, from the tool")
         },
         function() {
             var seen = animated()
             if (reduced) same(seen, "", "Reduce Motion: drawn at once")
             else {
-                check(seen.indexOf("card:" + s.near) >= 0, "the card moves to its place: " + seen)
+                check(seen.indexOf("card:" + s.near) < 0, "the card stays in its pane's place: " + seen)
                 check(seen.indexOf("path:" + s.near) >= 0 && seen.indexOf("path:" + s.far) >= 0, "the paths come in")
                 check(seen.indexOf("path:" + fileId) < 0, "not the file's, which was there")
             }

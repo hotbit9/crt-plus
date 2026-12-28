@@ -22,7 +22,7 @@ import QtQuick
 import QtQuick.Layouts
 
 // Settings > Sidebar > Cards: the cards as the sidebar draws them, in the
-// colours set there (TabSidebar's CardTheme), or with Use Profile Colors on
+// colors set there (TabSidebar's CardTheme), or with Use Profile Colors on
 // in the profile's: a tab's card, the tab shown, split, its panes' cards in
 // its group, the focused one's selected, and another split tab. The cards
 // not selected have their text dimmed, the selected ones their edges as wide
@@ -40,7 +40,7 @@ Rectangle {
     property string part: ""
 
     readonly property QtObject theme: TabSidebar.CardTheme { profile: appSettings }
-    // The icons, in the profile's colours as on any card, with no frame.
+    // The icons, in the profile's colors as on any card, with no frame.
     readonly property QtObject _iconProfile: QtObject {
         readonly property color backgroundColor: appSettings.backgroundColor
         readonly property color fontColor: appSettings.fontColor
@@ -76,7 +76,7 @@ Rectangle {
 
     // A card: its icon and title, and under them its place, or for the card
     // heading a group the pane count; drawn by the group then (`heading`),
-    // on the group's colour (`under`). Not selected, its text and icon
+    // on the group's color (`under`). Not selected, its text and icon
     // dimmed (CardTheme.dimmed), as the sidebar's.
     component SampleCard: Rectangle {
         id: sample

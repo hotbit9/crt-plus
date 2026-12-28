@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <!--
 The bookmarks manager's page, which NativeWebView serves at
-crtplus://bookmarks/ (CRTBookmarksScheme). It runs no script of its own:
+crtplus://bookmarks/ (CRTAppScheme). It runs no script of its own:
 bookmarks-page.js, run in a script world of its own, fills it in.
 -->
 <html lang="en">
@@ -124,7 +124,7 @@ html:not(.pointer-moved) .row:hover .actions, .row:focus-within .actions, .row.a
 .action.arrow { padding: 1px 6px; }
 .action.danger { color: var(--red); }
 .action.primary { background: var(--accent); border-color: var(--accent); color: #ffffff; }
-/* Brighter, not the plain actions' hover colour, which would leave white on white. */
+/* Brighter, not the plain actions' hover color, which would leave white on white. */
 .action.primary:hover:not(:disabled) { background: var(--accent); filter: brightness(1.12); }
 select.move { padding: 1px 4px; max-width: 12em; }
 .editor { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; flex: 1 1 auto; min-width: 0; padding: 3px 0; }

@@ -178,6 +178,8 @@ DashboardDriver {
     property var backRequests: []
     property string claudeId: "11111111-2222-4333-8444-555555555555"
     property string paneId: "55555555-6666-4777-8888-999999999999"
+    property int heightBefore: 0
+
     steps: [
         // ---- each tool's transcript, read
         function() {
@@ -214,7 +216,8 @@ DashboardDriver {
                                                      internal_chat_message_metadata_passthrough: { content_item_metadata: [{ provenance: { type: provenance } }] } } } }
             var count = function(inAll, outAll, inLast, outLast) { return { type: "event_msg", payload: { type: "token_count", info: {
                                                      total_token_usage: { input_tokens: inAll, output_tokens: outAll },
-                                                     last_token_usage: { input_tokens: inLast, output_tokens: outLast }, model_context_window: 258400 } } } }
+                                                     last_token_usage: { input_tokens: inLast, output_tokens: outLast }, model_context_window: 258400 },
+                                                     rate_limits: { primary: { used_percent: outAll / 10, window_minutes: 300, resets_at: 4000000000 }, secondary: null } } } }
             write(".codex/sessions/" + day + "/rollout-2026-12-18T00-00-00-" + id + ".jsonl", [
                 count(1000, 100, 1000, 100),
                 mine("# AGENTS.md of the folder", "system"),
@@ -228,7 +231,7 @@ DashboardDriver {
             until(function() { return turns[request] !== undefined }, "Codex's turn")
         },
         function() {
-            same(canon(turns[request]), canon({ prompt: "Rename the flag", answer: "Renamed it.", read: 2000, written: 150, context: 2150, contextWindow: 258400,
+            same(canon(turns[request]), canon({ prompt: "Rename the flag", answer: "Renamed it.", read: 2000, written: 150, context: 2150, contextWindow: 258400, limits: [{ minutes: 300, used: 25, resetsAt: 4000000000000 }],
                                                 files: [{ op: "edited", path: "src/flag.c" }] }),
                  "Codex: the person's prompt, not AGENTS.md; the tokens of the turn, from its running totals; its context window; the file its patch edits")
             var id = "33333333-4444-4555-8666-777777777777"
@@ -266,6 +269,24 @@ DashboardDriver {
         function() {
             same(said(), canon({ prompt: "Second ask", answer: "The first answer.", note: "Looking at the second." }),
                  "Claude Code mid-turn: the answer to the prompt before, what it said before it called a tool a note")
+            check(turns[request].compacted === undefined, "not compacted")
+            check(turns[request].compactAt === undefined, "nor known when it would, with no window set")
+            check(turns[request].limits === undefined, "nor what is used of its plan, never told")
+            probe.run("printf '{\"autoCompactWindow\":300000}' > ~/.claude/settings.json")
+            probe.run("mkdir -p ~/Library/Application\\ Support/CRT\\ Plus && printf '{\"at\":1,\"limits\":[{\"minutes\":300,\"used\":12.5,\"resetsAt\":4000000000000}]}' > ~/Library/Application\\ Support/CRT\\ Plus/claude-usage.json")
+            write(".claude/projects/-proj/" + midId + ".jsonl", claudeMid.concat([
+                { type: "system", subtype: "compact_boundary", timestamp: "2026-12-23T10:00:00.000Z", content: "Conversation compacted",
+                  compactMetadata: { trigger: "auto", preTokens: 267500, postTokens: 45179 } }]))
+            request = read("claude", midId)
+            until(function() { return turns[request] !== undefined }, "Claude Code compacting in its turn")
+        },
+        function() {
+            same(canon(turns[request].limits), canon([{ minutes: 300, used: 12.5, resetsAt: 4000000000000 }]), "what is used of its plan, once its status line told it")
+            probe.run("rm ~/Library/Application\\ Support/CRT\\ Plus/claude-usage.json")
+            same(turns[request].compactAt, 267000, "when it compacts, with the window its settings give")
+            same(canon(turns[request].compacted), canon({ when: Date.parse("2026-12-23T10:00:00.000Z"), from: 267500, to: 45179 }),
+                 "Claude Code compacted by itself in the turn: when, and the tokens before and after")
+            same(said(), canon({ prompt: "Second ask", answer: "The first answer.", note: "Looking at the second." }), "and the turn goes on")
             write(".claude/projects/-proj/" + midId + ".jsonl", claudeMid.concat([
                 { type: "user", message: { role: "user", content: [{ type: "text", text: "[Request interrupted by user for tool use]" }] } }]))
             request = read("claude", midId)
@@ -507,6 +528,23 @@ DashboardDriver {
                                         answer: "Tidied it, see the diff.", tokens: ["400read", "60written", "460in context"], files: ["editedparser.js"],
                                         src: "Read from its transcript and the text in its pane" }),
                  "its transcript first; the answer it lacks, from the pane")
+            // ---- a long answer: all the room the rest leaves, Recent short
+            t.heightBefore = a.height
+            a.height = 1100
+            pause(700)
+        },
+        function() {
+            inPage("document.querySelector('#talk .say.ai').append('\\n' + 'A line of it.\\n'.repeat(200)); for (let i = 0; i < 12; i++) { const li = document.createElement('li'); li.textContent = 'x'; document.getElementById('log').append(li) } return 1")
+            until(function() {
+                var room = JSON.parse(inPage("const s = document.querySelector('.drawer .scroll'), b = document.querySelector('#talk .say.ai'); return JSON.stringify([b.offsetHeight, s.scrollHeight - s.clientHeight, document.getElementById('log').offsetHeight])"))
+                return room[0] > 160 && room[1] <= 1 && room[2] <= 104
+            }, "the answer fills the details, Recent no more than its few rows")
+        },
+        function() {
+            a.height = heightBefore
+            pause(700)
+        },
+        function() {
             same(git(), "", "and no Git: its folder is in no repository")
             // ---- the git repository of a pane's folder
             same(probe.run("cd ~ && mkdir plain repo web && cd repo && git init -q -b feature/dashboard && git remote add origin ssh://me@Example.com:2222/owner/repo.git"
@@ -567,6 +605,17 @@ DashboardDriver {
             same(r.kept.join(), "-1,0", "the row before kept, under it")
             same(r.moving.join(), reduced ? "false,false" : "true,true", "the new row comes in, the one under it slides down")
             same(r.glowing.join(), ",", "nothing glows")
+            // ---- how near its next compact is, and its plan's use
+            var id = leaves(a, 0)[3].fileView.fileId, soon = Date.now() + 3600000
+            dash(a).tell({ details: { id: id, prompt: "Hi", context: 200250, compactAt: 267000,
+                                      limits: [{ minutes: 300, used: 41.6, resetsAt: soon }, { minutes: 10080, used: 17, resetsAt: soon }] } })
+            until(function() { return inPage("return [...document.querySelectorAll('#talk .left, #talk .limits > div')].map(e => e.textContent).join(' | ')")
+                                      === "25% left until auto-compact | 42%of the session used | 17%of the week used" }, "what is left until it compacts, and of its plan used")
+        },
+        function() {
+            var id = leaves(a, 0)[3].fileView.fileId
+            dash(a).tell({ details: { id: id, prompt: "Hi", limits: [{ minutes: 300, used: 90, resetsAt: Date.now() - 1000 }] } })
+            until(function() { return inPage("return String(document.querySelectorAll('#talk .left, #talk .limits').length)") === "0" }, "none with neither known, nor of a span that has begun anew")
         }
     ]
 }

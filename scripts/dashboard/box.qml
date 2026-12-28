@@ -26,12 +26,10 @@ DashboardDriver {
     id: t
     readonly property string aiId: "66666666-7777-4888-9999-aaaaaaaaaaaa"
     property var ai: null
-    property var view: null
     property real scrolled: 0
     readonly property string oneLine: "hello there, a prompt of one line"
     readonly property string tallText: "first line\nsecond line\nthird line\nfourth line\nfifth line\nsixth line\nseventh line\neighth line\nninth line\nlast line"
 
-    function named(v, name) { return all(v, function(i) { return i.objectName === name }, true)[0] || null }
     function box() { return view.promptBox }
     function area() { return named(view, "repliesPromptArea") }
     function input() { return box().parent.parent.parent }

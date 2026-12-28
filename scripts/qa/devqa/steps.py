@@ -350,7 +350,7 @@ def compare(ctx, args):
     """Compare the screenshot `name` (taken now when this test has none, or
     when take is true) with its baseline: baselines/<platform>/<device>/
     <test>/<name>.png unless baseline names another. A pixel differs when a
-    colour channel differs by more than tolerance (8, of 255); the step fails
+    color channel differs by more than tolerance (8, of 255); the step fails
     when more than max_diff_ratio (0.001) of the pixels differ. masks leaves
     rectangles out: [x, y, w, h] in screenshot pixels, or {"frac": [x, y, w,
     h]} in fractions of it. With no baseline yet, this screenshot becomes it

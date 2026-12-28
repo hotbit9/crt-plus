@@ -45,12 +45,12 @@
 // own, Qt's reads of them too. With no daemon.
 // cocoa only.
 import QtQuick
+import "../../app/qml/PictureMarks.js" as PictureMarks
 DashboardDriver {
     id: t
     readonly property string aiId: "66666666-7777-4888-9999-aaaaaaaaaaaa"
     property var ai: null
     property var shell: null
-    property var view: null
     property var parentWas: null
     property int pidWas: 0
     property string sidWas: ""
@@ -64,8 +64,6 @@ DashboardDriver {
     property real dropY: 0
     property var sentPictures: []   // the paths of the pictures of the prompt sent with them
 
-    /// The item under `v` named `name`; null for none.
-    function named(v, name) { return all(v, function(i) { return i.objectName === name }, true)[0] || null }
     function leftOf(i) { return i.mapToItem(view, 0, 0).x }
     function rightOf(i) { return i.mapToItem(view, i.width, 0).x }
     function topOf(i) { return i.mapToItem(view, 0, 0).y }
@@ -215,16 +213,6 @@ DashboardDriver {
     function cardOf(text) { return inBubble(text, "repliesCard") }
     function bodyOf(text) { return inBubble(text, "repliesBody") }
     function pinMarked(text) { var m = inBubble(text, "repliesPinMark"); return !!m && m.visible }
-    /// `item` placed where it is drawn. A Column places what has just come
-    /// into it, or shows again, at the next frame and not at once: until then
-    /// a new card reads as at the top of the feed, where a click misses it.
-    /// The Columns around it, innermost first, place theirs now (the feed's
-    /// following to its end with them).
-    function laidOut(item) {
-        for (var i = item; i && i !== view.feed; i = i.parent)
-            if (i.forceLayout !== undefined) i.forceLayout()
-        return item
-    }
     /// A right click in the middle of `item`, or with `control` a Control-click,
     /// as the Mac hands them to the window. The menu it opens is kept from the
     /// screen (MOVETAB_MENUS).
@@ -590,9 +578,14 @@ DashboardDriver {
                 .slice(-3).map(function(i) { return i.label })
             same(labels.join(" | "), "Claude Code | Claude Code · after a background event | Claude Code · after a background event",
                  "the replies after its answer say why they came")
-            // ---- the pane's profile's colors, as they change
-            profileWas = ai.terminal.profileSettings.composeProfileString()
             same(root(a, 0).focusedLeaf(), ai, "the AI tool's pane is the one picked")
+            // ---- the pane's profile's colors, as they change, drawn as they
+            // are: with no effects (chateffects has those)
+            profileWas = noEffects(ai.terminal.profileSettings.composeProfileString())
+            tabsOf(a).loadProfileForCurrentTab(profileWas)
+            pause(400)
+        },
+        function() {
             inColors("its profile", ai.terminal.profileSettings)
             withColors("#f2f2ec", "#101010")
         },
@@ -879,39 +872,39 @@ DashboardDriver {
             until(function() { return view.promptBox.text !== "" }, "its path")
         },
         function() {
-            same(view.promptBox.text, "[Image #1] ", "the picture dropped: its mark, a space after it")
+            same(view.promptBox.text, PictureMarks.mark(1) + " ", "the picture dropped: its mark, a space after it")
             pictureFile(1, "Dropped Files", "Dropped Image.png", "the picture dropped")
             // ---- a picture pasted: a PNG of its own, its mark
             view.promptBox.text = ""
             view.promptBox.forceActiveFocus()
             probe.copyPicture(64, 48)
             commandV()
-            same(view.promptBox.text, "[Image #1] ", "⌘V: its mark, from 1 again in the emptied box")
+            same(view.promptBox.text, PictureMarks.mark(1) + " ", "⌘V: its mark, from 1 again in the emptied box")
             pictureFile(1, "Pasted Images", "Pasted Image.png", "⌘V")
             controlV()
-            same(view.promptBox.text, "[Image #1] [Image #2] ", "⌃V: another")
+            same(view.promptBox.text, PictureMarks.mark(1) + " " + PictureMarks.mark(2) + " ", "⌃V: another")
             pictureFile(2, "Pasted Images", "Pasted Image.png", "⌃V")
             check(view._pictures[1] !== view._pictures[2], "a file of its own")
             // Edit > Paste, should the menu bar take ⌘V first
             a.paneActions.pasteAction.trigger()
-            same(view.promptBox.text, "[Image #1] [Image #2] [Image #3] ", "Edit > Paste: another")
+            same(view.promptBox.text, PictureMarks.mark(1) + " " + PictureMarks.mark(2) + " " + PictureMarks.mark(3) + " ", "Edit > Paste: another")
             pictureFile(3, "Pasted Images", "Pasted Image.png", "Edit > Paste")
             // ---- Backspace and Delete: a mark away whole
             var b = view.promptBox
             b.cursorPosition = b.length
             probe.key(a, Qt.Key_Backspace)
-            same(b.text, "[Image #1] [Image #2] [Image #3]", "Backspace after a mark's space: the space")
+            same(b.text, PictureMarks.mark(1) + " " + PictureMarks.mark(2) + " " + PictureMarks.mark(3), "Backspace after a mark's space: the space")
             probe.key(a, Qt.Key_Backspace)
-            same(b.text, "[Image #1] [Image #2] ", "Backspace at a mark's end: the mark")
+            same(b.text, PictureMarks.mark(1) + " " + PictureMarks.mark(2) + " ", "Backspace at a mark's end: the mark")
             b.cursorPosition = 4
             probe.key(a, Qt.Key_Backspace)
-            same(b.text, " [Image #2] ", "Backspace in a mark: the mark")
+            same(b.text, " " + PictureMarks.mark(2) + " ", "Backspace in a mark: the mark")
             same(b.cursorPosition, 0, "the cursor where it was")
             b.cursorPosition = 1
             probe.key(a, Qt.Key_Delete)
             same(b.text, "  ", "Delete before a mark: the mark")
             b.undo()
-            same(b.text, " [Image #2] ", "Undo: the mark back")
+            same(b.text, " " + PictureMarks.mark(2) + " ", "Undo: the mark back")
             same(JSON.stringify(view._partsOf(b.text)), JSON.stringify([{ text: " " }, { picture: view._pictures[2] }, { text: " " }]),
                  "and its picture with it")
             // ---- text pasted, with either: as text; the clipboard the
@@ -993,7 +986,7 @@ DashboardDriver {
             probe.dragOver(a, t.dropX, t.dropY, ["file://" + encodeURI(file)])
             check(probe.drop(a, t.dropX, t.dropY) !== 0, "a picture's file dropped")
             b.insert(b.length, "now")
-            same(b.text, "look [Image #1] and [Image #2] now", "a pasted picture's mark and a dropped one's, among words")
+            same(b.text, "look " + PictureMarks.mark(1) + " and " + PictureMarks.mark(2) + " now", "a pasted picture's mark and a dropped one's, among words")
             sentPictures = [pastedOne, file]
             same(view._pictures[2], file, "the dropped one's, its file")
             probe.key(a, Qt.Key_Return)

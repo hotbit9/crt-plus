@@ -48,6 +48,30 @@ void WindowChrome::titleBarDoubleClicked(QWindow *window) const
     }
 }
 
+void WindowChrome::attach(QWindow *window, QWindow *under) const
+{
+    @autoreleasepool {
+        NSWindow *nsWindow = nativeWindowOf(window), *nsUnder = nativeWindowOf(under);
+        if (!nsWindow || !nsUnder || nsWindow.parentWindow == nsUnder)
+            return;
+        // Qt gives it the yellow button's, which would put it in the Dock
+        // without the window it belongs to.
+        nsWindow.styleMask &= ~NSWindowStyleMaskMiniaturizable;
+        nsWindow.collectionBehavior = (nsWindow.collectionBehavior & ~NSWindowCollectionBehaviorFullScreenPrimary)
+                                      | NSWindowCollectionBehaviorFullScreenAuxiliary;
+        [nsUnder addChildWindow:nsWindow ordered:NSWindowAbove];
+    }
+}
+
+void WindowChrome::showOverOtherApps(QWindow *window) const
+{
+    @autoreleasepool {
+        NSWindow *nsWindow = nativeWindowOf(window);
+        if (nsWindow)
+            nsWindow.collectionBehavior |= NSWindowCollectionBehaviorCanJoinAllApplications;
+    }
+}
+
 qreal WindowChrome::titleBarHeight() const
 {
     const NSRect content = NSMakeRect(0, 0, 100, 100);
@@ -149,7 +173,7 @@ static NSView *subviewWithIdentifier(NSView *parent, NSString *identifier)
     return nil;
 }
 
-// Black is the window's background colour, which the view holding the
+// Black is the window's background color, which the view holding the
 // content view (and drawing the title bar) fills the window with, under every
 // view in it. The blur is a view in that holder, right under the content
 // view; the holder keeps it, and it goes with the window. It is found again

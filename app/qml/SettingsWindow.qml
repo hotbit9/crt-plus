@@ -52,6 +52,16 @@ ApplicationWindow {
     readonly property int chatTab: tabModel.findIndex(function(tab) { return tab.key === "chat" })
     readonly property int speechTab: tabModel.findIndex(function(tab) { return tab.key === "speech" })
 
+    // The page of a tab with the shown profile's settings: the bar above it,
+    // out of its scrolling, always in view, and what is in it from `pageTop`.
+    component ProfilePage: Item {
+        readonly property real pageTop: 20 + profileBar.height + 12
+        ProfileBar {
+            id: profileBar
+            anchors { left: parent.left; right: parent.right; top: parent.top; margins: 20 }
+        }
+    }
+
     // Each tab's icon: a character, or an SF Symbol (`symbol`). A tab that
     // code opens has a `key` to find it by.
     readonly property var tabModel: [
@@ -114,7 +124,7 @@ ApplicationWindow {
                                 font.pixelSize: 20
                                 font.bold: true
                                 color: index === currentTab ? palette.highlightedText : palette.text
-                                // In the glyph's colour (the provider's
+                                // In the glyph's color (the provider's
                                 // `color`, its hex digits without the #), at
                                 // half the provider's 2x pixels.
                                 Image {
@@ -174,27 +184,33 @@ ApplicationWindow {
                     }
                 }
             }
-            Item {
+            ProfilePage {
+                id: appearancePage
                 SettingsAppearanceTab {
                     anchors {
                         fill: parent
                         margins: 20
+                        topMargin: appearancePage.pageTop
                     }
                 }
             }
-            Item {
+            ProfilePage {
+                id: effectsPage
                 SettingsEffectsTab {
                     anchors {
                         fill: parent
                         margins: 20
+                        topMargin: effectsPage.pageTop
                     }
                 }
             }
-            Item {
+            ProfilePage {
+                id: terminalPage
                 SettingsTerminalTab {
                     anchors {
                         fill: parent
                         margins: 20
+                        topMargin: terminalPage.pageTop
                     }
                 }
             }

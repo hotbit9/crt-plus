@@ -9,8 +9,8 @@
 // tool calls, status line and input box is taken: a field that cannot be told
 // apart is left out, never guessed.
 
-// What the daemon types ahead of a line one AI tool sends another
-// (TAB_SEND_FROM_* in core/protocol.h), and who each says sent it.
+// What the daemon types ahead of a line one AI tool sends another,
+// and who each says sent it.
 var _SENT_FROM = [
     ["[CRT Plus: instruction from the tab that opened this one] ", "opener"],
     ["[CRT Plus: instruction from the pane that opened this one] ", "opener"],
@@ -33,8 +33,12 @@ function unpasted(prompt) {
     return String(prompt).replace(pastesIn(), function(all, before, id, text) { return before + text; });
 }
 
+// The sender's name, which the daemon types next when it has one.
+var _SENT_BY = /^\[CRT Plus: (pane|tab) "([^"]*)"\] /;
+
 /// `prompt` as an AI tool was given it, without what the daemon typed ahead of
-/// it and without the tags around a paste (unpasted()): { text, from }.
+/// it and without the tags around a paste (unpasted()): { text, from, name },
+/// `name` who sent it when the daemon said, "pane Tests" or "tab Tests", else "".
 /// `from` says who sent it: "opener", "tab", "pane" or
 /// "outside" as the daemon's line says; "message" for the line by which it
 /// tells an AI tool of a message ("[CRT Plus] Message from ..."), kept whole;
@@ -42,21 +46,35 @@ function unpasted(prompt) {
 function fromOf(prompt) {
     prompt = unpasted(prompt || "");
     for (var i = 0; i < _SENT_FROM.length; i++) {
-        if (prompt.indexOf(_SENT_FROM[i][0]) === 0)
-            return { text: prompt.substring(_SENT_FROM[i][0].length), from: _SENT_FROM[i][1] };
+        if (prompt.indexOf(_SENT_FROM[i][0]) !== 0) continue;
+        var text = prompt.substring(_SENT_FROM[i][0].length), by = _SENT_BY.exec(text);
+        return { text: by ? text.substring(by[0].length) : text, from: _SENT_FROM[i][1],
+                 name: by ? by[1] + " " + by[2] : "" };
     }
     if (/^\[CRT Plus\] Messages? from .* \(read_messages\)\s*$/.test(prompt))
-        return { text: prompt, from: "message" };
-    return { text: prompt, from: "" };
+        return { text: prompt, from: "message", name: "" };
+    return { text: prompt, from: "", name: "" };
+}
+
+/// What a prompt CRT Plus typed is in a pane's Chat View, a note among what
+/// the tool says and does: a message's line without the marks only the tool
+/// needs, "Message from pane Lead", or an instruction with who sent it. "" for
+/// one the person sent. `sent` as fromOf() gives it.
+function noteOf(sent) {
+    if (sent.from === "") return "";
+    if (sent.from === "message")
+        return sent.text.replace(/^\[CRT Plus\] /, "").replace(/ \(read_messages\)\s*$/, "").replace(/"/g, "");
+    return fromLabel(sent.from, sent.name) + ": " + sent.text;
 }
 
 /// Who sent a prompt, as a pane's Chat View labels it: "You" for
 /// one CRT Plus did not type (fromOf's ""), else in the Dashboard's words
-/// (dashboard.js fromText).
-function fromLabel(from) {
+/// (dashboard.js fromText): by its `name` when it is known.
+function fromLabel(from, name) {
+    if (name) return "From " + name;
     if (from === "opener") return "From the pane that opened it";
-    if (from === "tab") return "From an AI tool in another tab";
-    if (from === "pane") return "From an AI tool in another pane";
+    if (from === "tab") return "From another tab";
+    if (from === "pane") return "From another pane";
     if (from === "outside") return "From a tool outside the tabs";
     if (from === "message") return "CRT Plus, of a message";
     return "You";

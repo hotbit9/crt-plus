@@ -22,8 +22,11 @@
 #include "sessionmanagerbackend.h"
 #include "DaemonClient.h"
 
+#include <QDir>
+#include <QFile>
 #include <QGuiApplication>
 #include <QPointer>
+#include <QRegularExpression>
 #include <QSet>
 #include <QUrl>
 #include <QWindow>
@@ -32,10 +35,16 @@
 #include <memory>
 #include <utility>
 
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include "local_protocol.h"
 #include "tab_move.h"
 
 using namespace Konsole;
+
+// Where the pictures a remote client pastes are kept, in the home folder.
+static constexpr QLatin1String kImagePasteFolder("/Library/Application Support/CRT Plus/Image Pastes/");
 
 // Whether the daemon tells this app of one tab acting on another
 // (MSG_TAB_LINK): then what it tells of the reads and the tasks among them
@@ -388,14 +397,18 @@ SessionManagerBackend::SessionManagerBackend(QObject *parent)
     connect(DaemonClient::instance(), &DaemonClient::paneOpenRequested,
             this, [this](quint32 requestId, const QString &paneSessionId, quint8 direction,
                          const QString &folder, const QString &command, const QString &name,
-                         const QString &expectedTabId) {
-        if (direction != PANE_SPLIT_RIGHT && direction != PANE_SPLIT_DOWN) {
+                         const QString &expectedTabId, const QString &requesterSessionId) {
+        const QString place = direction == PANE_SPLIT_RIGHT ? QStringLiteral("right")
+                            : direction == PANE_SPLIT_DOWN  ? QStringLiteral("down")
+                            : direction == PANE_SPLIT_SIDE  ? QStringLiteral("side")
+                            : direction == PANE_SPLIT_ANY   ? QStringLiteral("any") : QString();
+        if (place.isEmpty()) {
             DaemonClient::instance()->sendPaneOpenResponse(requestId, TAB_OPEN_REFUSED,
                                                            QString(), QString());
             return;
         }
-        emit paneOpenRequested(requestId, paneSessionId, direction == PANE_SPLIT_DOWN,
-                               folder, command, visibleText(name), expectedTabId);
+        emit paneOpenRequested(requestId, paneSessionId, place, folder, command, visibleText(name),
+                               expectedTabId, requesterSessionId);
     }, Qt::QueuedConnection);
     // Queued for the same reason: a split creates a PTY. Nobody waits for an
     // answer, so a direction this app does not know is dropped here.
@@ -463,6 +476,7 @@ SessionManagerBackend::SessionManagerBackend(QObject *parent)
                               QString::fromUtf8(name), QString::fromUtf8(other), QString::fromUtf8(settings));
     }, Qt::QueuedConnection);
     connect(DaemonClient::instance(), &DaemonClient::sessionTurn, this, &SessionManagerBackend::sessionTurn);
+    connect(DaemonClient::instance(), &DaemonClient::sessionCompacted, this, &SessionManagerBackend::sessionCompacted);
     // Queued for the same reason: opening a browser pane splits a pane.
     connect(DaemonClient::instance(), &DaemonClient::browserRequested,
             this, [this](quint32 requestId, const QString &requester, const QString &browserId, int action,
@@ -503,6 +517,14 @@ SessionManagerBackend::SessionManagerBackend(QObject *parent)
             emit remoteBrowsingRequested(requestId, name, id, folderId,
                                          index == BROWSING_INDEX_END ? -1 : static_cast<int>(index), text, url);
     }, Qt::QueuedConnection);
+
+    // A pane's chat on remote clients, queued as the others and in their order.
+    connect(DaemonClient::instance(), &DaemonClient::chatOpenRequested,
+            this, &SessionManagerBackend::chatOpenRequested, Qt::QueuedConnection);
+    connect(DaemonClient::instance(), &DaemonClient::chatCloseRequested,
+            this, &SessionManagerBackend::chatCloseRequested, Qt::QueuedConnection);
+    connect(DaemonClient::instance(), &DaemonClient::chatActionRequested,
+            this, &SessionManagerBackend::chatActionRequested, Qt::QueuedConnection);
 
     // Tab notes. Only scope TAB is ours: a session or window note with the
     // same id belongs to that pane's KSession.
@@ -562,8 +584,7 @@ SessionManagerBackend::SessionManagerBackend(QObject *parent)
         ask.insert(QStringLiteral("secondsLeft"), secondsLeft);
         _asksShown.insert(received.value(QStringLiteral("askId")).toUInt());
         emit handoverAsked(ask);
-        if (QGuiApplication::applicationState() != Qt::ApplicationActive)
-            _bounceDock(static_cast<int>(secondsLeft) * 1000);
+        _bounceDock(static_cast<int>(secondsLeft) * 1000);
     }, Qt::QueuedConnection);
     connect(DaemonClient::instance(), &DaemonClient::tabHandoverGrouped,
             this, &SessionManagerBackend::handoverGrouped, Qt::QueuedConnection);
@@ -572,15 +593,21 @@ SessionManagerBackend::SessionManagerBackend(QObject *parent)
         if (_asksShown.remove(askId))
             emit handoverDone(askId, outcome);
     }, Qt::QueuedConnection);
+    connect(DaemonClient::instance(), &DaemonClient::paneAskAnswered,
+            this, &SessionManagerBackend::askAnsweredRemotely, Qt::QueuedConnection);
     connect(DaemonClient::instance(), &DaemonClient::tabHandoverState,
             this, [this](const QVariantList &rows) {
         QVariantMap handovers, owners;
+        QSet<QString> openedByOwner;
         for (const QVariant &v : rows) {
             const QVariantMap row = v.toMap();
             const QString target = row.value(QStringLiteral("target")).toString();
             handovers.insert(target, visibleText(row.value(QStringLiteral("ownerTitle")).toString()));
             owners.insert(target, row.value(QStringLiteral("owner")).toString());
+            if (row.value(QStringLiteral("opened")).toBool()) openedByOwner.insert(target);
         }
+        _openedByOwner = openedByOwner;
+        _takenBack.removeIf([&owners](const QString &target) { return !owners.contains(target); });
         // A handover new since the last list is one made now, the first list of
         // a connection holding those made before. From a daemon that tells no
         // link, it is all this app sees of a tab opened with a task for its
@@ -956,6 +983,8 @@ QVariantMap SessionManagerBackend::paneTabActions() const
         {QStringLiteral("resize"), int(PANE_TAB_RESIZE)},
         {QStringLiteral("close"), int(PANE_TAB_CLOSE)},
         {QStringLiteral("move"), int(PANE_TAB_MOVE)},
+        {QStringLiteral("listAll"), int(PANE_LIST)},
+        {QStringLiteral("orchestrator"), int(PANE_ORCHESTRATOR)},
     };
 }
 
@@ -988,11 +1017,25 @@ void SessionManagerBackend::refusePaneClose(const QString &sessionId)
                                                        WINDOW_CONTROL_REFUSED_LAST_WINDOW);
 }
 
-void SessionManagerBackend::refuseCloseTabChanged(const QString &sessionId, bool wholeTab)
+static void refuseClose(const QString &sessionId, bool wholeTab, uint8_t reason)
 {
     DaemonClient::instance()->sendWindowControlRefused(
-        wholeTab ? WINDOW_CONTROL_CLOSE_TAB : WINDOW_CONTROL_CLOSE_PANE, sessionId,
-        WINDOW_CONTROL_REFUSED_TAB_CHANGED);
+        wholeTab ? WINDOW_CONTROL_CLOSE_TAB : WINDOW_CONTROL_CLOSE_PANE, sessionId, reason);
+}
+
+void SessionManagerBackend::refuseCloseTabChanged(const QString &sessionId, bool wholeTab)
+{
+    refuseClose(sessionId, wholeTab, WINDOW_CONTROL_REFUSED_TAB_CHANGED);
+}
+
+void SessionManagerBackend::refuseCloseNotOpened(const QString &sessionId, bool wholeTab)
+{
+    refuseClose(sessionId, wholeTab, WINDOW_CONTROL_REFUSED_NOT_OPENED);
+}
+
+void SessionManagerBackend::refuseCloseNotAllowed(const QString &sessionId, bool wholeTab)
+{
+    refuseClose(sessionId, wholeTab, WINDOW_CONTROL_REFUSED_NOT_ALLOWED);
 }
 
 void SessionManagerBackend::refuseCloseUnsaved(const QString &sessionId)
@@ -1239,6 +1282,29 @@ QString SessionManagerBackend::remoteBrowserUrl(const QString &address) const
     return QString::fromLatin1(remoteBrowserUrlBytes(address));
 }
 
+bool SessionManagerBackend::publishChatFeed(const QString &sessionId, int kind, double epoch, double seq,
+                                            const QString &json)
+{
+    return DaemonClient::instance()->sendChatFeed(sessionId, static_cast<quint8>(kind), static_cast<quint32>(epoch),
+                                                  static_cast<quint32>(seq), json.toUtf8());
+}
+
+int SessionManagerBackend::chatBytes(const QString &json) const
+{
+    return static_cast<int>(json.toUtf8().size());
+}
+
+QString SessionManagerBackend::pastedPicture(const QString &name) const
+{
+    static const QRegularExpression plain(QStringLiteral("\\A[0-9a-f-]{36}\\.png\\z"));
+    if (!plain.match(name).hasMatch()) return QString();
+    const QString path = QDir::homePath() + kImagePasteFolder + name;
+    struct stat st;
+    if (lstat(QFile::encodeName(path).constData(), &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != getuid())
+        return QString();
+    return path;
+}
+
 void SessionManagerBackend::answerRemoteAction(uint requestId, int status)
 {
     const quint8 wire = status >= 0 && status <= REMOTE_ACTION_UNKNOWN ? static_cast<quint8>(status)
@@ -1268,6 +1334,9 @@ void SessionManagerBackend::_onDaemonConnected()
     const QStringList waiting = _adoptions.keys();
     for (const QString &tabId : waiting)
         _queueAdoption(tabId);
+    // The app's own asks outlast a connection: this daemon has not heard of them.
+    for (const PaneAsk &ask : std::as_const(_paneAsks))
+        _sendPaneAsk(ask);
     emit tabNotesReset();
 }
 
@@ -1496,9 +1565,54 @@ void SessionManagerBackend::answerHandover(uint askId, bool allow)
     DaemonClient::instance()->sendTabHandoverAnswer(askId, allow);
 }
 
+uint SessionManagerBackend::showAskRemotely(const QVariantMap &ask)
+{
+    static const QHash<QString, int> kinds = {
+        { QStringLiteral("browser"),   APP_ASK_BROWSER },
+        { QStringLiteral("simulator"), APP_ASK_SIMULATOR },
+        { QStringLiteral("file"),      APP_ASK_FILE },
+        { QStringLiteral("share"),     APP_ASK_DEVICE },
+    };
+    const int kind = kinds.value(ask.value(QStringLiteral("kind")).toString());
+    const int seconds = ask.value(QStringLiteral("secondsLeft")).toInt();
+    if (kind == 0 || seconds <= 0) return 0;
+    const uint id = ++_paneAsksMade;
+    PaneAsk waiting { ask, QDeadlineTimer(seconds * qint64(1000)) };
+    waiting.ask.insert(QStringLiteral("askId"), id);
+    waiting.ask.insert(QStringLiteral("kind"), kind);
+    _paneAsks.insert(id, waiting);
+    _sendPaneAsk(waiting);
+    _bounceDock(seconds * 1000);
+    return id;
+}
+
+// With the time it has left, rounded up; none left is not told.
+void SessionManagerBackend::_sendPaneAsk(const PaneAsk &waiting)
+{
+    QVariantMap ask = waiting.ask;
+    ask.insert(QStringLiteral("secondsLeft"), static_cast<uint>((waiting.deadline.remainingTime() + 999) / 1000));
+    DaemonClient::instance()->sendPaneAsk(ask);
+}
+
+void SessionManagerBackend::endAskRemotely(uint id, const QString &outcome)
+{
+    if (!_paneAsks.remove(id)) return;
+    DaemonClient::instance()->sendPaneAskDone(id, outcome == QLatin1String("allow")   ? TAB_HANDOVER_ALLOWED
+                                                : outcome == QLatin1String("deny")    ? TAB_HANDOVER_REFUSED
+                                                : outcome == QLatin1String("expired") ? TAB_HANDOVER_TIMED_OUT
+                                                                                      : TAB_HANDOVER_ENDED);
+}
+
+bool SessionManagerBackend::openedByItself(const QString &tool, const QString &sessionId) const
+{
+    return _openedByOwner.contains(sessionId) && !_takenBack.contains(sessionId)
+            && _handoverOwners.value(sessionId).toString() == tool;
+}
+
 void SessionManagerBackend::takeBackTab(const QString &sessionId)
 {
-    DaemonClient::instance()->sendTabHandoverRevoke(sessionId);
+    if (DaemonClient::instance()->sendTabHandoverRevoke(sessionId))
+        _takenBack.insert(sessionId);
 }
 
 // The daemon connection went, or a new one began: an ask from before can no
@@ -1507,24 +1621,27 @@ void SessionManagerBackend::takeBackTab(const QString &sessionId)
 void SessionManagerBackend::_forgetHandovers()
 {
     _handoversUnseen = true;
+    _takenBack.clear();
     const QSet<uint> asks = std::exchange(_asksShown, QSet<uint>());
     for (const uint askId : asks)
         emit handoverDone(askId, TAB_HANDOVER_ENDED);
     if (!_handovers.isEmpty()) {
         _handovers.clear();
         _handoverOwners.clear();
+        _openedByOwner.clear();
         emit handoversChanged();
     }
 }
 
-// The person is in another app while an ask waits for them: bounce the Dock
-// icon. The app has no widgets, so QApplication::alert would reach no window;
+// An ask waits for the person: bounce the Dock icon if they are in another app.
+// The app has no widgets, so QApplication::alert would reach no window;
 // QWindow::alert is asked of the window the person was in last, the one macOS
 // makes active again when they come back, which ends the alert. It lasts no
 // longer than the ask, so that a window not made active again is not left
 // marked -- a marked window ignores the next alert.
 void SessionManagerBackend::_bounceDock(int msec)
 {
+    if (QGuiApplication::applicationState() == Qt::ApplicationActive) return;
     QWindow *window = _lastActiveWindow;
     if (!window) {
         const QWindowList windows = QGuiApplication::topLevelWindows();
@@ -1543,6 +1660,8 @@ int SessionManagerBackend::tabOpenOk() const      { return TAB_OPEN_OK; }
 int SessionManagerBackend::tabOpenRefused() const { return TAB_OPEN_REFUSED; }
 int SessionManagerBackend::tabOpenFailed() const  { return TAB_OPEN_FAILED; }
 int SessionManagerBackend::tabOpenTabChanged() const { return TAB_OPEN_TAB_CHANGED; }
+int SessionManagerBackend::tabOpenLimit() const { return TAB_OPEN_LIMIT; }
+int SessionManagerBackend::tabOpenNoRoom() const { return TAB_OPEN_NO_ROOM; }
 
 int SessionManagerBackend::paneArrangeOk() const         { return PANE_ARRANGE_OK; }
 int SessionManagerBackend::paneArrangeNotSplit() const   { return PANE_ARRANGE_NOT_SPLIT; }
@@ -1558,6 +1677,7 @@ int SessionManagerBackend::remoteActionGone() const        { return REMOTE_ACTIO
 int SessionManagerBackend::remoteActionBusy() const        { return REMOTE_ACTION_BUSY; }
 int SessionManagerBackend::remoteActionAiRunning() const   { return REMOTE_ACTION_AI_RUNNING; }
 int SessionManagerBackend::remoteActionNotAtPrompt() const { return REMOTE_ACTION_NOT_AT_PROMPT; }
+int SessionManagerBackend::remoteActionLineWaiting() const { return REMOTE_ACTION_LINE_WAITING; }
 int SessionManagerBackend::remoteActionFailed() const      { return REMOTE_ACTION_FAILED; }
 int SessionManagerBackend::remoteActionUnknown() const     { return REMOTE_ACTION_UNKNOWN; }
 

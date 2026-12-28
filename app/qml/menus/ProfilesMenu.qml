@@ -8,11 +8,13 @@ import QtQuick.Controls
 // A right-click menu's profiles: every one, in Window > Profiles' order, the
 // profile of the pane right-clicked (`profile`) ticked and named in the
 // title. A pick does what Window > Profiles does, to the focused pane: the
-// press that opened the menu focused the pane right-clicked.
+// press that opened the menu focused the pane right-clicked; or to `leaf`.
 Menu {
     id: profilesMenu
     /// The ProfileSettings of the pane right-clicked.
     property QtObject profile: null
+    /// The pane a pick goes to, null for the focused one.
+    property Item leaf: null
 
     // A ListModel's get() tells no change of a name: read again as the menu
     // that holds this one opens (refresh).
@@ -80,8 +82,11 @@ Menu {
                                                                    : profileItem.palette.text
             }
             onTriggered: {
-                terminalWindow.profileSettings.currentProfileIndex = index
-                terminalTabs.loadProfileForCurrentTab(obj_string)
+                if (profilesMenu.leaf) appRoot.giveProfile(profilesMenu.leaf, index, obj_string)
+                else {
+                    terminalWindow.profileSettings.currentProfileIndex = index
+                    terminalTabs.loadProfileForCurrentTab(obj_string)
+                }
                 checked = Qt.binding(function() { return index === profilesMenu._index })
             }
         }

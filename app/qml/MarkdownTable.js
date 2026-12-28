@@ -29,17 +29,56 @@
 /// which most are: found with no line read when it has no fence's marks and
 /// no pipe or dash.
 function parts(text) {
-    if (text.indexOf("```") < 0 && text.indexOf("~~~") < 0 && (text.indexOf("|") < 0 || text.indexOf("-") < 0)) return null
+    if (!_mayHaveBlocks(text)) return null
     var lines = text.split("\n"), out = [], from = 0
+    _blocksIn(lines).forEach(function(b) {
+        if (b.first > from) out.push({ text: lines.slice(from, b.first).join("\n") })
+        if (b.fence) {
+            var code = lines.slice(b.first + 1, b.end).map(function(line) { return _unindented(line, b.fence[1].length) })
+            out.push({ code: code.join("\n"), lang: b.fence[3].trim().split(/\s+/)[0] })
+        } else {
+            out.push({ head: b.head, aligns: b.aligns, rows: b.rows })
+        }
+        from = b.last + 1
+    })
+    if (out.length === 0) return null
+    if (from < lines.length) out.push({ text: lines.slice(from).join("\n") })
+    return out
+}
+
+/// Where `text`'s code blocks and tables are, in order: { from, to }, `from`
+/// at the start of its first line, `to` at the end of its last (its closing
+/// fence's, or the text's for a code block still open). Empty for a text with
+/// neither.
+function blocks(text) {
+    if (!_mayHaveBlocks(text)) return []
+    var lines = text.split("\n"), starts = [], at = 0
+    for (var s = 0; s < lines.length; s++) {
+        starts.push(at)
+        at += lines[s].length + 1
+    }
+    return _blocksIn(lines).map(function(b) { return { from: starts[b.first], to: starts[b.last] + lines[b.last].length } })
+}
+
+// Whether `text` has a fence's marks, or a pipe and a dash: without, it has
+// no code block and no table, and no line of it is read.
+function _mayHaveBlocks(text) {
+    return text.indexOf("```") >= 0 || text.indexOf("~~~") >= 0 || (text.indexOf("|") >= 0 && text.indexOf("-") >= 0)
+}
+
+// The code blocks and tables of `lines`, in order, from line `first` to line
+// `last`: a code block's { fence, end }, its opening fence's indent, mark and
+// info string as matched, and the line after its code, its closing fence's or
+// past the last for one still open; a table's { head, aligns, rows }, as
+// parts() gives them.
+function _blocksIn(lines) {
+    var out = []
     for (var i = 0; i < lines.length; i++) {
-        var open = /^( {0,3})(`{3,}(?!.*`)|~{3,})(.*)$/.exec(lines[i])
-        if (open) {
-            var code = [], end = i + 1
-            for (; end < lines.length && !_closes(lines[end], open[2]); end++)
-                code.push(_unindented(lines[end], open[1].length))
-            if (i > from) out.push({ text: lines.slice(from, i).join("\n") })
-            out.push({ code: code.join("\n"), lang: open[3].trim().split(/\s+/)[0] })
-            from = end + 1
+        var fence = /^( {0,3})(`{3,}(?!.*`)|~{3,})(.*)$/.exec(lines[i])
+        if (fence) {
+            var end = i + 1
+            while (end < lines.length && !_closes(lines[end], fence[2])) end++
+            out.push({ first: i, last: Math.min(end, lines.length - 1), fence: fence, end: end })
             i = end
             continue
         }
@@ -54,13 +93,9 @@ function parts(text) {
             while (row.length < head.length) row.push("")
             rows.push(row.slice(0, head.length))
         }
-        if (i > from) out.push({ text: lines.slice(from, i).join("\n") })
-        out.push({ head: head, aligns: aligns, rows: rows })
-        from = k
+        out.push({ first: i, last: k - 1, head: head, aligns: aligns, rows: rows })
         i = k - 1
     }
-    if (out.length === 0) return null
-    if (from < lines.length) out.push({ text: lines.slice(from).join("\n") })
     return out
 }
 
@@ -622,11 +657,15 @@ function naturalWidth(size) { return _sum(size.natural) + size.natural.length + 
 /// it lacks, their long cells wrapping; where that leaves one short of its
 /// least, all of them share the room so. Where even their least widths do
 /// not fit, those, the grid wider than the room (`scrolls`). `width` the
-/// grid's.
+/// grid's. A grid narrower than `size.width`, what is over it needing more,
+/// is made as wide, its columns sharing the rest.
 function fit(size, room) {
-    var count = size.natural.length, lines = count + 1
-    if (_sum(size.natural) + lines <= room)
-        return { widths: size.natural.slice(), width: _sum(size.natural) + lines, scrolls: false }
+    var count = size.natural.length, lines = count + 1, whole = _sum(size.natural) + lines
+    if (whole <= room) {
+        var over = Math.max(0, Math.floor(Math.min(size.width, room)) - whole), each = Math.floor(over / count)
+        return { widths: size.natural.map(function(w, c) { return w + each + (c === count - 1 ? over - each * count : 0) }),
+                 width: whole + over, scrolls: false }
+    }
     if (_sum(size.least) + lines > room)
         return { widths: size.least.slice(), width: _sum(size.least) + lines, scrolls: true }
     var widths = [], left = room - lines, open = []
@@ -666,6 +705,57 @@ function _shared(size, open, room) {
         return Math.floor(size.least[c] + (lacking > 0 ? (room - least) * (size.natural[c] - size.least[c]) / lacking : 0))
     })
 }
+
+/// `table` (parts()) as a list, for an app that takes only text and has no
+/// tables, as Slack: each row's cells, a line each after its column's name,
+/// the rows a blank line apart. Of what the person typed (`mine`), its code
+/// spans alone are read, as it is drawn.
+function listed(table, mine) {
+    function line(cell) {
+        return _segmentsOf(cell, mine).map(function(s) {
+            if (s.code !== undefined) return s.code
+            return s.link && WEB.test(s.link) && s.text.indexOf(s.link) < 0 ? s.text + " (" + s.link + ")" : s.text
+        }).join("").replace(/\s+/g, " ").trim()
+    }
+    var names = table.head.map(line)
+    if (table.rows.length === 0) return names.join(", ")
+    return table.rows.map(function(row) {
+        return row.map(line).map(function(cell, c) { return cell === "" ? "" : (names[c] === "" ? "" : names[c] + ": ") + cell })
+            .filter(function(cell) { return cell !== "" })
+            .map(function(cell, i) { return (i > 0 ? "\u2022 " : "") + cell }).join("\n")
+    }).join(names.length > 1 ? "\n\n" : "\n")
+}
+
+/// `table` as an HTML table, for an editor that has them, as Confluence's:
+/// its header, its columns' alignments and its text's styles.
+function html(table, mine) {
+    function cell(text) {
+        return _segmentsOf(text, mine).map(function(s) {
+            if (s.code !== undefined) return "<code>" + _html(s.code) + "</code>"
+            var part = _html(s.text).replace(/\r?\n/g, "<br>")
+            if (s.em) part = "<em>" + part + "</em>"
+            if (s.strong) part = "<strong>" + part + "</strong>"
+            if (s.strike) part = "<s>" + part + "</s>"
+            if (s.under) part = "<u>" + part + "</u>"
+            if (s.link && WEB.test(s.link)) part = "<a href=\"" + _html(s.link).replace(/"/g, "&quot;") + "\">" + part + "</a>"
+            return part
+        }).join("")
+    }
+    function row(cells, tag) {
+        return "<tr>" + cells.map(function(text, c) {
+            var side = table.aligns[c] === "left" ? "" : " style=\"text-align: " + table.aligns[c] + "\""
+            return "<" + tag + side + ">" + cell(text) + "</" + tag + ">"
+        }).join("") + "</tr>"
+    }
+    return "<table><thead>" + row(table.head, "th") + "</thead><tbody>"
+           + table.rows.map(function(cells) { return row(cells, "td") }).join("") + "</tbody></table>"
+}
+
+// A cell's segments (spans(), styled()), one for a text with none.
+function _segmentsOf(cell, mine) { return (mine ? spans(cell) : styled(cell, false)) || [{ text: cell }] }
+
+/// Whether a cell's text is a number, with its unit at most.
+function isFigure(text) { return /[0-9]/.test(text) && text.replace(/[^A-Za-z\u00c0-\uffff]/g, "").length <= 3 }
 
 function _alignsOf(line) {
     var row = cells(line)

@@ -27,7 +27,6 @@ DashboardDriver {
     readonly property string aiId: "88888888-aaaa-4bbb-8ccc-dddddddddddd"
     readonly property string pictures: probe.env("PICTURES")
     property var ai: null
-    property var view: null
     property real feedWas: 0
     property real sideWas: 0
     property string picked: ""
@@ -75,11 +74,6 @@ DashboardDriver {
     function toolOf(text, name) { return named(named(bubbleOf(text), "repliesCardTools"), name) }
     function symbolOf(item) { return all(item, function(i) { return i.source !== undefined && String(i.source).indexOf("image://sfsymbol/") === 0 }, true)[0] || null }
     function drawn(item, symbol) { var s = symbolOf(item); return !!s && String(s.source).indexOf("image://sfsymbol/" + symbol + "?") === 0 }
-    function laidOut(item) {
-        for (var i = item; i && i !== view.feed; i = i.parent)
-            if (i.forceLayout !== undefined) i.forceLayout()
-        return item
-    }
     function rectOf(item) {
         var p = laidOut(item).mapToItem(view, 0, 0)
         return { x: p.x, y: p.y, right: p.x + item.width, bottom: p.y + item.height }
@@ -99,7 +93,6 @@ DashboardDriver {
     // As Pane > Chat View Look lists them (ApplicationSettings.repliesLooks).
     readonly property var looks: ["crtPlus", "profileColors", "profileFont"]
     function pickLook(look) { a.paneActions.repliesLookActions[looks.indexOf(look)].trigger() }
-    function windowRoot() { var r = a.contentItem; while (r.parent) r = r.parent; return r }
     function picture(name) {
         if (pictures === "") return
         var path = pictures + "/code-" + name + ".png"

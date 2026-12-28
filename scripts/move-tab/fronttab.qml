@@ -29,7 +29,6 @@ Driver {
             return { current: m.currentIndex, tabs: rows(w).map(function(id, i) { return { id: id, panes: leaves(w, i).map(sid) } }) }
         })
     }
-    function done(text) { say(t.failures ? "FAILED: " + t.failures : text); t.patience = 20000; probe.quit(); until(function() { return false }, "the quit") }
     // Whether tab `r` of window `i` shows its history: each pane's last row.
     function shown(i, r) {
         var w = app.windows[i]

@@ -28,7 +28,6 @@ DashboardDriver {
     readonly property string aiId: "77777777-aaaa-4bbb-8ccc-eeeeeeeeeeee"
     readonly property string pictures: probe.env("PICTURES")
     property var ai: null
-    property var view: null
     property var fm: null
     property var linksAsked: []
     property var profileNames: []
@@ -96,11 +95,6 @@ DashboardDriver {
         }
         return ""
     }
-    function laidOut(item) {
-        for (var i = item; i && i !== view.feed; i = i.parent)
-            if (i.forceLayout !== undefined) i.forceLayout()
-        return item
-    }
     function press(characters, bare, code, held) { probe.press(a, characters, bare, code, held) }
     function bringIn(b) {
         view.following = false
@@ -109,24 +103,11 @@ DashboardDriver {
     }
     readonly property var looks: ["crtPlus", "profileColors", "profileFont"]
     function pickLook(look) { a.paneActions.repliesLookActions[looks.indexOf(look)].trigger() }
-    function windowRoot() { var r = a.contentItem; while (r.parent) r = r.parent; return r }
     function picture(name) {
         if (pictures === "") return
         var path = pictures + "/styles-" + name + ".png"
         windowRoot().grabToImage(function(result) { say((result.saveToFile(path) ? "      drawn: " : "FAIL  not drawn: ") + path) })
     }
-    function loadProfile(name) {
-        var list = app.appSettings.profilesList
-        for (var i = 0; i < list.count; i++) {
-            if (list.get(i).text === name) {
-                tabsOf(a).loadProfileForCurrentTab(list.get(i).obj_string)
-                return true
-            }
-        }
-        return check(false, "a built-in profile " + name)
-    }
-    function rgb(c) { return [Math.round(c.r * 255), Math.round(c.g * 255), Math.round(c.b * 255)] }
-    function apart(x, y) { return Math.max(Math.abs(x[0] - y[0]), Math.abs(x[1] - y[1]), Math.abs(x[2] - y[2])) }
     /// `item` drawn: { at(x, y): its color there, as [r, g, b], dpr }.
     function drawn(item) {
         var bytes = new Uint8Array(probe.pixelsOf(item))
@@ -299,6 +280,8 @@ DashboardDriver {
             ai = leaves(a, 0)[0]
             fm = Qt.createQmlObject("import QtQuick; FontMetrics {}", t)
             ai.terminal.webLinkRequested.connect(function(url) { linksAsked = linksAsked.concat([url]) })
+            // Its colors drawn as they are (chateffects has them with effects).
+            ai.paneProfileSettings.loadFromString(noEffects(ai.paneProfileSettings.composeProfileString()))
             type(ai, "ARGV0=claude zsh -f '" + probe.env("MOVETAB_HERE") + "/ai-standin.zsh' " + aiId + " 60000 0\n")
             until(function() { return ai.terminal.aiRunning && ai.terminal.aiSession && ai.terminal.aiSession.sessionId === aiId }, "an AI tool, its session found")
         },

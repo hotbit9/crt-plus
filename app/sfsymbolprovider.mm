@@ -129,7 +129,7 @@ QPixmap SFSymbolProvider::requestPixmap(const QString &id, QSize *size, const QS
     int pointSize = 16;
     bool dark = false;
     bool mono = false;
-    // Mono only: the glyph's colour, as hex digits (rrggbb or aarrggbb)
+    // Mono only: the glyph's color, as hex digits (rrggbb or aarrggbb)
     // without the #, in place of the grey `dark` picks.
     QColor monoTint;
 
@@ -158,7 +158,7 @@ QPixmap SFSymbolProvider::requestPixmap(const QString &id, QSize *size, const QS
             : dark
             ? [NSColor colorWithWhite:0.75 alpha:1.0]
             : [NSColor colorWithWhite:0.35 alpha:1.0];
-        // One of the app's own glyphs is in the mono colour, palette or not.
+        // One of the app's own glyphs is in the mono color, palette or not.
         NSImage *symbol = drawnGlyph(symbolName, pointSize, monoColor);
         const bool drawn = symbol != nil;
         if (!drawn)

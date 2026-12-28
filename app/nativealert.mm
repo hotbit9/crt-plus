@@ -535,16 +535,16 @@ static NSMenuItem *CRTNoteResumeItem(NSString *title, NSString *action, id targe
     return item;
 }
 
-/// The AI session section: which tool, its session and folder (each a row that
+/// The AI session section: its heading, its session and folder (each a row that
 /// copies on click) and, when the session can be resumed, the Resume Session
 /// menu. The rows are handed back so the window's teardown can cancel their
 /// pending "Copied" restores.
-static NSView *CRTNoteSessionSection(NSString *tool, NSString *sessionId, NSString *folder,
+static NSView *CRTNoteSessionSection(NSString *tool, NSString *title, NSString *sessionId, NSString *folder,
                                      NSString *resumeCommand, id target,
                                      CRTNoteCopyButton **sessionRowOut,
                                      CRTNoteCopyButton **folderRowOut)
 {
-    NSString *toolTitle = tool.length > 0 ? tool : @"AI Session";
+    NSString *sectionTitle = title.length > 0 ? title : tool.length > 0 ? tool : @"AI Session";
     NSString *sessionName = tool.length > 0
         ? [NSString stringWithFormat:@"%@ session", tool] : @"AI session";
 
@@ -562,7 +562,7 @@ static NSView *CRTNoteSessionSection(NSString *tool, NSString *sessionId, NSStri
     icon.translatesAutoresizingMaskIntoConstraints = NO;
     [icon setAccessibilityElement:NO];
 
-    NSTextField *heading = [NSTextField labelWithString:toolTitle];
+    NSTextField *heading = [NSTextField labelWithString:sectionTitle];
     heading.font = [NSFont systemFontOfSize:11 weight:NSFontWeightSemibold];
     heading.textColor = [NSColor secondaryLabelColor];
     heading.lineBreakMode = NSLineBreakByTruncatingTail;
@@ -875,6 +875,7 @@ QString NativeAlert::promptNote(const QString &title, const QString &label,
         if (!aiSessionId.isEmpty()) {
             sessionSection = CRTNoteSessionSection(
                 ai.value(QStringLiteral("tool")).toString().toNSString(),
+                ai.value(QStringLiteral("heading")).toString().toNSString(),
                 aiSessionId.toNSString(),
                 ai.value(QStringLiteral("folder")).toString().toNSString(),
                 ai.value(QStringLiteral("resumeCommand")).toString().toNSString(),

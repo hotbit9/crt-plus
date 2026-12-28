@@ -29,8 +29,8 @@ import "utils.js" as Utils
 // Settings > Simulator > Simulator Frame round a simulator pane's screen
 // (SplitPane). It fills the item; what it frames goes inside frameSide and
 // frameTopBottom. Off at Size 0.
-// Flat, it is a band of the colour drawn here: TerminalFrame's flat path
-// leaves the colour in the inside at alpha 0, which a terminal reads
+// Flat, it is a band of the color drawn here: TerminalFrame's flat path
+// leaves the color in the inside at alpha 0, which a terminal reads
 // through its frame's alpha but which, over the panel, adds to it.
 // Its sides are as thick as a terminal's frame at the same Size, a quarter
 // of the item's shorter side at most; its top and bottom Top/bottom times
@@ -46,8 +46,8 @@ Item {
     property real shininessSetting: 0.2
     property bool solid: false
     property bool flat: false
-    // What is inside the frame, for the frame's colour while Solid color is
-    // off: its colour, and whether it is dark.
+    // What is inside the frame, for the frame's color while Solid color is
+    // off: its color, and whether it is dark.
     property color panelColor: "black"
     property bool panelDark: true
     // The inner corners' radius, as Settings > Sidebar > Sidebar Frame,
@@ -56,7 +56,7 @@ Item {
     // is.
     property real radiusSetting: 4 / 120
     // What the frame is drawn on: its band, and the corners of the inside
-    // past its inner corners, filled with this colour under it. None
+    // past its inner corners, filled with this color under it. None
     // (transparent), the default: what is under the item shows there. A
     // frame drawn over what it frames hides with it what is past its inner
     // corners.
@@ -78,12 +78,12 @@ Item {
 
     // What TerminalFrame takes from a profile (ProfileSettings), from the
     // settings above, with the panel for the screen. Solid color off, the
-    // frame is mostly the panel's colour and text darkened, with a little
-    // of the frame colour, as a profile's with no Ambient Light
+    // frame is mostly the panel's color and text darkened, with a little
+    // of the frame color, as a profile's with no Ambient Light
     // (Utils.frameTint). Shininess lowers the frame's alpha as a profile's
     // does, and a terminal mixes its frame by that alpha over the screen's
     // reflection (terminal_dynamic.frag); the panel is under this one, and
-    // its colour is scaled by that alpha so that it mixes the same way. The
+    // its color is scaled by that alpha so that it mixes the same way. The
     // screen curvature and the border sizes are set on the frame itself
     // (bevelledFrame): TerminalFrame reads none of them from here.
     QtObject {

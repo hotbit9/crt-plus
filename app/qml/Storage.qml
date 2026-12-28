@@ -76,13 +76,4 @@ QtObject {
         )
         return res
     }
-
-    function dropSettings(){
-        var db = getDatabase();
-        db.transaction(
-            function(tx) {
-                tx.executeSql('DROP TABLE settings');
-            }
-        )
-    }
 }

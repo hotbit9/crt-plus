@@ -18,7 +18,6 @@ DashboardDriver {
     readonly property string aiId: "61616161-aaaa-4bbb-8ccc-eeeeeeeeeeee"
     property var ai: null
     property string evilShown: ""
-    property var view: null
     property string dir: ""
     property string fileA: ""
     property string sub: ""
@@ -66,11 +65,6 @@ DashboardDriver {
     function real(s) { return s.replace("FILE", fileA).replace("SUB", sub) }
     function bubbleOf(text) {
         return all(view, function(i) { return (i.objectName === "repliesYou" || i.objectName === "repliesAnswer") && i.visible && i.text === text }, true)[0] || null
-    }
-    function laidOut(item) {
-        for (var i = item; i && i !== view.feed; i = i.parent)
-            if (i.forceLayout !== undefined) i.forceLayout()
-        return item
     }
     function bringIn(b) {
         view.following = false
@@ -141,7 +135,8 @@ DashboardDriver {
                 "Open Folder" + (folder ? "" : " (off)"), "Open Folder in New Pane" + (folder ? "" : " (off)"),
                 "Show in Finder" + (finder ? "" : " (off)"), "Open Link" + (link ? "" : " (off)"), "-"].join(" | ")
     }
-    function menuHead(n) { return probe.menuShown().slice(0, n).join(" | ") }
+    // A table's own items, which come first over one (tabletools.qml), left out.
+    function menuHead(n) { return probe.menuShown().join("|").replace(/^Copy Image\|Copy Text\|Copy for Confluence\|-\|/, "").split("|").slice(0, n).join(" | ") }
     /// The card menu at `needle` of the card `key`: its first rows `rows`
     /// ("" for no Open items: Copy first), then `choice` chosen and what it
     /// opens, `expect`.

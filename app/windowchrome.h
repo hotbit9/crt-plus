@@ -42,6 +42,19 @@ public:
     /// "full screen" or "minimized", when nothing changed.
     Q_INVOKABLE QVariantMap resizeWindow(QWindow *window, int width, int height) const;
 
+    /// Keep `window`, which is shown, above `under` and with it, as it moves,
+    /// is minimized or fills the screen, whichever of them is the key one;
+    /// until it is hidden.
+    Q_INVOKABLE void attach(QWindow *window, QWindow *under) const;
+
+    /// Let `window`, a dialog that waits for the person, show wherever they
+    /// are: over another app's full-screen window too, and beside its windows
+    /// in Stage Manager. Qt has every dialog come to the Space in front as it
+    /// becomes active, and show over a full-screen window of CRT Plus's own,
+    /// but over no other app's. It holds for the native window there is now,
+    /// which closing a window ends: call it before each show().
+    Q_INVOKABLE void showOverOtherApps(QWindow *window) const;
+
     /// The window of CRT Plus a click at `point` on the screen would reach:
     /// null over another app's, the desktop, the Dock or a dialog.
     Q_INVOKABLE QWindow *windowAt(const QPointF &point) const;
@@ -69,12 +82,12 @@ public:
     /// `blurRect` (points from the window's top left, the title bar counted),
     /// and black in the rest of the window. An empty `blurRect` puts black
     /// behind all of it. Neither shows unless the window clears to
-    /// transparent (TerminalWindow's colour).
+    /// transparent (TerminalWindow's color).
     /// The blur is in macOS's sidebar material, plainer while the window is
     /// not the key one, as macOS's own sidebars are; `underTerminal`, for a
     /// terminal that shows the desktop through its background while the app
     /// is inactive, in the HUD window material, which adds the least of its
-    /// own colour, and blurred all the while. `moreRects` (QRectF each, in
+    /// own color, and blurred all the while. `moreRects` (QRectF each, in
     /// the same points) have the blurred desktop too, as `blurRect` has it
     /// when not `underTerminal`: the rooms shortened panes leave.
     Q_INVOKABLE void setBackdrop(QWindow *window, const QRectF &blurRect, bool dark,

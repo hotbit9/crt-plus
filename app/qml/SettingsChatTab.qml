@@ -50,6 +50,18 @@ Flickable {
                 opacity: 0.7
                 text: qsTr("Pane > Chat View (⌃⌘R) shows an AI tool's prompts and replies in its pane as a chat, with a box to write to it. The terminal goes on running under it.")
             }
+            StyledCheckBox {
+                objectName: "repliesAtStart"
+                text: qsTr("Always start in Chat View")
+                onClicked: appSettings.repliesAtStart = checked
+                Binding on checked { value: appSettings.repliesAtStart }
+            }
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                opacity: 0.7
+                text: qsTr("When an AI tool starts in a pane, the pane shows Chat View as soon as the tool is ready for a prompt. A question it starts with, such as whether to trust a folder, is answered in the terminal first.")
+            }
             Label {
                 text: qsTr("Look")
             }
@@ -127,6 +139,26 @@ Flickable {
                 opacity: 0.7
                 text: qsTr("Pane > Read Chat Aloud, or the chat's speaker button, reads a pane's replies aloud as they come. The voice, its speed and the rest are in Settings > Speech.")
             }
+            StyledCheckBox {
+                objectName: "mutePrintingSounds"
+                text: qsTr("Mute printing sounds")
+                onClicked: appSettings.mutePrintingSounds = checked
+                Binding on checked { value: appSettings.mutePrintingSounds }
+            }
+            StyledCheckBox {
+                objectName: "mutePromptSounds"
+                text: qsTr("Mute the sound of prompts you send")
+                enabled: !appSettings.mutePrintingSounds
+                onClicked: appSettings.mutePromptSounds = checked
+                Binding on checked { value: appSettings.mutePromptSounds }
+            }
+            StyledCheckBox {
+                objectName: "soundsFromUnfocusedPanes"
+                text: qsTr("Play sounds from panes not in focus")
+                enabled: !appSettings.mutePrintingSounds
+                onClicked: appSettings.soundsFromUnfocusedPanes = checked
+                Binding on checked { value: appSettings.soundsFromUnfocusedPanes }
+            }
             Button {
                 objectName: "chatSpeechSettings"
                 text: qsTr("Speech Settings…")
@@ -165,7 +197,7 @@ Flickable {
             Layout.fillWidth: true
             wrapMode: Text.WordWrap
             opacity: 0.7
-            text: qsTr("Drag a corner of a pane's chat frame to give that pane a size of its own, or with ⌘ held a radius of its own. Double-click the corner, or choose Pane > Reset Frame, to go back to these. A pane's terminal keeps its profile's frame.")
+            text: qsTr("Drag a corner of a pane's chat frame to give that pane a size of its own, or with ⌘ held a radius of its own. Double-click the corner, or choose Pane > Reset Frame, to go back to these. A pane's terminal keeps its profile's frame, and so does its chat in that profile's look, where the profile has one.")
         }
     }
 }

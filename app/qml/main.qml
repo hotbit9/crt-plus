@@ -29,6 +29,7 @@ import "PaneTabs.js" as PaneTabs
 import "SimulatorSharing.js" as SimulatorSharing
 import "RemoteBrowser.js" as RemoteBrowser
 import "RemoteBrowsing.js" as RemoteBrowsing
+import "Orchestrator.js" as Orchestrator
 
 QtObject {
     id: appRoot
@@ -118,6 +119,9 @@ QtObject {
     /// One tab acted on or wrote to another, for the Dashboards in sight:
     /// { from, to } (sessionManager.tabLinked).
     signal dashboardLink(var link)
+    /// The person is about to make a pane, a tab or a window, for the
+    /// Dashboards in sight: the one that comes is picked there.
+    signal dashboardAwaits()
 
     /// Every window's tabs and their panes, for the Dashboard: { tabs, nodes }
     /// (TerminalTabs.dashboardTabs), `now` in ms.
@@ -133,7 +137,7 @@ QtObject {
         return { tabs: tabs, nodes: nodes }
     }
     /// The pane with this id in the Dashboard, in whichever window, as
-    /// { index, tabId, leaf } (TerminalTabs.dashboardLeaf); null when none
+    /// { tabs, index, tabId, leaf } (TerminalTabs.dashboardLeaf); null when none
     /// has it.
     function dashboardLeaf(id) {
         for (var w = 0; w < windows.length; w++) {
@@ -141,6 +145,40 @@ QtObject {
             if (found) return found
         }
         return null
+    }
+    /// The Dashboards' windows on a pane (DashboardPanel) that the person has
+    /// open, one of each kind for every Dashboard, the last one used last.
+    property var dashboardPanels: []
+    readonly property QtObject dashboardPanel: dashboardPanels.length > 0 ? dashboardPanels[dashboardPanels.length - 1] : null
+    /// Such a window opens, or is used.
+    function dashboardPanelUsed(panel) {
+        if (dashboardPanel !== panel) dashboardPanels = dashboardPanels.filter(function(p) { return p !== panel }).concat([panel])
+    }
+    function dashboardPanelClosed(panel) {
+        if (dashboardPanels.indexOf(panel) >= 0) dashboardPanels = dashboardPanels.filter(function(p) { return p !== panel })
+    }
+    /// `leaf`, where a link clicked in the terminal `content` opened: in a
+    /// window beside the Dashboard's one that has that terminal, while the
+    /// person is in it.
+    function openBesideDashboardPanel(content, leaf) {
+        var from = dashboardPanels.filter(function(p) { return p.active && p.shown === content })[0]
+        if (leaf && from) from.dashboard.openBeside(from, leaf)
+    }
+    /// The Chat View whose hands-free dictation is on (RepliesView.handsFree):
+    /// one for the whole app, as the microphone is; null for none. Off at each
+    /// start.
+    property QtObject handsFreeView: null
+    /// Profile `index`, as `text` has it, for the pane `leaf`, whichever is
+    /// focused: as Window > Profiles gives the focused one its (TerminalTabs).
+    function giveProfile(leaf, index, text) {
+        for (var w = 0; w < windows.length; w++)
+            if (windows[w].giveProfile(leaf, index, text)) return
+    }
+    /// A new pane in the tab `tabId`, of whichever window (TerminalTabs).
+    function addPaneTo(tabId) {
+        dashboardAwaits()
+        for (var w = 0; w < windows.length; w++)
+            if (windows[w].addPaneTo(tabId)) return
     }
     /// Go to the pane with this id in the Dashboard: its window in front, its
     /// tab selected and the pane focused.
@@ -701,6 +739,8 @@ QtObject {
 
     property ApplicationSettings appSettings: ApplicationSettings {
         onInitializedSettings: {
+            _orchestratorLimitTold = orchestratorPaneLimit
+            _tellOrchestratorRules()
             _tryRestore()
             // Not before: whether it was asked comes with the settings.
             if (!appSettings.aiToolsSetupOffered)
@@ -760,6 +800,10 @@ QtObject {
         if (!stateJson) { _startFresh(); return }
 
         try { _savedState = JSON.parse(stateJson) } catch(e) { _startFresh(); return }
+        // Its tabs and panes name their profiles by row: by the row each
+        // has in this launch's list, which can have rows the saved one had
+        // not, as a new built-in profile.
+        ProfileTools.remapSavedProfiles(_savedState, ProfileTools.profileRows(appSettings.profilesList))
         if (_savedState.windows) _savedState = _dropUnrestorableTabs(_savedState)
         if (!_savedState.windows || _savedState.windows.length === 0) { _startFresh(); return }
 
@@ -1051,11 +1095,11 @@ QtObject {
 
     property Connections _sessionManagerConn: Connections {
         target: sessionManager
-        function onTabOpenRequested(requestId, originSessionId, folder, command, title) {
-            appRoot.openTabForAgent(requestId, originSessionId, folder, command, title)
+        function onTabOpenRequested(requestId, originSessionId, folder, command, title, tool) {
+            appRoot.openTabForAgent(requestId, originSessionId, folder, command, title, tool)
         }
-        function onPaneOpenRequested(requestId, paneSessionId, below, folder, command, name, expectedTabId) {
-            appRoot.openPaneForAgent(requestId, paneSessionId, below, folder, command, name, expectedTabId)
+        function onPaneOpenRequested(requestId, paneSessionId, place, folder, command, name, expectedTabId, tool) {
+            appRoot.openPaneForAgent(requestId, paneSessionId, place, folder, command, name, expectedTabId, tool)
         }
         function onPaneSplitRequested(paneSessionId, below) {
             appRoot.splitPaneForRemote(paneSessionId, below)
@@ -1118,6 +1162,29 @@ QtObject {
                 RemoteBrowsing.carryOut({ op: op, id: id, folderId: folderId, index: index, text: text, url: url },
                                         browsingStore, { publish: function() { appRoot._publishBrowsingData() } },
                                         answer)
+            })
+        }
+        // CHAT_FEED_GONE (local_protocol.h), as ChatFeed tells it.
+        readonly property int _chatFeedGone: 5
+        // A remote client opened a pane's chat, or opened it again, closed it,
+        // or asks for something in it (TerminalContainer.openChatFeed, ChatFeed).
+        function onChatOpenRequested(sessionId, json) {
+            var terminal = appRoot._terminalOfSession(sessionId)
+            var options = appRoot._chatArgs(json)
+            if (terminal && options) terminal.openChatFeed(options.earlier)
+            else sessionManager.publishChatFeed(sessionId, _chatFeedGone, 0, 0, '{"reason":"unavailable"}')
+        }
+        function onChatCloseRequested(sessionId) {
+            var terminal = appRoot._terminalOfSession(sessionId)
+            if (terminal) terminal.closeChatFeed()
+        }
+        function onChatActionRequested(requestId, sessionId, action, json) {
+            appRoot._carryOutRemoteAction(requestId, function(answer) {
+                var terminal = appRoot._terminalOfSession(sessionId)
+                var args = appRoot._chatArgs(json)
+                if (!terminal || !terminal.chatFeed) answer("gone")
+                else if (!args) answer("failed")
+                else terminal.chatFeed.carryOut(action, args, answer)
             })
         }
         // The daemon resets each session's auto_answer_enabled to false on a
@@ -1208,6 +1275,7 @@ QtObject {
     // ask comes, and is not modal (see HandoverDialog.qml).
     property HandoverDialog handoverDialog: HandoverDialog {
         backend: sessionManager
+        chrome: windowChrome
         appQuitting: appRoot._isQuitting
     }
 
@@ -1267,6 +1335,40 @@ QtObject {
         function onAutoAnswerPhrasesChanged() {
             appRoot.refreshAllAutoAnswerPhrases()
         }
+        function onOrchestratorPaneLimitChanged() {
+            _orchestratorLimitTimer.restart()
+        }
+        function onOrchestratorRuleSetsChanged() {
+            if (_orchestratorSetsTold.length > 0) _tellOrchestratorRules()
+        }
+    }
+
+    // Every Orchestrator told a new limit on its panes, once: when the slider
+    // in Settings > AI has rested, and not the one the settings load with.
+    property int _orchestratorLimitTold: 0
+    property Timer _orchestratorLimitTimer: Timer {
+        interval: 2000
+        onTriggered: {
+            if (_orchestratorLimitTold === appSettings.orchestratorPaneLimit) return
+            _orchestratorLimitTold = appSettings.orchestratorPaneLimit
+            for (var i = 0; i < windows.length; i++)
+                windows[i].tellOrchestrators(function() { return Orchestrator.limited(_orchestratorLimitTold) })
+        }
+    }
+    // Each Orchestrator whose rules were edited in Settings > AI, or whose set
+    // was deleted there, is told the ones it has instead.
+    // _orchestratorSetsTold: the sets as they were last told.
+    property var _orchestratorSetsTold: []
+    function _tellOrchestratorRules() {
+        var before = _orchestratorSetsTold, now = appSettings.orchestratorRuleSets
+        _orchestratorSetsTold = now
+        if (before.length === 0) return   // the ones the settings load with
+        for (var i = 0; i < windows.length; i++)
+            windows[i].tellOrchestrators(function(id) {
+                var set = Orchestrator.setOf(now, id)
+                return set.rules === Orchestrator.setOf(before, id).rules ? ""
+                    : Orchestrator.asMessage(Orchestrator.changed(appSettings.orchestratorPaneLimit, set))
+            })
     }
 
     function getProfileList() {
@@ -1286,6 +1388,36 @@ QtObject {
                 return windows[i]
         }
         return null
+    }
+
+    /// Whether the pane running `sessionId` is its tab's Orchestrator
+    /// (TerminalTabs.orchestratorOf).
+    function isOrchestrator(sessionId) {
+        var found = dashboardLeaf(sessionId)
+        return !!found && found.leaf.orchestratorSetBy !== ""
+    }
+
+    /// Whether the AI tool in that pane may close panes at all: every one while
+    /// Settings > AI lets AI tools close tabs, and an Orchestrator the person
+    /// set also while it does not. An Orchestrator closes only what it opened
+    /// itself, which is asked besides (isOrchestrator). Not one an AI tool set,
+    /// or any could let itself close with set_orchestrator.
+    function aiMayClose(sessionId) {
+        if (appSettings.aiMayCloseTabs) return true
+        var found = dashboardLeaf(sessionId)
+        return !!found && found.leaf.orchestratorSetBy === "person"
+    }
+
+    /// Whether that pane's AI tool is an Orchestrator with as many panes open
+    /// as Settings > AI lets it have, those it opened itself and still has in
+    /// any window (TerminalTabs.openedByTool): it opens no more.
+    function orchestratorAtLimit(sessionId) {
+        var limit = appSettings.orchestratorPaneLimit
+        if (limit <= 0 || !isOrchestrator(sessionId)) return false
+        var count = 0
+        for (var w = 0; w < windows.length; w++)
+            if (windows[w]) count += windows[w].panesOpenedByTool(sessionId)
+        return count >= limit
     }
 
     /// The AI tool that holds a browser or simulator pane whose openedBy is
@@ -1313,12 +1445,17 @@ QtObject {
     /// tab appears: the id is the whole point of the request, since it is how
     /// the caller writes that tab's note. When no id arrives in time, nothing is
     /// sent and the daemon tells the caller the outcome is unknown -- true, and
-    /// better than a failure for a tab that is sitting there open.
-    function openTabForAgent(requestId, originSessionId, folder, command, title) {
+    /// better than a failure for a tab that is sitting there open. `tool`: as
+    /// openPaneForAgent's.
+    function openTabForAgent(requestId, originSessionId, folder, command, title, tool) {
         var target = findWindowBySessionId(originSessionId)
         if (!target) {
             // The tab that asked has closed, or belongs to no window of ours.
             sessionManager.answerTabOpen(requestId, sessionManager.tabOpenRefused(), "")
+            return
+        }
+        if (orchestratorAtLimit(tool)) {
+            sessionManager.answerTabOpen(requestId, sessionManager.tabOpenLimit(), "")
             return
         }
         var opening = target.openTabForAgent(folder, command, title, function(sessionId, gone, tabId) {
@@ -1333,18 +1470,20 @@ QtObject {
     }
 
     /// Open the pane an AI tool asked for beside the pane running
-    /// `paneSessionId`, and tell the daemon what came of it, as for a tab:
-    /// once the new pane has a session id, or nothing when none came in time.
-    /// `expectedTabId`: the tab the daemon judged the split in, checked when
-    /// the split is carried out (TerminalTabs.splitPaneForAgent), or empty.
-    function openPaneForAgent(requestId, paneSessionId, below, folder, command, name, expectedTabId) {
+    /// `paneSessionId`, or where `place` says (TerminalTabs._spotForAgent), and
+    /// tell the daemon what came of it, as for a tab: once the new pane has a
+    /// session id, or nothing when none came in time. `expectedTabId`: the tab
+    /// the daemon judged the split in, checked when the split is carried out
+    /// (TerminalTabs.splitPaneForAgent), or empty. `tool`: that tool's session,
+    /// or empty from a daemon that does not say it.
+    function openPaneForAgent(requestId, paneSessionId, place, folder, command, name, expectedTabId, tool) {
         var target = findWindowBySessionId(paneSessionId)
         if (!target) {
             // That pane has closed, or belongs to no window of ours.
             sessionManager.answerPaneOpen(requestId, sessionManager.tabOpenRefused(), "", "")
             return
         }
-        target.openPaneForAgent(paneSessionId, below, folder, command, name, function(outcome, sessionId, tabId) {
+        target.openPaneForAgent(paneSessionId, place, folder, command, name, function(outcome, sessionId, tabId) {
             if (outcome === "ok")
                 sessionManager.answerPaneOpen(requestId, sessionManager.tabOpenOk(), sessionId, tabId)
             else if (outcome === "refused")
@@ -1353,8 +1492,12 @@ QtObject {
                 sessionManager.answerPaneOpen(requestId, sessionManager.tabOpenFailed(), "", "")
             else if (outcome === "tab changed")
                 sessionManager.answerPaneOpen(requestId, sessionManager.tabOpenTabChanged(), "", "")
+            else if (outcome === "limit")
+                sessionManager.answerPaneOpen(requestId, sessionManager.tabOpenLimit(), "", "")
+            else if (outcome === "no room")
+                sessionManager.answerPaneOpen(requestId, sessionManager.tabOpenNoRoom(), "", "")
             // "unknown": say nothing; the pane is open, it simply has no name yet.
-        }, expectedTabId || "")
+        }, expectedTabId || "", tool || "")
     }
 
     /// Split the pane running `paneSessionId` for a remote client
@@ -1365,6 +1508,20 @@ QtObject {
         var target = findWindowBySessionId(paneSessionId)
         if (target)
             target.splitPaneForRemote(paneSessionId, below)
+    }
+
+    function _terminalOfSession(sessionId) {
+        var target = findWindowBySessionId(sessionId)
+        return target ? target.terminalOfSession(sessionId) : null
+    }
+    // The JSON object a remote client's chat message has; null for no object.
+    function _chatArgs(json) {
+        try {
+            var args = JSON.parse(json)
+            return args && typeof args === "object" && !Array.isArray(args) ? args : null
+        } catch (e) {
+            return null
+        }
     }
 
     /// The answer to the remote client's request `requestId`
@@ -1388,6 +1545,7 @@ QtObject {
              : outcome === "busy" ? sessionManager.remoteActionBusy()
              : outcome === "ai running" ? sessionManager.remoteActionAiRunning()
              : outcome === "not at prompt" ? sessionManager.remoteActionNotAtPrompt()
+             : outcome === "line waiting" ? sessionManager.remoteActionLineWaiting()
              : outcome === "failed" ? sessionManager.remoteActionFailed()
              : sessionManager.remoteActionUnknown()
     }
@@ -1471,8 +1629,16 @@ QtObject {
         var simulator = SimulatorTools.isAction(sessionManager.simulatorActions(), action)
         var file = !simulator && FileTools.isAction(sessionManager.fileActions(), action)
         var paneTab = !simulator && !file && PaneTabs.isAction(sessionManager.paneTabActions(), action)
-        env = simulator ? _simulatorEnv(answer) : file ? _fileEnv(answer) : paneTab ? _paneTabEnv(answer)
-                : _browserEnv(answer)
+        env = simulator ? _simulatorEnv(answer, requester) : file ? _fileEnv(answer, requester)
+                : paneTab ? _paneTabEnv(answer, requester) : _browserEnv(answer, requester)
+        // Whether it may close is judged as it closes, not before a wait for a
+        // tab or pane being added (waitForAppend): meanwhile the person can end
+        // the Orchestrator, take the pane back or turn the switch off.
+        if (action === env.actions.close && windows.some(function(w) {
+            return w.waitForAppend(function() {
+                carryOutBrowserRequest(requestId, requester, browserId, action, timeoutMs, args)
+            })
+        })) return
         var req = { requester: requester, browserId: browserId || "", action: action, timeoutMs: timeoutMs,
                     args: args || {} }
         var actionName = dashboardsShown > 0 && !paneTab ? _actionName(env.actions, action) : ""
@@ -1505,8 +1671,9 @@ QtObject {
     /// there): every window's browser panes, the tab a session runs in, a
     /// split with a new page, a link opened as a click in a terminal opens
     /// it, a pane closed as an AI tool's close of one, the person's hand-over
-    /// dialog, and the Settings > AI switches that allow them.
-    function _browserEnv(answer) {
+    /// dialog, and the Settings > AI switches that allow them, as they are for
+    /// the AI tool of session `requester`.
+    function _browserEnv(answer, requester) {
         return {
             actions: sessionManager.browserActions(),
             statuses: sessionManager.browserStatuses(),
@@ -1521,13 +1688,13 @@ QtObject {
                 }
                 return null
             },
-            open: function(paneSessionId, below, url, openedBy, done) {
+            open: function(paneSessionId, place, url, openedBy, done) {
                 var target = findWindowBySessionId(paneSessionId)
                 if (!target) {
                     done("no pane", null)
                     return
                 }
-                target.openBrowserForAgent(paneSessionId, below, url, openedBy, ++_browserPanesOpened,
+                target.openBrowserForAgent(paneSessionId, place, url, openedBy, ++_browserPanesOpened,
                                            function(outcome, page, tabId) {
                     done(outcome, page ? BrowserTools.paneOf(page, tabId) : null)
                 })
@@ -1541,9 +1708,11 @@ QtObject {
                 }
                 target.openLinkForAgent(paneSessionId, url, deadline, done)
             },
+            isOrchestrator: isOrchestrator,
+            paneLimit: appSettings.orchestratorPaneLimit,
             maySend: appSettings.aiMaySendToTabs,
             switchLabel: appSettings.aiSwitchLabel("aiMaySendToTabs"),
-            mayClose: appSettings.aiMayCloseTabs,
+            mayClose: aiMayClose(requester),
             mayCloseAny: appSettings.aiMayCloseTabs && appSettings.aiMayCloseAnyTab,
             closeLabel: appSettings.aiSwitchLabel("aiMayCloseTabs"),
             closeAnyLabel: appSettings.aiSwitchLabel("aiMayCloseAnyTab"),
@@ -1588,21 +1757,21 @@ QtObject {
     /// the browser panes' rules for asking and closing, with the switches
     /// that allow them (_browserEnv), and the file panes', a split or a tab
     /// with a new file pane and a close of one.
-    function _fileEnv(answer) {
-        var env = _browserEnv(answer)
+    function _fileEnv(answer, requester) {
+        var env = _browserEnv(answer, requester)
         env.actions = sessionManager.fileActions()
         env.limits = sessionManager.fileLimits()
         env.panes = function() {
             return _filePanes().map(function(p) { return FileTools.paneOf(p.file, p.tabId) })
         }
         env.isFile = function(path) { return filePanes.isFile(path) }
-        env.open = function(paneSessionId, below, path, line, openedBy, done) {
+        env.open = function(paneSessionId, place, path, line, openedBy, done) {
             var target = findWindowBySessionId(paneSessionId)
             if (!target) {
                 done("no pane", null)
                 return
             }
-            target.openFileForAgent(paneSessionId, below, path, line, openedBy, ++_filePanesOpened,
+            target.openFileForAgent(paneSessionId, place, path, line, openedBy, ++_filePanesOpened,
                                     function(outcome, file, tabId) {
                 done(outcome, file ? FileTools.paneOf(file, tabId) : null)
             })
@@ -1632,20 +1801,28 @@ QtObject {
     /// alone (TerminalTabs.paneTabsForAgent), in window and tab order, each
     /// pane with its id, title and opener as the tools of its kind have them
     /// (FileTools', BrowserTools' and SimulatorTools' paneOf): for AI tools
-    /// (_paneTabEnv).
-    function _paneTabs() {
+    /// (_paneTabEnv). With `all`, every tab, a terminal pane with its session's
+    /// id, its size and whether it is its tab's Orchestrator.
+    function _paneTabs(all) {
         var out = []
         for (var w = 0; w < windows.length; w++) {
-            var found = windows[w].paneTabsForAgent()
+            var found = windows[w].paneTabsForAgent(all)
             for (var i = 0; i < found.length; i++) {
                 var tab = found[i]
                 tab.panes = tab.panes.map(function(p) {
+                    if (p.kind === "terminal") {
+                        var grid = p.item.grid()
+                        return { kind: p.kind, id: p.item.sessionId || "", title: "", openedBy: "", item: p.item,
+                                 columns: grid.columns, columnsInView: grid.inView, rows: grid.rows,
+                                 orchestrator: p.orchestrator }
+                    }
                     var pane = p.kind === "file" ? FileTools.paneOf(p.item, tab.tab)
                              : p.kind === "browser" ? BrowserTools.paneOf(p.item, tab.tab)
                              : SimulatorTools.paneOf(p.item, tab.tab)
                     return { kind: p.kind,
                              id: p.kind === "file" ? pane.file : p.kind === "browser" ? pane.browser : pane.simulator,
-                             title: pane.title, openedBy: pane.openedBy || "", item: p.item }
+                             title: pane.title, openedBy: pane.openedBy || "", handedOver: pane.handedOver,
+                             item: p.item }
                 })
                 out.push(tab)
             }
@@ -1657,11 +1834,12 @@ QtObject {
     /// the browser panes' switches for closing (_browserEnv), every window's
     /// tabs of panes alone, and such a tab shown, moved or its window resized as
     /// carryOutTabAction does it for a tab with sessions, or the tab closed.
-    function _paneTabEnv(answer) {
-        var env = _browserEnv(answer)
+    function _paneTabEnv(answer, requester) {
+        var env = _browserEnv(answer, requester)
         env.actions = sessionManager.paneTabActions()
         env.tabValues = sessionManager.tabActionValues()
-        env.tabs = _paneTabs
+        env.tabs = function() { return _paneTabs(false) }
+        env.allTabs = function() { return _paneTabs(true) }
         var windowOf = function(id) {
             for (var w = 0; w < windows.length; w++)
                 if (windows[w].holdsTab(id)) return windows[w]
@@ -1680,6 +1858,23 @@ QtObject {
             var win = windowOf(id)
             if (win) win.closePaneTabForAgent(id, items, done)
             else done("gone")
+        }
+        env.orchestratorRules = function(sessionId) {
+            if (!isOrchestrator(sessionId)) return ""
+            var leaf = dashboardLeaf(sessionId).leaf
+            return Orchestrator.begins(leaf.orchestratorSetBy, appSettings.orchestratorPaneLimit,
+                                       Orchestrator.setOf(appSettings.orchestratorRuleSets, leaf.orchestratorRules))
+        }
+        env.terminalPane = function(sessionId) {
+            var found = dashboardLeaf(sessionId)
+            if (!found || !found.leaf.terminal) return null
+            var lead = found.tabs.orchestratorOf(found.leaf._rootPane())
+            return { setBy: found.leaf.orchestratorSetBy, tabSetBy: lead ? lead.orchestratorSetBy : "",
+                     holder: sessionManager.handoverOwners[sessionId] || "", aiRunning: found.leaf.terminal.aiRunning }
+        }
+        env.setOrchestrator = function(sessionId, by) {
+            var found = dashboardLeaf(sessionId)
+            found.tabs.setOrchestrator(found.leaf, by)
         }
         return env
     }
@@ -1707,8 +1902,8 @@ QtObject {
     /// switches that allow them (_browserEnv), and the simulator panes', the
     /// devices there are, a split with a new simulator pane and a close of
     /// one; the same for Android panes and AVDs.
-    function _simulatorEnv(answer) {
-        var env = _browserEnv(answer)
+    function _simulatorEnv(answer, requester) {
+        var env = _browserEnv(answer, requester)
         env.actions = sessionManager.simulatorActions()
         env.limits = sessionManager.simulatorLimits()
         env.panes = _simulatorPaneList
@@ -1723,6 +1918,7 @@ QtObject {
         env.nextOrder = function() { return ++_simulatorPanesOpened }
         env.asks = _simulatorAsks
         env.sharing = _simulatorSharing()
+        env.atPaneLimit = orchestratorAtLimit
         env.maySetAudioInput = appSettings.aiMaySetAudioInput
         env.audioInputLabel = appSettings.aiSwitchLabel("aiMaySetAudioInput")
         env.deviceControl = deviceControl
@@ -1767,13 +1963,13 @@ QtObject {
     /// Split the pane running `paneSessionId` with an Android pane showing
     /// AVD `avd`, opened by `openedBy`, as _openSimulatorPane splits it with
     /// a simulator pane, counted with those (_simulatorPanesOpened).
-    function _openAndroidPane(paneSessionId, below, avd, openedBy, done) {
+    function _openAndroidPane(paneSessionId, place, avd, openedBy, done) {
         var target = findWindowBySessionId(paneSessionId)
         if (!target) {
             done("no pane", null)
             return
         }
-        target.openAndroidForAgent(paneSessionId, below, avd, openedBy, ++_simulatorPanesOpened,
+        target.openAndroidForAgent(paneSessionId, place, avd, openedBy, ++_simulatorPanesOpened,
                                    function(outcome, android, tabId) {
             done(outcome, android ? SimulatorTools.paneOf(android, tabId) : null)
         })
@@ -1790,16 +1986,17 @@ QtObject {
         simulatorDevices.refresh()
     }
 
-    /// Split the pane running `paneSessionId` with a simulator pane showing
-    /// `udid`, opened by `openedBy`; done(outcome, pane) once, the pane as
+    /// Split the pane running `paneSessionId`, or as `place` says
+    /// (TerminalTabs._spotForAgent), with a simulator pane showing `udid`,
+    /// opened by `openedBy`; done(outcome, pane) once, the pane as
     /// SimulatorTools.paneOf gives it.
-    function _openSimulatorPane(paneSessionId, below, udid, openedBy, done) {
+    function _openSimulatorPane(paneSessionId, place, udid, openedBy, done) {
         var target = findWindowBySessionId(paneSessionId)
         if (!target) {
             done("no pane", null)
             return
         }
-        target.openSimulatorForAgent(paneSessionId, below, udid, openedBy, ++_simulatorPanesOpened,
+        target.openSimulatorForAgent(paneSessionId, place, udid, openedBy, ++_simulatorPanesOpened,
                                      function(outcome, simulator, tabId) {
             done(outcome, simulator ? SimulatorTools.paneOf(simulator, tabId) : null)
         })
@@ -1831,7 +2028,7 @@ QtObject {
             open: _openSimulatorPane,
             close: _closeSimulatorPane,
             show: function(ask) { handoverDialog.enqueue(ask) },
-            drop: function(askId) { handoverDialog.drop(askId) },
+            drop: function(askId, outcome) { handoverDialog.drop(askId, outcome) },
             who: function(sessionId) {
                 for (var w = 0; w < windows.length; w++) {
                     var found = windows[w].aiActivityOfSession(sessionId)
@@ -1873,7 +2070,7 @@ QtObject {
                     done("no pane")
                     return
                 }
-                target.openBrowserForAgent(sessionId, false, url, "", 0, function(outcome) { done(outcome) })
+                target.openBrowserForAgent(sessionId, "right", url, "", 0, function(outcome) { done(outcome) })
             },
             navigate: function(page, url) { page.openAddress(url) },
             close: function(pane, done) { pane.window.closeBrowserForAgent(pane.page, done) },
@@ -2058,6 +2255,7 @@ QtObject {
     }
 
     function createWindow(profileString, workDir) {
+        dashboardAwaits()
         return _createWindow(profileString, workDir, true)
     }
 
@@ -2244,8 +2442,9 @@ QtObject {
 
     // Close ONE pane, addressed by its daemon session id. `fromDevice`: a
     // person asked on a paired device, not an AI tool. `expectedTabId`: the tab
-    // the daemon judged the close in, or empty (see tabChangedFor).
-    function closePaneInWindow(windowId, sessionId, fromDevice, expectedTabId) {
+    // the daemon judged the close in, or empty (see tabChangedFor). `tool`: the
+    // AI tool's session, or empty from a daemon that does not say it.
+    function closePaneInWindow(windowId, sessionId, fromDevice, expectedTabId, tool) {
         if (tabChangedFor(expectedTabId, sessionId)) {
             sessionManager.refuseCloseTabChanged(sessionId, false)
             return
@@ -2253,12 +2452,12 @@ QtObject {
         var target = findWindowById(windowId)
         if (!target)
             return
-        target.closePaneBySessionId(sessionId, fromDevice === true)
+        target.closePaneBySessionId(sessionId, fromDevice === true, tool)
     }
 
     // The whole tab that holds `sessionId`, however many panes it has;
-    // `fromDevice` and `expectedTabId` as closePaneInWindow's.
-    function closeTabOfSession(windowId, sessionId, fromDevice, expectedTabId) {
+    // `fromDevice`, `expectedTabId` and `tool` as closePaneInWindow's.
+    function closeTabOfSession(windowId, sessionId, fromDevice, expectedTabId, tool) {
         if (tabChangedFor(expectedTabId, sessionId)) {
             sessionManager.refuseCloseTabChanged(sessionId, true)
             return
@@ -2266,7 +2465,7 @@ QtObject {
         var target = findWindowById(windowId)
         if (!target)
             return
-        target.closeTabBySessionId(sessionId, fromDevice === true)
+        target.closeTabBySessionId(sessionId, fromDevice === true, tool)
     }
 
     /// Whether a close the daemon judged in the tab `expectedTabId`
@@ -2489,20 +2688,31 @@ QtObject {
                                 qsTr("A tab cannot be opened while panes are being rearranged. Try again in a moment."))
     }
 
-    /// Put Claude Code's rules for the CRT Plus tools in, or take them out, as
-    /// their switch in Settings > AI now stands: a tab titled "Claude Code
-    /// Permissions" running `crtplus allow-tools on` or `off`, which changes
-    /// those rules alone. A tab for the reasons openAIToolsSetup gives: its login
-    /// shell has the CLAUDE_CONFIG_DIR the setup had, so the rules land in the
-    /// settings the hooks are in, and what it did stays on screen. Called on a
-    /// click of the switch; the tab opens a moment after the last click, going
-    /// by where the switch ended up, so two clicks open one tab, and never
-    /// while another such tab is still opening.
-    function applyClaudeToolsPermission() {
-        if (!_isQuitting) _claudeToolsPermissionTimer.restart()
+    // The switches in Settings > AI that change Claude Code's own settings, by
+    // their names in appSettings: the crtplus command that does it, given "on" or
+    // "off", which changes nothing else there, and its tab's title.
+    readonly property var _claudeSettings: ({
+        aiClaudeToolsAllowed: { command: "crtplus allow-tools", title: qsTr("Claude Code Permissions") },
+        aiClaudeUsageShown: { command: "crtplus plan-usage", title: qsTr("Claude Code Plan Usage") }
+    })
+
+    /// Change Claude Code's settings as the switch `name` of _claudeSettings now
+    /// stands: a tab that runs its command. A tab for the reasons
+    /// openAIToolsSetup gives: its login shell has the CLAUDE_CONFIG_DIR the
+    /// setup had, so the change lands in the settings the hooks are in, and
+    /// what it did stays on screen. Called on a click of the switch; the tab
+    /// opens a moment after the last click, going by where the switch ended
+    /// up, so two clicks open one tab, and never while another such tab is
+    /// still opening.
+    function applyClaudeSetting(name) {
+        if (_isQuitting) return
+        if (_claudeSettingsClicked.indexOf(name) === -1) _claudeSettingsClicked.push(name)
+        _claudeSettingsTimer.restart()
     }
 
-    property Timer _claudeToolsPermissionTimer: Timer {
+    // The switches clicked whose tab has not been opened yet.
+    property var _claudeSettingsClicked: []
+    property Timer _claudeSettingsTimer: Timer {
         interval: 500
         onTriggered: {
             if (appRoot._isQuitting) return
@@ -2510,11 +2720,11 @@ QtObject {
                 restart()
                 return
             }
-            var allowed = appSettings.aiClaudeToolsAllowed
-            if (!appRoot._openAIToolsTab(null, "crtplus allow-tools " + (allowed ? "on" : "off"),
-                                         qsTr("Claude Code Permissions"))) {
+            var name = appRoot._claudeSettingsClicked.shift(), change = appRoot._claudeSettings[name], on = appSettings[name]
+            if (appRoot._claudeSettingsClicked.length > 0) restart()
+            if (!appRoot._openAIToolsTab(null, change.command + (on ? " on" : " off"), change.title)) {
                 // Nothing was changed, so the switch goes back to say so.
-                appSettings.aiClaudeToolsAllowed = !allowed
+                appSettings[name] = !on
                 nativeAlert.message(qsTr("Claude Code's settings not changed"),
                                     qsTr("A tab cannot be opened while panes are being rearranged. Try again in a moment."))
             }
@@ -2643,7 +2853,10 @@ QtObject {
     /// so far leaves out every tab still to come, and a launch after this
     /// save would bring back only those.
     function captureAllState() {
-        var state = {"version": 1, "timestamp": Date.now(), "windows": []}
+        // The profile rows its indices name, so that a list with rows added
+        // or moved since still restores each with its own (_tryRestore).
+        var state = {"version": 1, "timestamp": Date.now(), "windows": [],
+                     "profiles": ProfileTools.profileRows(appSettings.profilesList)}
         for (var i = 0; i < windows.length; i++) {
             var win = windows[i]
             state.windows.push(_buildingFrom(win) || win.captureWindowState())

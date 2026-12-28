@@ -50,9 +50,11 @@
 #include "windowchrome.h"
 #include "drophelper.h"
 #include "clicktimes.h"
+#include "curvedpointer.h"
 #include "translationpopover.h"
 #include "sharehelper.h"
 #include "aisessionlookup.h"
+#include "aiuses.h"
 #include "nativewebview.h"
 #include "dashboardview.h"
 #include "filepaneview.h"
@@ -62,6 +64,7 @@
 #include "devicecontrol.h"
 #include "androidemulatorview.h"
 #include "speechservice.h"
+#include "printingsound.h"
 #include "codehighlighter.h"
 #include "mermaidrenderer.h"
 
@@ -319,6 +322,7 @@ int main(int argc, char *argv[])
     // Before the engine, so it outlives it: the QML that reads it (the
     // Settings tab Speech, Chat View) still does as the engine tears it down.
     SpeechService speech;
+    PrintingSound printingSound;
     QQmlApplicationEngine engine;
     engine.setOfflineStoragePath(settingsStoragePath(engine.offlineStoragePath()));
     FileIO fileIO;
@@ -330,6 +334,8 @@ int main(int argc, char *argv[])
     qmlRegisterType<SimulatorView>("CoolRetroTerm", 1, 0, "SimulatorView");
     qmlRegisterType<AndroidEmulatorView>("CoolRetroTerm", 1, 0, "AndroidEmulatorView");
     qmlRegisterType<CodeHighlighter>("CoolRetroTerm", 1, 0, "CodeHighlighter");
+    qmlRegisterType<CurvedPointer>("CoolRetroTerm", 1, 0, "CurvedPointer");
+    qmlRegisterType<PaintWatcher>("CoolRetroTerm", 1, 0, "PaintWatcher");
     qmlRegisterUncreatableType<FontListModel>("CoolRetroTerm", 1, 0, "FontListModel", "FontListModel is created by FontManager");
 
     app.setWindowIcon(QIcon(":../icons/32x32/crt-plus.png"));
@@ -401,11 +407,14 @@ int main(int argc, char *argv[])
 
     AiSessionLookup aiSessions;
     engine.rootContext()->setContextProperty("aiSessions", &aiSessions);
+    AiUses aiUses;
+    engine.rootContext()->setContextProperty("aiUses", &aiUses);
 
     ScrollbackHelper scrollbackHelper;
     engine.rootContext()->setContextProperty("scrollbackHelper", &scrollbackHelper);
 
     engine.rootContext()->setContextProperty("speech", &speech);
+    engine.rootContext()->setContextProperty("printingSound", &printingSound);
 
     MermaidRenderer diagrams;
     engine.rootContext()->setContextProperty("diagrams", &diagrams);
@@ -466,7 +475,7 @@ int main(int argc, char *argv[])
                          &app,
                          [rootObj](quint8 action, quint32 targetWindowId, quint16 targetTabIndex,
                                    const QString &targetSessionId, quint8 origin,
-                                   const QString &expectedTabId) {
+                                   const QString &expectedTabId, const QString &requesterSessionId) {
             switch (action) {
             case WINDOW_CONTROL_NEW_WINDOW:
                 QMetaObject::invokeMethod(rootObj, "createWindowWhenSettled",
@@ -493,7 +502,8 @@ int main(int argc, char *argv[])
                                               Q_ARG(QVariant, targetWindowId),
                                               Q_ARG(QVariant, targetSessionId),
                                               Q_ARG(QVariant, origin == WINDOW_CONTROL_FROM_DEVICE),
-                                              Q_ARG(QVariant, expectedTabId));
+                                              Q_ARG(QVariant, expectedTabId),
+                                              Q_ARG(QVariant, requesterSessionId));
                 else
                     QMetaObject::invokeMethod(rootObj, "closeTabInWindow",
                                               Q_ARG(QVariant, targetWindowId),
@@ -512,7 +522,8 @@ int main(int argc, char *argv[])
                                           Q_ARG(QVariant, targetWindowId),
                                           Q_ARG(QVariant, targetSessionId),
                                           Q_ARG(QVariant, origin == WINDOW_CONTROL_FROM_DEVICE),
-                                          Q_ARG(QVariant, expectedTabId));
+                                          Q_ARG(QVariant, expectedTabId),
+                                          Q_ARG(QVariant, requesterSessionId));
                 break;
             default:
                 break;

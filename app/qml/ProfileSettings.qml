@@ -21,6 +21,7 @@
 import QtQuick 2.2
 import CoolRetroTerm 1.0
 
+import "ProfileTools.js" as ProfileTools
 import "utils.js" as Utils
 
 QtObject {
@@ -32,7 +33,7 @@ QtObject {
     property string _backgroundColor: "#000000"
     property string _fontColor: "#ff8100"
     property string _frameColor: "#ffffff"
-    // The pane header's title colour, "#rrggbb"; empty to follow the Font color.
+    // The pane header's title color, "#rrggbb"; empty to follow the Font color.
     property string paneHeaderTitleColor: ""
     // The space before the pane header's title, in pixels, 0 to 80, used while
     // the frame is on; -1 for Auto (SplitPane's _paneHeaderInset).
@@ -71,6 +72,24 @@ QtObject {
     property string editorCommand: ""
     property string remoteEditorCommand: ""
     property string promptCharacters: "$, #, %, >"
+    // Chat View's new replies printed slowly (RepliesView's printing): at
+    // slowPrintingSpeed characters a second for their first lines, then
+    // faster and faster, all of a reply in slowPrintingLongest seconds at
+    // most; with printingSound, the sound printingSoundName as they print and
+    // promptSound for each prompt sent, at printingSoundVolume (0 to 1). Off
+    // in a profile that holds none of them.
+    property bool slowPrinting: false
+    property int slowPrintingSpeed: ProfileTools.LOAD_DEFAULTS.slowPrintingSpeed
+    property real slowPrintingLongest: ProfileTools.LOAD_DEFAULTS.slowPrintingLongest
+    property bool printingSound: false
+    property real printingSoundVolume: ProfileTools.LOAD_DEFAULTS.printingSoundVolume
+    property string printingSoundName: ProfileTools.LOAD_DEFAULTS.printingSoundName
+    property string promptSound: ProfileTools.LOAD_DEFAULTS.promptSound
+    // What Now says in Chat View while the tool thinks, one of these lines
+    // for each prompt, and while it compacts; "" for "Thinking…" and
+    // "Compacting…".
+    property string thinkingMessages: ""
+    property string compactingMessage: ""
     readonly property real totalFontScaling: appSettings.baseFontScaling * fontScaling
     property int currentProfileIndex: -1
     // A pane's own frame Size and Screen Radius (0 to 1 each), set by
@@ -106,11 +125,11 @@ QtObject {
     property color backgroundColor: Utils.contrasted(saturatedColor, _backgroundColor, contrast)
 
     property color frameColor: Utils.strToColor(_frameColor)
-    // The frame's colour as TerminalFrame draws it: the frame colour itself
-    // when solid, otherwise mixed with the screen's colours.
+    // The frame's color as TerminalFrame draws it: the frame color itself
+    // when solid, otherwise mixed with the screen's colors.
     readonly property color frameTint: Utils.frameTint(solidFrameColor, frameColor, fontColor,
                                                        backgroundColor, ambientLight)
-    // The colour of the frame's top edge, for a pane header sitting on it: a
+    // The color of the frame's top edge, for a pane header sitting on it: a
     // bevelled frame lights its top at a third (terminal_frame.frag), and shine
     // lets the black behind the frame through. With no frame, the screen's
     // background darkened.
@@ -127,6 +146,13 @@ QtObject {
     property real screenRadius: Utils.screenRadiusFromSetting(_shownScreenRadius)
     property real margin: Utils.lint(1.0, 40.0, _margin) + (1.0 - Math.SQRT1_2) * screenRadius
     readonly property bool frameEnabled: ambientLight > 0 || _shownFrameSize > 0 || screenCurvature > 0
+    // Whether the shaders (ShaderTerminal) draw anything but the colors of
+    // what a screen shows: a frame, or an effect. Without, a pane's Chat View
+    // is not drawn through them (TerminalContainer.repliesScreened).
+    readonly property bool hasEffects: frameEnabled || bloom > 0 || burnIn > 0 || rgbShift > 0
+        || flickering > 0 || horizontalSync > 0 || staticNoise > 0 || jitter > 0 || glowingLine > 0
+        || (fontManager.rasterization !== ProfileTools.NO_RASTERIZATION
+            && fontManager.rasterization !== ProfileTools.MODERN_RASTERIZATION)
 
     // OWN FONT MANAGER
     property FontManager fontManager: FontManager {
@@ -189,7 +215,16 @@ QtObject {
             "customCommand": customCommand,
             "editorCommand": editorCommand,
             "remoteEditorCommand": remoteEditorCommand,
-            "promptCharacters": promptCharacters
+            "promptCharacters": promptCharacters,
+            "slowPrinting": slowPrinting,
+            "slowPrintingSpeed": slowPrintingSpeed,
+            "slowPrintingLongest": slowPrintingLongest,
+            "printingSound": printingSound,
+            "printingSoundVolume": printingSoundVolume,
+            "printingSoundName": printingSoundName,
+            "promptSound": promptSound,
+            "thinkingMessages": thinkingMessages,
+            "compactingMessage": compactingMessage
         }
         return profile
     }
@@ -248,10 +283,18 @@ QtObject {
         editorCommand = s.editorCommand !== undefined ? s.editorCommand : editorCommand
         remoteEditorCommand = s.remoteEditorCommand !== undefined ? s.remoteEditorCommand : remoteEditorCommand
         promptCharacters = s.promptCharacters !== undefined ? s.promptCharacters : promptCharacters
+        _loadPrinting(s)
 
         fontManager.endBatchUpdate()
 
         profileChanged()
+    }
+
+    // A profile that holds none of them does not print slowly, not even after
+    // one that does.
+    function _loadPrinting(s) {
+        var chat = ProfileTools.chatOf(s)
+        for (var key in chat) profileSettings[key] = chat[key]
     }
 
     function syncFromAppSettings() {
@@ -302,6 +345,7 @@ QtObject {
         editorCommand = appSettings.editorCommand
         remoteEditorCommand = appSettings.remoteEditorCommand
         promptCharacters = appSettings.promptCharacters
+        _loadPrinting(appSettings)
         currentProfileIndex = appSettings.currentProfileIndex
 
         fontManager.endBatchUpdate()
@@ -356,6 +400,15 @@ QtObject {
         appSettings.editorCommand = editorCommand
         appSettings.remoteEditorCommand = remoteEditorCommand
         appSettings.promptCharacters = promptCharacters
+        appSettings.slowPrinting = slowPrinting
+        appSettings.slowPrintingSpeed = slowPrintingSpeed
+        appSettings.slowPrintingLongest = slowPrintingLongest
+        appSettings.printingSound = printingSound
+        appSettings.printingSoundVolume = printingSoundVolume
+        appSettings.printingSoundName = printingSoundName
+        appSettings.promptSound = promptSound
+        appSettings.thinkingMessages = thinkingMessages
+        appSettings.compactingMessage = compactingMessage
         appSettings.currentProfileIndex = currentProfileIndex
 
         appSettings.profileChanged()

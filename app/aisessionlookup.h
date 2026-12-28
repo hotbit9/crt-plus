@@ -179,19 +179,35 @@ public:
     ///   "answer"        the tool's answer to it; while the tool works on it,
     ///                   its answer to the prompt before
     ///   "note"          while it works on it, what it said last on its way
-    ///                   to its answer
+    ///                   to its answer, or what it does with a tool of CRT
+    ///                   Plus's until that has ended
     ///   "read", "written"  the tokens the tool's model took in and gave out
     ///                   over the turn
     ///   "context"       the tokens of the conversation at its last step
     ///   "contextWindow" how many it can hold, when the file says
+    ///   "compactAt"     Claude Code's: how many of them have it compact the
+    ///                   conversation by itself, with its autoCompactWindow
+    ///                   set in ~/.claude/settings.json
+    ///   "limits"        Codex's and Claude Code's: [{ minutes, used,
+    ///                   resetsAt }], how much of its plan's use is gone, in
+    ///                   percent, for each span of time it counts, and when
+    ///                   that begins anew, in ms. Claude Code's is no
+    ///                   session's own, and only there with Settings > AI's
+    ///                   switch for it on (crtplus plan-usage)
     ///   "files"         [{ op: "edited" or "read", path }], the last first;
     ///                   relative to `folder` when in it
+    ///   "compacted"     Claude Code's: { when, from, to } of the last time it
+    ///                   compacted the conversation by itself in the turn: ms
+    ///                   since the epoch, and the tokens before and after (0
+    ///                   when the file does not say)
     ///   "queued"        Claude Code's: the words of what waits in its queue
     ///                   for it to take, the first first (at most 20): prompts
     ///                   sent while it works, and its own notes; "" for one
     ///                   it wrote with no words (one sent while it compacts)
     ///   "queuedAt"      when each of those went in, ms since the epoch (-1
     ///                   for none): what a prompt with no words is known by
+    ///   "commandTaken"  Claude Code's: the slash command it took from its
+    ///                   queue and runs, its records not written yet
     ///   "promptAt", "untouched"  Claude Code's: where the turn's prompt is
     ///                   in the file, and whether the turn goes on with
     ///                   nothing of its model's written since that prompt,
@@ -206,7 +222,7 @@ public:
     /// is readTurn()'s, and a request drops only the waiting ones of the same
     /// reader, so that two that follow their turns at once do not starve each
     /// other. The keys readTurn() gives, and:
-    ///   "turns"  [{ at, when, prompt, replies, ended }]: the last turn, and
+    ///   "turns"  [{ at, when, prompt, replies, notes, ended }]: the last turn, and
     ///            up to `earlier` (at most 50) before it that the file still
     ///            has, the oldest first. `at` is where the turn's prompt is in
     ///            the file, in bytes, which names the turn for as long as the
@@ -216,7 +232,10 @@ public:
     ///            own `at`: more than one when the tool, woken after it
     ///            answered by something that came in the background
     ///            (`woken`: a task it left running that ended, another
-    ///            agent's message), answered that too; `ended` whether it has
+    ///            agent's message), answered that too; `notes` [{ at, when,
+    ///            text }] what it said on its way to them, the oldest first
+    ///            (at most 200), "note" the last while there is one; `ended`
+    ///            whether it has
     ///            ended, answered or stopped; and the last one's `wokenWhen`,
     ///            when something woke the tool after the turn had ended, the
     ///            time of the first record since that did, which it works on
@@ -231,9 +250,18 @@ public:
     ///            the oldest first (at most 20), no turns of its model's:
     ///            `line` as given ("/effort max"), `output` what it wrote
     ///            back, and `outAt` where, -1 until it has (a command that
-    ///            opens a dialog writes as it closes)
+    ///            opens a dialog writes as it closes). A compact of its own,
+    ///            with no command, is one too, its `line` words with no "/"
     Q_INVOKABLE void readTurns(int requestId, const QString &reader, const QString &program,
                                const QString &sessionId, const QString &folder, int earlier);
+
+    /// The file `program` (a process name) keeps the session `sessionId` in;
+    /// "" when there is none. On any thread.
+    static QString transcriptOf(const QString &program, const QString &sessionId);
+
+    /// When the Claude Code that `sessionId` runs in was started, in ms; 0 when
+    /// none tells. On any thread.
+    static qint64 claudeStartedMs(const QString &sessionId);
 
     /// Claude Code (`program` "claude") gave back the person's prompt at `at`
     /// in the transcript of `sessionId` (its "promptAt"): stopped before
@@ -256,7 +284,14 @@ public:
     /// "personal" or the plugin's name.
     Q_INVOKABLE void listCommands(int requestId, const QString &program, const QString &folder);
 
+    /// How much of each AI tool's plan is used, given by usageRead() with
+    /// `requestId`, read on the thread turns are read on: { claude, codex },
+    /// each readTurn()'s "limits", Codex's from the one of `codexSessions`
+    /// that last went on; empty for one that is not known.
+    Q_INVOKABLE void readUsage(int requestId, const QStringList &codexSessions);
+
 signals:
+    void usageRead(int requestId, const QVariantMap &usage);
     void turnRead(int requestId, const QVariantMap &turn);
     void commandsListed(int requestId, const QVariantList &commands);
 

@@ -19,7 +19,6 @@ Driver {
     readonly property string question: "Clear this pane's history?"
     readonly property int lines: 300
     property var a
-    function done(text) { say(t.failures ? "FAILED: " + t.failures : text); t.patience = 20000; probe.quit(); until(function() { return false }, "the quit") }
     function text(j) { return probe.historyOf(session(leaves(a, 0)[j])) }
     function has(j, what) { return text(j).indexOf(what) >= 0 }
     // The first row pane j's loop printed, and its last, still on the screen.

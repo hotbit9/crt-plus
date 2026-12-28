@@ -10,7 +10,8 @@
 // lasts, and goes with it, those beside it moving to their places; a link
 // again keeps it. Each of the two tabs' views draws the other pane; a third's
 // draws neither, and all the work draws both as ever. A click on it goes to
-// its tab, its details open. Its tab closed, it goes. What it costs while it
+// its tab, its details open, with a button back to the tab it was clicked in,
+// which a view chosen otherwise has not. Its tab closed, it goes. What it costs while it
 // fades. cocoa only, with the stand-in for the daemon.
 import QtQuick
 DashboardDriver {
@@ -35,6 +36,7 @@ DashboardDriver {
     function named(list) { var n = names(); return list.split(",").filter(function(x) { return x }).map(function(x) { return x.split(">").map(function(id) { return n[id] || id }).join(">") }) }
     function view() { return tabsOf(a).dashboardView }
     function tabName(id) { return dash(a).model.tabs.filter(function(x) { return x.id === id })[0].name }
+    function crumbs() { return inPage("return [...document.querySelectorAll('#crumb button')].map(b => b.textContent).join()") }
     /// The panes of other tabs drawn for their links, in their order.
     function visitors() { return named(inPage("return [...document.querySelectorAll('#groups .n[data-visit]')].map(e => e.dataset.id).join()")).join() }
     /// The paths of links drawn: "from>to", sorted.
@@ -44,6 +46,28 @@ DashboardDriver {
         var f = inPage("const e = document.querySelector('#groups .n[data-visit][data-id=\"" + s[name] + "\"]'); return e ? getComputedStyle(e).filter : ''")
         var m = /opacity\(([\d.]+)\)/.exec(f)
         return m ? Number(m[1]) : f === "none" ? 1 : -1
+    }
+    /// Watches the cards and the paths as one view becomes another, frame by
+    /// frame: the widest gap between a path's end and its card, and how far a
+    /// card goes from the frame before.
+    function watchMove() {
+        inPage("const seen = window.moved = []; let was = {}, drawn = false; const start = performance.now();"
+               + "const o = new MutationObserver(() => { drawn = true }); o.observe(document.getElementById('wires'), { subtree: true, attributes: true, attributeFilter: ['d'] });"
+               + "const off = (p, r) => Math.hypot(Math.max(r.left - p.x, 0, p.x - r.right), Math.max(r.top - p.y, 0, p.y - r.bottom));"
+               + "(function look() { setTimeout(() => { const now = performance.now(), at = {}, f = { t: now - start, drawn, gap: 0, step: 0 }; drawn = false;"
+               + "for (const e of document.querySelectorAll('#groups .n')) at[e.dataset.id] = at[e.dataset.id] || e.getBoundingClientRect();"
+               + "for (const p of document.querySelectorAll('#wires path.wire:not(.use)')) { const a = at[p.dataset.up || p.dataset.from], b = at[p.dataset.id || p.dataset.to]; if (!a || !b) continue;"
+               + "const t = p.getScreenCTM(); f.gap = Math.max(f.gap, off(p.getPointAtLength(0).matrixTransform(t), a), off(p.getPointAtLength(p.getTotalLength()).matrixTransform(t), b)) }"
+               + "for (const id in at) if (was[id]) f.step = Math.max(f.step, Math.hypot(at[id].left - was[id].left, at[id].top - was[id].top));"
+               + "was = at; seen.push(f); if (now - start < 1300) requestAnimationFrame(look); else o.disconnect() }, 0) })(); return 1")
+    }
+    /// No path left its cards on the way, and no card was still far from its
+    /// place as the move ended.
+    function movedWell(what) {
+        var f = JSON.parse(inPage("return JSON.stringify(window.moved)")), drawn = f.filter(function(x) { return x.drawn }), end = drawn.length ? drawn[drawn.length - 1].t : 0
+        function most(list, key) { return Math.max.apply(null, [0].concat(list.map(function(x) { return x[key] }))) }
+        var gap = most(drawn, "gap"), jump = most(f.filter(function(x) { return x.t > end - 130 }), "step")
+        check(drawn.length > 5 && gap < 6 && jump < 6, what + ": the paths stay on their cards, and nothing jumps at the end (" + [drawn.length, Math.round(end), gap.toFixed(1), jump.toFixed(1)].join() + ")")
     }
     function rectOf(name) { return inPage("const r = " + card(s[name]) + ".getBoundingClientRect(); return [r.left, r.top].map(Math.round).join()") }
     /// What the page animated since asked last: "in:" a card coming in,
@@ -91,7 +115,7 @@ DashboardDriver {
             same(rectOf("one"), at, "nothing above it moved")
             same(inPage("const e = " + card(s.three) + "; return e.classList.contains('away') + ' ' + e.querySelector('.tabname').textContent"), "true in " + tabName(ids[2]), "drawn as a pane of another tab is, named by its tab")
             same(linkPaths(), "one>three", "the path of the two")
-            same(inPage("return [...document.querySelectorAll('#wires path:not(.link)')].filter(p => p.dataset.id === '" + s.three + "').length"), "0", "and no other path to it")
+            same(inPage("return [...document.querySelectorAll('#wires path:not(.link, .use)')].filter(p => p.dataset.id === '" + s.three + "').length"), "0", "and no other path to it")
             var f = shows("three")
             if (reduced) same(f, 1, "Reduce Motion: not fading")
             else check(f > 0.4 && f < 0.85, "fading with the path: " + f)
@@ -172,13 +196,31 @@ DashboardDriver {
             dots("link one>two from its start", "a dot from the first")
         },
         function() {
-            // ---- a click on it: its tab, its details
+            // ---- a click on it: its tab, its details, and the way back
+            same(crumbs(), "‹  All work", "no way back but to all the work")
             click(card(s.two))
             until(function() { return view() === ids[1] && tabsOf(a).currentIndex === 1 && inPage("return document.getElementById('drawer').classList.contains('open') ? document.getElementById('drawer').dataset.id : ''") === s.two }, "a click on it: its tab's view, in front, its details")
         },
+        function() { pause(800) },
+        function() {
+            same(crumbs(), "‹  All work,‹" + tabName(ids[0]), "a button back to the first tab")
+            click("document.querySelectorAll('#crumb button')[1]")
+            until(function() { return view() === ids[0] && tabsOf(a).currentIndex === 0 && visitors() === "two" }, "a click on it: the first tab's view, in front")
+        },
+        function() { pause(800) },
+        function() {
+            same(crumbs(), "‹  All work", "that button gone")
+            watchMove()
+            click(card(s.two))
+            until(function() { return view() === ids[1] && crumbs().indexOf(tabName(ids[0])) >= 0 }, "there again")
+        },
+        function() { pause(1600) },
+        function() {
+            movedWell("into another tab, its details opening")
+        },
         function() {
             tabsOf(a).showDashboardView(ids[0])
-            until(function() { return view() === ids[0] && visitors() === "two" }, "the first tab's view, it still there")
+            until(function() { return view() === ids[0] && visitors() === "two" && crumbs() === "‹  All work" }, "the first tab chosen in the app: no button back")
         },
         function() {
             // ---- its tab closed

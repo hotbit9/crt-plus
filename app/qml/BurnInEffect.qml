@@ -25,6 +25,8 @@ Loader {
     id: burnInEffect
 
     property QtObject profileSettings: terminalContainer.profileSettings
+    // The picture of what burns in: a terminal's, or its Chat View's.
+    property ShaderEffectSource source
 
     property ShaderEffectSource effectSource: item ? item.source : null
 
@@ -39,6 +41,11 @@ Loader {
     active: profileSettings.burnIn !== 0
 
     anchors.fill: parent
+
+    // To be called each time `source` is painted.
+    function painted() {
+        if (item) completelyUpdate()
+    }
 
     function completelyUpdate() {
         let newTime = timeManager.time
@@ -79,13 +86,6 @@ Loader {
 
             visible: false
 
-            Connections {
-                target: kterminal
-
-                onImagePainted: {
-                    completelyUpdate()
-                }
-            }
             // Restart blurred source when settings that affect
             // the burn-in texture change.
             Connections {
@@ -112,7 +112,7 @@ Loader {
 
             property real time: timeManager.time
 
-            property variant txt_source: kterminalSource
+            property variant txt_source: burnInEffect.source
             property variant burnInSource: burnInEffectSource
             property real burnInTime: burnInFadeTime
             property real burnInLastUpdate: burnInEffect.lastUpdate

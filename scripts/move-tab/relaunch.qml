@@ -31,7 +31,6 @@ Driver {
         return out
     }
     function settled() { return app.windows.every(function(w) { return rows(w).every(function(id, i) { return ready(w, i) }) }) }
-    function done(text) { say(t.failures ? "FAILED: " + t.failures : text); t.patience = 20000; probe.quit(); until(function() { return false }, "the quit") }
 
     steps: probe.env("MOVETAB_LAUNCH") === "2" ? later : first
     property var first: [

@@ -20,7 +20,6 @@ DashboardDriver {
     readonly property string aiId: "77777777-aaaa-4bbb-8ccc-dddddddddddd"
     readonly property string pictures: probe.env("PICTURES")
     property var ai: null
-    property var view: null
     property real copiedAt: 0
     // The tool watched as its `done` turned on, and off: its symbol's
     // opacity then (`on`, `off`), when it turned off (`offAt`), when its
@@ -28,8 +27,6 @@ DashboardDriver {
     property var shownAt: ({})
     property var watched: null
     property string picked: ""
-
-    function named(v, name) { return all(v, function(i) { return i.objectName === name }, true)[0] || null }
 
     // ---- the cards' texts, synthetic
     readonly property var vocabulary: ["the", "pane", "keeps", "its", "session", "while", "a", "reply", "is", "read",
@@ -55,11 +52,6 @@ DashboardDriver {
     function cellOf(text, row, column) {
         return all(bubbleOf(text), function(i) { return i.objectName === "repliesCell" && i.row === row && i.column === column }, true)[0] || null
     }
-    function laidOut(item) {
-        for (var i = item; i && i !== view.feed; i = i.parent)
-            if (i.forceLayout !== undefined) i.forceLayout()
-        return item
-    }
     function clickAt(item, x, y) {
         var p = laidOut(item).mapToItem(null, x, y)
         probe.clickInView(a, p.x, p.y, false, 0, 1)
@@ -80,7 +72,6 @@ DashboardDriver {
         var tip = tipOf(item)
         return !!tip && tip.opened && tip.contentItem.parent.visible
     }
-    function windowRoot() { var r = a.contentItem; while (r.parent) r = r.parent; return r }
     function picture(name) {
         if (pictures === "") return
         var path = pictures + "/copied-" + name + ".png"

@@ -27,7 +27,6 @@ DashboardDriver {
     readonly property string aiId: "77777777-8888-4999-aaaa-bbbbbbbbbbbb"
     readonly property string pictures: probe.env("PICTURES")
     property var ai: null
-    property var view: null
     // The clock's readings as they changed, and how often Now went from
     // sight, since follow().
     property var seen: []
@@ -39,7 +38,6 @@ DashboardDriver {
     property int before: 0
     property real liveFrom: 0
 
-    function named(v, name) { return all(v, function(i) { return i.objectName === name }, true)[0] || null }
     function nowLine() { return named(view, "repliesNow") }
     function elapsed() { return nowLine().elapsed }
     function seconds() { return parseInt(elapsed(), 10) }

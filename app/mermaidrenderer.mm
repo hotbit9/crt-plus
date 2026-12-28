@@ -255,6 +255,47 @@ QImage imageOf(NSImage *image, int width, int height)
     CGContextRelease(context);
     return out;
 }
+// `image` on the clipboard as PNG and TIFF, in the colors of `profile`
+// (copyPicture()).
+bool putOnClipboard(QImage image, const QVariantMap &profile)
+{
+    // Drawn on its panel, so whole; with no alpha an app pasting it has none
+    // to show through.
+    image = image.convertToFormat(QImage::Format_RGB32);
+    if (!profile.isEmpty()) {
+        // A picture has few colors: each is worked out once.
+        QHash<QRgb, QRgb> drawn;
+        for (int y = 0; y < image.height(); y++) {
+            QRgb *line = reinterpret_cast<QRgb *>(image.scanLine(y));
+            for (int x = 0; x < image.width(); x++) {
+                auto it = drawn.constFind(line[x]);
+                if (it == drawn.constEnd())
+                    it = drawn.insert(line[x], CodeHighlighter::throughScreen(QColor(line[x]), profile).rgb());
+                line[x] = *it;
+            }
+        }
+    }
+    @autoreleasepool {
+        CGImageRef cgImage = image.toCGImage();
+        if (!cgImage)
+            return false;
+        NSBitmapImageRep *rep = [[[NSBitmapImageRep alloc] initWithCGImage:cgImage] autorelease];
+        CGImageRelease(cgImage);
+        rep.size = NSMakeSize(image.width() / image.devicePixelRatio(), image.height() / image.devicePixelRatio());
+        NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        NSData *tiff = [rep TIFFRepresentation];
+        if (!png || !tiff)
+            return false;
+        // PNG for most apps, TIFF for those that take only that.
+        NSPasteboard *board = NSPasteboard.generalPasteboard;
+        [board clearContents];
+        [board declareTypes:@[NSPasteboardTypePNG, NSPasteboardTypeTIFF] owner:nil];
+        [board setData:png forType:NSPasteboardTypePNG];
+        [board setData:tiff forType:NSPasteboardTypeTIFF];
+    }
+    return true;
+}
+
 } // namespace
 
 // The pictures drawn, the last 32 and 48 MB of them, the oldest seen going
@@ -480,6 +521,12 @@ bool MermaidRenderer::drawsInColor(const QVariantMap &terminalColors) const
     return !CodeHighlighter::terminalPalette(terminalColors).isEmpty();
 }
 
+QVariantList MermaidRenderer::palette(const QVariantMap &terminalColors) const
+{
+    const QList<QColor> colors = CodeHighlighter::terminalPalette(terminalColors);
+    return QVariantList(colors.begin(), colors.end());
+}
+
 QVariant MermaidRenderer::sizeOf(const QString &source, qreal fontSize) const
 {
     const QString sourceKey = sourceKeyOf(source);
@@ -495,36 +542,21 @@ QVariant MermaidRenderer::sizeOf(const QString &source, qreal fontSize) const
     return QVariantMap {{"width", size.width()}, {"height", size.height()}};
 }
 
-bool MermaidRenderer::copyPicture(const QString &picture) const
+bool MermaidRenderer::copyPicture(const QString &picture, const QVariantMap &profile) const
 {
     static const QString scheme = QStringLiteral("image://mermaid/");
     if (!picture.startsWith(scheme))
         return false;
-    QImage image = m_pictures->image(picture.mid(scheme.size()));
-    if (image.isNull())
+    const QImage image = m_pictures->image(picture.mid(scheme.size()));
+    return !image.isNull() && putOnClipboard(image, profile);
+}
+
+bool MermaidRenderer::copyImage(QImage image, qreal width, const QVariantMap &profile) const
+{
+    if (image.isNull() || width <= 0)
         return false;
-    // Drawn on its panel, so whole; with no alpha an app pasting it has none
-    // to show through.
-    image = image.convertToFormat(QImage::Format_RGB32);
-    @autoreleasepool {
-        CGImageRef cgImage = image.toCGImage();
-        if (!cgImage)
-            return false;
-        NSBitmapImageRep *rep = [[[NSBitmapImageRep alloc] initWithCGImage:cgImage] autorelease];
-        CGImageRelease(cgImage);
-        rep.size = NSMakeSize(image.width() / image.devicePixelRatio(), image.height() / image.devicePixelRatio());
-        NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
-        NSData *tiff = [rep TIFFRepresentation];
-        if (!png || !tiff)
-            return false;
-        // PNG for most apps, TIFF for those that take only that.
-        NSPasteboard *board = NSPasteboard.generalPasteboard;
-        [board clearContents];
-        [board declareTypes:@[NSPasteboardTypePNG, NSPasteboardTypeTIFF] owner:nil];
-        [board setData:png forType:NSPasteboardTypePNG];
-        [board setData:tiff forType:NSPasteboardTypeTIFF];
-    }
-    return true;
+    image.setDevicePixelRatio(image.width() / width);
+    return putOnClipboard(image, profile);
 }
 
 void MermaidRenderer::next()

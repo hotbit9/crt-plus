@@ -21,7 +21,6 @@ Driver {
     readonly property bool noClear: probe.env("CLEARMODES_NOCLEAR") !== ""
     property var a
     property var leaf
-    function done(text) { say(t.failures ? "FAILED: " + t.failures : text); t.patience = 20000; probe.quit(); until(function() { return false }, "the quit") }
     function text() { return probe.historyOf(session(leaf)) }
     function has(what) { return text().indexOf(what) >= 0 }
     function count(what) { return text().split(what).length - 1 }

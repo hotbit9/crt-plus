@@ -25,12 +25,10 @@ DashboardDriver {
     id: t
     readonly property string aiId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
     property var ai: null
-    property var view: null
     property int answers: 0
     property int sentBefore: 0
     property real token: 0
 
-    function named(v, name) { return all(v, function(i) { return i.objectName === name }, true)[0] || null }
     function mic() { return named(view, "repliesMic") }
     function aloud() { return named(view, "repliesAloud") }
     function notice() { var n = named(view, "repliesSpeechNotice"); return n && n.visible ? named(n, "repliesSpeechNoticeText").text : "" }

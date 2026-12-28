@@ -32,7 +32,6 @@ DashboardDriver {
     readonly property string home: probe.run("printf %s \"$HOME\"")
     readonly property string day: probe.run("date +%Y/%m/%d").trim()
     property var ai: null
-    property var view: null
     property var turns: ({})
     property var asked: ({})
     property int request: 9000
@@ -42,8 +41,6 @@ DashboardDriver {
     property real widthWas: 0
     property string selected: ""
     readonly property string pictures: probe.env("PICTURES")
-
-    function named(v, name) { return all(v, function(i) { return i.objectName === name }, true)[0] || null }
 
     // ---- the replies' texts
     readonly property string testTable: "| Name | Language | Stars | Status |\n|---|---|---:|:---:|\n"
@@ -139,11 +136,6 @@ DashboardDriver {
     function bodiesIn(b) { return all(b, function(i) { return i.objectName === "repliesBody" && i.visible }, false) }
     function cellsIn(table) { return all(table, function(i) { return i.objectName === "repliesCell" }, false) }
     function cell(table, row, column) { return cellsIn(table).filter(function(c) { return c.row === row && c.column === column })[0] || null }
-    function laidOut(item) {
-        for (var i = item; i && i !== view.feed; i = i.parent)
-            if (i.forceLayout !== undefined) i.forceLayout()
-        return item
-    }
     function rectOf(item) {
         var p = laidOut(item).mapToItem(view, 0, 0)
         return { x: p.x, y: p.y, right: p.x + item.width, bottom: p.y + item.height }
@@ -161,7 +153,6 @@ DashboardDriver {
                                                   laidOut(b).mapToItem(view.feed.contentItem, 0, 0).y - 20))
     }
     function sameColor(x, y) { return Math.abs(x.r - y.r) + Math.abs(x.g - y.g) + Math.abs(x.b - y.b) < 0.01 }
-    function windowRoot() { var r = a.contentItem; while (r.parent) r = r.parent; return r }
     function picture(name) {
         if (pictures === "") return
         var path = pictures + "/table-" + name + ".png"
@@ -226,7 +217,7 @@ DashboardDriver {
     function fitsItsCells(table, at) {
         var cells = cellsIn(table)
         check(cells.every(function(c) { return c.lineCount === 1 }), "no cell wrapped" + at)
-        check(!table.fit.scrolls && table.contentWidth <= table.width + 0.5, "not scrolled" + at)
+        check(!table.fit.scrolls && table.flick.contentWidth <= table.width + 0.5, "not scrolled" + at)
         var tight = true
         for (var c = 0; c < table.columns; c++) {
             var widest = 0
@@ -393,7 +384,7 @@ DashboardDriver {
         },
         function() {
             check(view.feed.contentY > feedWas + 10, "the wheel over it moves the feed: " + Math.round(feedWas) + " to " + Math.round(view.feed.contentY))
-            same(tablesIn(bubbleOf(mixed))[0].contentX, 0, "not the grid")
+            same(tablesIn(bubbleOf(mixed))[0].flick.contentX, 0, "not the grid")
             var p = middleOf(tablesIn(bubbleOf(mixed))[0])
             feedWas = view.feed.contentY
             probe.wheelInView(a, p.x, p.y, 60, 0, true, 2)
@@ -433,9 +424,9 @@ DashboardDriver {
         function() {
             var b = bubbleOf(longTable), table = tablesIn(b)[0], card = cardIn(b)
             say("      feed " + Math.round(b.width) + ", column " + Math.round(b.room) + ", card " + Math.round(card.width)
-                + ", grid " + Math.round(table.width) + " of " + Math.round(table.contentWidth))
+                + ", grid " + Math.round(table.width) + " of " + Math.round(table.flick.contentWidth))
             check(cellsIn(table).some(function(c) { return c.lineCount > 1 }), "its long cells wrapped")
-            check(!table.fit.scrolls && table.contentWidth <= table.width + 0.5, "not scrolled: wrapping was enough")
+            check(!table.fit.scrolls && table.flick.contentWidth <= table.width + 0.5, "not scrolled: wrapping was enough")
             same(cell(table, 1, 0).lineCount, 1, "a short cell whole")
             near(card.width, b.room, "the card the column's width")
             grid(b, table, ", narrow")
@@ -450,19 +441,19 @@ DashboardDriver {
         function() {
             var b = bubbleOf(wideTable), table = tablesIn(b)[0], card = cardIn(b)
             say("      feed " + Math.round(b.width) + ", column " + Math.round(b.room) + ", card " + Math.round(card.width)
-                + ", grid " + Math.round(table.width) + " of " + Math.round(table.contentWidth))
-            check(table.fit.scrolls && table.contentWidth > table.width + 20, "too wide even wrapped: scrolled inside the card")
+                + ", grid " + Math.round(table.width) + " of " + Math.round(table.flick.contentWidth))
+            check(table.fit.scrolls && table.flick.contentWidth > table.width + 20, "too wide even wrapped: scrolled inside the card")
             near(card.width, b.room, "the card no wider than the column")
             grid(b, table, ", scrolled")
             var bar = table.sideBar
             check(!!bar && bar.visible && bar.size < 1, "a scroll bar under it")
             var p = middleOf(table)
             probe.wheelInView(a, p.x, p.y, -80, 0, true, 2, true)
-            until(function() { return table.contentX > 10 }, "a trackpad's swipe to the side over it: it scrolls")
+            until(function() { return table.flick.contentX > 10 }, "a trackpad's swipe to the side over it: it scrolls")
         },
         function() {
             var table = tablesIn(bubbleOf(wideTable))[0], p = middleOf(table)
-            check(table.contentX <= table.contentWidth - table.width + 0.5, "within its ends")
+            check(table.flick.contentX <= table.flick.contentWidth - table.width + 0.5, "within its ends")
             feedWas = view.feed.contentY
             probe.wheelInView(a, p.x, p.y, 2, 0, false)
             pause(400)

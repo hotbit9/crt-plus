@@ -14,17 +14,19 @@
 // does, with no turn. Then, handed to the view as a read gives them: a queue
 // of one with words and one without marks the prompt of those words and the
 // one sent closest before the other went in; not the /compact, nor one sent
-// after it went in, nor any for one gone in long after every prompt. With no
-// daemon. cocoa only.
+// after it went in, nor any for one gone in long after every prompt. And a
+// /compact sent while a turn works, out of the queue as it ends, keeps its card
+// while it runs, also as a second one is sent, and as it is called off: each has
+// its own. With no daemon. cocoa only.
 import QtQuick
 DashboardDriver {
     id: t
     readonly property string aiId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
-    readonly property string done: "Compacted (ctrl+o to see full summary)"
+    readonly property string doneText: "Compacted (ctrl+o to see full summary)"
     property var ai: null
-    property var view: null
+    // The /compacts before the last part, each with its command's card.
+    readonly property int off: 4
 
-    function named(v, name) { return all(v, function(i) { return i.objectName === name }, true)[0] || null }
     /// What the view draws, top to bottom: "you: <prompt>", "you (queued):
     /// <prompt>", "ai: <answer>", "command: <line>", "now".
     function drawn() {
@@ -167,8 +169,9 @@ DashboardDriver {
         function() {
             same(cardsOf("taken back").length, 0, "no turn for it after the compact")
             same(count(transcript(), "Answer 4"), 0, "nothing answered for it")
-            // ---- a /compact typed into the terminal, not sent from the view
-            compactFor(9000)
+            // ---- a /compact typed into the terminal, not sent from the view,
+            // longer than a prompt waits for a tool which has stopped
+            compactFor(38000)
             var before = count(standinRead(), "/compact")
             type(ai, "/compact\r")
             until(function() { return count(standinRead(), "/compact") === before + 1 }, "the /compact typed and taken")
@@ -183,6 +186,12 @@ DashboardDriver {
             check(!!b && b.queued && !b.sendNowShown, "no Send Now on it while the typed /compact runs")
             var button = named(b, "repliesSendNow")
             check(!button || !button.visible, "its Send Now not drawn")
+            patience = 40000
+            pause(33000)
+        },
+        function() {
+            same(count(transcript(), "compact_boundary"), 3, "33 s on: still compacting")
+            same(sentTexts(), "during a typed compact (queued)", "33 s on: still Queued")
             compactsDone(4)
         },
         function() {
@@ -209,6 +218,45 @@ DashboardDriver {
             same(sentTexts(), "/compact, alpha, beta, gamma (queued)", "the next read: the one with no words takes gamma")
             s.clear()
             view._settleSent([], [])
-        }
+            // ---- two of the same words: the one that waits is the later
+            s.append(row("again", now - 5000, false))
+            s.append(row("again", now - 2000, false))
+            view._settleSent(["again"], [now - 1900])
+            same(sentTexts(), "again, again (queued)", "one of two of the same words waits: the one sent last before it went in")
+            s.clear()
+            view._settleSent([], [])
+            // ---- a /compact that waited for the turn to end, then another
+            compactFor(20000)
+            patience = 20000
+            sendBox("a lasting task before")
+            until(function() { return view._works && view.sentPrompts.count === 0 }, "a turn at work")
+        },
+        function() {
+            sendBox("/compact")
+            until(function() { return sentTexts() === "/compact (queued)" }, "the /compact Queued")
+        },
+        function() { until(function() { return sentTexts() === "/compact" && view._compactFrom > 0 }, "the turn over: the /compact runs") },
+        function() { pause(4000) },
+        function() {
+            sendBox("/compact")
+            until(function() { return sentTexts() === "/compact, /compact (queued)" }, "4 s on, another sent: the first still there, the second Queued")
+        },
+        function() { pause(4000) },
+        function() {
+            same(sentTexts(), "/compact, /compact (queued)", "8 s on: both still there")
+            same(cardsOf("/compact").join(" | "), "you: /compact | you (queued): /compact", "each with its card")
+            same(count(transcript(), "compact_boundary"), 4, "the first still runs")
+            compactFor(8000)
+            type(ai, "\u001b")
+            until(function() { return times(drawn(), "command: /compact") === off + 1 && sentTexts() === "/compact" && view._compactFrom > 0 },
+                  "called off: its command's card, the second running")
+        },
+        function() { pause(4000) },
+        function() {
+            same(sentTexts(), "/compact", "4 s on: the second's card still there")
+            check(transcript().indexOf("Compaction canceled.") > 0, "the first called off, in the transcript")
+            compactsDone(5)
+        },
+        function() { same(times(drawn(), "command: /compact"), off + 2, "each its command's card") }
     ]
 }

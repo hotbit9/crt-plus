@@ -33,10 +33,10 @@ Flickable {
     clip: true
     boundsBehavior: Flickable.StopAtBounds
 
-    // The part of the cards the colour under the pointer sets, marked in the
+    // The part of the cards the color under the pointer sets, marked in the
     // preview (SidebarCardsPreview.part).
     property string hoveredPart: ""
-    // The colours picked here as the cards would be drawn in them, whatever
+    // The colors picked here as the cards would be drawn in them, whatever
     // Use Profile Colors says: those mixed or taken from the others, shown
     // on their buttons while none is picked for them.
     TabSidebar.CardTheme {
@@ -45,13 +45,13 @@ Flickable {
         profile: appSettings
     }
 
-    // A colour of the cards': `key` in appSettings, and the `part` of the
-    // preview it sets, with a button back to the colour it starts as. One
+    // A color of the cards': `key` in appSettings, and the `part` of the
+    // preview it sets, with a button back to the color it starts as. One
     // mixed or taken from the others until one is picked for it (CardTheme)
-    // starts empty, and says so (`follows`) with the colour it is drawn in
-    // meanwhile (`drawn`). With `profileKey`, a box for the profile's colour
-    // instead, inside the button, the colour it is drawn in then
-    // `profileDrawn`; a colour picked clears it, and Reset sets it back to
+    // starts empty, and says so (`follows`) with the color it is drawn in
+    // meanwhile (`drawn`). With `profileKey`, a box for the profile's color
+    // instead, inside the button, the color it is drawn in then
+    // `profileDrawn`; a color picked clears it, and Reset sets it back to
     // how it starts (appSettings' default<ProfileKey>).
     component ColorRow: ColumnLayout {
         id: colorRow
@@ -82,7 +82,7 @@ Flickable {
                 color: colorRow._profile ? colorRow.profileDrawn
                      : colorRow._following ? colorRow.drawn : appSettings[colorRow.key]
                 valueText: colorRow._profile ? qsTr("Profile Color") : colorRow._following ? colorRow.follows : ""
-                // The profile's colour box, inside the button at its right end.
+                // The profile's color box, inside the button at its right end.
                 accessory: colorRow.profileKey !== "" ? profileBox : null
             }
             Component {
@@ -101,10 +101,11 @@ Flickable {
                     appSettings[colorRow.key] = colorRow._start
                     if (colorRow.profileKey !== "") appSettings[colorRow.profileKey] = colorRow._profileStart
                 }
-                ToolTip.visible: hovered
-                ToolTip.delay: 700
-                ToolTip.text: qsTr("Back to %1").arg(colorRow.follows !== "" ? colorRow.follows
-                                                                              : colorRow._start.toUpperCase())
+                StyledToolTip {
+                    visible: parent.hovered
+                    delay: 700
+                    text: qsTr("Back to %1").arg(colorRow.follows !== "" ? colorRow.follows : colorRow._start.toUpperCase())
+                }
             }
         }
         HoverHandler {
@@ -114,7 +115,7 @@ Flickable {
             }
         }
     }
-    // A setting of the cards' that applies with either colour source: `key`
+    // A setting of the cards' that applies with either color source: `key`
     // in appSettings on a slider from `from` to `to` in `step`s, what it
     // reads (`reading`), and a button back to `start`, the value it starts
     // as. Under the pointer, the `part` of the preview it sets is marked.
@@ -148,9 +149,11 @@ Flickable {
             text: qsTr("Reset")
             enabled: Math.abs(appSettings[sliderRow.key] - sliderRow.start) > 1e-6
             onClicked: appSettings[sliderRow.key] = sliderRow.start
-            ToolTip.visible: hovered
-            ToolTip.delay: 700
-            ToolTip.text: qsTr("Back to %1").arg(sliderRow.reading(sliderRow.start))
+            StyledToolTip {
+                visible: parent.hovered
+                delay: 700
+                text: qsTr("Back to %1").arg(sliderRow.reading(sliderRow.start))
+            }
         }
         HoverHandler {
             onHoveredChanged: {
@@ -216,9 +219,9 @@ Flickable {
 
         // CARDS ////////////////////////////////////////////////////////////////
         // Whether the cards have their session's icon (TabSidebar's
-        // CardIcon). Each card in its own profile's colours, or all in the
+        // CardIcon). Each card in its own profile's colors, or all in the
         // ones picked here (TabSidebar's CardTheme), beside a preview of the
-        // cards in them that marks what the colour under the pointer sets.
+        // cards in them that marks what the color under the pointer sets.
         SectionHeader {
             text: qsTr("Cards")
         }
@@ -241,7 +244,7 @@ Flickable {
                 opacity: 0.7
                 text: qsTr("When on, each card is in its tab's or pane's profile colors. When off, every card is in the colors below.")
             }
-            // Applies with either colour source, so outside the colours below.
+            // Applies with either color source, so outside the colors below.
             RowLayout {
                 Layout.fillWidth: true
                 Label {
@@ -292,7 +295,7 @@ Flickable {
                 Layout.fillWidth: true
                 Layout.topMargin: 8
                 spacing: 16
-                // The preview, kept in view beside the colours while they
+                // The preview, kept in view beside the colors while they
                 // scroll past.
                 Item {
                     Layout.preferredWidth: preview.implicitWidth
@@ -308,7 +311,7 @@ Flickable {
                     }
                 }
                 ColumnLayout {
-                    objectName: "cardColours"
+                    objectName: "cardColors"
                     Layout.fillWidth: true
                     Layout.alignment: Qt.AlignTop
                     enabled: !appSettings.sidebarUseProfileColors

@@ -65,6 +65,49 @@ static WKContentWorld *scriptWorld()
     if (owner && [item.representedObject isKindOfClass:[NSString class]])
         owner->nativeGo(QString::fromNSString(item.representedObject));
 }
+- (void)toggleOrchestrator:(NSMenuItem *)item
+{
+    if (owner && [item.representedObject isKindOfClass:[NSString class]])
+        owner->nativeOrchestrator(QString::fromNSString(item.representedObject), item.state != NSControlStateValueOn);
+}
+- (void)pickRules:(NSMenuItem *)item
+{
+    NSArray<NSString *> *picked = item.representedObject;   // the pane's id, the set's
+    if (owner && [picked isKindOfClass:[NSArray class]]) {
+        const QString rules = QString::fromNSString(picked[1]);
+        owner->nativeOrchestrator(QString::fromNSString(picked[0]), true, &rules);
+    }
+}
+- (void)closePane:(NSMenuItem *)item
+{
+    if (owner && [item.representedObject isKindOfClass:[NSString class]])
+        owner->nativeClosePane(QString::fromNSString(item.representedObject));
+}
+- (void)newPane:(NSMenuItem *)item
+{
+    if (owner && [item.representedObject isKindOfClass:[NSString class]])
+        owner->nativeNewPane(QString::fromNSString(item.representedObject));
+}
+- (void)newTab:(NSMenuItem *)item
+{
+    if (owner)
+        owner->nativeNewTab();
+}
+
+// Of the tracking area on the page.
+- (void)mouseEntered:(NSEvent *)event
+{
+}
+- (void)mouseMoved:(NSEvent *)event
+{
+    if (owner)
+        owner->nativePointer(event);
+}
+- (void)mouseExited:(NSEvent *)event
+{
+    if (owner)
+        owner->nativePointer(nil);
+}
 @end
 
 static WKWebViewConfiguration *pageConfiguration()
@@ -94,6 +137,10 @@ DashboardView::DashboardView(QQuickItem *parent)
         [view.configuration.userContentController addScriptMessageHandler:m_delegate
                                                              contentWorld:scriptWorld()
                                                                      name:HandlerName];
+        [view addTrackingArea:[[[NSTrackingArea alloc]
+            initWithRect:NSZeroRect
+                 options:NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited | NSTrackingActiveInActiveApp | NSTrackingInVisibleRect
+                   owner:m_delegate userInfo:nil] autorelease]];
         loadPage();
     }
 }
@@ -102,6 +149,10 @@ DashboardView::~DashboardView()
 {
     @autoreleasepool {
         m_delegate->owner = nullptr;
+        for (NSTrackingArea *area in webView().trackingAreas) {   // which does not retain its owner
+            if (area.owner == m_delegate)
+                [webView() removeTrackingArea:area];
+        }
         retireView(webView());   // before the delegate goes, which the view does not retain
         [m_delegate release];
     }
@@ -279,6 +330,7 @@ void DashboardView::flush()
     if (json != m_told) {
         m_told = json;
         m_ids.clear();
+        m_orchestrators.clear();
         m_sessionIds.clear();
         m_tabIds.clear();
         const QVariantList nodes = m_model.value(QStringLiteral("nodes")).toList();
@@ -288,6 +340,9 @@ void DashboardView::flush()
             m_ids.insert(id);
             if (node.value(QStringLiteral("session")).toBool())
                 m_sessionIds.insert(id);
+            const auto orchestrator = node.constFind(QStringLiteral("orchestrator"));
+            if (orchestrator != node.constEnd())
+                m_orchestrators.insert(id, {orchestrator->toBool(), node.value(QStringLiteral("rules")).toString()});
         }
         const QVariantList tabs = m_model.value(QStringLiteral("tabs")).toList();
         for (const QVariant &v : tabs)
@@ -311,6 +366,31 @@ void DashboardView::send(const QByteArray &json)
     }
 }
 
+// WebKit tells a page of the pointer only while its window has the keyboard,
+// which the Dashboard's window on a pane may have: the page is told here then.
+void DashboardView::nativePointer(NSEvent *event)
+{
+    @autoreleasepool {
+        WKWebView *view = webView();
+        NSWindow *window = view.window;
+        bool over = event && m_ready && m_shown && !window.keyWindow;
+        // Not through a window of the Dashboard's over it.
+        for (NSWindow *child in over ? window.childWindows : @[])
+            over = over && !(child.visible && NSPointInRect([window convertPointToScreen:event.locationInWindow], child.frame));
+        if (!over && !m_pointerTold)
+            return;
+        m_pointerTold = over;
+        QJsonValue at;
+        if (over) {
+            const NSPoint p = [view convertPoint:event.locationInWindow fromView:nil];
+            at = QJsonObject{{QStringLiteral("x"), p.x}, {QStringLiteral("y"), view.flipped ? p.y : view.bounds.size.height - p.y}};
+        } else if (event && window.keyWindow) {
+            return;   // WebKit's to tell again
+        }
+        send(QJsonDocument(QJsonObject{{QStringLiteral("pointer"), at}}).toJson(QJsonDocument::Compact));
+    }
+}
+
 void DashboardView::nativeAsked(WKScriptMessage *message)
 {
     if (message.webView != webView() || !message.frameInfo.isMainFrame
@@ -329,6 +409,12 @@ void DashboardView::nativeAsked(WKScriptMessage *message)
         if (!m_ids.contains(id))
             return;
         request.insert(QStringLiteral("id"), id);
+    } else if (what == QLatin1String("chat")) {
+        if (!m_ids.contains(id))
+            return;
+        request.insert(QStringLiteral("id"), id);
+        for (const char *place : {"x", "y", "w", "h", "right"})
+            request.insert(QLatin1String(place), page.value(QLatin1String(place)).toDouble());
     } else if (what == QLatin1String("send")) {
         // What a person types in the prompt box: a line or a few, as long as a
         // prompt goes.
@@ -338,8 +424,12 @@ void DashboardView::nativeAsked(WKScriptMessage *message)
             return;
         request.insert(QStringLiteral("id"), id);
         request.insert(QStringLiteral("text"), text);
+        request.insert(QStringLiteral("ai"), page.value(QStringLiteral("ai")).toBool());
+    } else if (what == QLatin1String("finder")) {
+        request.insert(QStringLiteral("path"), page.value(QStringLiteral("path")).toString());
     } else if (what == QLatin1String("menu")) {
-        showMenu(id, page.value(QStringLiteral("editable")).toBool(), page.value(QStringLiteral("selected")).toBool(),
+        showMenu(id, page.value(QStringLiteral("tab")).toString(), page.value(QStringLiteral("newTab")).toBool(),
+                 page.value(QStringLiteral("editable")).toBool(), page.value(QStringLiteral("selected")).toBool(),
                  page.value(QStringLiteral("x")).toDouble(), page.value(QStringLiteral("y")).toDouble());
         return;
     } else if (what != QLatin1String("unpick")) {
@@ -355,37 +445,98 @@ void DashboardView::nativeGo(const QString &paneId)
         emit asked({{QStringLiteral("do"), QStringLiteral("go")}, {QStringLiteral("id"), paneId}});
 }
 
+void DashboardView::nativeClosePane(const QString &paneId)
+{
+    if (m_ids.contains(paneId))
+        emit asked({{QStringLiteral("do"), QStringLiteral("close")}, {QStringLiteral("id"), paneId}});
+}
+
+void DashboardView::nativeOrchestrator(const QString &paneId, bool on, const QString *rules)
+{
+    if (!m_orchestrators.contains(paneId))
+        return;
+    QVariantMap request{{QStringLiteral("do"), QStringLiteral("orchestrator")}, {QStringLiteral("id"), paneId},
+                        {QStringLiteral("on"), on}};
+    if (rules)
+        request.insert(QStringLiteral("rules"), *rules);
+    emit asked(request);
+}
+
+void DashboardView::nativeNewPane(const QString &tabId)
+{
+    if (m_tabIds.contains(tabId))
+        emit asked({{QStringLiteral("do"), QStringLiteral("newPane")}, {QStringLiteral("tab"), tabId}});
+}
+
+void DashboardView::nativeNewTab()
+{
+    emit asked({{QStringLiteral("do"), QStringLiteral("newTab")}});
+}
+
 // The app's menu where the page had a right click or a Control-click, at (x, y)
 // in its CSS pixels: the page keeps WebKit's own from showing (dashboard.js),
 // whose Reload, AutoFill and the rest are of no use here. Go to This Pane over
-// one of the model's cards, as the details' button; Copy over text picked, and
-// in the prompt box Cut, Copy and Paste, sent to the view as its Edit menu
-// sends them. None of them: no menu.
-void DashboardView::showMenu(const QString &paneId, bool editable, bool selected, qreal x, qreal y)
+// one of the model's cards, as the details' button, and Orchestrator, ticked
+// while its pane is its tab's, when it can be, with its sets of rules when
+// there are more than one, and Close Pane…, which asks first; New Pane over the
+// background of one of its tabs, New Tab over that of all of them; Copy over
+// text picked, and in the prompt box Cut, Copy and Paste, sent to the view as
+// the Edit menu sends them. None of them: no menu.
+void DashboardView::showMenu(const QString &paneId, const QString &tabId, bool newTab, bool editable, bool selected, qreal x, qreal y)
 {
     @autoreleasepool {
         WKWebView *view = webView();
         NSMenu *menu = [[[NSMenu alloc] initWithTitle:@""] autorelease];
         menu.autoenablesItems = NO;
-        const auto add = [menu](const char *title, SEL action, NSObject *target, bool enabled) {
+        const auto add = [menu](const char *title, SEL action, NSObject *target) {
             NSMenuItem *item = [menu addItemWithTitle:QCoreApplication::translate("DashboardView", title).toNSString()
                                                action:action keyEquivalent:@""];
             item.target = target;
-            item.enabled = enabled;
             return item;
         };
         if (m_ids.contains(paneId))
-            add(QT_TRANSLATE_NOOP("DashboardView", "Go to This Pane"), @selector(goToPane:), m_delegate, true)
+            add(QT_TRANSLATE_NOOP("DashboardView", "Go to This Pane"), @selector(goToPane:), m_delegate)
                 .representedObject = paneId.toNSString();
-        if (editable || selected) {
+        if (m_orchestrators.contains(paneId)) {
+            NSMenuItem *item = add(QT_TRANSLATE_NOOP("DashboardView", "Orchestrator"), @selector(toggleOrchestrator:), m_delegate);
+            item.representedObject = paneId.toNSString();
+            const Role role = m_orchestrators.value(paneId);
+            item.state = role.on ? NSControlStateValueOn : NSControlStateValueOff;
+            // The sets of rules, as menus/OrchestratorRulesMenu.qml has them.
+            if (m_ruleSets.size() > 1) {
+                NSMenu *sets = [[[NSMenu alloc] initWithTitle:@""] autorelease];
+                sets.autoenablesItems = NO;
+                for (const QVariant &v : std::as_const(m_ruleSets)) {
+                    const QVariantMap set = v.toMap();
+                    const QString id = set.value(QStringLiteral("id")).toString();
+                    NSMenuItem *pick = [sets addItemWithTitle:set.value(QStringLiteral("name")).toString().toNSString()
+                                                       action:@selector(pickRules:) keyEquivalent:@""];
+                    pick.target = m_delegate;
+                    pick.representedObject = @[paneId.toNSString(), id.toNSString()];
+                    pick.state = role.on && role.rules == id ? NSControlStateValueOn : NSControlStateValueOff;
+                }
+                add(QT_TRANSLATE_NOOP("DashboardView", "Orchestrator Rules"), nil, nil).submenu = sets;
+            }
+        }
+        if (m_ids.contains(paneId)) {
+            [menu addItem:[NSMenuItem separatorItem]];
+            add(QT_TRANSLATE_NOOP("DashboardView", "Close Pane…"), @selector(closePane:), m_delegate)
+                .representedObject = paneId.toNSString();
+        }
+        if (m_tabIds.contains(tabId))
+            add(QT_TRANSLATE_NOOP("DashboardView", "New Pane"), @selector(newPane:), m_delegate)
+                .representedObject = tabId.toNSString();
+        else if (newTab)
+            add(QT_TRANSLATE_NOOP("DashboardView", "New Tab"), @selector(newTab:), m_delegate);
+        if (editable) {
+            add(QT_TRANSLATE_NOOP("DashboardView", "Cut"), @selector(cut:), view).enabled = selected;
+            add(QT_TRANSLATE_NOOP("DashboardView", "Copy"), @selector(copy:), view).enabled = selected;
+            add(QT_TRANSLATE_NOOP("DashboardView", "Paste"), @selector(paste:), view).enabled =
+                [NSPasteboard.generalPasteboard canReadObjectForClasses:@[NSString.class] options:nil];
+        } else if (selected) {
             if (menu.numberOfItems)
                 [menu addItem:[NSMenuItem separatorItem]];
-            if (editable)
-                add(QT_TRANSLATE_NOOP("DashboardView", "Cut"), @selector(cut:), view, selected);
-            add(QT_TRANSLATE_NOOP("DashboardView", "Copy"), @selector(copy:), view, selected);
-            if (editable)
-                add(QT_TRANSLATE_NOOP("DashboardView", "Paste"), @selector(paste:), view,
-                    [NSPasteboard.generalPasteboard canReadObjectForClasses:@[NSString.class] options:nil]);
+            add(QT_TRANSLATE_NOOP("DashboardView", "Copy"), @selector(copy:), view);
         }
         if (!menu.numberOfItems || !view.window)
             return;

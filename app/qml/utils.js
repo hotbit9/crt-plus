@@ -94,12 +94,12 @@ function smoothstep(min, max, value) {
     return x * x * (3 - 2 * x);
 }
 
-// A colour's luma (ITU-R BT.601), from 0 for black to 1 for white.
+// A color's luma (ITU-R BT.601), from 0 for black to 1 for white.
 function luma(c) {
     return c.r * 0.299 + c.g * 0.587 + c.b * 0.114;
 }
 
-// Whether a colour is a dark one, by its luma: light text and glyphs go on it.
+// Whether a color is a dark one, by its luma: light text and glyphs go on it.
 function isDark(c) {
     return luma(c) < 0.5;
 }
@@ -139,6 +139,11 @@ var expandStepBoth = expandStepOption | expandStepCommand;
 // How faint a control is drawn while it can do nothing: a browser pane's
 // toolbar button, a pane's expand glyph (SplitPane).
 var disabledOpacity = 0.3;
+
+// How much a glyph of a pane's header grows while the pointer is over it: a
+// small one, and one in a toolbar button's round spot, which it stays inside.
+var headerGlyphHoverScale = 1.45;
+var toolbarGlyphHoverScale = 1.25;
 
 // A browser pane's page zoom in percent, as Zoom In and Zoom Out step it:
 // Safari's steps (SplitPane's browserComponent zoomBy). From a zoom between
@@ -189,9 +194,9 @@ function screenRadiusSetting(pixels) {
     return clamp((pixels - least) / (screenRadiusFromSetting(1) - least), 0, 1);
 }
 
-// The frame's colour as TerminalFrame draws it: the frame colour itself when
-// solid, otherwise mostly the screen's text and background colours,
-// darkened, with a little of the frame colour, more of it with Ambient Light.
+// The frame's color as TerminalFrame draws it: the frame color itself when
+// solid, otherwise mostly the screen's text and background colors,
+// darkened, with a little of the frame color, more of it with Ambient Light.
 function frameTint(solid, frameColor, fontColor, backgroundColor, ambientLight) {
     if (solid)
         return frameColor;
@@ -455,6 +460,23 @@ function shownUrl(url) {
     return String(url || "").replace(/^https:\/\/(www\.)?/i, "").replace(/^([^\/?#]+)\/$/, "$1");
 }
 
+/* The app's help (help.html), as nativewebview.mm serves it: its address,
+ * which the #fragment of a section or topic may follow. A browser pane shows
+ * it; no web page can go to it (nativewebview.h).
+ */
+var helpUrl = "crtplus://help/";
+function isHelpUrl(url) {
+    return String(url || "").replace(/#.*$/, "") === helpUrl;
+}
+
+/* The page at `url` as a pane's address field, its card in the tab sidebar and
+ * the Dashboard's name it: the bookmarks manager (`bookmarks`) and the help by
+ * their names, any other by its address (shownUrl).
+ */
+function pageLabel(url, bookmarks) {
+    return bookmarks ? qsTr("Bookmarks") : isHelpUrl(url) ? qsTr("CRT Plus Help") : shownUrl(url);
+}
+
 /* The port `url` names, 0 when it names none. */
 function urlPort(url) {
     var m = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@\/?#]*@)?(?:\[[^\]\/?#]*\]|[^:\/?#]*):(\d+)/i.exec(String(url || ""));
@@ -496,6 +518,10 @@ function pickSimulatorDevice(devices, lastUdid) {
         if (list[i].handheld && list[i].os === newest) return list[i].udid;
     return "";
 }
+
+/* The width of a screen of `size` to its height, 0 before it is known.
+ */
+function shapeOf(size) { return size.height > 0 ? size.width / size.height : 0; }
 
 /* The Android virtual device a pane made with none shows, from `devices`
  * (AndroidEmulators.devices): `last`, the one shown last, while it is there;

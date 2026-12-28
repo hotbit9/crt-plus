@@ -3,7 +3,7 @@
 // https://github.com/hotbit9
 //
 // The tooltips of the glyphs of a pane's header, the pointer resting on one:
-// the repository's address, the expand glyphs', Chat View's, the pins', the
+// the repository's address, the expand glyphs', Chat View's, the pins', the note's, the
 // handover's and a remote client's. Each opens by its glyph, under it, within
 // 20 pixels of it and in the window: not in the middle of the header, which
 // in a wide pane is far from a glyph at its end, nor over the tab strip. So
@@ -41,11 +41,11 @@ DashboardDriver {
         one("whole", function(i) { return i.symbol === "arrow.up.left.and.arrow.down.right" || i.symbol === "arrow.down.right.and.arrow.up.left" })
         one("chat", function(i) { return i.objectName === "paneRepliesGlyph" })
         one("pins", function(i) { return i.objectName === "panePins" })
-        one("handover", function(i) { return typeof i.source === "object" && String(i.source).indexOf("sparkles") >= 0 })
+        one("handover", function(i) { return i.symbol === "sparkles" })
         one("remote", function(i) { return i.symbol === "binoculars.fill" })
+        one("note", function(i) { return i.objectName === "paneNoteGlyph" })
         return out
     }
-    function windowRoot() { var r = a.contentItem; while (r.parent) r = r.parent; return r }
     /// The tooltips open: Qt's popup items shown in the window's overlay.
     function tips() {
         return all(windowRoot(), function(i) { return String(i).indexOf("QQuickPopupItem") === 0 && i.visible && i.opacity > 0.9 }, false)
@@ -86,6 +86,7 @@ DashboardDriver {
                 check(dx <= 20 && dy <= 20, name + where + ": its tip by it, " + Math.round(dx) + " px across, " + Math.round(dy) + " px down")
                 check(tip.y >= g.y + g.h - 1, name + where + ": under it")
                 check(tip.x >= 0 && tip.y >= 0 && tip.x + tip.w <= a.width && tip.y + tip.h <= a.height, name + where + ": in the window")
+                same(all(open[0], function(i) { return i instanceof Text && i.visible && i.text !== "" }, false).filter(function(i) { return String(i.color) !== "#ffffff" }).length, 0, name + where + ": its words white")
                 tested.push(name + where)
                 // Drawn before the pointer leaves: a grab is drawn with the
                 // next frame.
@@ -104,7 +105,7 @@ DashboardDriver {
         var path = pictures + "/headtips-" + name + ".png"
         windowRoot().grabToImage(function(result) { say((result.saveToFile(path) ? "      drawn: " : "FAIL  not drawn: ") + path) })
     }
-    readonly property var everyGlyph: ["repo", "wide", "tall", "whole", "chat", "pins", "handover", "remote"]
+    readonly property var everyGlyph: ["repo", "wide", "tall", "whole", "chat", "pins", "handover", "remote", "note"]
 
     steps: [
         function() { a = app.windows[0]; a.width = 1500; a.height = 900; probe.activate(a); until(function() { return ready(a, 0) }, "the first shell") },
@@ -131,7 +132,7 @@ DashboardDriver {
         },
         function() {
             var shown = Object.keys(glyphs(rightPane))
-            same(shown.join(" "), "repo whole chat pins handover remote", "the right pane's glyphs shown")
+            same(shown.join(" "), "repo whole chat pins handover remote note", "the right pane's glyphs shown")
             rightTerminal = rightPane.terminal
             moveOff(leftPane)
             pause(300)

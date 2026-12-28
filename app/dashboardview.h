@@ -12,6 +12,7 @@
 #include <QVariantMap>
 
 Q_FORWARD_DECLARE_OBJC_CLASS(CRTDashboardDelegate);
+Q_FORWARD_DECLARE_OBJC_CLASS(NSEvent);
 Q_FORWARD_DECLARE_OBJC_CLASS(WKNavigationAction);
 Q_FORWARD_DECLARE_OBJC_CLASS(WKScriptMessage);
 
@@ -26,9 +27,9 @@ Q_FORWARD_DECLARE_OBJC_CLASS(WKScriptMessage);
 /// text, which it puts in the page as text alone: the names, titles, prompts
 /// and answers in it come from AI tools, terminals and pages.
 ///
-/// The page asks for a few things (asked), each checked here against the model
-/// it was last given: another view, the details of a pane, to go to a pane, and
-/// to send a line to a terminal pane of it.
+/// The page asks for a few things (asked), those about a pane or a tab checked
+/// here against the model it was last given: another view, the details of a
+/// pane, to go to a pane, and the window on one.
 class DashboardView : public NativeWebView
 {
     Q_OBJECT
@@ -36,6 +37,9 @@ class DashboardView : public NativeWebView
     /// it. The page is told once an event loop turn at most, and only when it
     /// has changed.
     Q_PROPERTY(QVariantMap model READ model WRITE setModel NOTIFY modelChanged)
+    /// The sets of rules an Orchestrator can have, { id, name } each, for the
+    /// menu of a card: ApplicationSettings.orchestratorRuleSets.
+    Q_PROPERTY(QVariantList ruleSets MEMBER m_ruleSets NOTIFY ruleSetsChanged)
     /// Whether the page is in front of the person: in a window that is neither
     /// hidden, minimized nor covered. While it is not, the app tells it nothing
     /// new and it moves nothing.
@@ -70,11 +74,24 @@ public:
     void nativePageLoaded();
     void nativePageGone();
     void nativeAsked(WKScriptMessage *message);
-    // The person chose Go to This Pane in the page's menu (showMenu).
+    // The person chose Go to This Pane, Orchestrator, now `on`, with the set of
+    // rules `rules` when one was picked, Close Pane…, New Pane in the tab
+    // `tabId`, or New Tab, in the page's menu (showMenu).
     void nativeGo(const QString &paneId);
+    void nativeOrchestrator(const QString &paneId, bool on, const QString *rules = nullptr);
+    void nativeClosePane(const QString &paneId);
+    void nativeNewPane(const QString &tabId);
+    void nativeNewTab();
+    // The pointer moved over the page, or left it (null).
+    void nativePointer(NSEvent *event);
+    /// A card is picked by one click while the Dashboard's window on a pane has
+    /// the keyboard. Its press not taken, WebKit makes a click of the release
+    /// with the press before it, on what holds both: the background's.
+    bool takesFirstClick() const override { return true; }
 
 signals:
     void modelChanged();
+    void ruleSetsChanged();
     void shownChanged();
     void readyChanged();
     /// The page is there, its script run: at first, and each time it is
@@ -84,8 +101,17 @@ signals:
     /// The page asks for something, checked against the model: { do: "view",
     /// view } with a tab's id or "all"; { do: "pick", id } and { do: "unpick" }
     /// as it opens and closes a pane's details; { do: "go", id } to go to that
-    /// pane, also as its menu's Go to This Pane is chosen; { do: "send", id,
-    /// text } for a terminal pane, once the person sent the line.
+    /// pane, also as its menu's Go to This Pane is chosen; { do: "chat", id, x,
+    /// y, w, h, right } to open the Dashboard's window on a pane beside its card,
+    /// there in the page, whose free part ends at `right`; { do: "send", id,
+    /// text, ai } for a terminal pane, once the person sent the line, `ai` when
+    /// it is a prompt for the AI tool there; and, from the menu
+    /// alone, { do: "orchestrator", id, on } to make that pane its tab's
+    /// Orchestrator, or no longer, with `rules`, the id of one of `ruleSets`,
+    /// when that was picked, { do: "close", id } to close that pane once the
+    /// person has confirmed it, { do: "newPane", tab } for a pane in that
+    /// tab, { do: "newTab" }, and { do: "finder", path } to show in Finder the
+    /// file an AI tool uses, its card double-clicked.
     void asked(const QVariantMap &request);
 
 protected:
@@ -100,17 +126,22 @@ private:
     void tellSoon();
     void flush();
     void send(const QByteArray &json);
-    void showMenu(const QString &paneId, bool editable, bool selected, qreal x, qreal y);
+    void showMenu(const QString &paneId, const QString &tabId, bool newTab, bool editable, bool selected, qreal x, qreal y);
 
     CRTDashboardDelegate *m_delegate = nullptr;
     QVariantMap m_model;
+    QVariantList m_ruleSets;
     // Messages for the page, the oldest first, sent after the model.
     QVariantList m_queue;
-    // The model the page was last given, the ids in it: of panes, of the ones
-    // that run a session, and of tabs.
+    // The model the page was last given, the ids in it: of panes and of tabs.
     QByteArray m_told;
     QSet<QString> m_ids;
+    // Of the panes that run a session, which a line may be sent to.
     QSet<QString> m_sessionIds;
+    // Of the panes that are, or can be made, their tab's Orchestrator: whether
+    // each is, and the id of its set of rules.
+    struct Role { bool on; QString rules; };
+    QHash<QString, Role> m_orchestrators;
     QSet<QString> m_tabIds;
     bool m_shown = false;
     // What the page was last told of `shown`: -1 for nothing yet.
@@ -123,6 +154,8 @@ private:
     bool m_gone = false;
     bool m_reloaded = false;
     bool m_tellPending = false;
+    // Whether the page was told where the pointer is (nativePointer).
+    bool m_pointerTold = false;
 };
 
 #endif // DASHBOARDVIEW_H

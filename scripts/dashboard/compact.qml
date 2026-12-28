@@ -17,14 +17,12 @@ import QtQuick
 DashboardDriver {
     id: t
     readonly property string aiId: "99999999-aaaa-4bbb-8ccc-cccccccccccc"
-    readonly property string done: "Compacted (ctrl+o to see full summary)"
+    readonly property string doneText: "Compacted (ctrl+o to see full summary)"
     readonly property string second: "/compact keep the tests"
     property var ai: null
-    property var view: null
     property real sentAt: 0
     readonly property string pictures: probe.env("PICTURES")
 
-    function named(v, name) { return all(v, function(i) { return i.objectName === name }, true)[0] || null }
     /// What the view draws, top to bottom: "you: <prompt>", "ai: <answer>",
     /// "command: <line> → <what it wrote back>", "now".
     function drawn() {
@@ -53,7 +51,6 @@ DashboardDriver {
         ai.terminal.repliesOnly = true
         until(function() { view = ai.terminal.repliesView; return !!view && view.opacity === 1 && view._loaded }, "the view on again, read")
     }
-    function windowRoot() { var r = a.contentItem; while (r.parent) r = r.parent; return r }
     function picture(name) {
         if (pictures === "") return
         var path = pictures + "/compact-" + name + ".png"
@@ -89,7 +86,7 @@ DashboardDriver {
         },
         function() {
             same(nowText(), "Now: Compacting…", "Now: compacting")
-            check(Math.abs(view._nowFrom - sentAt) < 1000, "its clock from the send: " + Math.round(view._nowFrom - sentAt) + " ms")
+            check(Math.abs(view._nowFrom - sentAt - 1000) < 500, "its clock from its showing, a second after the send: " + Math.round(view._nowFrom - sentAt) + " ms")
             pause(2500)
         },
         function() {
@@ -115,7 +112,7 @@ DashboardDriver {
             same(nowText(), "Now: Compacting…", "32 s on: Now compacting")
             check(transcript().indexOf("compact_boundary") < 0, "nothing written yet")
             patience = 20000
-            until(function() { return last(1) === "command: /compact → " + done }, "done: its command's card and what it wrote back")
+            until(function() { return last(1) === "command: /compact → " + doneText }, "done: its command's card and what it wrote back")
         },
         function() {
             picture("done")
@@ -124,7 +121,7 @@ DashboardDriver {
         },
         function() {
             var list = drawn()
-            same(times(list, "command: /compact → " + done), 1, "its command's card once")
+            same(times(list, "command: /compact → " + doneText), 1, "its command's card once")
             same(times(list, "you: /compact"), 0, "the person's card gone in its place")
             same(view.sentPrompts.count, 0, "nothing on its way")
             check(list.indexOf("now") < 0 && !view.nowShown, "Now gone")
@@ -145,13 +142,28 @@ DashboardDriver {
         function() { pause(1000) },
         function() {
             var list = drawn()
-            same(times(list, "command: " + second + " → " + done), 1, "on again: its command's card once")
+            same(times(list, "command: " + second + " → " + doneText), 1, "on again: its command's card once")
             same(times(list, "you: " + second), 0, "on again: no card of the person's for it")
-            same(times(list, "command: /compact → " + done), 1, "on again: the first's once")
+            same(times(list, "command: /compact → " + doneText), 1, "on again: the first's once")
             same(view.sentPrompts.count, 0, "on again: nothing on its way")
             check(list.indexOf("now") < 0, "on again: no Now")
             noSummary(", on again")
             same(ai.terminal.repliesSent, null, "nothing kept by the pane")
-        }
+            // ---- one it does by itself, with no command
+            probe.run("printf '%s\\n' '" + JSON.stringify({ type: "system", subtype: "compact_boundary", timestamp: new Date().toISOString(),
+                       content: "Conversation compacted", compactMetadata: { trigger: "auto", preTokens: 267500, postTokens: 45179 } })
+                      + "' >> ~/.claude/projects/-standin/" + aiId + ".jsonl")
+            ai.terminal.repliesOnly = false
+            until(function() { return !ai.terminal.repliesView }, "the view off")
+        },
+        function() { shownAgain() },
+        function() { pause(1000) },
+        function() {
+            same(last(1), "command: Compacted by itself → From 268k to 45k tokens. Details from earlier may be lost.", "one of its own: told last")
+            var card = all(view, function(i) { return i.objectName === "repliesCommand" && i.visible && !i.typed }, true)[0]
+            same(card.x, 0, "at the tool's side")
+            picture("own")
+        },
+        function() { pause(300) }
     ]
 }

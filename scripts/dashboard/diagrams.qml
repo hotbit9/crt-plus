@@ -7,13 +7,12 @@
 // and an xychart, each a picture in the card's colors on the block's panel, as
 // wide as the diagram is, the raw block gone; its language and Copy over it as
 // a code block's, Copy giving the picture shown, its menu Copy Image and Copy
-// Code. In a profile or look of one phosphor, Default and Color left of Copy,
-// Default chosen first; Color shows the diagram as a pane of Cupertino Color
-// does, Copy then giving that, and is kept as profiles change and as the view
+// Code. In a profile or look of one phosphor, Color left of Copy, off at
+// first; on, it shows the diagram as a pane of Cupertino Color does, Copy then giving that, and is kept as profiles change and as the view
 // is made again; a profile of colors has Copy alone. A block mermaid cannot
 // read stays the raw block, its Copy the code's, as does one over 20,000
 // characters, which is never drawn. What is over a diagram is measured as it
-// is laid out, Default and Color too, for one narrower than that, and all of
+// is laid out, Color too, for one narrower than that, and all of
 // it is within the panel, its language whole. A diagram's image node, from a
 // server on this Mac, is drawn without its image, nothing loaded from the
 // server, which a load from the harness reaches. A look
@@ -40,7 +39,6 @@ DashboardDriver {
     readonly property string otherId: "d1a6d1a6-5555-4666-8777-888888888888"
     readonly property string pictures: probe.env("PICTURES")
     property var ai: null
-    property var view: null
     property var b: null
     property real since: 0
     property real drawnAt: 0
@@ -204,11 +202,6 @@ DashboardDriver {
     function revisionNow() { return typeof diagrams === "undefined" ? -1 : diagrams.revision }
     /// The renderer's WebContent process; 0 for none.
     function process() { return typeof probe.diagramProcess === "function" ? probe.diagramProcess() : 0 }
-    function laidOut(item) {
-        for (var i = item; i && i !== view.feed; i = i.parent)
-            if (i.forceLayout !== undefined) i.forceLayout()
-        return item
-    }
     function bringIn(bb) {
         view.following = false
         // Laid out before the feed's height is read, which then has the cards
@@ -222,14 +215,11 @@ DashboardDriver {
     }
     readonly property var looks: ["crtPlus", "profileColors", "profileFont"]
     function pickLook(look) { a.paneActions.repliesLookActions[looks.indexOf(look)].trigger() }
-    function windowRoot() { var r = a.contentItem; while (r.parent) r = r.parent; return r }
     function picture(name) {
         if (pictures === "") return
         var path = pictures + "/diagrams-" + name + ".png"
         windowRoot().grabToImage(function(result) { say((result.saveToFile(path) ? "      drawn: " : "FAIL  not drawn: ") + path) })
     }
-    function rgb(c) { return [Math.round(c.r * 255), Math.round(c.g * 255), Math.round(c.b * 255)] }
-    function apart(x, y) { return Math.max(Math.abs(x[0] - y[0]), Math.abs(x[1] - y[1]), Math.abs(x[2] - y[2])) }
     /// Of `item`'s pixels as drawn: how many are near `color`, and its top
     /// left one.
     function inkIn(item, color) {
@@ -245,12 +235,6 @@ DashboardDriver {
         for (var i = 0; i < part.resources.length; i++)
             if (part.resources[i].objectName === "repliesCodeTones") return part.resources[i]
         return null
-    }
-    function loadProfile(name) {
-        var list = app.appSettings.profilesList
-        for (var i = 0; i < list.count; i++)
-            if (list.get(i).text === name) { tabsOf(a).loadProfileForCurrentTab(list.get(i).obj_string); return true }
-        return check(false, "a built-in profile " + name)
     }
     function contrastOf(x, y) {
         function lum(c) {
@@ -376,37 +360,37 @@ DashboardDriver {
         if (choose) probe.clickInView(a, p.x, p.y, true, 0, 1)
         else probe.contextClickInView(a, p.x, p.y, false)
     }
-    /// The Default, Color and Copy over the diagram of `text`.
+    /// The Color and Copy over the diagram of `text`.
     function headOf(text) {
         var d = diagramOf(text)
-        return { def: named(d, "repliesDiagramDefault"), color: named(d, "repliesDiagramColor"), copy: named(d, "repliesDiagramCopy") }
+        return { color: named(d, "repliesDiagramColor"), copy: named(d, "repliesDiagramCopy") }
     }
     function shownIn(item) { return !!item && item.visible && item.width > 0 }
     /// What is over the diagram of `text` all within its panel's edge, its
-    /// language whole and left of Default (or of Copy).
+    /// language whole and left of Color (or of Copy).
     function headFits(text, at) {
         var d = diagramOf(text), h = headOf(text), lang = named(d, "repliesDiagramLabel")
         if (!d || !lang || !h.copy) { check(false, at + ": its head"); return }
-        var first = shownIn(h.def) ? h.def : h.copy
+        var first = shownIn(h.color) ? h.color : h.copy
         var langEnd = lang.mapToItem(d, lang.implicitWidth, 0).x, firstAt = first.mapToItem(d, 0, 0).x
         var copyEnd = h.copy.mapToItem(d, h.copy.width, 0).x
         check(lang.width >= lang.implicitWidth && langEnd <= firstAt && copyEnd <= d.width - d.border.width,
               at + ": its language whole (" + Math.round(lang.width) + " of " + Math.round(lang.implicitWidth) + "), ending at "
               + Math.round(langEnd) + " before " + Math.round(firstAt) + ", Copy ending at " + Math.round(copyEnd) + " within "
               + Math.round(d.width - d.border.width))
-        // What the view measures the head to take (RepliesView._diagramHeadWidth),
+        // What the view measures the head to take (RepliesView._partHeadWidth),
         // for a diagram narrower than it: all of it as laid out, "Copied" shown.
         var copied = named(d, "repliesDiagramCopied")
         var needs = lang.mapToItem(d, 0, 0).x + lang.implicitWidth + view._codeLabelGap + copied.implicitWidth
                     + view._codeCopiedGap + (copyEnd - firstAt) + d.border.width
-        var measured = typeof view._diagramHeadWidth === "function" ? view._diagramHeadWidth("mermaid") : -1
+        var measured = typeof view._partHeadWidth === "function" ? view._partHeadWidth("mermaid") : -1
         check(Math.abs(measured - needs) <= 1, at + ": its head measured as it is laid out: " + Math.round(measured) + " / " + Math.round(needs))
     }
-    /// Default and Color there, `color` the one chosen.
+    /// Color there, on where `color`.
     function toggleAs(text, color, at) {
         var h = headOf(text)
-        check(shownIn(h.def) && shownIn(h.color), at + ": Default and Color over it")
-        check(!!h.def && !!h.color && h.def.on === !color && h.color.on === color, at + ": " + (color ? "Color" : "Default") + " chosen")
+        check(shownIn(h.color), at + ": Color over it")
+        check(!!h.color && h.color.on === color, at + ": Color " + (color ? "on" : "off"))
     }
     /// The clipboard's PNG: each of `pie`'s slices where it is in the
     /// picture shown, `pie.panel` round it.
@@ -449,6 +433,8 @@ DashboardDriver {
         function() { a = app.windows[0]; a.width = 1500; a.height = 900; probe.activate(a); until(function() { return ready(a, 0) }, "the first shell") },
         function() {
             ai = leaves(a, 0)[0]
+            // Its colors drawn as they are (chateffects has them with effects).
+            ai.paneProfileSettings.loadFromString(noEffects(ai.paneProfileSettings.composeProfileString()))
             type(ai, "ARGV0=claude zsh -f '" + probe.env("MOVETAB_HERE") + "/ai-standin.zsh' " + aiId + " 60000 0\n")
             until(function() { return ai.terminal.aiRunning && ai.terminal.aiSession && ai.terminal.aiSession.sessionId === aiId }, "an AI tool, its session found")
         },
@@ -646,7 +632,7 @@ DashboardDriver {
             colorSources = sourcesNow()
             // ---- Copy, alone over it: the picture as shown, to the clipboard
             var h = headOf(langText)
-            check(!shownIn(h.def) && !shownIn(h.color), "a profile of colors: no Default nor Color")
+            check(!shownIn(h.color), "a profile of colors: no Color")
             headFits(tinyText, "a profile of colors, the smallest flowchart")
             check(shownIn(h.copy) && h.copy.enabled, "its Copy")
             if (!h.copy) return
@@ -687,7 +673,7 @@ DashboardDriver {
         },
         function() {
             var items = probe.menuShown()
-            same(items.slice(0, 4).join("|"), "Copy Image|Copy Code|-|Copy", "the diagram's items first: " + items.join("|"))
+            same(items.slice(0, 4).join("|"), "Copy Image|Copy Code|-|Copy Message", "the diagram's items first: " + items.join("|"))
             check(probe.chooseInMenu("Copy Image"), "Copy Image chosen")
             until(function() { return probe.clipboardPicture("public.png").width > 0 }, "the picture on the clipboard from the menu")
         },
@@ -715,7 +701,7 @@ DashboardDriver {
             same(items.indexOf("Copy Image"), -1, "no Copy Image off the diagram: " + items.join("|"))
             same(items[0], "Copy", "the card's own")
             // ---- one mermaid cannot read: its block as code, its Copy the
-            // code's, no Default nor Color
+            // code's, no Color
             bringIn(bubbleOf(badText))
             pause(300)
         },
@@ -777,27 +763,27 @@ DashboardDriver {
             pause(400)
         },
         function() {
-            // ---- one phosphor: Default and Color, then Copy
+            // ---- one phosphor: Color, then Copy
             var h = headOf(langText)
             toggleAs(langText, false, "one phosphor")
             toggleAs(tinyText, false, "one phosphor, the smallest flowchart")
             headFits(tinyText, "one phosphor, the smallest flowchart")
-            if (!h.def || !h.color || !h.copy) return
-            same(h.def.tip + "|" + h.color.tip + "|" + h.copy.tip, "Default|Color|Copy", "their words")
-            var x = [h.def, h.color, h.copy].map(function(i) { return i.mapToItem(null, 0, 0) })
-            check(x[0].x + h.def.width <= x[1].x + 1 && x[1].x + h.color.width < x[2].x && x[0].y === x[1].y && x[1].y === x[2].y,
-                  "left to right: Default, Color, Copy: " + x.map(function(p) { return Math.round(p.x) + "," + Math.round(p.y) }).join(" "))
+            if (!h.color || !h.copy) return
+            same(h.color.tip + "|" + h.copy.tip, "Color|Copy", "their words")
+            var x = [h.color, h.copy].map(function(i) { return i.mapToItem(null, 0, 0) })
+            check(x[0].x + h.color.width < x[1].x && x[0].y === x[1].y,
+                  "left to right: Color, Copy: " + x.map(function(p) { return Math.round(p.x) + "," + Math.round(p.y) }).join(" "))
             picture("toggle-default")
             monoChosen = slicesOf(langText)
             monoPicture = String(pictureOf(langText).source)
-            check(sameSlices(monoChosen, monoPie), "Default: the pane's tones")
+            check(sameSlices(monoChosen, monoPie), "Color off: the pane's tones")
             probe.clearClipboard()
             clickMiddle(h.copy)
-            until(function() { return probe.clipboardPicture("public.png").width > 0 }, "Default: Copy")
+            until(function() { return probe.clipboardPicture("public.png").width > 0 }, "Color off: Copy")
         },
         function() {
-            copiedAs(monoChosen, "Default: Copy")
-            check(headOf(langText).copy.symbol === "checkmark", "Default: Copy says Copied")
+            copiedAs(monoChosen, "Color off: Copy")
+            check(headOf(langText).copy.symbol === "checkmark", "Color off: Copy says Copied")
             revision = revisionNow()
             clickMiddle(headOf(langText).color)
             t.patience = 20000
@@ -824,20 +810,20 @@ DashboardDriver {
         },
         function() {
             copiedAs(shownPie, "Color: Copy")
-            clickMiddle(headOf(langText).def)
+            clickMiddle(headOf(langText).color)
             until(function() { var p = pictureOf(langText); return !!p && String(p.source) === monoPicture && p.status === Image.Ready },
-                  "Default again: the pane's tones")
+                  "Color off again: the pane's tones")
         },
         function() {
-            toggleAs(langText, false, "Default again")
+            toggleAs(langText, false, "Color off again")
             var pie = slicesOf(langText)
-            check(sameSlices(pie, monoChosen) && apart(pie.panel, monoChosen.panel) <= 2, "Default again: as it was")
+            check(sameSlices(pie, monoChosen) && apart(pie.panel, monoChosen.panel) <= 2, "Color off again: as it was")
             probe.clearClipboard()
             clickMiddle(headOf(langText).copy)
-            until(function() { return probe.clipboardPicture("public.png").width > 0 }, "Default again: Copy")
+            until(function() { return probe.clipboardPicture("public.png").width > 0 }, "Color off again: Copy")
         },
         function() {
-            copiedAs(monoChosen, "Default again: Copy")
+            copiedAs(monoChosen, "Color off again: Copy")
             // ---- kept as profiles change
             clickMiddle(headOf(langText).color)
             until(function() { var p = pictureOf(langText); return !!p && String(p.source) === colorSources[langText] && p.status === Image.Ready },
@@ -847,13 +833,13 @@ DashboardDriver {
             loadProfile("Cupertino Color")
             t.patience = 20000
             until(function() { var h = headOf(langText)
-                               return !!h.copy && !shownIn(h.def) && !shownIn(h.color) && String(pictureOf(barLineText).source) === colorSources[barLineText] }, "Cupertino Color: Copy alone")
+                               return !!h.copy && !shownIn(h.color) && String(pictureOf(barLineText).source) === colorSources[barLineText] }, "Cupertino Color: Copy alone")
         },
         function() {
             same(String(pictureOf(langText).source), colorSources[langText], "Cupertino Color: its own")
             loadProfile("CRT Plus")
             until(function() { var h = headOf(langText); return shownIn(h.color) && String(pictureOf(barLineText).source) === monoChartPicture },
-                  "CRT Plus again: Default and Color")
+                  "CRT Plus again: Color")
         },
         function() { pause(1500) },
         function() {
@@ -875,7 +861,7 @@ DashboardDriver {
         },
         function() {
             toggleAs(langText, true, "made again: Color kept")
-            toggleAs(barLineText, false, "made again: the other Default")
+            toggleAs(barLineText, false, "made again: the other not")
             same(String(pictureOf(langText).source), colorSources[langText], "made again: in Cupertino Color's")
             // ---- a pinch over three large diagrams
             put(2700, -1, true, "Large ones")
@@ -927,6 +913,8 @@ DashboardDriver {
             until(function() { return ready(b, 0) }, "another window")
         },
         function() {
+            var other = leaves(b, 0)[0].paneProfileSettings
+            other.loadFromString(noEffects(other.composeProfileString()))
             type(leaves(b, 0)[0], "ARGV0=claude zsh -f '" + probe.env("MOVETAB_HERE") + "/ai-standin.zsh' " + otherId + " 60000 0\n")
             until(function() { var x = leaves(b, 0)[0].terminal; return x.aiRunning && x.aiSession && x.aiSession.sessionId === otherId }, "its AI tool")
         },

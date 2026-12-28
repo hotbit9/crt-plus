@@ -69,6 +69,7 @@ MenuBar {
         MenuItem { action: closeWindowAction }
     }
     Menu {
+        id: paneMenu
         title: qsTr("Pane")
         MenuItem { action: splitHorizontalAction }
         MenuItem { action: splitVerticalAction }
@@ -88,8 +89,12 @@ MenuBar {
             MenuItem { action: repliesLookOwnAction }
             MenuItem { action: repliesLookColorsAction }
             MenuItem { action: repliesLookFontAction }
+            MenuSeparator { }
+            MenuItem { action: repliesEffectsAction }
         }
         MenuItem { action: readRepliesAloudAction }
+        MenuItem { action: orchestratorAction }
+        OrchestratorRulesMenu { host: paneMenu }
         MenuItem { action: resetFrameAction }
         MenuSeparator {}
         MenuItem { action: expandPaneWideAction }
@@ -174,9 +179,13 @@ MenuBar {
                 // Read once more as a row is removed, before the row goes.
                 text: { var row = appSettings.profilesList.get(index); return row ? row.text : "" }
                 checkable: true
-                checked: index === terminalWindow.profileSettings.currentProfileIndex
+                checked: index === terminalWindow.menuProfile.currentProfileIndex
                 enabled: obj_string !== ""
                 onTriggered: {
+                    if (terminalWindow.dashboardPanel && terminalWindow.dashboardPanel.terminal) {
+                        appRoot.giveProfile(terminalWindow.dashboardPanel.leaf, index, obj_string)
+                        return
+                    }
                     terminalWindow.profileSettings.currentProfileIndex = index
                     terminalTabs.loadProfileForCurrentTab(obj_string)
                 }
@@ -185,6 +194,8 @@ MenuBar {
     }
     Menu {
         title: qsTr("Help")
+        MenuItem { action: showHelpAction }
+        MenuItem { action: showShortcutsAction }
         MenuItem {
             action: showAboutAction
         }

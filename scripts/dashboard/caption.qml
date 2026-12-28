@@ -23,11 +23,9 @@ DashboardDriver {
     id: t
     readonly property string aiId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
     property var ai: null
-    property var view: null
     property real boxBottom: 0
     property int answers: 0
 
-    function named(v, name) { return all(v, function(i) { return i.objectName === name }, true)[0] || null }
     function caption() { return named(view, "repliesCaption") }
     function shown() { var c = caption(); return !!c && c.visible }
     function work() { var w = named(view, "repliesCaptionWork"); return w && w.visible ? w.text : "" }
@@ -167,9 +165,9 @@ DashboardDriver {
             check(!shown(), "what the conversation says above the prompt: not read")
             // ---- Codex's and Claude Code's older footers
             var codex = ToolFooter.read("Codex", "› Ask Codex\n\n  2 background terminals running · /ps to view · /stop to close\n  ⏎ send   ⌃J newline   ⌃T transcript   87% context left\n")
-            same(JSON.stringify(ToolFooter.caption("Codex", codex)), '{"work":"2 background terminals","left":"87% context left"}', "Codex's")
+            same(JSON.stringify(ToolFooter.caption(codex)), '{"work":"2 background terminals","left":"87% context left"}', "Codex's")
             var older = ToolFooter.read("Claude Code", "╭" + rule + "╮\n│ > │\n╰" + rule + "╯\n  ? for shortcuts            Context left until auto-compact: 9%\n")
-            same(JSON.stringify(ToolFooter.caption("Claude Code", older)), '{"work":"","left":"9% until auto-compact"}', "Claude Code's older")
+            same(JSON.stringify(ToolFooter.caption(older)), '{"work":"","left":"9% until auto-compact"}', "Claude Code's older")
             same(ToolFooter.read("Copilot CLI", twoAgents), null, "none for a tool whose footer is not known")
         }
     ]

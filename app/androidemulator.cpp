@@ -17,6 +17,7 @@
 #include <QProcessEnvironment>
 #include <QRegularExpression>
 #include <QSet>
+#include <QSettings>
 #include <QTcpServer>
 #include <QUrl>
 #include <QtGrpc/QGrpcCallReply>
@@ -939,6 +940,10 @@ QVariantList AndroidEmulators::withState(const QStringList &names) const
         entry.insert(QStringLiteral("name"), name);
         entry.insert(QStringLiteral("running"), running.contains(name));
         entry.insert(QStringLiteral("starting"), m_boots.contains(name));
+        const QSettings config(RunningEmulator::avdFolder(name) + QLatin1String("/config.ini"), QSettings::IniFormat);
+        const qreal height = config.value(QStringLiteral("hw.lcd.height")).toInt();
+        entry.insert(QStringLiteral("shape"),
+                     height > 0 ? config.value(QStringLiteral("hw.lcd.width")).toInt() / height : 0.0);
         devices.append(entry);
     }
     return devices;

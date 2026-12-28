@@ -29,14 +29,12 @@ DashboardDriver {
     id: t
     readonly property string aiId: "99999999-aaaa-4bbb-8ccc-dddddddddddd"
     property var ai: null
-    property var view: null
     property var box: null
     property var before: null
     property var sendNowWas: null
     property real base: 0
     readonly property string pictures: probe.env("PICTURES")
 
-    function named(v, name) { return all(v, function(i) { return i.objectName === name }, true)[0] || null }
     function press(characters, bare, code, held) { probe.press(a, characters, bare, code, held) }
 
     // ---- the cards' texts, synthetic
@@ -72,11 +70,6 @@ DashboardDriver {
     function toolsOf(text) { return named(bubbleOf(text), "repliesCardTools") }
     function tool(text, name) { return named(toolsOf(text), "repliesTool" + name) }
     function sendNowOf(text) { return named(bubbleOf(text), "repliesSendNow") }
-    function laidOut(item) {
-        for (var i = item; i && i !== view.feed; i = i.parent)
-            if (i.forceLayout !== undefined) i.forceLayout()
-        return item
-    }
     /// Where `item` is drawn in the view: x, y, right, bottom.
     function rectOf(item) {
         var p = laidOut(item).mapToItem(view, 0, 0)
@@ -125,7 +118,6 @@ DashboardDriver {
         return k
     }
     function bottomOf(item) { return rectOf(item).bottom }
-    function windowRoot() { var r = a.contentItem; while (r.parent) r = r.parent; return r }
     function picture(name) {
         if (pictures === "") return
         var path = pictures + "/youselect-" + name + ".png"

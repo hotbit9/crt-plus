@@ -246,7 +246,9 @@ class AndroidEmulators : public QObject
     Q_OBJECT
     /// The AVDs found by the last refresh(), each a map: name (the AVD's
     /// name, as `emulator -list-avds` gives it), running (bool: an
-    /// emulator runs it now) and starting (bool: a boot() of it runs).
+    /// emulator runs it now), starting (bool: a boot() of it runs) and shape
+    /// (the width of its screen to its height, 0 when its config.ini does not
+    /// say).
     /// Sorted by name.
     Q_PROPERTY(QVariantList devices READ devices NOTIFY devicesChanged)
     /// Why the last refresh() found none, in a sentence; empty when it found some.

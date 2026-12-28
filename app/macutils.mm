@@ -376,6 +376,20 @@ BOOL appcastItemRequiresSessionRestart(SUAppcastItem *item)
     return NO;
 }
 
+// The build in use, as ?build= on each request for the appcast: its User-Agent
+// names only the version, which several builds may share.
+- (NSArray<NSDictionary<NSString *, NSString *> *> *)feedParametersForUpdater:(SPUUpdater *)updater
+                                                         sendingSystemProfile:(BOOL)sendingProfile
+{
+    Q_UNUSED(updater);
+    Q_UNUSED(sendingProfile);
+
+    NSString *build = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"];
+    if (build.length == 0)
+        return @[];
+    return @[@{ @"key": @"build", @"value": build, @"displayKey": @"Build", @"displayValue": build }];
+}
+
 - (void)updater:(SPUUpdater *)updater didFinishLoadingAppcast:(SUAppcast *)appcast
 {
     Q_UNUSED(updater);

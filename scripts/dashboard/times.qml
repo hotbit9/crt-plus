@@ -23,22 +23,15 @@ DashboardDriver {
     readonly property string aiId: "88888888-9999-4aaa-8bbb-eeeeeeeeeeee"
     readonly property string pictures: probe.env("PICTURES")
     property var ai: null
-    property var view: null
     property string lookWas: ""
     property var pinsWere: []
     property real sentFrom: 0
     property real sentTo: 0
 
-    function named(v, name) { return all(v, function(i) { return i.objectName === name }, true)[0] || null }
     function leftOf(i) { return i.mapToItem(view, 0, 0).x }
     function rightOf(i) { return i.mapToItem(view, i.width, 0).x }
     function topOf(i) { return i.mapToItem(view, 0, 0).y }
     function bottomOf(i) { return i.mapToItem(view, 0, i.height).y }
-    function laidOut(item) {
-        for (var i = item; i && i !== view.feed; i = i.parent)
-            if (i.forceLayout !== undefined) i.forceLayout()
-        return item
-    }
     function transcript() { return probe.run("cat ~/.claude/projects/-standin/" + aiId + ".jsonl") }
     /// The records of the transcript, read.
     function records() {

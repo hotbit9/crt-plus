@@ -34,11 +34,12 @@
 //
 // env: now() in ms; supported(); notice(sessionId, text), false when it could
 // not be sent; panes(), every simulator pane (SimulatorTools.paneOf each);
-// devices(done) as SimulatorTools' env has it; open(paneSessionId, below,
+// devices(done) as SimulatorTools' env has it; open(paneSessionId, place,
 // udid, openedBy, done(outcome, pane)) and close(item, done(outcome)) as
-// there; show(ask) and drop(askId), the person's dialog (HandoverDialog, kind
-// "share"); who(sessionId), the pane running it as { title, program, running,
-// lastOutputMs }, or null; wake(), that tick() is wanted again.
+// there; show(ask) and drop(askId, outcome), the person's dialog
+// (HandoverDialog, kind "share"); who(sessionId), the pane running it as
+// { title, program, running, lastOutputMs }, or null; wake(), that tick() is
+// wanted again.
 
 /// How long the person, then the holder, has to answer.
 var ASK_MS = 30000
@@ -222,7 +223,7 @@ function _waiterOf(d, requester) {
 }
 
 /// Put `requester` in the line for `udid` (named `name`), after consider()
-/// said "held". `options`: { pane, below } where its pane goes, as
+/// said "held". `options`: { pane, place } where its pane goes, as
 /// SIMULATOR_OPEN's; reason, its own words; byPerson with personSaid, the
 /// person told it to, quoted, and the dialog is skipped. Returns the request
 /// as statusOf lists it.
@@ -230,7 +231,7 @@ function request(sh, requester, udid, name, options) {
     var d = _device(sh, udid)
     d.name = name
     var w = { id: ++sh.count, requester: requester, udid: udid, state: "line", since: sh.env.now(),
-              pane: options.pane || requester, below: !!options.below, reason: options.reason || "",
+              pane: options.pane || requester, place: options.place || "side", reason: options.reason || "",
               byPerson: !!options.byPerson, personSaid: options.personSaid || "", holder: "", deadline: 0,
               waitUntil: 0, minutes: 0, holderReason: "", askId: "", why: "" }
     d.queue.push(w)
@@ -298,8 +299,9 @@ function _askPerson(sh, w, holder) {
     var asker = sh.env.who(w.requester) || {}
     var owner = sh.env.who(holder.openedBy) || {}
     sh.env.show({ askId: w.askId, kind: "share", secondsLeft: Math.round(ASK_MS / 1000),
-                  askerAi: _aiName(sh, w.requester), askerTitle: _plain(asker.title, 80),
-                  holderAi: _aiName(sh, holder.openedBy), holderTitle: _plain(owner.title, 80),
+                  askerSession: w.requester, askerAi: _aiName(sh, w.requester),
+                  askerTitle: _plain(asker.title, 80),
+                  held: true, holderAi: _aiName(sh, holder.openedBy), holderTitle: _plain(owner.title, 80),
                   targetTitle: holder.title || "", targetDevice: w.udid ? sh.devices[w.udid].name : "",
                   reason: w.reason, settle: function(outcome) { _personSettled(sh, w, outcome) } })
 }
@@ -307,7 +309,7 @@ function _askPerson(sh, w, holder) {
 // The person's answer in the dialog: "allow", "deny", or "expired" for none.
 function _personSettled(sh, w, outcome) {
     if (w.state !== "person" || !_inLine(sh, w)) return
-    if (w.askId !== "") sh.env.drop(w.askId)
+    if (w.askId !== "") sh.env.drop(w.askId, outcome)
     w.askId = ""
     var holder = holderOf(sh, w.udid, sh.env.panes())
     if (outcome === "allow") {
@@ -423,18 +425,24 @@ function _fallBack(sh, w, why) {
         }
         _leave(sh, w)
         var name = other.name + (other.os ? " (" + other.os + ")" : "")
-        sh.env.open(w.pane, w.below, other.udid, w.requester, function(outcome, pane) {
+        sh.env.open(w.pane, w.place, other.udid, w.requester, function(outcome, pane) {
             if (outcome === "ok" && pane)
                 _notice(sh, w.requester, d.name + " was not lent to you: " + why + ". CRT Plus opened " + name
                         + " for you instead, which nobody was using" + (other.booted ? "" : " -- it is booting")
                         + ": your simulator pane " + pane.simulator + ", yours like any you open. Tell the person.")
             else if (_running(sh, w.requester))
                 _notice(sh, w.requester, d.name + " was not lent to you: " + why + ", and CRT Plus could not open "
-                        + name + " for you instead. Ask again with simulator_borrow later.")
+                        + name + " for you instead" + _atLimit(outcome) + ". Ask again with simulator_borrow later.")
         })
         _pump(sh, w.udid)
         sh.env.wake()
     })
+}
+
+// Why env.open opened no pane, where that is the limit the requester reached
+// as an Orchestrator while it waited.
+function _atLimit(outcome) {
+    return outcome === "limit" ? ", because as many panes you opened are open as Settings > AI allows" : ""
 }
 
 /// The device a requester refused `udid` gets instead, among `devices`
@@ -468,13 +476,14 @@ function _grant(sh, w, holder) {
     var lease = { pending: true, borrower: w.requester, holder: holder ? holder.openedBy : "", item: null,
                   simulator: "", tab: "", grantedAt: 0, waiter: w }
     d.lease = lease
-    sh.env.open(w.pane, w.below, w.udid, w.requester, function(outcome, pane) {
+    sh.env.open(w.pane, w.place, w.udid, w.requester, function(outcome, pane) {
         if (d.lease !== lease) return
         if (outcome !== "ok" || !pane) {
             d.lease = null
             if (_running(sh, w.requester))
-                _notice(sh, w.requester, "CRT Plus could not open a simulator pane on " + d.name + " for you, so you"
-                        + " do not have it. Ask again with simulator_borrow if you still need it.")
+                _notice(sh, w.requester, "CRT Plus could not open a simulator pane on " + d.name + " for you"
+                        + _atLimit(outcome) + ", so you do not have it. Ask again with simulator_borrow if you still"
+                        + " need it.")
             _pump(sh, w.udid)
             sh.env.wake()
             return
@@ -597,8 +606,9 @@ function _entry(sh, w) {
     if (w.state === "person") {
         e.state = "asking_person"
         e.seconds_left = Math.max(0, Math.ceil((w.deadline - now) / 1000))
-        e.message = "the person is asked in a dialog on the Mac whether to lend " + e.device + ", which " + whose
-                    + " holds, to you; with no answer in " + e.seconds_left + " seconds " + whose + " is asked."
+        e.message = "the person is asked in a dialog, on the Mac and on paired devices, whether to lend " + e.device
+                    + ", which " + whose + " holds, to you; with no answer in " + e.seconds_left + " seconds " + whose
+                    + " is asked."
     } else if (w.state === "holder") {
         e.state = "asking_holder"
         e.seconds_left = Math.max(0, Math.ceil((w.deadline - now) / 1000))

@@ -56,9 +56,11 @@
 #include "windowchrome.h"
 #include "drophelper.h"
 #include "clicktimes.h"
+#include "curvedpointer.h"
 #include "translationpopover.h"
 #include "sharehelper.h"
 #include "aisessionlookup.h"
+#include "aiuses.h"
 #include "nativewebview.h"
 #include "dashboardview.h"
 #include "filepaneview.h"
@@ -68,6 +70,7 @@
 #include "devicecontrol.h"
 #include "androidemulatorview.h"
 #include "speechservice.h"
+#include "printingsound.h"
 #include "codehighlighter.h"
 #include "mermaidrenderer.h"
 #import <AppKit/AppKit.h>
@@ -161,6 +164,7 @@ public:
     QHash<QString, QString> support;        // by locale; "onDevice" for any other
     QString failCode, failMessage;          // the next startRecognition() fails so
     QStringList calls;
+    int recognitions = 0;                   // started so far; the last one is the one running
     QVariantList spoken;
     QVariantList extraVoices;
 
@@ -185,6 +189,7 @@ public:
     {
         calls << QStringLiteral("start %1 %2").arg(locale.isEmpty() ? QStringLiteral("system") : locale,
                                                    onDeviceOnly ? QStringLiteral("onDevice") : QStringLiteral("server"));
+        ++recognitions;
         if (failCode.isEmpty())
             return true;
         *code = failCode;
@@ -193,7 +198,7 @@ public:
         return false;
     }
     void finishRecognition() override { calls << QStringLiteral("finish"); }
-    void cancelRecognition() override { calls << QStringLiteral("cancel"); }
+    void cancelRecognition() override { calls << QStringLiteral("cancel"); ++recognitions; }
     QVariantList voices() const override
     {
         auto voice = [](const char *id, const char *name, const char *language, const char *languageName, const char *quality, bool novelty) {
@@ -258,6 +263,11 @@ public:
     Q_INVOKABLE void failNextStart(const QString &code, const QString &message) { failCode = code; failMessage = message; }
     Q_INVOKABLE void hear(const QString &text) { if (listener) listener->onRecognitionPartial(text); }
     Q_INVOKABLE void heardAll(const QString &text) { if (listener) listener->onRecognitionFinal(text); }
+    /// Which recognition runs, and the last words of the one numbered `n`,
+    /// dropped once another runs or it was canceled, as the Mac's backend
+    /// drops them (AppleSpeechBackend's m_session).
+    Q_INVOKABLE int recognitionNow() const { return recognitions; }
+    Q_INVOKABLE void heardAllOf(int n, const QString &text) { if (n == recognitions) heardAll(text); }
     Q_INVOKABLE void fail(const QString &code, const QString &message) { if (listener) listener->onRecognitionFailed(code, message); }
     Q_INVOKABLE void level(qreal value) { if (listener) listener->onRecognitionLevel(value); }
     Q_INVOKABLE void begin(double token) { if (listener) listener->onUtteranceStarted(quint64(token)); }
@@ -309,11 +319,14 @@ public:
     Q_INVOKABLE void setBusy(bool on) { busy = on; }
     Q_INVOKABLE void setBackdrop(QWindow *, const QRectF &, bool, bool, const QVariantList & = {}) const {}
     Q_INVOKABLE void plainMenus(bool) const {}
+    Q_INVOKABLE void attach(QWindow *, QWindow *) const {}
+    Q_INVOKABLE void showOverOtherApps(QWindow *) const {}
     bool busy = false;
 };
 
-// The harness's windows: which the app shows, and which another one covers.
-static char kShown, kCovered;
+// The harness's windows: which the app shows, which another one covers, and
+// the collectionBehavior the app gave each before the harness's own.
+static char kShown, kCovered, kBehavior;
 // Reduce Motion, as the harness says, not as the Mac it runs on is set.
 static bool g_reduceMotion = false;
 static MermaidRenderer *g_diagrams = nullptr;
@@ -611,9 +624,21 @@ public:
             if (o->inherits(kind)) return QString::fromLatin1(kind + 6);
         return QString();
     }
+    // What the Mac lets the person do with the window, and whether it is kept
+    // above `under`: "close", "minimize", "resize", "above".
+    Q_INVOKABLE QStringList windowTakes(QQuickWindow *window, QQuickWindow *under) const
+    {
+        NSWindow *w = reinterpret_cast<NSView *>(window->winId()).window;
+        QStringList out;
+        if (w.styleMask & NSWindowStyleMaskClosable) out << QStringLiteral("close");
+        if (w.styleMask & NSWindowStyleMaskMiniaturizable) out << QStringLiteral("minimize");
+        if (w.styleMask & NSWindowStyleMaskResizable) out << QStringLiteral("resize");
+        if (w.parentWindow && w.parentWindow == reinterpret_cast<NSView *>(under->winId()).window) out << QStringLiteral("above");
+        return out;
+    }
     Q_INVOKABLE QObject *windowOf(QQuickItem *item) const { return item ? item->window() : nullptr; }
     // What the window draws now, and how many of the pixels of `item` in it
-    // are another colour than the most frequent one: text drawn, or a blank.
+    // are another color than the most frequent one: text drawn, or a blank.
     Q_INVOKABLE QVariantMap inkOf(QQuickItem *item) const
     {
         if (!item || !item->window()) return {{"ok", false}};
@@ -628,7 +653,7 @@ public:
         int most = 0;
         for (int n : std::as_const(seen)) most = qMax(most, n);
         const int all = box.width() * box.height();
-        return {{"ok", all > 0}, {"pixels", all}, {"ink", all - most}, {"colours", int(seen.size())}};
+        return {{"ok", all > 0}, {"pixels", all}, {"ink", all - most}, {"colors", int(seen.size())}};
     }
     // The first object of class `name` under `item`, its child items and
     // theirs included.
@@ -654,6 +679,12 @@ public:
         QString text;
         if (session) QMetaObject::invokeMethod(session, "getRecentPlainText", Q_RETURN_ARG(QString, text), Q_ARG(int, 2000000));
         return text;
+    }
+    // The Spaces `window` was let show in, and over what, as it was about to
+    // show for the first time: its NSWindow's collectionBehavior.
+    Q_INVOKABLE int spacesOf(QQuickWindow *window) const
+    {
+        return [objc_getAssociatedObject(reinterpret_cast<NSView *>(window->winId()).window, &kBehavior) intValue];
     }
     // How many windows of this process the person can see.
     Q_INVOKABLE int seen() const
@@ -763,19 +794,48 @@ public:
         return out;
     }
     // The person's mouse at a point of the page.
-    static NSEvent *mouseInDashboard(WKWebView *page, NSEventType type, qreal x, qreal y, NSEventModifierFlags held = 0)
+    static NSEvent *mouseInDashboard(WKWebView *page, NSEventType type, qreal x, qreal y, NSEventModifierFlags held = 0,
+                                     NSInteger clicks = 1)
     {
         const NSPoint at = [page convertPoint:NSMakePoint(x, page.flipped ? y : page.bounds.size.height - y) toView:nil];
         return [NSEvent mouseEventWithType:type location:at modifierFlags:held timestamp:NSProcessInfo.processInfo.systemUptime
-                              windowNumber:page.window.windowNumber context:nil eventNumber:0 clickCount:1
+                              windowNumber:page.window.windowNumber context:nil eventNumber:0 clickCount:clicks
                                   pressure:type == NSEventTypeLeftMouseUp ? 0 : 1];
     }
-    // A click of the person's at a point of the page.
-    Q_INVOKABLE void clickDashboard(QQuickWindow *window, qreal x, qreal y) const
+    // A click of the person's at a point of the page, the second of a double
+    // click with `clicks` 2.
+    Q_INVOKABLE void clickDashboard(QQuickWindow *window, qreal x, qreal y, int clicks = 1) const
     {
         WKWebView *page = dashboardOf(window);
-        [page mouseDown:mouseInDashboard(page, NSEventTypeLeftMouseDown, x, y)];
-        [page mouseUp:mouseInDashboard(page, NSEventTypeLeftMouseUp, x, y)];
+        [page mouseDown:mouseInDashboard(page, NSEventTypeLeftMouseDown, x, y, 0, clicks)];
+        [page mouseUp:mouseInDashboard(page, NSEventTypeLeftMouseUp, x, y, 0, clicks)];
+    }
+    // The pointer at a point of the page, as the Mac tells what follows it
+    // there: WebKit, and the view's own (DashboardView::nativePointer).
+    Q_INVOKABLE void hoverDashboard(QQuickWindow *window, qreal x, qreal y) const
+    {
+        WKWebView *page = dashboardOf(window);
+        NSEvent *moved = mouseInDashboard(page, NSEventTypeMouseMoved, x, y);
+        for (NSTrackingArea *area in [[page.trackingAreas copy] autorelease]) {
+            if ((area.options & NSTrackingMouseMoved) && [area.owner respondsToSelector:@selector(mouseMoved:)])
+                [area.owner mouseMoved:moved];
+        }
+    }
+    // Where in the page a point of the screen is, as Qt has it.
+    Q_INVOKABLE QPointF pageAt(QQuickWindow *window, qreal x, qreal y) const
+    {
+        WKWebView *page = dashboardOf(window);
+        const NSPoint screen = NSMakePoint(x, NSMaxY(NSScreen.screens.firstObject.frame) - y);
+        const NSPoint at = [page convertPoint:[page.window convertPointFromScreen:screen] fromView:nil];
+        return QPointF(at.x, page.flipped ? at.y : page.bounds.size.height - at.y);
+    }
+    // A click of the person's at a point of the page while another window has
+    // the keyboard: given to the page's window, which hands the press on only to a view that takes a first one.
+    Q_INVOKABLE void clickDashboardBehind(QQuickWindow *window, qreal x, qreal y) const
+    {
+        WKWebView *page = dashboardOf(window);
+        [page.window sendEvent:mouseInDashboard(page, NSEventTypeLeftMouseDown, x, y)];
+        [page.window sendEvent:mouseInDashboard(page, NSEventTypeLeftMouseUp, x, y)];
     }
     // A right click of the person's at a point of the page, or with `control`
     // a click with Control held, which the Mac takes as one too.
@@ -819,6 +879,48 @@ public:
         const QImage image = window->grabWindow();
         const qreal dpr = image.width() / qreal(window->width());
         return image.copy(QRectF(x * dpr, y * dpr, w * dpr, h * dpr).toRect()).save(path);
+    }
+    // Where `item` is seen in the window, by what it draws alone: the part of
+    // the window's picture that changes as the item is taken out of it, as
+    // { x, y, width, height } in the window; empty when nothing does. Whatever
+    // else moves would count too: for a window at rest.
+    Q_INVOKABLE QRectF seenAt(QQuickWindow *window, QQuickItem *item) const
+    {
+        if (!item)
+            return {};
+        const QImage with = window->grabWindow().convertToFormat(QImage::Format_RGB32);
+        const qreal was = item->opacity();
+        item->setOpacity(0);
+        const QImage without = window->grabWindow().convertToFormat(QImage::Format_RGB32);
+        item->setOpacity(was);
+        QRect seen;
+        for (int y = 0; y < with.height(); ++y) {
+            const QRgb *a = reinterpret_cast<const QRgb *>(with.constScanLine(y)), *b = reinterpret_cast<const QRgb *>(without.constScanLine(y));
+            for (int x = 0; x < with.width(); ++x)
+                if (std::abs(qRed(a[x]) - qRed(b[x])) + std::abs(qGreen(a[x]) - qGreen(b[x])) + std::abs(qBlue(a[x]) - qBlue(b[x])) > 40)
+                    seen |= QRect(x, y, 1, 1);
+        }
+        const qreal dpr = with.width() / qreal(window->width());
+        return {seen.x() / dpr, seen.y() / dpr, seen.width() / dpr, seen.height() / dpr};
+    }
+    // The colors the window shows at `points` of it, "#rrggbb".
+    Q_INVOKABLE QStringList colorsAt(QQuickWindow *window, const QVariantList &points) const
+    {
+        const QImage image = window->grabWindow();
+        const qreal dpr = image.width() / qreal(window->width());
+        QStringList colors;
+        for (const QVariant &point : points)
+            colors << image.pixelColor((point.toPointF() * dpr).toPoint()).name();
+        return colors;
+    }
+    // Where the Mac puts what it shows at the caret (an input method's
+    // candidates, the accents of a held key), in the window.
+    Q_INVOKABLE QRectF inputMethodCaret(QQuickWindow *window) const
+    {
+        NSView *view = reinterpret_cast<NSView *>(window->winId());
+        const NSRect onScreen = [static_cast<id<NSTextInputClient>>(view) firstRectForCharacterRange:NSMakeRange(0, 0) actualRange:nullptr];
+        const NSRect in = [view convertRect:[view.window convertRectFromScreen:onScreen] fromView:nil];
+        return {in.origin.x, view.flipped ? in.origin.y : view.bounds.size.height - NSMaxY(in), in.size.width, in.size.height};
     }
     // The page as it is drawn, into a PNG file.
     Q_INVOKABLE bool pictureOfDashboard(QQuickWindow *window, const QString &path) const
@@ -1301,6 +1403,57 @@ public:
         }
         return false;
     }
+    /// The person's choice of the item `title` of the menu bar's menu `menu`,
+    /// sent as the Mac sends it: to the view with the keyboard in the key
+    /// window, Qt's active one, or the first above it that takes it. The class
+    /// of the one that did, or "none", and "off" for an item that cannot be
+    /// chosen.
+    Q_INVOKABLE QString chooseInMenuBar(const QString &menu, const QString &title) const
+    {
+        for (NSMenuItem *top in NSApp.mainMenu.itemArray) {
+            if (QString::fromNSString(top.title) != menu) continue;
+            [top.submenu update];
+            for (NSMenuItem *item in top.submenu.itemArray) {
+                if (QString::fromNSString(item.title) != title) continue;
+                if (!item.enabled) return QStringLiteral("off");
+                id target = [NSApp targetForAction:item.action to:item.target from:item];
+                const QString taker = target ? QString::fromNSString(NSStringFromClass([target class])) : QStringLiteral("none");
+                [NSApp sendAction:item.action to:item.target from:item];
+                return taker;
+            }
+        }
+        return QStringLiteral("none");
+    }
+    /// The titles of the menu bar's menu `menu`, those not hidden, in order.
+    Q_INVOKABLE QStringList menuTitles(const QString &menu) const
+    {
+        QStringList out;
+        for (NSMenuItem *top in NSApp.mainMenu.itemArray) {
+            if (QString::fromNSString(top.title) != menu) continue;
+            for (NSMenuItem *item in top.submenu.itemArray)
+                if (!item.hidden && !item.separatorItem) out << QString::fromNSString(item.title);
+        }
+        return out;
+    }
+    /// A key of the person's, pressed in `window` and handed, as the Mac does,
+    /// to the view that has the keyboard there, a web page's own too; `code`
+    /// is its virtual key code.
+    Q_INVOKABLE void keyTyped(QQuickWindow *window, const QString &text, int code) const
+    {
+        NSWindow *w = reinterpret_cast<NSView *>(window->winId()).window;
+        for (NSEventType type : {NSEventTypeKeyDown, NSEventTypeKeyUp})
+            [w sendEvent:[NSEvent keyEventWithType:type location:NSZeroPoint modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
+                                      windowNumber:w.windowNumber context:nil characters:text.toNSString()
+                       charactersIgnoringModifiers:text.toNSString() isARepeat:NO keyCode:ushort(code)]];
+    }
+    /// Whether `page`, a browser pane's, would let a navigation of `type` (a
+    /// WKNavigationType) go to `address`, one of the app's own pages, as
+    /// WebKit asks it. A yes spends the leave there is for it.
+    Q_INVOKABLE bool mayGo(QObject *page, const QString &address, int type) const
+    {
+        auto *view = qobject_cast<NativeWebView *>(page);
+        return view && view->nativeMayShowAppPage([NSURL URLWithString:address.toNSString()], type);
+    }
     // The Mac's input method, as it talks to the window's view, its input
     // client. A key's own composing does not happen here, not even with a
     // text box holding the keyboard (the view's input context is not made
@@ -1374,6 +1527,8 @@ public:
     }
     /// The text on the clipboard; "" for none.
     Q_INVOKABLE QString clipboardText() const { return QString::fromNSString([g_clipboard stringForType:NSPasteboardTypeString] ?: @""); }
+    /// The HTML there; "" for none.
+    Q_INVOKABLE QString clipboardHtml() const { return QString::fromNSString([g_clipboard stringForType:NSPasteboardTypeHTML] ?: @""); }
     /// The clipboard's types (types), and its picture of type `type`
     /// (public.png, public.tiff): its size in pixels (width, height) and in
     /// points (pointWidth, pointHeight), whether it has alpha (alpha), and,
@@ -1414,6 +1569,16 @@ public:
     {
         [g_menu release];
         g_menu = nil;
+    }
+    /// That menu closed, as the Mac tells of it once a choice is made or none:
+    /// for one opened other than with contextClickInView, which does so. Qt
+    /// has it closed a turn of the event loop later: opened again before
+    /// that, it does not show.
+    Q_INVOKABLE void closeMenu() const
+    {
+        if ([g_menu.delegate respondsToSelector:@selector(menuDidClose:)]) [g_menu.delegate menuDidClose:g_menu];
+        QWindowSystemInterface::flushWindowSystemEvents();
+        forgetMenu();
     }
     /// The person's choice of the item titled `title` in that menu; false
     /// when it has none, or one that cannot be chosen.
@@ -1461,7 +1626,39 @@ public:
         [menu performActionForItemAtIndex:i];
         return true;
     }
+    // ---- as VoiceOver finds and does it, through the window's native view
+    /// The element named `name` in the window: its role (role) and its value
+    /// (value), a checkbox's 1 while ticked; empty for none.
+    Q_INVOKABLE QVariantMap accessible(QQuickWindow *window, const QString &name) const
+    {
+        id element = accessibleIn(reinterpret_cast<NSView *>(window->winId()), name.toNSString(), 0);
+        if (!element) return {};
+        id value = [element accessibilityValue];
+        return { { QStringLiteral("role"), QString::fromNSString([element accessibilityRole]) },
+                 { QStringLiteral("value"), QString::fromNSString([value description]) } };
+    }
+    /// VoiceOver's press of it (VO-Space); false for none.
+    Q_INVOKABLE bool pressAccessible(QQuickWindow *window, const QString &name) const
+    {
+        id element = accessibleIn(reinterpret_cast<NSView *>(window->winId()), name.toNSString(), 0);
+        if (!element) return false;
+        // As Qt's elements take it (QMacAccessibilityElement).
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        [element accessibilityPerformAction:NSAccessibilityPressAction];
+#pragma clang diagnostic pop
+        return true;
+    }
 private:
+    static id accessibleIn(id element, NSString *name, int depth)
+    {
+        for (id child in [element accessibilityChildren]) {
+            for (id text in @[ [child accessibilityLabel] ?: @"", [child accessibilityTitle] ?: @"" ])
+                if ([text isEqualToString:name]) return child;
+            if (id found = depth < 60 ? accessibleIn(child, name, depth + 1) : nil) return found;
+        }
+        return nil;
+    }
     static NSMenu *submenuOf(const QString &title)
     {
         const NSInteger i = [g_menu indexOfItemWithTitle:title.toNSString()];
@@ -1509,6 +1706,8 @@ static void hideOnScreen(NSWindow *window)
     objc_setAssociatedObject(window, &kShown, @YES, OBJC_ASSOCIATION_RETAIN);
     window.alphaValue = 0;
     window.ignoresMouseEvents = YES;
+    if (!objc_getAssociatedObject(window, &kBehavior))
+        objc_setAssociatedObject(window, &kBehavior, @(window.collectionBehavior), OBJC_ASSOCIATION_RETAIN);
     window.collectionBehavior = NSWindowCollectionBehaviorTransient | NSWindowCollectionBehaviorIgnoresCycle;
 }
 static void keepWindowsUnseen()
@@ -1554,6 +1753,13 @@ static void keepWindowsUnseen()
         NSScreen *on = ((NSScreen *(*)(id, SEL))wasScreen)(w, @selector(screen));
         return on ?: NSScreen.mainScreen;
     });
+    // An action sent to no view of its own goes to the one with the keyboard in
+    // the key window: Qt's active one.
+    method_setImplementation(class_getInstanceMethod(NSApplication.class, @selector(keyWindow)),
+                             imp_implementationWithBlock(^NSWindow *(NSApplication *) {
+        QWindow *w = QGuiApplication::focusWindow();
+        return w && w->handle() ? reinterpret_cast<NSView *>(w->winId()).window : nil;
+    }));
     // A window may not become seen again by a change of Qt's (setOpacity).
     Method alpha = class_getInstanceMethod(NSWindow.class, @selector(setAlphaValue:));
     IMP wasAlpha = method_getImplementation(alpha);
@@ -1677,6 +1883,8 @@ int main(int argc, char *argv[])
     else
         speechBackend = std::move(speechStandIn);
     SpeechService speech(std::move(speechBackend));
+    // Silent: it opens no audio output, and keeps its calls for the tests.
+    PrintingSound printingSound(true);
     QQmlApplicationEngine engine;
     engine.setOfflineStoragePath(QDir::homePath() + QStringLiteral("/OfflineStorage"));
     qmlRegisterType<FontManager>("CoolRetroTerm", 1, 0, "FontManager");
@@ -1686,6 +1894,8 @@ int main(int argc, char *argv[])
     qmlRegisterType<SimulatorView>("CoolRetroTerm", 1, 0, "SimulatorView");
     qmlRegisterType<AndroidEmulatorView>("CoolRetroTerm", 1, 0, "AndroidEmulatorView");
     qmlRegisterType<CodeHighlighter>("CoolRetroTerm", 1, 0, "CodeHighlighter");
+    qmlRegisterType<CurvedPointer>("CoolRetroTerm", 1, 0, "CurvedPointer");
+    qmlRegisterType<PaintWatcher>("CoolRetroTerm", 1, 0, "PaintWatcher");
     qmlRegisterUncreatableType<FontListModel>("CoolRetroTerm", 1, 0, "FontListModel", "made by FontManager");
 
     QQmlContext *c = engine.rootContext();
@@ -1737,9 +1947,12 @@ int main(int argc, char *argv[])
     c->setContextProperty("translationPopover", &translationPopover);
     c->setContextProperty("shareHelper", &shareHelper);
     c->setContextProperty("aiSessions", &aiSessions);
+    static AiUses aiUses;
+    c->setContextProperty("aiUses", &aiUses);
     c->setContextProperty("scrollbackHelper", &scrollbackHelper);
     c->setContextProperty("speech", &speech);
     c->setContextProperty("speechStandIn", speechStandInSeen);
+    c->setContextProperty("printingSound", &printingSound);
     c->setContextProperty("diagrams", &diagrams);
     for (const char *name : {"companionAppName", "companionAppDesc", "companionAppUrl", "companionAppCaption"})
         c->setContextProperty(QLatin1String(name), QString());
@@ -1766,6 +1979,18 @@ int main(int argc, char *argv[])
         std::fflush(stdout);
         QCoreApplication::exit(3);
     });
+    // As main() does with a close the daemon asks for, an AI tool's or a paired device's.
+    QObject::connect(Konsole::DaemonClient::instance(), &Konsole::DaemonClient::windowControlRequested, &app,
+                     [root](quint8 action, quint32 windowId, quint16, const QString &sessionId, quint8 origin,
+                            const QString &expectedTabId, const QString &tool) {
+        const char *const close = sessionId.isEmpty()                   ? nullptr
+                                : action == WINDOW_CONTROL_CLOSE_TAB  ? "closeTabOfSession"
+                                : action == WINDOW_CONTROL_CLOSE_PANE ? "closePaneInWindow" : nullptr;
+        if (close)
+            QMetaObject::invokeMethod(root, close, Q_ARG(QVariant, windowId), Q_ARG(QVariant, sessionId),
+                                      Q_ARG(QVariant, origin == WINDOW_CONTROL_FROM_DEVICE),
+                                      Q_ARG(QVariant, expectedTabId), Q_ARG(QVariant, tool));
+    }, Qt::QueuedConnection);
     QuitFilter quitFilter(root);
     app.installEventFilter(&quitFilter);
     QObject::connect(&app, &QCoreApplication::aboutToQuit, [root] { QMetaObject::invokeMethod(root, "saveSessionState"); });

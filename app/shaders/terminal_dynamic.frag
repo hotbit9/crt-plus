@@ -49,6 +49,7 @@ layout(std140, binding = 0) uniform ubuf {
     vec2 marginFraction;
     vec4 profileFrameColor;
     float screenOpacity;     // TerminalWindow.terminalOpacity, via ShaderTerminal
+    float ownColors;         // 1: what the picture holds with no alpha keeps its colors
 };
 
 layout(binding = 0) uniform sampler2D noiseSource;
@@ -160,7 +161,11 @@ void main() {
     color *= (1.0 - frameColor.a);
 #endif
 
-    vec3 screenTexel = texture(screenBuffer, txt_coords).rgb;
+    vec4 screenPixel = texture(screenBuffer, txt_coords);
+    vec3 screenTexel = screenPixel.rgb;
+    // A Chat View's diagram in color on a screen of one phosphor (OwnColors),
+    // drawn as a native ANSI screen's pixels are.
+    nativeAnsi = max(nativeAnsi, ownColors * (1.0 - screenPixel.a));
     vec3 txt_color = screenTexel;
     float bloomScale = 1.0 + max(bloom, 0.0);
     txt_color *= bloomScale;
@@ -182,20 +187,20 @@ void main() {
     // Settings > Terminal > Translucent when inactive: below 1 while another
     // app is the active one, how opaque the screen's background is drawn,
     // with the blurred desktop showing through the rest; the text, the
-    // cursor, their glow and coloured cells stay as they are. `cover` is the
+    // cursor, their glow and colored cells stay as they are. `cover` is the
     // share of the pixel that is not background: the light by which
-    // convertWithChroma() mixes the background colour and the font colour,
+    // convertWithChroma() mixes the background color and the font color,
     // relative to white's (white text covers the pixel),
-    // or, for a screen in its own colours (native ANSI), whether the terminal
-    // drew something other than the background colour there. Only the
-    // background's share is taken away: the colour convertWithChroma() mixed
-    // in, or, in its own colours, the pixel as drawn. `seeThrough` is the
-    // share of the desktop the pixel lets through; the colour is
+    // or, for a screen in its own colors (native ANSI), whether the terminal
+    // drew something other than the background color there. Only the
+    // background's share is taken away: the color convertWithChroma() mixed
+    // in, or, in its own colors, the pixel as drawn. `seeThrough` is the
+    // share of the desktop the pixel lets through; the color is
     // premultiplied by what stays (drawn without blending into a window that
     // clears to transparent). At 1, nothing changes.
     float seeThrough = 0.0;
     if (screenOpacity < 1.0) {
-        vec3 fromBackground = abs(screenTexel - backgroundColor.rgb);
+        vec3 fromBackground = abs(screenTexel * bloomScale - backgroundColor.rgb);
         float cover = mix(clamp(rgb2grey(txt_color) / rgb2grey(vec3(1.0)), 0.0, 1.0),
                           smoothstep(0.0, 0.1, max(fromBackground.r, max(fromBackground.g, fromBackground.b))),
                           nativeAnsi);
@@ -213,7 +218,7 @@ void main() {
 
 #if CRT_DISPLAY_FRAME == 1
     // Outside the screen frameSource is the frame, drawn as opaque as the
-    // background, so that a flat frame in the background's colour and the
+    // background, so that a flat frame in the background's color and the
     // screen read as one sheet. Inside it, it is the glass Ambient Light lays
     // over the screen (TerminalFrame), drawn as opaque as the pixel under it:
     // over the text as it is, over the background as see-through as that.
@@ -255,6 +260,6 @@ void main() {
     seeThrough = mix(seeThrough, 1.0 - screenOpacity, inMarginBand);
 
     // Premultiplied, as Qt Quick blends it: the item's opacity (a profile's
-    // Opacity, TerminalContainer) scales the colour with the alpha.
+    // Opacity, TerminalContainer) scales the color with the alpha.
     fragColor = vec4(finalColor, 1.0 - seeThrough) * qt_Opacity;
 }

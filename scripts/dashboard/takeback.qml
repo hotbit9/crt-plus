@@ -20,7 +20,6 @@ DashboardDriver {
     id: t
     readonly property string aiId: "7a7a7a7a-1111-4222-8333-555555555555"
     property var ai: null
-    property var view: null
     property var dashboardTurns: ({})
     property int asked: 9000
     property int request: 0
@@ -207,7 +206,10 @@ DashboardDriver {
     ], givenBack("ponder busy"), [
         function() {
             same(ai.terminal.aiState, "working", "ponder busy: given back, the tool's title still says it works")
-            check(view.caption.work !== "", "ponder busy: its agent in the caption")
+            // Read every 2 s.
+            until(function() { return view.caption.work !== "" }, "ponder busy: its agent in the caption")
+        },
+        function() {
             probe.run("rm -f ~/.claude/standin-" + aiId + ".footer")
             view.promptBox.text = ""
         },

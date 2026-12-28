@@ -26,6 +26,7 @@
 // release surfaces.
 
 #include "simulatorview.h"
+#include "simulatorturn.h"
 #include "macapps.h"
 
 #include <QCollator>
@@ -1070,6 +1071,16 @@ bool contentTurned(unsigned int uiOrientation, SimulatorView::Orientation &turn)
     }
 }
 
+// Of `display`, its -screenProperties -uiOrientation (contentTurned()); 0
+// when it gives none. One property read.
+unsigned int shownTurn(id display)
+{
+    if (!display || !answers(display, "screenProperties"))
+        return 0;
+    id properties = call<id>(display, "screenProperties");
+    return answers(properties, "uiOrientation") ? call<unsigned int>(properties, "uiOrientation") : 0;
+}
+
 // ---- the picture ----------------------------------------------------------------
 
 // The screen's surface as a texture of the scene. Its Metal textures and the
@@ -1330,6 +1341,7 @@ struct SimulatorView::Session : std::enable_shared_from_this<Session>
 
     // Any queue.
     void setOrientation(Orientation held);
+    void followShown();
 
     // With `lock` held.
     void postLocked();
@@ -1407,6 +1419,9 @@ struct SimulatorView::Session : std::enable_shared_from_this<Session>
     uint64_t attachedID = 0;                // the screen ID of the one attached to
     bool attachedPrimary = true;            // whether it was attached to as the primary one
     xpc_connection_t displayInfo = nullptr;   // to the display info service, opened when first needed
+    // Of a screen other than the primary one, its content's turn as last
+    // read (shownTurn(), turnedAnew()); 0 for none.
+    unsigned int shownRead = 0;
     // backboardd's orientation state as last read; none yet.
     unsigned long long orientationState = ~0ull;
     // The end of the path of the device's bootstrap plist, by which its
@@ -1599,6 +1614,7 @@ void SimulatorView::Session::readDevice()
             return;
         }
         followOrientation(device);
+        followShown();
         followFrontApp();
         // A device that shut down and booted again between two polls has
         // another io client (measured: a reboot replaces it).
@@ -1787,17 +1803,16 @@ void SimulatorView::Session::attach(id device, id io)
         }
         displayID = screenID(display);
     }
-    // A screen other than the primary one is drawn as its content is turned
-    // until the next turn (setOrientation()): Device Hub's orientation
-    // picker turns it without how the device is held changing
-    // (followOrientation()).
+    // A screen other than the primary one is drawn as its content is
+    // turned, read here and at each poll after (followShown()): Device
+    // Hub's orientation picker turns it without how the device is held
+    // changing (followOrientation()), and an app that starts on the home
+    // screen, which stays upright, turns it later.
     bool shownKnown = false;
     Orientation shown = Portrait;
-    if (!primary && answers(display, "screenProperties")) {
-        id properties = call<id>(display, "screenProperties");
-        if (answers(properties, "uiOrientation"))
-            shownKnown = contentTurned(call<unsigned int>(properties, "uiOrientation"), shown);
-    }
+    shownRead = 0;
+    if (!primary && turnedAnew(shownTurn(display), shownRead))
+        shownKnown = contentTurned(shownRead, shown);
     if (const char *missing = firstMissing(display, {"registerScreenCallbacksWithUUID:callbackQueue:frameCallback:"
                                                      "surfacesChangedCallback:propertiesChangedCallback:",
                                                      "unregisterScreenCallbacksWithUUID:"})) {
@@ -2416,11 +2431,7 @@ bool SimulatorView::Session::openAppSwitcher(QString &error)
         return false;
     }
     // As the picture is turned, should the display not say.
-    if (answers(display, "screenProperties")) {
-        id properties = call<id>(display, "screenProperties");
-        if (answers(properties, "uiOrientation"))
-            contentTurned(call<unsigned int>(properties, "uiOrientation"), turn);
-    }
+    contentTurned(shownTurn(display), turn);
     const QSizeF content = sideways(turn) ? points.transposed() : points;
     const QPointF from = toDevice(turn, QPointF(0.5, 1 - SwitcherStartPoints / content.height()));
     const QPointF to = toDevice(
@@ -2676,6 +2687,26 @@ bool SimulatorView::Session::digitizerBarrier()
     const bool ok = sendAndWait(digitizer, message, ConfirmTimeoutMs, nil);
     xpc_release(message);
     return ok;
+}
+
+// Control queue, at each poll. A screen other than the primary one drawn
+// as its content is turned now, when that has changed since it was last
+// read (turnedAnew()); how the device is held stays, for the next turn to
+// start from. Through what a turn publishes, so the touches, the app
+// switcher and the corners follow it, and a finger or a pinch on the screen
+// ends as for a turn.
+void SimulatorView::Session::followShown()
+{
+    if (!screen || attachedPrimary || !turnedAnew(shownTurn(screen), shownRead))
+        return;
+    Orientation shown;
+    if (!contentTurned(shownRead, shown))
+        return;
+    std::lock_guard<std::mutex> guard(lock);
+    if (published.status != Live || published.primary || shown == published.orientation)
+        return;
+    published.orientation = shown;
+    postLocked();
 }
 
 // `held`: how the device is held as its primary screen runs.

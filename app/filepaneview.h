@@ -31,7 +31,7 @@ Q_FORWARD_DECLARE_OBJC_CLASS(NSData);
 ///
 /// What the file is decides what shows, read from its first bytes and its
 /// type (UTType), not from its name alone:
-///   text and code: an editor (NSTextView), line numbers, syntax colours of
+///   text and code: an editor (NSTextView), line numbers, syntax colors of
 ///     the lines in view, the find bar, undo, word wrap; JSON and XML can be
 ///     formatted, JSON validated;
 ///   a PDF: PDFKit's view, with page thumbnails and a search field;
@@ -113,9 +113,9 @@ class FilePaneView : public QQuickItem
     Q_PROPERTY(qreal fontSize READ fontSize WRITE setFontSize NOTIFY appearanceChanged)
     Q_PROPERTY(QColor textColor READ textColor WRITE setTextColor NOTIFY appearanceChanged)
     Q_PROPERTY(QColor backgroundColor READ backgroundColor WRITE setBackgroundColor NOTIFY appearanceChanged)
-    /// Settings > Editor: by a group's key (FilePanes::colourGroups), the
-    /// colour theme of its files' text (a FilePanes::colourThemes id), the
-    /// background (as backgroundChoice) and the colour a "custom" one is.
+    /// Settings > Editor: by a group's key (FilePanes::colorGroups), the
+    /// color theme of its files' text (a FilePanes::colorThemes id), the
+    /// background (as backgroundChoice) and the color a "custom" one is.
     /// A group not there has "profile" for both.
     Q_PROPERTY(QVariantMap groupThemes READ groupThemes WRITE setGroupThemes NOTIFY appearanceChanged)
     Q_PROPERTY(QVariantMap groupBackgrounds READ groupBackgrounds WRITE setGroupBackgrounds NOTIFY appearanceChanged)
@@ -126,7 +126,7 @@ class FilePaneView : public QQuickItem
     /// (customBackground). Its group's, unless set for the file, which is
     /// kept while the app runs, not saved.
     Q_PROPERTY(QString backgroundChoice READ backgroundChoice WRITE setBackgroundChoice NOTIFY appearanceChanged)
-    /// The colour a "custom" background is: set, the file's, and its
+    /// The color a "custom" background is: set, the file's, and its
     /// background "custom".
     Q_PROPERTY(QColor customBackground READ customBackground WRITE setCustomBackground NOTIFY appearanceChanged)
 
@@ -202,7 +202,7 @@ public:
     QVariantMap groupBackgrounds() const { return m_groupBackgrounds; }
     void setGroupBackgrounds(const QVariantMap &backgrounds);
     QVariantMap groupCustomBackgrounds() const { return m_groupCustomBackgrounds; }
-    void setGroupCustomBackgrounds(const QVariantMap &colours);
+    void setGroupCustomBackgrounds(const QVariantMap &colors);
     QString backgroundChoice() const;
     void setBackgroundChoice(const QString &choice);
     QColor customBackground() const;
@@ -530,8 +530,8 @@ private:
     /// shown, if it is that one or in it, is where it went.
     void followMove(const QString &from, const QString &to);
     QString themeChoice() const;
-    void keepChosenColours();
-    void resolveColours();
+    void keepChosenColors();
+    void resolveColors();
 
     QString m_path;
     // Where that led as the file was opened. Text is read there, with no link on
@@ -606,7 +606,7 @@ private:
     QTimer *m_zoomTimer = nullptr;   // a pinch's zoom, kept once it settles
     QColor m_textColor = QColor(QStringLiteral("#e6e6e6"));
     QColor m_backgroundColor = QColor(QStringLiteral("#1e1e1e"));
-    // The colours chosen: for the groups (Settings > Editor), and for the
+    // The colors chosen: for the groups (Settings > Editor), and for the
     // file shown ("" or invalid: its group's).
     QVariantMap m_groupThemes;
     QVariantMap m_groupBackgrounds;
@@ -614,15 +614,15 @@ private:
     QString m_fileTheme;
     QString m_fileBackground;
     QColor m_fileCustomBackground;
-    // What they come to (resolveColours): the text's colours, the
+    // What they come to (resolveColors): the text's colors, the
     // background's, each style's (a HighlightStyle), the selection's, the
     // caret's and the line numbers'.
     QColor m_editorText;
     QColor m_editorBackground;
-    QList<QColor> m_styleColours;
-    QColor m_selectionColour;
-    QColor m_caretColour;
-    QColor m_lineNumberColour;
+    QList<QColor> m_styleColors;
+    QColor m_selectionColor;
+    QColor m_caretColor;
+    QColor m_lineNumberColor;
 
     CRTFilePaneHost *m_host = nullptr;
     QList<QMetaObject::Connection> m_windowConnections;
@@ -680,12 +680,12 @@ public:
     /// setDefaultApp stopped once macOS has its answer for the type it asks
     /// about now: the types not asked about yet are left as they are.
     Q_INVOKABLE void cancelDefaultApp();
-    /// The editor's colour themes, each { id, name }, "profile" first.
-    Q_INVOKABLE QVariantList colourThemes();
-    /// The groups of defaultAppGroups whose files take colours chosen in
+    /// The editor's color themes, each { id, name }, "profile" first.
+    Q_INVOKABLE QVariantList colorThemes();
+    /// The groups of defaultAppGroups whose files take colors chosen in
     /// Settings > Editor (FilePaneView's groupThemes), each { key, name,
     /// extensions }; PDFs and pictures are not.
-    Q_INVOKABLE QVariantList colourGroups();
+    Q_INVOKABLE QVariantList colorGroups();
 
 signals:
     /// setDefaultApp is done: `message` says what changed, or, `failed`,

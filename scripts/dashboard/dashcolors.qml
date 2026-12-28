@@ -17,7 +17,7 @@ DashboardDriver {
     property var panes: []
     property var built: []
     property int nodeCount: 0
-    property var named: ({})
+    property var byName: ({})
     function picture(name) { if (pictures) check(probe.pictureOfDashboard(a, pictures + "/" + name + ".png"), "a picture: " + name) }
     function tellPage(message) { inPage("window.dashboard(" + JSON.stringify(message) + "); return ''") }
     function profile(name) {
@@ -137,7 +137,7 @@ DashboardDriver {
                 if (!list.get(i).builtin) continue
                 var name = list.get(i).text, c = colorsOf(name)
                 built.push({ name: name, bg: c.bg, fg: c.fg })
-                named[name] = c
+                byName[name] = c
                 for (var s = 0; s < states.length; s++) {
                     var k = d._colorsOf(c.bg, c.fg, states[s]), bg = hexColor(k.bg)
                     var parts = { text: hexColor(k.fg), dim: hexColor(k.dim), away: hexColor(k.away), state: rgbColor(k.state) }
@@ -182,14 +182,14 @@ DashboardDriver {
         function() {
             picture("before")
             var c = {}
-            c.t1 = named["CRT Plus"]; c.t2 = named["E-Ink"]; c.t3 = named["Amber"]; c.t4 = named["Cupertino Color"]
+            c.t1 = byName["CRT Plus"]; c.t2 = byName["E-Ink"]; c.t3 = byName["Amber"]; c.t4 = byName["Cupertino Color"]
             tellPage({ model: work(c) })
             until(function() { return cards() === "lead+,prs+,log+,make+,rev+,ios+,phone+,ui+,list+,doc+,prev+,zsh+" }, "made-up work, each tab in a profile's colors")
         },
         function() { pause(1200) },
         function() {
             same(inPage("return ['lead', 'ios', 'doc', 'zsh'].map(id => document.querySelector('#groups .n[data-id=\"' + id + '\"]').style.getPropertyValue('--pbg')).join()"),
-                 [named["CRT Plus"], named["E-Ink"], named["Amber"], named["Cupertino Color"]].map(function(c) { return dash(a)._hex(c.bg) }).join(), "each tab's cards in its own profile's")
+                 [byName["CRT Plus"], byName["E-Ink"], byName["Amber"], byName["Cupertino Color"]].map(function(c) { return dash(a)._hex(c.bg) }).join(), "each tab's cards in its own profile's")
             picture("after")
             same(inPage(pageContrast).replace(/^\d+ /, ""), "", "made-up work: all text readable")
             tellPage({ view: "t2" })

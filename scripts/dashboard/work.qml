@@ -108,11 +108,12 @@ DashboardDriver {
         function() {
             same(inPage("return [...document.querySelectorAll('#groups .n.away')].map(e => e.dataset.id).join()"), [s.lead, s.two].join(), "the one over it and the one it opened, in other tabs, at its edge")
             same(inPage("return document.querySelector('#groups .n.away .tabname').textContent").replace(/ — .*/, ""), "in Lead", "named with their tabs")
-            same(inPage("return document.querySelectorAll('#wires path').length"), "3", "a path to each from the one it came from")
+            same(inPage("return document.querySelectorAll('#wires path:not(.use)').length"), "3", "a path to each from the one it came from")
             // ---- states
             tabsOf(a).showDashboardView("all")
             title(leaf("lead"), "◐ Plan the work"); title(leaf("two"), "⠋ codex")
-            until(function() { return node("lead").state === "working" && node("two").state === "working" }, "two at work")
+            // By their titles: what they draw has them at work a moment before.
+            until(function() { return node("lead").state === "working" && node("two").state === "working" && !!node("lead").task }, "two at work")
         },
         function() {
             same(node("lead").task, "Plan the work", "with what it works on")
@@ -156,7 +157,7 @@ DashboardDriver {
             until(function() { return logOf().indexOf("outOutput") >= 0 }, "its output, in its log")
         },
         function() {
-            same(inPage("return [...document.querySelectorAll('#wires path')].map(p => p.getAttribute('class')).sort().join()"), "wire cross,wire live", "the path to it, live as it works, and to the one it opened in another tab")
+            same(inPage("return [...document.querySelectorAll('#wires path:not(.use)')].map(p => p.getAttribute('class')).sort().join()"), "wire cross,wire live", "the path to it, live as it works, and to the one it opened in another tab")
             tabsOf(a).showDashboardView("all")
             pause(900)
         },
@@ -176,13 +177,13 @@ DashboardDriver {
             // ---- what the page may ask
             asked = []
             inPage(card(s.lead) + ".click()")
-            for (var m of ["x", 7, { do: "pick", id: s.lead + "x" }, { do: "view", view: "nope" }, { do: "go", id: 7 }, { do: "send", id: s.lead, text: "" },
-                           { do: "send", id: fileId, text: "ls" }, { do: "send", id: s.lead, text: new Array(4002).join("x") }, { do: "evil" }])
+            for (var m of ["x", 7, { do: "pick", id: s.lead + "x" }, { do: "view", view: "nope" }, { do: "go", id: 7 },
+                           { do: "chat", id: fileId + "x" }, { do: "evil" }])
                 post(m)
             pause(500)
         },
         function() {
-            same(asked.join(), "", "a click no person made, ids it was not given, no text, a file pane, too long a text: nothing")
+            same(asked.join(), "", "a click no person made, ids it was not given: nothing")
             post({ do: "unpick" })
             until(function() { return asked.length === 1 }, "what may be asked gets through")
         },

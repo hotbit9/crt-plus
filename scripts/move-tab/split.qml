@@ -52,7 +52,7 @@ Driver {
         var l = r.allLeaves()
         for (var i = 0; i < l.length; i++) {
             var k = probe.inkOf(l[i])
-            check(k.colours > 20 && k.ink > 2000, what + ": pane " + (i + 1) + " is drawn (" + k.ink + " of " + k.pixels + ", " + k.colours + " colours)")
+            check(k.colors > 20 && k.ink > 2000, what + ": pane " + (i + 1) + " is drawn (" + k.ink + " of " + k.pixels + ", " + k.colors + " colors)")
         }
     }
 

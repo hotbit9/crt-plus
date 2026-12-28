@@ -107,7 +107,7 @@ Driver {
             ask("list_tabs", {})
         },
         function() {
-            check(/\nWindow 2\n  Tab 1: "Build[^\n]*split into 2 panes\n      tab_id: /.test(answer()), "list_tabs shows it in its window")
+            check(/\nWindow 2\n  Tab 1: "Build[^\n]*split into 2 panes, laid out 1 \| 2\n      tab_id: /.test(answer()), "list_tabs shows it in its window")
             ask("move_tab", { tab_id: tab.split, to_window_of: tab.person, position: 1 })
         },
         function() {

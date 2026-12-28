@@ -25,6 +25,7 @@ import QtQuick as QQ
 import QtQuick.Controls 2.3
 
 import "menus"
+import "Orchestrator.js" as Orchestrator
 import "utils.js" as Utils
 
 ApplicationWindow {
@@ -87,11 +88,13 @@ ApplicationWindow {
         expandPaneWideAction: expandPaneWideAction, movePaneAction: movePaneAction,
         newFilePaneAction: newFilePaneAction, newTabAction: newTabAction,
         newWindowAction: newWindowAction, nextPaneAction: nextPaneAction,
-        openFilePaneAction: openFilePaneAction, paneHeaderAction: paneHeaderAction,
+        openFilePaneAction: openFilePaneAction, orchestratorAction: orchestratorAction,
+        paneHeaderAction: paneHeaderAction,
         paneNoteAction: paneNoteAction, pasteAction: pasteAction,
         previousPaneAction: previousPaneAction, renamePaneAction: renamePaneAction,
         repliesOnlyAction: repliesOnlyAction, readRepliesAloudAction: readRepliesAloudAction,
         repliesLookActions: [repliesLookOwnAction, repliesLookColorsAction, repliesLookFontAction],
+        repliesEffectsAction: repliesEffectsAction,
         renameTabAction: renameTabAction, renameWindowAction: renameWindowAction,
         reopenClosedTabAction: reopenClosedTabAction, resetFrameAction: resetFrameAction,
         resetPaneNameAction: resetPaneNameAction, rotateSplitAction: rotateSplitAction,
@@ -115,6 +118,11 @@ ApplicationWindow {
 
     function addTabWithWorkDir(workDir) {
         terminalTabs.addTabWithWorkDir(workDir)
+    }
+
+    /// See TerminalTabs.giveProfile().
+    function giveProfile(leaf, index, text) {
+        return terminalTabs.giveProfile(leaf, index, text)
     }
 
     /// See TerminalTabs.canReopenTab() and reopenClosedTab().
@@ -202,29 +210,29 @@ ApplicationWindow {
     /// Split the pane running `paneSessionId` for an AI tool, and call
     /// `answer(outcome, sessionId, tabId)` once (see
     /// TerminalTabs.splitPaneForAgent).
-    function openPaneForAgent(paneSessionId, below, folder, command, name, answer, expectedTabId) {
-        terminalTabs.splitPaneForAgent(paneSessionId, below, folder, command, name, answer, expectedTabId)
+    function openPaneForAgent(paneSessionId, place, folder, command, name, answer, expectedTabId, tool) {
+        terminalTabs.splitPaneForAgent(paneSessionId, place, folder, command, name, answer, expectedTabId, tool)
     }
 
     /// Split the pane running `paneSessionId` with a browser pane for an AI
     /// tool, and call `done(outcome, page, tabId)` once (see
     /// TerminalTabs.splitBrowserForAgent).
-    function openBrowserForAgent(paneSessionId, below, url, openedBy, openedOrder, done) {
-        terminalTabs.splitBrowserForAgent(paneSessionId, below, url, openedBy, openedOrder, done)
+    function openBrowserForAgent(paneSessionId, place, url, openedBy, openedOrder, done) {
+        terminalTabs.splitBrowserForAgent(paneSessionId, place, url, openedBy, openedOrder, done)
     }
 
     /// Split the pane running `paneSessionId` with a simulator pane for an AI
     /// tool, and call `done(outcome, simulator, tabId)` once (see
     /// TerminalTabs.splitSimulatorForAgent).
-    function openSimulatorForAgent(paneSessionId, below, udid, openedBy, openedOrder, done) {
-        terminalTabs.splitSimulatorForAgent(paneSessionId, below, udid, openedBy, openedOrder, done)
+    function openSimulatorForAgent(paneSessionId, place, udid, openedBy, openedOrder, done) {
+        terminalTabs.splitSimulatorForAgent(paneSessionId, place, udid, openedBy, openedOrder, done)
     }
 
     /// Split the pane running `paneSessionId` with an Android pane for an AI
     /// tool, and call `done(outcome, android, tabId)` once (see
     /// TerminalTabs.splitAndroidForAgent).
-    function openAndroidForAgent(paneSessionId, below, avd, openedBy, openedOrder, done) {
-        terminalTabs.splitAndroidForAgent(paneSessionId, below, avd, openedBy, openedOrder, done)
+    function openAndroidForAgent(paneSessionId, place, avd, openedBy, openedOrder, done) {
+        terminalTabs.splitAndroidForAgent(paneSessionId, place, avd, openedBy, openedOrder, done)
     }
 
     /// Open a link for the pane running `paneSessionId` as a click in its
@@ -264,8 +272,8 @@ ApplicationWindow {
     /// Split the pane running `paneSessionId` with a file pane for an AI
     /// tool, and call `done(outcome, fileView, tabId)` once (see
     /// TerminalTabs.splitFileForAgent).
-    function openFileForAgent(paneSessionId, below, path, line, openedBy, openedOrder, done) {
-        terminalTabs.splitFileForAgent(paneSessionId, below, path, line, openedBy, openedOrder, done)
+    function openFileForAgent(paneSessionId, place, path, line, openedBy, openedOrder, done) {
+        terminalTabs.splitFileForAgent(paneSessionId, place, path, line, openedBy, openedOrder, done)
     }
 
     /// A tab of its own with a file pane for an AI tool, and `done(outcome,
@@ -286,10 +294,10 @@ ApplicationWindow {
         terminalTabs.closeFileForAgent(file, discard, done)
     }
 
-    /// This window's tabs of browser, simulator, Android or file panes alone
-    /// (see TerminalTabs.paneTabsForAgent).
-    function paneTabsForAgent() {
-        return terminalTabs.paneTabsForAgent()
+    /// This window's tabs of browser, simulator, Android or file panes alone,
+    /// or every tab (see TerminalTabs.paneTabsForAgent).
+    function paneTabsForAgent(all) {
+        return terminalTabs.paneTabsForAgent(all)
     }
 
     /// Close such a tab for an AI tool, and call `done(outcome)` once (see
@@ -308,6 +316,11 @@ ApplicationWindow {
     /// TerminalTabs.askerOfSession).
     function askerOfSession(sessionId) {
         return terminalTabs.askerOfSession(sessionId)
+    }
+
+    /// The terminal running `sessionId` (TerminalTabs.terminalOfSession).
+    function terminalOfSession(sessionId) {
+        return terminalTabs.terminalOfSession(sessionId)
     }
 
     /// The same, with its AI tool's activity (TerminalTabs.aiActivityOfSession).
@@ -375,11 +388,13 @@ ApplicationWindow {
     function dashboardTabs(win, helperAt, now) {
         return terminalTabs.dashboardTabs(win, helperAt, now)
     }
-    /// The pane with this id in the Dashboard, as { index, tabId, leaf }, or
-    /// null (TerminalTabs.dashboardLeaf).
+    /// The pane with this id in the Dashboard, as { tabs, index, tabId, leaf },
+    /// or null (TerminalTabs.dashboardLeaf).
     function dashboardLeaf(id) {
         return terminalTabs.dashboardLeaf(id)
     }
+    /// A new pane in the tab `tabId`: false when it is not this window's.
+    function addPaneTo(tabId) { return terminalTabs.addPaneTo(tabId) }
     /// A pane chosen in a Dashboard, by its id there: its tab selected, the
     /// pane focused and this window brought to the front, its Dashboard
     /// closed. False when it is not this window's.
@@ -429,12 +444,18 @@ ApplicationWindow {
         terminalTabs.detachPaneToNewTab(sessionId)
     }
 
-    function closePaneBySessionId(sessionId, fromDevice) {
-        terminalTabs.closePaneBySessionId(sessionId, fromDevice)
+    function closePaneBySessionId(sessionId, fromDevice, tool) {
+        terminalTabs.closePaneBySessionId(sessionId, fromDevice, tool)
     }
 
-    function closeTabBySessionId(sessionId, fromDevice) {
-        terminalTabs.closeTabBySessionId(sessionId, fromDevice)
+    function closeTabBySessionId(sessionId, fromDevice, tool) {
+        terminalTabs.closeTabBySessionId(sessionId, fromDevice, tool)
+    }
+
+    /// How many panes of this window the AI tool of `sessionId` opened itself
+    /// (TerminalTabs).
+    function panesOpenedByTool(sessionId) {
+        return terminalTabs.panesOpenedByTool(sessionId)
     }
 
     function closeTab(tabIndex, fromRemote) {
@@ -517,6 +538,10 @@ ApplicationWindow {
         terminalTabs.refreshAllAutoAnswerPhrases()
     }
 
+    function tellOrchestrators(textFor) {
+        terminalTabs.tellOrchestrators(textFor)
+    }
+
     function focusActivePaneLater() {
         _focusActivePaneTimer.restart()
     }
@@ -591,6 +616,7 @@ ApplicationWindow {
         var now = Date.now()
         if (now - _lastSplitTime < 300) return
         _lastSplitTime = now
+        appRoot.dashboardAwaits()
         var root = terminalTabs.currentRootSplitPane()
         if (root) {
             var leaf = root.focusedLeaf()
@@ -606,7 +632,15 @@ ApplicationWindow {
         var now = Date.now()
         if (now - _lastSplitTime < 300) return
         _lastSplitTime = now
+        appRoot.dashboardAwaits()
         Qt.callLater(function() { terminalTabs.openBrowserSplit(orientation) })
+    }
+    // The help at `topic`, guarded in the same way (TerminalTabs.openHelp).
+    function _openHelpGuarded(topic) {
+        var now = Date.now()
+        if (now - _lastSplitTime < 300) return
+        _lastSplitTime = now
+        Qt.callLater(function() { terminalTabs.openHelp(topic) })
     }
     // A file pane, guarded as _splitGuarded is: a new file, or with `choose`
     // one chosen in the Open panel (TerminalTabs.chooseFileSplit), once the
@@ -615,6 +649,7 @@ ApplicationWindow {
         var now = Date.now()
         if (now - _lastSplitTime < 300) return
         _lastSplitTime = now
+        appRoot.dashboardAwaits()
         Qt.callLater(function() {
             if (choose) terminalTabs.chooseFileSplit(orientation)
             else terminalTabs.openFileSplit(orientation, "", 0)
@@ -640,6 +675,7 @@ ApplicationWindow {
         var now = Date.now()
         if (now - _lastSplitTime < 300) return
         _lastSplitTime = now
+        appRoot.dashboardAwaits()
         Qt.callLater(function() { terminalTabs.openSimulatorSplit(orientation, "") })
     }
     // Split with Android Simulator, guarded as _splitGuarded is.
@@ -647,6 +683,7 @@ ApplicationWindow {
         var now = Date.now()
         if (now - _lastSplitTime < 300) return
         _lastSplitTime = now
+        appRoot.dashboardAwaits()
         Qt.callLater(function() { terminalTabs.openAndroidSplit(orientation, "") })
     }
 
@@ -655,7 +692,7 @@ ApplicationWindow {
     property real normalizedWindowScale: 1024 / ((0.5 * width + 0.5 * (height - titleBarHeight)))
 
     // Transparent, so that what WindowChrome.setBackdrop() puts behind the
-    // content shows where the content lets it: black, the colour this was,
+    // content shows where the content lets it: black, the color this was,
     // and the blurred desktop under the tab sidebar's tint and under a
     // see-through terminal (_blurRect).
     color: "transparent"
@@ -733,13 +770,7 @@ ApplicationWindow {
             var root = terminalTabs.currentRootSplitPane()
             if (root) {
                 var leaf = root.focusedLeaf()
-                if (leaf) {
-                    leaf._aaCancelIdleBadge()
-                    if (leaf.paneBadgeCount > 0) {
-                        leaf.paneBadgeCount = 0
-                        root.badgeCountChanged()
-                    }
-                }
+                if (leaf) leaf.markSeen()
             }
         } else {
             terminalTabs.saveCurrentTabProfile(terminalTabs.currentIndex)
@@ -795,6 +826,9 @@ ApplicationWindow {
             "fontName", "fontWidth", "lineSpacing",
             "fontScaling", "useCustomCommand", "customCommand",
             "editorCommand", "remoteEditorCommand", "promptCharacters",
+            "slowPrinting", "slowPrintingSpeed", "slowPrintingLongest", "printingSound", "printingSoundVolume",
+            "printingSoundName", "promptSound",
+            "thinkingMessages", "compactingMessage",
             "currentProfileIndex"
         ]
         for (var i = 0; i < props.length; i++) {
@@ -838,7 +872,14 @@ ApplicationWindow {
         id: closeWindowAction
         text: qsTr("Close")
         shortcut: StandardKey.Close
-        onTriggered: { _closeFromAction = true; terminalWindow.close() }
+        onTriggered: {
+            if (dashboardPanel) {
+                dashboardPanel.shut()
+                return
+            }
+            _closeFromAction = true
+            terminalWindow.close()
+        }
     }
     Action {
         id: showsettingsAction
@@ -897,20 +938,21 @@ ApplicationWindow {
     // keys, Command-+ and Command--, are the same for all, so a terminal
     // keeps them as they were. The pane is looked up as the key comes: the
     // binding of _menuPane may not have followed a focus moved in the same
-    // turn.
+    // turn. In the Dashboard's window on a pane, what that shows.
     function _focusedPage() {
+        if (dashboardPanel) return dashboardPanel
         if (terminalTabs.dashboard) return terminalTabs.dashboard
         var leaf = terminalTabs.paneMenuLeaf(terminalTabs.currentIndex)
         return leaf ? (leaf.browser || leaf.fileView || _repliesOf(leaf)) : null
     }
-    function _repliesOf(leaf) { return leaf && leaf.terminal && leaf.terminal.repliesShown ? leaf.terminal.repliesView : null }
-    readonly property bool _pageFocused: !!(terminalTabs.dashboard || _menuPane && (_menuPane.browser || _menuPane.fileView || _repliesOf(_menuPane)))
+    function _repliesOf(leaf) { return leaf && leaf.terminal && leaf.terminal.repliesHere ? leaf.terminal.repliesView : null }
+    readonly property bool _pageFocused: !!(dashboardPanel || terminalTabs.dashboard || _menuPane && (_menuPane.browser || _menuPane.fileView || _repliesOf(_menuPane)))
     Action {
         id: zoomIn
         text: qsTr("Zoom In")
         shortcut: StandardKey.ZoomIn
         // The Dashboard's page says itself when it can go no further.
-        enabled: !!terminalTabs.dashboard || !_pageFocused || !_menuPane.browser || _menuPane.browser.canZoomIn
+        enabled: !!dashboardPanel || !!terminalTabs.dashboard || !_pageFocused || !_menuPane.browser || _menuPane.browser.canZoomIn
         onTriggered: {
             var page = terminalWindow._focusedPage()
             if (page) page.zoomBy(1)
@@ -924,7 +966,7 @@ ApplicationWindow {
         id: zoomOut
         text: qsTr("Zoom Out")
         shortcut: StandardKey.ZoomOut
-        enabled: !!terminalTabs.dashboard || !_pageFocused || !_menuPane.browser || _menuPane.browser.canZoomOut
+        enabled: !!dashboardPanel || !!terminalTabs.dashboard || !_pageFocused || !_menuPane.browser || _menuPane.browser.canZoomOut
         onTriggered: {
             var page = terminalWindow._focusedPage()
             if (page) page.zoomBy(-1)
@@ -953,14 +995,28 @@ ApplicationWindow {
     // does nothing while another pane is focused.
     Action {
         id: actualPageSizeAction
-        text: terminalTabs.dashboard ? qsTr("Zoom to Fit")
-            : _repliesOf(_menuPane) ? qsTr("Actual Text Size") : qsTr("Actual Page Size")
+        text: !dashboardPanel && terminalTabs.dashboard ? qsTr("Zoom to Fit")
+            : (dashboardPanel ? dashboardPanel.terminal : _repliesOf(_menuPane)) ? qsTr("Actual Text Size")
+            : qsTr("Actual Page Size")
         shortcut: "Meta+0"
         enabled: _pageFocused
         onTriggered: {
             var page = terminalWindow._focusedPage()
             if (page) page.actualSize()
         }
+    }
+    // The help in a browser pane (TerminalTabs.openHelp). No ⌘?: macOS keeps
+    // it for its own Show Help Menu, on unless the person turns it off
+    // (System Settings > Keyboard), and opens the Help menu, these first in it.
+    Action {
+        id: showHelpAction
+        text: qsTr("CRT Plus Help")
+        onTriggered: _openHelpGuarded("")
+    }
+    Action {
+        id: showShortcutsAction
+        text: qsTr("Keyboard Shortcuts")
+        onTriggered: _openHelpGuarded("shortcuts")
     }
     Action {
         id: showAboutAction
@@ -1129,6 +1185,13 @@ ApplicationWindow {
     // focused pane. Those items are for the panes of a split tab; a tab that
     // was never split has only its tab name and tab note.
     readonly property var _menuPane: terminalTabs.paneMenuLeaf(terminalTabs.currentIndex)
+    // The Dashboard's window on a pane while it is the one the person is in:
+    // the menu bar is still this window's, and what it has for the Chat View,
+    // the profile and the zoom is then for that window and its pane.
+    readonly property QtObject dashboardPanel: appRoot.dashboardPanel && appRoot.dashboardPanel.active ? appRoot.dashboardPanel : null
+    readonly property var _chatPane: dashboardPanel ? dashboardPanel.leaf : _menuPane
+    readonly property QtObject menuProfile: dashboardPanel && dashboardPanel.terminal && dashboardPanel.leaf
+                                            ? dashboardPanel.leaf.paneProfileSettings : profileSettings
     readonly property bool _menuPaneInSplit: !!(_menuPane && _menuPane.parentSplitPane)
     Action {
         id: dimPanesAction
@@ -1139,39 +1202,41 @@ ApplicationWindow {
     // The focused pane's header: hidden, it shows while the pointer is over
     // the pane. A browser pane's is its toolbar, always shown, as is a
     // simulator pane's.
+    readonly property bool _menuPaneHasHeader: !!_menuPane && _menuPane.paneHeaderVisible
     Action {
         id: paneHeaderAction
         text: qsTr("Show Pane Header")
         shortcut: "Meta+Alt+T"
         checkable: true
-        checked: _menuPaneInSplit && _menuPane.paneHeaderShown
-        enabled: _menuPaneInSplit && !_menuPane.browser && !_menuPane.simulator && !_menuPane.android
+        checked: _menuPaneHasHeader && _menuPane.paneHeaderShown
+        enabled: _menuPaneHasHeader && !_menuPane.browser && !_menuPane.simulator && !_menuPane.android
                  && !_menuPane.fileView
         // Triggering a checkable action flips `checked` first, which replaces
         // the binding: take the new value, then bind it again so it follows
         // the focused pane.
         onTriggered: {
             _menuPane.paneHeaderShown = checked
-            checked = Qt.binding(function() { return _menuPaneInSplit && _menuPane.paneHeaderShown })
+            checked = Qt.binding(function() { return _menuPaneHasHeader && _menuPane.paneHeaderShown })
         }
     }
     // The focused pane's Chat View (TerminalContainer.repliesOnly), as its
     // header's glyph turns it: a tab's only pane's too, whose header may be
     // hidden. Only while an AI tool whose replies are read runs there.
-    readonly property bool _menuRepliesShown: !!_menuPane && !!_menuPane.terminal && _menuPane.terminal.repliesShown
+    readonly property bool _menuRepliesShown: !!_chatPane && !!_chatPane.terminal && _chatPane.terminal.repliesShown
     Action {
         id: repliesOnlyAction
         text: qsTr("Chat View")
         checkable: true
         checked: _menuRepliesShown
-        enabled: !!_menuPane && !!_menuPane.terminal && _menuPane.terminal.repliesEligible
+        enabled: !!_chatPane && !!_chatPane.terminal && _chatPane.terminal.repliesEligible
         // ⌃⌘R (Meta is ⌘: AA_MacDontSwapCtrlAndMeta, main.cpp), from the
         // terminal or the view's prompt box; a terminal types no key with ⌘
         // held, so none goes in where it is off.
         shortcut: "Ctrl+Meta+R"
         // As paneHeaderAction: the new value, then the binding again.
         onTriggered: {
-            _menuPane.terminal.repliesOnly = checked
+            if (dashboardPanel) dashboardPanel.toggleChat()
+            else _menuPane.terminal.repliesOnly = checked
             checked = Qt.binding(function() { return _menuRepliesShown })
         }
     }
@@ -1179,33 +1244,70 @@ ApplicationWindow {
     // TerminalContainer.repliesLook): the pane's own from then on, Settings >
     // Chat's being the look of a pane that picked none. The one shown stays
     // ticked, picked again too.
-    readonly property string _menuRepliesLook: !!_menuPane && !!_menuPane.terminal ? _menuPane.terminal.repliesLookShown : ""
+    readonly property string _menuRepliesLook: !!_chatPane && !!_chatPane.terminal ? _chatPane.terminal.repliesLookShown : ""
     component RepliesLookAction: Action {
         required property string look
         checkable: true
         checked: _menuRepliesLook === look
-        enabled: !!_menuPane && !!_menuPane.terminal
+        enabled: !!_chatPane && !!_chatPane.terminal
         onTriggered: {
-            _menuPane.terminal.repliesLook = look
+            _chatPane.terminal.repliesLook = look
             checked = Qt.binding(function() { return _menuRepliesLook === look })
         }
     }
     RepliesLookAction { id: repliesLookOwnAction; look: "crtPlus"; text: qsTr("Standard") }
     RepliesLookAction { id: repliesLookColorsAction; look: "profileColors"; text: qsTr("Profile Colors") }
     RepliesLookAction { id: repliesLookFontAction; look: "profileFont"; text: qsTr("Profile Colors and Font") }
+    // Its profile's frame and effects on it (TerminalContainer.repliesEffects),
+    // the pane's own too: nothing to turn on in the look Standard, or in a
+    // profile with none.
+    readonly property bool _menuRepliesEffects: !!_chatPane && !!_chatPane.terminal && _chatPane.terminal.repliesScreened
+    Action {
+        id: repliesEffectsAction
+        text: qsTr("Profile Effects")
+        checkable: true
+        checked: _menuRepliesEffects
+        enabled: !!_chatPane && !!_chatPane.terminal && _chatPane.terminal.repliesEffectsApply
+        onTriggered: {
+            _chatPane.terminal.repliesEffects = checked
+            checked = Qt.binding(function() { return _menuRepliesEffects })
+        }
+    }
     // The focused pane's replies read aloud as they come while its Chat
     // View shows (TerminalContainer.repliesAloud), as the view's
     // speaker button turns it; the switch is the pane's, whatever it shows.
-    readonly property bool _menuRepliesAloud: !!_menuPane && !!_menuPane.terminal && _menuPane.terminal.repliesAloud
+    readonly property bool _menuRepliesAloud: !!_chatPane && !!_chatPane.terminal && _chatPane.terminal.repliesAloud
     Action {
         id: readRepliesAloudAction
         text: qsTr("Read Chat Aloud")
         checkable: true
         checked: _menuRepliesAloud
-        enabled: !!_menuPane && !!_menuPane.terminal && _menuPane.terminal.repliesEligible
+        enabled: !!_chatPane && !!_chatPane.terminal && _chatPane.terminal.repliesEligible
         onTriggered: {
-            _menuPane.terminal.repliesAloud = checked
+            _chatPane.terminal.repliesAloud = checked
             checked = Qt.binding(function() { return _menuRepliesAloud })
+        }
+    }
+    // The focused pane as its tab's Orchestrator (TerminalTabs.setOrchestrator),
+    // and, ticked, no longer: only while an AI tool runs there, or it is one.
+    readonly property bool _menuOrchestrates: !!_chatPane && _chatPane.orchestratorSetBy !== ""
+    /// Its set of rules; null while it is not one. And that pane made the
+    /// Orchestrator with the set `id` (menus/OrchestratorRulesMenu.qml).
+    readonly property var menuOrchestratorRules: _menuOrchestrates
+        ? Orchestrator.setOf(appSettings.orchestratorRuleSets, _chatPane.orchestratorRules).id : null
+    function orchestrateWith(id) {
+        if (orchestratorAction.enabled) _chatPane._rootPane().terminalTabs.setOrchestrator(_chatPane, "person", id)
+    }
+    Action {
+        id: orchestratorAction
+        text: qsTr("Orchestrator")
+        checkable: true
+        checked: _menuOrchestrates
+        enabled: !!_chatPane && _chatPane.canOrchestrate
+        // As paneHeaderAction: the new value, then the binding again.
+        onTriggered: {
+            _chatPane._rootPane().terminalTabs.setOrchestrator(_chatPane, checked ? "person" : "")
+            checked = Qt.binding(function() { return _menuOrchestrates })
         }
     }
     // The focused pane's frame back at its profile's Size and Radius
@@ -1421,6 +1523,7 @@ ApplicationWindow {
         visible: !terminalWindow.active
                  && !(settingsWindow.active && appRoot.settingsOwnerWindow === terminalWindow)
                  && !(aboutDialog.active && appRoot.aboutOwnerWindow === terminalWindow)
+                 && !(dashboardPanel && dashboardPanel.over === terminalWindow)
         enabled: false
     }
     // Settings > AI was changed from a paired device: a switch, a question an AI
@@ -1530,11 +1633,12 @@ ApplicationWindow {
             return
         }
         close.accepted = false
-        // Cmd+W (action-triggered): close focused pane if split, else close window
+        // Cmd+W (action-triggered): close the focused pane if split, else the
+        // tab, and the window only with its last one
         if (_closeFromAction) {
             _closeFromAction = false
             var root = terminalTabs.currentRootSplitPane()
-            if (root && root.hasMultipleLeaves()) {
+            if (root && (root.hasMultipleLeaves() || terminalWindow.tabCount > 1)) {
                 root.closeFocusedPane()
                 return
             }

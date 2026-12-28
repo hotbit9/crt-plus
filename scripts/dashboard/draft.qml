@@ -14,11 +14,11 @@
 // Code's box, which writes all it reads to a file. With no daemon. cocoa
 // only.
 import QtQuick
+import "../../app/qml/PictureMarks.js" as PictureMarks
 DashboardDriver {
     id: t
     readonly property string aiId: "99999999-aaaa-4bbb-8ccc-dddddddddddd"
     property var ai: null
-    property var view: null
     property string shot: ""
     property string readWas: ""
 
@@ -88,7 +88,7 @@ DashboardDriver {
             view.promptBox.cursorPosition = view.promptBox.text.length
             view.insertPaths([shot])
             view.promptBox.insert(view.promptBox.text.length, "and more")
-            same(view.promptBox.text, "keep going [Image #1] and more", "a draft with a picture in the box")
+            same(view.promptBox.text, "keep going " + PictureMarks.mark(1) + " and more", "a draft with a picture in the box")
             chatView(false)
             until(function() { return viewOut() && /and more\}$/.test(readSince()) }, "the draft in the tool's prompt")
         },
@@ -104,7 +104,7 @@ DashboardDriver {
         },
         function() { pause(600) },
         function() {
-            same(view.promptBox.text, "keep going [Image #1] and more", "the box has it again, once")
+            same(view.promptBox.text, "keep going " + PictureMarks.mark(1) + " and more", "the box has it again, once")
             same(view.promptBox.cursorPosition, view.promptBox.text.length, "its caret at its end")
             same(readSince(), backspaces(30 + 2), "out of the tool's prompt: a Backspace for each character, two more")
             same(toolPrompt(), "❯", "the tool's prompt empty")

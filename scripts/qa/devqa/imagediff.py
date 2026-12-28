@@ -143,7 +143,7 @@ def decode_png(data):
         raise Fail("the PNG has no header")
     channels = {0: 1, 2: 3, 4: 2, 6: 4}.get(color_type)
     if bit_depth != 8 or channels is None or interlace:
-        raise Fail("a PNG of bit depth %s, colour type %s, interlace %s is not read here"
+        raise Fail("a PNG of bit depth %s, color type %s, interlace %s is not read here"
                    % (bit_depth, color_type, interlace))
     raw = zlib.decompress(bytes(idat))
     stride = width * channels
@@ -252,7 +252,7 @@ def _blank(image, rects):
             image.pixels[start:start + w * 4] = zero
 
 
-# Dims a pixel's colour for the diff image's background: what did not change
+# Dims a pixel's color for the diff image's background: what did not change
 # is washed out, so what did shows.
 _DIM = bytes((v // 3 + 170) for v in range(256))
 _DARK = bytes((v // 4) for v in range(256))
@@ -260,7 +260,7 @@ _DARK = bytes((v // 4) for v in range(256))
 
 def compare(baseline, actual, tolerance=8, masks=None, max_diff_ratio=0.001):
     """Compare two images pixel by pixel, alpha left out: a pixel differs
-    when a colour channel differs by more than `tolerance` (0 to 255). Masked
+    when a color channel differs by more than `tolerance` (0 to 255). Masked
     rectangles (mask_rects) are left out of both. Passes when the differing
     pixels are at most `max_diff_ratio` of those compared. Returns a dict, and
     the diff image (the baseline washed out, differing pixels red, masks

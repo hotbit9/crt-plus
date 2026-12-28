@@ -29,14 +29,12 @@ DashboardDriver {
     readonly property var s: app.appSettings
     readonly property var w: app.settingsWindow
     property var ai: null
-    property var view: null
     property var ps: null
     property real side0: 0
     property real radius0: 0
     property real ownSize: -1
     property real ownRadius: -1
 
-    function named(v, name) { return all(v, function(i) { return i.objectName === name }, true)[0] || null }
     function control(name) { return named(w.contentItem, name) }
     function leftOf(i) { return i.mapToItem(view, 0, 0).x }
     function rightOf(i) { return i.mapToItem(view, i.width, 0).x }
@@ -162,6 +160,9 @@ DashboardDriver {
         function() {
             ai = leaves(a, 0)[0]
             ps = ai.paneProfileSettings
+            // Its Chat View with no frame but its own, and its colors as
+            // they are (chateffects has a profile's frame and effects).
+            ps.loadFromString(noEffects(ps.composeProfileString()))
             type(ai, "ARGV0=claude zsh -f '" + probe.env("MOVETAB_HERE") + "/ai-standin.zsh' " + aiId + " 600000 300 pictures\n")
             until(function() { return ai.terminal.aiRunning && ai.terminal.aiSession && ai.terminal.aiSession.sessionId === aiId }, "an AI tool, its session found")
         },
@@ -300,7 +301,10 @@ DashboardDriver {
             // The harness's profile has no frame: the terminal's own, as a
             // drag of its frame gives it, set while the view shows.
             ps.paneFrameSize = 0.3
-            same(ai.paneFrameSize + " " + view.frame.frameSizeSetting, ownSize + " " + ownSize, "the terminal's own frame: the chat's as it was")
+            same(ai.paneFrameSize + " " + view.frame.frameSizeSetting, "0.3 0", "the terminal's own frame: round its chat too")
+            pickLook("crtPlus")
+            same(ai.paneFrameSize + " " + view.frame.frameSizeSetting, ownSize + " " + ownSize, "in the look Standard: the chat's as it was")
+            pickLook("profileColors")
             ai.terminal.repliesOnly = false
             same(ai.paneFrameSize + " " + ai.paneFrameRadius + " " + ai.hasOwnFrame, "0.3 -1 true", "the view off: the terminal's frame, its own")
             var e = ai._frameEdges

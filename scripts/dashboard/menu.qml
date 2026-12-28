@@ -6,18 +6,27 @@
 // never WebKit's (Reload, AutoFill and the rest). Over a pane's card it has Go
 // to This Pane, as the details' button says; chosen, the Dashboard closes
 // there, that pane's tab in front and the pane focused: a terminal's card in a
-// tab not in front, and a file's. A Control-click opens no details. Over the
-// background, no menu. In the details, over text picked there, Copy, which
-// copies it; in the prompt box, Cut and Copy while some of it is picked, and
-// Paste. The Dashboard opens on the tab in front, a pane picked (front.qml):
-// each time, All work is chosen first, so that the cards of both tabs are there
-// and none is picked. The menus are kept from the Mac's screen (harness.mm,
-// MOVETAB_MENUS), and the clipboard is the harness's own. With no daemon.
-// cocoa only.
+// tab not in front, and a file's. Close Pane… asks first: Cancel keeps the
+// pane, Close closes it, wherever in its tab it has gone meanwhile, its tab
+// with it when it is the only one there, the Dashboard staying. A Control-click
+// opens no details. Over the background, New Tab, or in a tab's group or view
+// New Pane, put where PaneSpot.js says, the Dashboard staying. In the details,
+// over text picked there, Copy, which copies it. The Dashboard opens on the tab
+// in front, a pane picked (front.qml): each time, All work is chosen first, so
+// that the cards of both tabs are there and none is picked. The menus are kept
+// from the Mac's screen (harness.mm, MOVETAB_MENUS), and the clipboard is the
+// harness's own. With no daemon. cocoa only.
 import QtQuick
 DashboardDriver {
     id: t
     property string picked: ""
+    property string doomed: ""
+    property var asked: []
+    property bool traded: false
+    function tradePlaces() {
+        var l = leaves(a, 1)
+        traded = root(a, 1).swapLeaves(l[0], l[1], true)
+    }
     function drawer() { return inPage("return document.getElementById('drawer').classList.contains('open') ? document.getElementById('dh').textContent : ''") }
     function shown() { return probe.menuShown().join(" | ") }
     /// The person's right click, or Control-click, in the middle of what
@@ -29,12 +38,17 @@ DashboardDriver {
         probe.forgetMenu()
         probe.contextClickDashboard(a, at[0], at[1], !!control)
     }
+    /// A point of the group of tab `row`, on none of its cards.
+    function inGroup(row) {
+        return JSON.parse(inPage("const r = document.querySelector('.group[data-tab=\"" + tabsOf(a).tabIdAt(row) + "\"]').getBoundingClientRect(), x = r.left + 6, y = r.bottom - 6;"
+                                 + "return JSON.stringify([x, y])"))
+    }
     function menuOpened() { return probe.menuShown().length > 0 }
     /// Nothing drawn on its way anywhere: the cards make room for the details
-    /// as they open (dashboard.js setCovered), the >_ button with them, and a
-    /// click meant for it would land on what is under where it was.
+    /// as those come in from the side (dashboard.js setCovered), and a click
+    /// meant for their text would land beside it.
     function settled() {
-        return inPage("return document.getAnimations().some(n => n.playState === 'running' && n.effect.target.closest"
+        return inPage("return document.getAnimations().some(n => n.playState === 'running' && n.animationName !== 'fresh' && n.effect.target.closest"
                       + " && n.effect.target.closest('#content, #drawer') && n.effect.target.tagName !== 'circle') ? 0 : 1") === "1"
     }
     /// The Dashboard shown again over window a, with the first tab in front.
@@ -48,11 +62,16 @@ DashboardDriver {
     /// no details.
     function allWork() {
         tabsOf(a).showDashboardView("all")
-        until(function() { return tabsOf(a).dashboardView === "all" && drawer() === "" && inPage("return " + card(leaves(a, 1)[1].fileView.fileId) + " ? 1 : 0") === "1" }, "all the work, every card, none picked")
+        until(function() { return tabsOf(a).dashboardView === "all" && drawer() === "" && inPage("return " + cardOfPane(leaves(a, 1)[leaves(a, 1).length - 1]) + " ? 1 : 0") === "1" }, "all the work, every card, none picked")
     }
     function closedAt(row, leaf) {
         return !tabsOf(a).dashboardShown && !dash(a).visible && tabsOf(a).currentIndex === row && root(a, row).focusedLeaf() === leaf
     }
+    /// Whether this pane's card is the one picked, and stands out as new.
+    function standsOut(leaf) {
+        return inPage("return [...document.querySelectorAll('.n.picked.fresh')].map(e => e.dataset.id).join()") === leaf.terminal.dashboardId
+    }
+
     steps: [
         function() { a = app.windows[0]; a.width = 1200; a.height = 700; probe.activate(a); until(function() { return ready(a, 0) }, "the first shell") },
         function() { leaves(a, 0)[0].split(Qt.Horizontal); until(function() { return leaves(a, 0).length === 2 && ready(a, 0) }, "a second pane beside it") },
@@ -75,7 +94,7 @@ DashboardDriver {
             until(menuOpened, "a right click on a terminal's card: a menu")
         },
         function() {
-            same(shown(), "Go to This Pane", "the app's: Go to This Pane alone")
+            same(shown(), "Go to This Pane | - | Close Pane…", "the app's: Go to This Pane and Close Pane")
             same(drawer(), "", "no details opened")
             check(probe.chooseInMenu("Go to This Pane"), "chosen")
             until(function() { return closedAt(1, leaves(a, 1)[0]) }, "the Dashboard closed, the pane's tab in front, the pane focused")
@@ -88,7 +107,7 @@ DashboardDriver {
             until(menuOpened, "a Control-click on a file's card: a menu")
         },
         function() {
-            same(shown(), "Go to This Pane", "Go to This Pane there too")
+            same(shown(), "Go to This Pane | - | Close Pane…", "the same there")
             pause(300)
         },
         function() {
@@ -99,15 +118,116 @@ DashboardDriver {
         function() { openAgain() },
         function() { allWork() },
         function() {
-            // ---- the background: no menu
-            var at = JSON.parse(inPage("const r = document.getElementById('canvas').getBoundingClientRect(), x = r.left + 12, y = r.bottom - 12;"
-                                       + "return JSON.stringify([x, y, document.elementFromPoint(x, y).closest('.n') ? 1 : 0])"))
-            same(at[2], 0, "a point of the background, on no card")
-            contextClickAt(at)
-            pause(800)
+            // ---- Close Pane…, of the file's card: asked first
+            nativeAlert.taken()
+            nativeAlert.answerWith(false, 1, "")
+            doomed = leaves(a, 1)[1].fileView.fileId
+            contextClick(card(doomed))
+            until(menuOpened, "a right click on the file's card")
         },
         function() {
-            same(shown(), "", "a right click on the background: no menu at all")
+            check(probe.chooseInMenu("Close Pane…"), "Close Pane chosen")
+            until(function() { asked = asked.concat(nativeAlert.taken()); return asked.length > 0 }, "a question")
+        },
+        function() { pause(600) },
+        function() {
+            same(asked.join(), "Close “notes.md”?", "naming it, once")
+            check(leaves(a, 1).length === 2 && inPage("return " + card(doomed) + " ? 1 : 0") === "1", "Cancel: the pane stays")
+            // the two panes trade places while the question is open
+            nativeAlert.answerWith(true, 1, "")
+            nativeAlert.asking.connect(tradePlaces)
+            contextClick(card(doomed))
+            until(menuOpened, "once more")
+        },
+        function() {
+            check(probe.chooseInMenu("Close Pane…"), "chosen")
+            until(function() { return leaves(a, 1).length === 1 && inPage("return " + card(doomed) + " ? 1 : 0") === "0" }, "Close: the pane gone, its card too")
+        },
+        function() {
+            nativeAlert.asking.disconnect(tradePlaces)
+            check(traded && !!leaves(a, 1)[0].terminal, "the file's, though the two traded places meanwhile")
+            check(tabsOf(a).dashboardShown && a.tabCount === 2, "the Dashboard stays, and the tab")
+            tabsOf(a).addTab()
+            until(function() { return a.tabCount === 3 && ready(a, 2) && inPage("return " + cardOfPane(leaves(a, 2)[0]) + " ? 1 : 0") === "1" }, "a tab with one shell")
+        },
+        function() { pause(800) },
+        function() {
+            contextClick(cardOfPane(leaves(a, 2)[0]))
+            until(menuOpened, "a right click on its card")
+        },
+        function() {
+            check(probe.chooseInMenu("Close Pane…"), "chosen")
+            until(function() { return a.tabCount === 2 && inPage("return document.querySelectorAll('#groups .group[data-tab]').length") === "2" }, "the only pane of a tab: the tab closed")
+        },
+        function() { check(tabsOf(a).dashboardShown, "the Dashboard stays"); pause(800) },
+        function() {
+            // ---- outside the groups, over all the work: New Tab
+            var at = JSON.parse(inPage("const r = document.getElementById('canvas').getBoundingClientRect(), x = r.left + 12, y = r.bottom - 12;"
+                                       + "return JSON.stringify([x, y, document.elementFromPoint(x, y).closest('.group') ? 1 : 0])"))
+            same(at[2], 0, "a point of the background, in no group")
+            contextClickAt(at)
+            until(menuOpened, "a right click there: a menu")
+        },
+        function() {
+            same(shown(), "New Tab", "New Tab alone")
+            check(probe.chooseInMenu("New Tab"), "chosen")
+            until(function() { return a.tabCount === 3 && ready(a, 2) && inPage("return document.querySelectorAll('#groups .group[data-tab]').length") === "3" }, "a third tab, its group there")
+        },
+        function() {
+            check(tabsOf(a).dashboardShown && tabsOf(a).dashboardView === "all", "the Dashboard stays, on all the work")
+            until(function() { return standsOut(leaves(a, 2)[0]) }, "its card picked, standing out")
+        },
+        function() { pause(1500) },
+        function() {
+            check(standsOut(leaves(a, 2)[0]), "and still")
+            contextClickAt(inGroup(2))
+            until(menuOpened, "a right click in its group, on no card: a menu")
+        },
+        function() {
+            same(shown(), "New Pane", "New Pane alone")
+            check(probe.chooseInMenu("New Pane"), "chosen")
+            until(function() { return leaves(a, 2).length === 2 && ready(a, 2) && inPage("return " + cardOfPane(leaves(a, 2)[1]) + " ? 1 : 0") === "1" }, "a second pane, its card there")
+        },
+        function() { pause(800) },
+        function() {
+            same(root(a, 2).splitOrientation, Qt.Horizontal, "beside the first, the window being wide")
+            check(tabsOf(a).dashboardShown && tabsOf(a).dashboardView === "all", "the Dashboard stays")
+            until(function() { return standsOut(leaves(a, 2)[1]) }, "the new pane's card picked, standing out")
+        },
+        function() {
+            same(inPage("return document.querySelectorAll('.n.fresh').length"), "2", "the new tab's too, not clicked yet")
+            click(card(leaves(a, 2)[1].terminal.dashboardId))
+            until(function() { return inPage("return document.querySelectorAll('.n.fresh').length") === "1" }, "clicked: it stands out no more, the other does")
+        },
+        function() {
+            contextClickAt(inGroup(2))
+            until(menuOpened, "once more")
+        },
+        function() {
+            check(probe.chooseInMenu("New Pane"), "chosen")
+            until(function() { return leaves(a, 2).length === 3 && ready(a, 2) }, "a third pane")
+        },
+        function() { pause(800) },
+        function() {
+            var third = leaves(a, 2).filter(function(l) { return l.parentSplitPane !== root(a, 2) })
+            check(third.length === 2 && third[0].parentSplitPane.splitOrientation === Qt.Vertical, "under one of the two: a grid, no third column")
+            // ---- in the view of a tab: a pane in that one
+            tabsOf(a).showDashboardView(tabsOf(a).tabIdAt(0))
+            until(function() { return inPage("return document.querySelectorAll('#groups .group.focus').length") === "1" }, "the first tab's view")
+        },
+        function() { pause(800) },
+        function() {
+            contextClickAt(JSON.parse(inPage("const r = document.getElementById('canvas').getBoundingClientRect(); return JSON.stringify([r.left + 12, r.bottom - 12])")))
+            until(menuOpened, "a right click on its background")
+        },
+        function() {
+            same(shown(), "New Pane", "New Pane there")
+            check(probe.chooseInMenu("New Pane"), "chosen")
+            until(function() { return leaves(a, 0).length === 3 && ready(a, 0) }, "a third pane in that tab")
+        },
+        function() { allWork() },
+        function() { pause(800) },
+        function() {
             // ---- the details: Copy over text picked there
             click(card(leaves(a, 0)[0].terminal.dashboardId))
             until(function() { return drawer() !== "" && settled() }, "a click on a shell's card: its details, the cards still again")
@@ -123,30 +243,6 @@ DashboardDriver {
             same(shown(), "Copy", "Copy alone")
             check(probe.chooseInMenu("Copy"), "chosen")
             until(function() { return probe.clipboardText().replace(/\s+/g, " ").trim() === picked.replace(/\s+/g, " ").trim() }, "copied")
-        },
-        function() {
-            // ---- the prompt box: Cut, Copy, Paste
-            click("document.getElementById('qbtn')")
-            until(function() { return inPage("return document.activeElement === document.querySelector('#qp textarea') ? 1 : 0") === "1" }, "the prompt box")
-        },
-        function() {
-            inPage("const t = document.querySelector('#qp textarea'); t.value = 'words to move'; t.dispatchEvent(new Event('input')); t.select()")
-            contextClick("document.querySelector('#qp textarea')")
-            until(menuOpened, "a right click in it: a menu")
-        },
-        function() {
-            same(shown(), "Cut | Copy | Paste", "Cut, Copy and Paste")
-            check(probe.chooseInMenu("Cut"), "Cut chosen")
-            until(function() { return probe.clipboardText() === "words to move" && inPage("return document.querySelector('#qp textarea').value") === "" }, "cut")
-        },
-        function() {
-            contextClick("document.querySelector('#qp textarea')")
-            until(menuOpened, "a right click in it again")
-        },
-        function() {
-            same(shown(), "Cut (off) | Copy (off) | Paste", "with nothing picked, Paste alone can be chosen")
-            check(probe.chooseInMenu("Paste"), "Paste chosen")
-            until(function() { return inPage("return document.querySelector('#qp textarea').value") === "words to move" }, "pasted")
         }
     ]
 }

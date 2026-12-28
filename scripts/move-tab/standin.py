@@ -18,10 +18,17 @@
 # under way}); a tab's owner reading it, clearing its badge, from
 # <folder>/reads.json ({session: a count, each new one a read}); and an AI tool
 # naming a pane, from <folder>/names.json ({session: [the tool's session, the
-# name]}); and one tab acting on or writing to another, from
-# <folder>/links.json ({a count: [from, to, kind]}, each new one told once).
+# name]}); one tab acting on or writing to another, from
+# <folder>/links.json ({a count: [from, to, kind]}, each new one told once); an
+# AI tool's request in a browser, simulator or file pane, from
+# <folder>/tools.json ({a count: [the tool's session, the pane, the action, its
+# arguments, the ms it may take]}); and the person's answer on a remote client
+# to an ask of the app's own, from <folder>/answers.json ({a count: [the app's
+# number for it, 1 or 0]}).
 # It grants the app every capability, or those of STANDIN_CAPS2, a number, as
-# a daemon from before one of them would.
+# a daemon from before one of them would. <folder>/drops.json ({a count: what
+# is granted in TLV_CAPS3 from then on, 0 for a daemon from before that}) ends
+# the app's connection, which the app makes again.
 # What the app says goes into <folder>/log, a line a message.
 # Ends when the app goes, or with STANDIN_STAY set, as the daemon keeps its
 # sessions for the next launch, when <folder>/stop is there. The app going with
@@ -41,8 +48,13 @@ HANDOVER_STATE, TURN = 0x7A, 0xA8
 TAB_READ_RESP, TAB_READ_ACK_REQ = 0x5C, 0x83
 TAB_ACTION_RENAME_PANE = 0x02
 TAB_LINK = 0xB0
+TAB_NOTICE = 0xA7
+PANE_ASK, PANE_ANSWER, PANE_ASK_DONE = 0x77, 0x78, 0x79   # MSG_TAB_HANDOVER_*, of the app's own asks
 NAMES = {v: k for k, v in list(globals().items()) if k.isupper() and isinstance(v, int)}
-TLV_CAPS2 = 0x02
+TLV_CAPS2, TLV_CAPS3 = 0x02, 0x03
+CAPS2 = int(os.environ.get('STANDIN_CAPS2', 0xFFFFFFFF))
+CAPS3 = 0xFFFFFFFF
+CAP2_ORCHESTRATOR = 1 << 31
 NOTE_SET, NOTE_APPEND, NOTE_GET, NOTE_MIGRATE, NOTE_DELETE, NOTE_GC, NOTE_ADOPT = range(1, 8)
 SESSION, WINDOW, TAB = 1, 2, 3
 NONE = b'\0' * 36
@@ -54,6 +66,7 @@ sessions, by_fd, notes, waiting = {}, {}, {}, {}
 app = None
 next_id = 1
 said = {}
+dropped = False
 
 
 def log(*parts): log_file.write(' '.join(str(p) for p in parts) + '\n')
@@ -116,12 +129,14 @@ def changed(name):
 
 
 def tell_handovers(handovers):
+    # No flag: each was handed over to its owner, not opened by it.
+    flags = b'\0' if CAPS2 & CAP2_ORCHESTRATOR else b''
     app.send(HANDOVER_STATE, struct.pack('<H', len(handovers)) + b''.join(
-        target.encode() + owner.encode() + s16('its owner') for target, owner in handovers.items()))
+        target.encode() + owner.encode() + s16('its owner') + flags for target, owner in handovers.items()))
 
 
 def tell_changes():
-    global next_id
+    global next_id, CAPS3, dropped
     if change := changed('remote'):
         now, before = change
         for sid in set(before) | set(now):
@@ -143,6 +158,22 @@ def tell_changes():
             if n in before: continue
             sender, to, kind = now[n]
             app.send(TAB_LINK, sender.encode() + to.encode() + bytes([kind]) + struct.pack('<Q', int(time.time() * 1000)))
+    if change := changed('tools'):
+        now, before = change
+        for n in now:
+            if n in before: continue
+            requester, pane, action, args, ms = now[n]
+            args = json.dumps(args).encode()
+            app.send(BROWSER_REQ, struct.pack('<I', next_id) + requester.encode() + pane.encode()
+                     + struct.pack('<BII', action, ms, len(args)) + args)
+            next_id += 1
+    if change := changed('answers'):
+        now, before = change
+        for n in now:
+            if n not in before: app.send(PANE_ANSWER, struct.pack('<IB', *now[n]))
+    if change := changed('drops'):
+        CAPS3, dropped = list(change[0].values())[-1], True
+        app.sock.shutdown(socket.SHUT_RDWR)
     if change := changed('names'):
         now, before = change
         for sid in now:
@@ -255,7 +286,7 @@ def from_app(kind, payload):
     r = Reader(payload)
     if kind == HELLO:
         app.send(HELLO_OK, struct.pack('<BII', 3, 0xFFFFFFFF, os.getpid()) + s16(b'') + struct.pack('<HH', 2, 2)
-                 + struct.pack('<BBI', TLV_CAPS2, 4, int(os.environ.get('STANDIN_CAPS2', 0xFFFFFFFF))))
+                 + struct.pack('<BBI', TLV_CAPS2, 4, CAPS2) + (struct.pack('<BBI', TLV_CAPS3, 4, CAPS3) if CAPS3 else b''))
         log('HELLO')
         said['handovers'] = load('handovers') or {}
         tell_handovers(said['handovers'])
@@ -298,6 +329,14 @@ def from_app(kind, payload):
         if s and s['alive']:
             app.send(FG_INFO, sid.encode() + struct.pack('<I', program(s)) + s16('zsh') + s16(os.path.expanduser('~')))
     elif kind == TAB_READ_RESP: log('TAB_READ_RESP', r.u32(), r.u8())
+    elif kind == TAB_NOTICE: log('TAB_NOTICE', r.take(36).decode(), json.dumps(r.str().decode()))
+    elif kind == PANE_ASK:
+        ask = dict(id=r.u32(), seconds=r.u32(), asker=r.take(36).decode(), noTab=r.take(36) == NONE)
+        for text in ('askerTitle', 'askerAi', 'targetTitle', 'command', 'cwd', 'reason'): ask[text] = r.str().decode()
+        ask.update(kind=r.u8(), flags=r.u8())
+        for text in ('showing', 'holderAi', 'holderTitle'): ask[text] = r.str().decode()
+        log('PANE_ASK', json.dumps(dict(ask, left=r.left())))
+    elif kind == PANE_ASK_DONE: log('PANE_ASK_DONE', r.u32(), r.u8(), r.left())
     elif kind in (TAB_ACTION_RESP, BROWSER_RESP):
         request = r.u32()
         asked = waiting.pop(request, None)
@@ -419,7 +458,8 @@ try:
                             for s in sessions.values(): end(s)
                             sessions.clear()
                             log('restarted')
-                        running = 'STANDIN_STAY' in os.environ
+                        running = 'STANDIN_STAY' in os.environ or dropped
+                        dropped = False
                     continue
                 what.got += data
                 while len(what.got) >= 5:

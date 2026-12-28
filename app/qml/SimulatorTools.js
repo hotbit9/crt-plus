@@ -35,6 +35,7 @@ function paneOf(item, tabId) {
     var owning = item._owningPane
     var device = item.agentDeviceName()
     return { simulator: item.simulatorId, tab: tabId, openedBy: item.openedBy, openedOrder: item.openedOrder,
+             handedOver: item.handedOver,
              title: owning && owning.paneName ? owning.paneName : device !== "" ? device : item.shownName,
              platform: item.platform === "android" ? "android" : "ios", item: item }
 }
@@ -140,16 +141,18 @@ function _notAppleDevice(env, name, error, borrow) {
 /// (main.qml's _simulatorEnv): what BrowserTools.carryOut reads for asking,
 /// closing and the Settings > AI switches (statuses, answer, tabOf, maySend,
 /// switchLabel, mayClose, mayCloseAny, closeLabel, closeAnyLabel, asker, show,
-/// drop, askLimits), and of its own: maySetAudioInput and audioInputLabel
-/// (the Settings > AI switch for choosing a device's audio input), actions (simulatorActions), limits
-/// (simulatorLimits), panes() (every simulator pane of every window, paneOf
-/// each), devices(done) (look the simulated devices up again, then
-/// done(devices, error) once with SimulatorDevices' devices and error),
-/// lastDevice (the one the window bar's simulator button showed last),
-/// open(paneSessionId, below, udid, openedBy, done) (split that pane with a
-/// simulator pane showing that device; done(outcome, pane) once, as
-/// BrowserTools' open), androidDevices(done), androidLastDevice and
-/// openAndroid(paneSessionId, below, avd, openedBy, done) (the same for
+/// drop, askLimits, isOrchestrator, paneLimit), and of its own:
+/// atPaneLimit(sessionId) (whether that session's tool is an Orchestrator with
+/// paneLimit panes it opened open), maySetAudioInput and audioInputLabel (the
+/// Settings > AI switch for choosing a device's audio input), actions
+/// (simulatorActions), limits (simulatorLimits), panes() (every simulator
+/// pane of every window, paneOf each), devices(done) (look the simulated
+/// devices up again, then done(devices, error) once with SimulatorDevices'
+/// devices and error), lastDevice (the one the window bar's simulator button
+/// showed last), open(paneSessionId, place, udid, openedBy, done) (split that
+/// pane with a simulator pane showing that device; done(outcome, pane) once,
+/// as BrowserTools' open), androidDevices(done), androidLastDevice and
+/// openAndroid(paneSessionId, place, avd, openedBy, done) (the same for
 /// Android panes and AVDs), isAndroidDevice(name) (whether an AVD looked up
 /// already has that name), close(item, done) (as BrowserTools' close),
 /// nextOrder() and asks (the simulator panes' own), and sharing, the app's
@@ -369,8 +372,8 @@ function _run(pane, start, s, answer) {
     }
 }
 
-/// SIMULATOR_OPEN: split the pane args.pane names, the requester's own when
-/// it names none, with a simulator pane showing args.device, else the device
+/// SIMULATOR_OPEN: split the pane args.pane names, or for one where it is
+/// best, with a simulator pane showing args.device, else the device
 /// the window bar's simulator button would show, that is the requester's. The
 /// devices are looked up first, so a device made since is found. With
 /// args.platform "android", an Android pane showing an AVD (_openAndroid).
@@ -397,12 +400,12 @@ function _open(req, args, env) {
     })
 }
 
-// Where SIMULATOR_OPEN's pane goes, { pane, below }, from args.pane and
-// args.direction, args.device checked with them; or null, the request
-// answered with why.
+// Where SIMULATOR_OPEN's pane goes, { pane, place } (BrowserTools.placeOf),
+// from args.pane and args.direction, args.device checked with them; or null,
+// the request answered with why.
 function _where(req, args, s, answer) {
-    var direction = _given(args.direction) ? args.direction : "right"
-    if (direction !== "right" && direction !== "down") {
+    var place = BrowserTools.placeOf(args)
+    if (place === "") {
         answer(s.refused, { error: "direction must be \"right\" or \"down\"" })
         return null
     }
@@ -416,7 +419,7 @@ function _where(req, args, s, answer) {
                                                                : "device must be a simulated device's name or udid" })
         return null
     }
-    return { pane: paneId, below: direction === "down" }
+    return { pane: paneId, place: place }
 }
 
 // The udid of the device args.device names among `devices`, else the one the
@@ -442,7 +445,7 @@ function _deviceOf(args, devices, error, env, s, answer) {
 // requester's, and answer with it.
 function _openPane(req, where, udid, env) {
     var s = env.statuses, answer = env.answer
-    env.open(where.pane, where.below, udid, req.requester, function(outcome, pane) {
+    env.open(where.pane, where.place, udid, req.requester, function(outcome, pane) {
         if (outcome === "ok")
             _whenCurrent([pane], true, function(gone) {
                 if (gone) answer(s.noPane, { error: "the simulator pane was closed" })
@@ -453,7 +456,8 @@ function _openPane(req, where, udid, env) {
         else if (outcome === "refused")
             answer(s.failed, { error: "that pane cannot be split now; ask again shortly" })
         else
-            answer(s.failed, { error: "CRT Plus could not open the simulator pane" })
+            answer(s.failed, { error: BrowserTools.notOpened(outcome, env)
+                                      || "CRT Plus could not open the simulator pane" })
     })
 }
 
@@ -491,7 +495,7 @@ function _openAndroid(req, args, where, env) {
                 return
             }
         }
-        env.openAndroid(where.pane, where.below, avd, req.requester, function(outcome, pane) {
+        env.openAndroid(where.pane, where.place, avd, req.requester, function(outcome, pane) {
             if (outcome === "ok") {
                 _run(pane, function(finish) {
                     pane.item.agentAwaitSerial(androidSerialWaitMs, function() {
@@ -505,7 +509,8 @@ function _openAndroid(req, args, where, env) {
             } else if (outcome === "refused") {
                 answer(s.failed, { error: "that pane cannot be split now; ask again shortly" })
             } else {
-                answer(s.failed, { error: "CRT Plus could not open the Android pane" })
+                answer(s.failed, { error: BrowserTools.notOpened(outcome, env)
+                                          || "CRT Plus could not open the Android pane" })
             }
         })
     })
@@ -583,9 +588,14 @@ function _borrow(req, args, env) {
             answer(s.ok, { share: verdict.share })
         } else if (verdict.kind === "refused") {
             answer(s.failed, { error: verdict.error, sharing: true })
+        } else if (env.atPaneLimit(req.requester)) {
+            // Lent, it could not be shown: nobody is asked for it.
+            answer(s.failed, { error: BrowserTools.notOpened("limit", env) })
         } else {
             answer(s.ok, { share: Sharing.request(sh, req.requester, udid, _nameOf(devices, udid),
-                                                  { pane: where.pane, below: where.below,
+                                                  { pane: where.pane,
+                                                    // Lent at last, it is shown whatever the room.
+                                                    place: where.place === "any" ? "side" : where.place,
                                                     reason: args.reason || "", byPerson: byPerson,
                                                     personSaid: args.person_said || "" }) })
         }
@@ -686,6 +696,10 @@ function _close(req, args, pane, env) {
     if (!env.mayClose) {
         answer(s.notAllowed, { error: "AI tools may not close tabs or panes: the person can turn on \""
                                       + env.closeLabel + "\" in CRT Plus Settings > AI" })
+        return
+    }
+    if (env.isOrchestrator(req.requester) && !BrowserTools.openedItself(pane, req.requester)) {
+        answer(s.notHandedOver, { error: BrowserTools.orchestratorClosesOwn })
         return
     }
     if ((!req.requester || pane.openedBy !== req.requester) && !env.mayCloseAny) {
@@ -792,6 +806,7 @@ function _ask(req, args, pane, env) {
         env.drop(askId)
         if (outcome === "allow") {
             item.openedBy = req.requester
+            item.handedOver = true
             item.openedOrder = env.nextOrder()
             var result = handedOver()
             result.already = false
@@ -814,7 +829,7 @@ function _ask(req, args, pane, env) {
     var asker = env.asker(req.requester) || { title: "", program: "" }
     var ai = AiCatalog.aiOfProcess(asker.program)
     var holderAi = holder ? AiCatalog.aiOfProcess(holder.program) : null
-    env.show({ askId: askId, kind: "simulator", secondsLeft: seconds,
+    env.show({ askId: askId, kind: "simulator", secondsLeft: seconds, askerSession: req.requester,
                askerAi: ai ? ai.name : "", askerTitle: asker.title || "",
                targetTitle: pane.title, targetDevice: item.agentDeviceName(), reason: reason,
                held: holder !== null, holderAi: holderAi ? holderAi.name : "",

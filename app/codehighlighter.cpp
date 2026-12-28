@@ -241,24 +241,8 @@ QList<QColor> drawnAnsi(const QVariantMap &colors)
     ansi << table[2 + BASE_COLORS].color;
     if (colors.value(QStringLiteral("asIs")).toBool())
         return ansi;
-    const QColor font = colors.value(QStringLiteral("font")).value<QColor>();
-    const QColor back = colors.value(QStringLiteral("back")).value<QColor>();
-    const qreal chroma = colors.value(QStringLiteral("chroma")).toReal();
-    const qreal fr = font.redF(), fg = font.greenF(), fb = font.blueF();
-    for (QColor &c : ansi) {
-        const qreal r = c.redF(), g = c.greenF(), b = c.blueF(), gray = grayOf(r, g, b);
-        // The shader's own sums, in its order, unclamped until the end.
-        qreal outR = fr, outG = fg, outB = fb;
-        if (chroma > 0) {
-            const qreal d = qMax(gray, 0.0001);
-            outR = fr + (r * fr / d - fr) * chroma;
-            outG = fg + (g * fg / d - fg) * chroma;
-            outB = fb + (b * fb / d - fb) * chroma;
-        }
-        c = QColor::fromRgbF(qBound(0.0, back.redF() + (outR - back.redF()) * gray, 1.0),
-                             qBound(0.0, back.greenF() + (outG - back.greenF()) * gray, 1.0),
-                             qBound(0.0, back.blueF() + (outB - back.blueF()) * gray, 1.0));
-    }
+    for (QColor &c : ansi)
+        c = CodeHighlighter::throughScreen(c, colors);
     return ansi;
 }
 
@@ -706,6 +690,26 @@ void CodeHighlighter::setTerminalColors(const QVariantMap &colors)
     emit terminalColorsChanged();
     if (changed)
         emit paletteChanged();
+}
+
+QColor CodeHighlighter::throughScreen(const QColor &color, const QVariantMap &profile)
+{
+    const QColor font = profile.value(QStringLiteral("font")).value<QColor>();
+    const QColor back = profile.value(QStringLiteral("back")).value<QColor>();
+    const qreal chroma = profile.value(QStringLiteral("chroma")).toReal();
+    const qreal fr = font.redF(), fg = font.greenF(), fb = font.blueF();
+    const qreal r = color.redF(), g = color.greenF(), b = color.blueF(), gray = grayOf(r, g, b);
+    // The shader's own sums, in its order, unclamped until the end.
+    qreal outR = fr, outG = fg, outB = fb;
+    if (chroma > 0) {
+        const qreal d = qMax(gray, 0.0001);
+        outR = fr + (r * fr / d - fr) * chroma;
+        outG = fg + (g * fg / d - fg) * chroma;
+        outB = fb + (b * fb / d - fb) * chroma;
+    }
+    return QColor::fromRgbF(qBound(0.0, back.redF() + (outR - back.redF()) * gray, 1.0),
+                            qBound(0.0, back.greenF() + (outG - back.greenF()) * gray, 1.0),
+                            qBound(0.0, back.blueF() + (outB - back.blueF()) * gray, 1.0));
 }
 
 QList<QColor> CodeHighlighter::terminalPalette(const QVariantMap &terminalColors)

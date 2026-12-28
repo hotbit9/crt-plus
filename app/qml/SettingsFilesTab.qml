@@ -54,10 +54,10 @@ Flickable {
     property bool stopping: false
     property string defaultMessage: ""
     property bool defaultFailed: false
-    // Text Colors: the themes (FilePanes.colourThemes) and the groups of
-    // languages that have them (FilePanes.colourGroups); neither changes.
-    readonly property var colourThemes: filePanes.colourThemes()
-    readonly property var colourGroups: filePanes.colourGroups()
+    // Text Colors: the themes (FilePanes.colorThemes) and the groups of
+    // languages that have them (FilePanes.colorGroups); neither changes.
+    readonly property var colorThemes: filePanes.colorThemes()
+    readonly property var colorGroups: filePanes.colorGroups()
 
     function readDefaults() {
         defaultGroups = filePanes.defaultAppGroups()
@@ -116,7 +116,7 @@ Flickable {
 
         // TEXT COLORS //////////////////////////////////////////////////////////
         // A file pane's text colors for each group of languages, the text
-        // ones of Open with CRT Plus by Default (FilePanes.colourGroups): its
+        // ones of Open with CRT Plus by Default (FilePanes.colorGroups): its
         // theme and its background (FilePaneView's groupThemes,
         // groupBackgrounds and groupCustomBackgrounds), "Same as Profile" and
         // "Profile" by default. A file's own, while the app runs, are its
@@ -136,9 +136,9 @@ Flickable {
                 Item { Layout.preferredWidth: 22; Layout.preferredHeight: 1 }
             }
             Repeater {
-                model: filesPage.colourGroups
+                model: filesPage.colorGroups
                 RowLayout {
-                    id: colourRow
+                    id: colorRow
                     required property var modelData
                     readonly property string key: modelData.key
                     readonly property string background: appSettings.fileGroupBackgrounds[key] || "profile"
@@ -147,21 +147,21 @@ Flickable {
                     Label {
                         Layout.preferredWidth: 130
                         elide: Text.ElideRight
-                        text: colourRow.modelData.name
+                        text: colorRow.modelData.name
                     }
                     ComboBox {
                         Layout.fillWidth: true
                         Layout.preferredWidth: 1
-                        model: filesPage.colourThemes.map(function(t) { return t.name })
-                        Accessible.name: qsTr("%1 theme").arg(colourRow.modelData.name)
+                        model: filesPage.colorThemes.map(function(t) { return t.name })
+                        Accessible.name: qsTr("%1 theme").arg(colorRow.modelData.name)
                         onActivated: function(index) {
-                            appSettings.setFileGroupColour("themes", colourRow.key, filesPage.colourThemes[index].id)
+                            appSettings.setFileGroupColor("themes", colorRow.key, filesPage.colorThemes[index].id)
                         }
                         Binding on currentIndex {
                             value: {
-                                var id = appSettings.fileGroupThemes[colourRow.key] || "profile"
-                                for (var i = 0; i < filesPage.colourThemes.length; i++)
-                                    if (filesPage.colourThemes[i].id === id) return i
+                                var id = appSettings.fileGroupThemes[colorRow.key] || "profile"
+                                for (var i = 0; i < filesPage.colorThemes.length; i++)
+                                    if (filesPage.colorThemes[i].id === id) return i
                                 return 0
                             }
                         }
@@ -172,15 +172,15 @@ Flickable {
                         model: Utils.fileBackgroundKeys.map(function(k) {
                             return k === "custom" ? qsTr("Custom…") : Utils.fileBackgrounds[k].name
                         })
-                        Accessible.name: qsTr("%1 background").arg(colourRow.modelData.name)
+                        Accessible.name: qsTr("%1 background").arg(colorRow.modelData.name)
                         onActivated: function(index) {
                             var choice = Utils.fileBackgroundKeys[index]
-                            var before = colourRow.background
-                            appSettings.setFileGroupColour("backgrounds", colourRow.key, choice)
-                            if (choice === "custom") customDialog.ask(colourRow.key, before)
+                            var before = colorRow.background
+                            appSettings.setFileGroupColor("backgrounds", colorRow.key, choice)
+                            if (choice === "custom") customDialog.ask(colorRow.key, before)
                         }
                         Binding on currentIndex {
-                            value: Math.max(0, Utils.fileBackgroundKeys.indexOf(colourRow.background))
+                            value: Math.max(0, Utils.fileBackgroundKeys.indexOf(colorRow.background))
                         }
                     }
                     // The custom background's color: a click asks again.
@@ -189,17 +189,17 @@ Flickable {
                         Layout.preferredHeight: 22
                         Rectangle {
                             anchors.fill: parent
-                            visible: colourRow.background === "custom"
+                            visible: colorRow.background === "custom"
                             radius: 5
-                            color: appSettings.fileGroupCustomBackgrounds[colourRow.key] || "transparent"
+                            color: appSettings.fileGroupCustomBackgrounds[colorRow.key] || "transparent"
                             border.width: 1
                             border.color: Qt.rgba(palette.text.r, palette.text.g, palette.text.b, 0.3)
                             Accessible.role: Accessible.Button
-                            Accessible.name: qsTr("%1 background color").arg(colourRow.modelData.name)
+                            Accessible.name: qsTr("%1 background color").arg(colorRow.modelData.name)
                             MouseArea {
                                 anchors.fill: parent
                                 cursorShape: Qt.PointingHandCursor
-                                onClicked: customDialog.ask(colourRow.key, "custom")
+                                onClicked: customDialog.ask(colorRow.key, "custom")
                             }
                         }
                     }
@@ -226,10 +226,10 @@ Flickable {
                 selectedColor = appSettings.fileGroupCustomBackgrounds[groupKey] || "#1e1e1e"
                 open()
             }
-            onAccepted: appSettings.setFileGroupColour("customBackgrounds", key, selectedColor.toString())
+            onAccepted: appSettings.setFileGroupColor("customBackgrounds", key, selectedColor.toString())
             onRejected: {
                 if (!appSettings.fileGroupCustomBackgrounds[key])
-                    appSettings.setFileGroupColour("backgrounds", key, before)
+                    appSettings.setFileGroupColor("backgrounds", key, before)
             }
         }
 

@@ -117,6 +117,7 @@ SplitPane {
     readonly property var newWindowAction: _actions.newWindowAction
     readonly property var nextPaneAction: _actions.nextPaneAction
     readonly property var openFilePaneAction: _actions.openFilePaneAction
+    readonly property var orchestratorAction: _actions.orchestratorAction
     readonly property var paneHeaderAction: _actions.paneHeaderAction
     readonly property var paneNoteAction: _actions.paneNoteAction
     readonly property var pasteAction: _actions.pasteAction
@@ -125,6 +126,7 @@ SplitPane {
     readonly property var renameTabAction: _actions.renameTabAction
     readonly property var renameWindowAction: _actions.renameWindowAction
     readonly property var reopenClosedTabAction: _actions.reopenClosedTabAction
+    readonly property var repliesEffectsAction: _actions.repliesEffectsAction
     readonly property var repliesLookActions: _actions.repliesLookActions
     readonly property var resetFrameAction: _actions.resetFrameAction
     readonly property var resetPaneNameAction: _actions.resetPaneNameAction

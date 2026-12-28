@@ -13,6 +13,7 @@
 #include <QSizeF>
 #include <QString>
 #include <QTimer>
+#include <QImage>
 #include <QVariant>
 #include <QVariantMap>
 
@@ -77,6 +78,9 @@ public:
     /// terminal's colors, as it does where they are of several hues, rather
     /// than in tones between the text and the panel.
     Q_INVOKABLE bool drawsInColor(const QVariantMap &terminalColors) const;
+    /// Those colors (CodeHighlighter::terminalPalette), for what is drawn in
+    /// them beside a diagram; empty where drawsInColor() is false.
+    Q_INVOKABLE QVariantList palette(const QVariantMap &terminalColors) const;
     /// The size `source` draws at with `fontSize` px labels, { width, height },
     /// its colors aside; from its size at another font size where it has not
     /// been drawn at this one; undefined where it never was drawn, or failed.
@@ -84,8 +88,13 @@ public:
     /// The picture at `picture` (an address drawing() gives) on the clipboard
     /// as PNG and TIFF, as it is shown: its pixels as drawn for the screens'
     /// scale, its panel round it, its size in points the size it is shown
-    /// at; false where it is no longer kept.
-    Q_INVOKABLE bool copyPicture(const QString &picture) const;
+    /// at; false where it is no longer kept. In the colors of `profile`
+    /// ({ font, back, chroma }, as CodeHighlighter::throughScreen), where the
+    /// terminal's shaders give the picture shown its own.
+    Q_INVOKABLE bool copyPicture(const QString &picture, const QVariantMap &profile = {}) const;
+    /// `image`, of an item grabbed (Item.grabToImage), `width` points wide, on
+    /// the clipboard as copyPicture() puts a diagram's; false for an empty one.
+    Q_INVOKABLE bool copyImage(QImage image, qreal width, const QVariantMap &profile = {}) const;
 
     /// For the engine: the pictures drawn, by the address drawing() gives.
     /// The engine owns it; it holds the pictures as long as it is there.

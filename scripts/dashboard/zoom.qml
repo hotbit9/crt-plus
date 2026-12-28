@@ -30,7 +30,6 @@ DashboardDriver {
     readonly property var lookTitles: ["Standard", "Profile Colors", "Profile Colors and Font"]
     property var ai: null
     property var shell: null
-    property var view: null
     property string lookWas: ""
     property real size0: 0
     property real y0: 0
@@ -60,11 +59,6 @@ DashboardDriver {
         return out
     }
     function pickLook(look) { a.paneActions.repliesLookActions[looks.indexOf(look)].trigger() }
-    function laidOut(item) {
-        for (var i = item; i && i !== view.feed; i = i.parent)
-            if (i.forceLayout !== undefined) i.forceLayout()
-        return item
-    }
     /// The size Zoom In and Zoom Out give the view `steps` from its own.
     function sizeAt(steps) {
         return view._round(Math.max(view._smallest, Math.min(view._largest, view._ownSize * Math.pow(1.1, steps))))
@@ -110,10 +104,10 @@ DashboardDriver {
     function ticks() { var rows = probe.submenuShown("Chat View Look"); return lookTitles.map(function(title) { return rows.indexOf(title + " (on)") >= 0 }).join(" ") }
     function keysOf(title) { var m = probe.menuItemOf(title); return m.key + "/" + m.held }
     /// The view's menu: its look and its pane's profile (named) as
-    /// submenus, then its text size.
+    /// submenus, Orchestrator, an AI tool running there, then its text size.
     function viewMenuRows() {
         var list = app.appSettings.profilesList, i = ai.terminal.profileSettings.currentProfileIndex
-        return "Chat View Look | Profile: " + list.get(i).text + " | - | Zoom In | Zoom Out | Actual Text Size"
+        return "Chat View Look | Profile: " + list.get(i).text + " | Orchestrator | - | Zoom In | Zoom Out | Actual Text Size"
     }
     function middleOfFeed() { var f = view.feed; middle = f.mapToItem(null, 0, 0); f.contentY = Math.max(0, f.contentHeight - f.height) / 2 }
     property var middle: null

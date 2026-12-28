@@ -203,7 +203,7 @@ static void testOneLink() {
     same("copy_puts_the_address_on_the_clipboard", QApplication::clipboard()->text(), QString::fromLatin1(URL));
 
     t.show(mark(URL) + "\x1b[1;31mred\x1b[0m plain\x1b[m" + mark({}) + "!");
-    same("colours_and_their_reset_do_not_end_the_link", t.cells(0), QStringLiteral("[0,9)"));
+    same("colors_and_their_reset_do_not_end_the_link", t.cells(0), QStringLiteral("[0,9)"));
 
     t.show(linked(URL, "one") + linked("https://example.com/2", "two"));
     check("two_links_side_by_side_are_two",

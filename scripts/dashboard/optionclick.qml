@@ -19,12 +19,10 @@ DashboardDriver {
     readonly property string aiId: "77777777-8888-4999-8aaa-cccccccccccc"
     property var ai: null
     property var shell: null
-    property var view: null
     property var box: null
     property string marker: ""
     property int column: 0
 
-    function named(v, name) { return all(v, function(i) { return i.objectName === name }, true)[0] || null }
     function put(at, replyAt, mine, text) {
         view._put({ at: at, replyAt: replyAt, mine: mine, sender: mine ? "You" : "", text: text, woken: false, ended: true,
                     fresh: false, command: false, output: "", when: Date.now() })

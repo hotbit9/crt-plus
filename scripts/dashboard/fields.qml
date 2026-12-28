@@ -22,7 +22,6 @@ DashboardDriver {
     readonly property int doubleClick: Qt.styleHints.mouseDoubleClickInterval
     readonly property int heldFor: Qt.styleHints.mousePressAndHoldInterval + 300
     property var ai: null
-    property var view: null
     property var f: null
     property var win: null
     property string was: ""

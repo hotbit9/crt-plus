@@ -34,7 +34,7 @@ DashboardDriver {
         },
         function() {
             tabsOf(a).showDashboardView(tabsOf(a).tabIdAt(0))
-            until(function() { return inPage("return document.querySelectorAll('#wires path').length") === "4" && states() === "quiet,quiet,quiet,quiet" }, "the tab: four paths, all at rest")
+            until(function() { return inPage("return document.querySelectorAll('#wires path:not(.use)').length") === "4" && states() === "quiet,quiet,quiet,quiet" }, "the tab: four paths, all at rest")
         },
         function() { pause(1000) },
         start,

@@ -21,8 +21,10 @@
 #ifndef SESSIONMANAGERBACKEND_H
 #define SESSIONMANAGERBACKEND_H
 
+#include <QDeadlineTimer>
 #include <QElapsedTimer>
 #include <QHash>
+#include <QMap>
 #include <QObject>
 #include <QPointer>
 #include <QSet>
@@ -94,11 +96,32 @@ public:
     /// launch sends it again should this run end before the daemon has done it.
     Q_INVOKABLE QStringList tabNoteAdoptionSources(const QString &tabId) const { return _adoptions.value(tabId); }
 
+    /// Whether the AI tool of `tool` opened the tab or pane running
+    /// `sessionId` itself and has had it since: not one the person handed over
+    /// to it. False with a daemon that did not grant CAP2_ORCHESTRATOR.
+    Q_INVOKABLE bool openedByItself(const QString &tool, const QString &sessionId) const;
+
     /// The person's answer to a handoverAsked(). Nothing is sent for an ask
     /// that has ended, or that came before the daemon connection last changed.
     Q_INVOKABLE void answerHandover(uint askId, bool allow);
+    /// Show an ask of the app's own on remote clients too: an AI tool wants a
+    /// browser, simulator or file pane, or a device another one holds. `ask`
+    /// holds kind ("browser", "simulator", "file" or "share"), secondsLeft,
+    /// askerSession, and what the dialog says: askerAi, askerTitle, targetTitle,
+    /// showing (the page's address, the device or the file's path), reason,
+    /// held, holderAi and holderTitle.
+    /// Returns the number the two below know it by, 0 for an ask that is none
+    /// of these. It is told to every daemon that can show it there until
+    /// endAskRemotely(), and to no other. The Dock icon bounces for it, as for
+    /// an ask for a tab, when the person is in another app.
+    Q_INVOKABLE uint showAskRemotely(const QVariantMap &ask);
+    /// That ask is over, whoever answered it: "allow", "deny", "expired" for
+    /// no answer in time, or anything else when it ended for another reason.
+    /// What shows it on a remote client closes. Nothing for one over already.
+    Q_INVOKABLE void endAskRemotely(uint id, const QString &outcome);
     /// Take the tab running `sessionId` back from the AI tool it is handed to.
-    /// The handover list that follows says it is done.
+    /// The handover list that follows says it is done; openedByItself() is
+    /// false at once.
     Q_INVOKABLE void takeBackTab(const QString &sessionId);
 
     Q_INVOKABLE void queryDaemonSessions();
@@ -236,8 +259,9 @@ public:
     /// gives when no max_chars is asked, and readMaxChars, the most it gives.
     Q_INVOKABLE QVariantMap fileLimits() const;
     /// The actions of MSG_BROWSER_REQ on a tab of browser, simulator, Android
-    /// or file panes alone (local_protocol.h), by name: list, show, resize and
-    /// close.
+    /// or file panes alone (local_protocol.h), by name: list, show, resize,
+    /// close and move; listAll, every tab as it is laid out; and orchestrator,
+    /// what a pane is told as its tab's Orchestrator, or a pane made that.
     Q_INVOKABLE QVariantMap paneTabActions() const;
     /// An AI tool's CLOSE_PANE of `sessionId` was not carried out, as it would
     /// close the last tab of the last window: the tool hears so at once
@@ -248,6 +272,13 @@ public:
     /// the tab the daemon judged the close in (CAP2_APP_TAB_CHECK). Nothing
     /// without CAP2_CONTROL_ORIGIN.
     Q_INVOKABLE void refuseCloseTabChanged(const QString &sessionId, bool wholeTab);
+    /// An AI tool's close of `sessionId`, as refuseCloseTabChanged's, was not
+    /// carried out, as that tool is its tab's Orchestrator and did not open
+    /// all of it itself. Nothing without CAP2_CONTROL_ORIGIN.
+    Q_INVOKABLE void refuseCloseNotOpened(const QString &sessionId, bool wholeTab);
+    /// Nor was this one, as the person does not let that tool close any, or no
+    /// longer. Nothing without CAP2_CONTROL_ORIGIN.
+    Q_INVOKABLE void refuseCloseNotAllowed(const QString &sessionId, bool wholeTab);
     /// An AI tool's CLOSE_TAB of the tab `sessionId` is in was not carried
     /// out, as a file pane there has changes not saved. The protocol has no
     /// reason of its own for that, so the tool hears at once that the tab is
@@ -321,6 +352,17 @@ public:
     /// ASCII, when that is an http, https or about:blank address of at most
     /// REMOTE_BROWSER_URL_MAX bytes; "" for any other.
     Q_INVOKABLE QString remoteBrowserUrl(const QString &address) const;
+    /// Tell the remote clients that show the chat of the pane running
+    /// `sessionId` one message of it (DaemonClient::sendChatFeed()): whether it
+    /// went. `json` is one object, at most CHAT_FEED_MAX bytes with its header.
+    Q_INVOKABLE bool publishChatFeed(const QString &sessionId, int kind, double epoch, double seq,
+                                     const QString &json);
+    /// The bytes `json` takes there.
+    Q_INVOKABLE int chatBytes(const QString &json) const;
+    /// The path of the picture `name` a remote client sent for a prompt: a plain
+    /// name of a file of this user's in the daemon's "Image Pastes" folder, no
+    /// link; "" for any other.
+    Q_INVOKABLE QString pastedPicture(const QString &name) const;
     /// Answer a paneAiResumeRequested(), paneAiAnswerRequested(),
     /// closedTabReopenRequested(), closedTabDeleteRequested(),
     /// remoteBrowserRequested() or remoteBrowsingRequested() with one of the
@@ -336,6 +378,11 @@ public:
     /// A pane's only: the pane to split is no longer in the tab the daemon
     /// judged the split in (CAP2_APP_TAB_CHECK).
     Q_INVOKABLE int tabOpenTabChanged() const;
+    /// The asking tool is an Orchestrator with as many panes open as Settings >
+    /// AI lets it have; and, for a pane only, none it may split has room for
+    /// two (CAP2_ORCHESTRATOR both).
+    Q_INVOKABLE int tabOpenLimit() const;
+    Q_INVOKABLE int tabOpenNoRoom() const;
     /// The PaneArrangeStatus values QML answers a rearrangement with: done
     /// (its METAs sent first), no split to turn or to size, a pane not in the
     /// tab meant, or refused (a pane in no tab, or the tree cannot change now).
@@ -359,6 +406,7 @@ public:
     Q_INVOKABLE int remoteActionBusy() const;
     Q_INVOKABLE int remoteActionAiRunning() const;
     Q_INVOKABLE int remoteActionNotAtPrompt() const;
+    Q_INVOKABLE int remoteActionLineWaiting() const;
     Q_INVOKABLE int remoteActionFailed() const;
     Q_INVOKABLE int remoteActionUnknown() const;
 
@@ -391,13 +439,14 @@ signals:
     /// phrases sendAutoAnswerPhrases() sends after it, as after any change; a
     /// request that changes nothing gets no answer.
     void autoAnswerPhraseChangeRequested(const QString &id, bool on, const QString &deviceName);
-    /// An AI tool running in the tab `originSessionId` asked for a new tab in
-    /// that tab's window. `folder` and `command` may be empty, meaning whatever
-    /// a tab opened by hand would use; `title` names the tab, or is empty.
-    /// Answer with answerTabOpen().
+    /// An AI tool asked for a new tab in the window of the tab
+    /// `originSessionId`, its own or one it named. `folder` and `command` may be
+    /// empty, meaning whatever a tab opened by hand would use; `title` names the
+    /// tab, or is empty; `requesterSessionId` as paneOpenRequested()'s. Answer
+    /// with answerTabOpen().
     void tabOpenRequested(uint requestId, const QString &originSessionId,
                           const QString &folder, const QString &command,
-                          const QString &title);
+                          const QString &title, const QString &requesterSessionId);
     /// An AI tool in one tab asks for another. `ask` holds askId, secondsLeft,
     /// askerSession, targetSession, askerTitle, askerAi, targetTitle,
     /// targetCommand, targetFolder and reason; the texts are the tabs' and the
@@ -408,6 +457,10 @@ signals:
     /// having gone. `outcome` is a TabHandoverOutcome. Whatever shows the ask
     /// closes it.
     void handoverDone(uint askId, int outcome);
+    /// The person's answer, given on a remote client, to the ask
+    /// showAskRemotely() returned `id` for. It is over only once
+    /// endAskRemotely() says so: it may have ended here meanwhile.
+    void askAnsweredRemotely(uint id, bool allow);
     /// These asks, made in one request, are shown as one; it comes before
     /// their handoverAsked().
     void handoverGrouped(uint groupId, const QVariantList &askIds);
@@ -423,6 +476,14 @@ signals:
     /// A Claude Code turn that hooks report began (`busy`) or ended in
     /// `sessionId`; after each connection, once for each turn under way then.
     void sessionTurn(const QString &sessionId, bool busy);
+    /// Claude Code compacted its conversation in the middle of a turn in
+    /// `sessionId`, at `unixMs` (ms since the epoch): by itself (`automatic`)
+    /// or for the person's /compact, from `before` to `after` tokens, 0 for
+    /// those not told; `reminded` when the pane is its tab's Orchestrator and
+    /// its Claude Code was told so again. Once for each compact, from a daemon
+    /// that tells them; none for one made while no turn was under way.
+    void sessionCompacted(const QString &sessionId, double unixMs, bool automatic, bool reminded, double before,
+                          double after);
     /// The kept value of this tab's note changed, or it became known.
     void tabNoteChanged(const QString &tabId);
     /// A connection came or went: what tabNoteKnown() says may have changed
@@ -436,14 +497,17 @@ signals:
     /// The connection went with these writeTabNote() requests unanswered.
     void tabNoteWritesAbandoned(const QVariantList &requestIds);
     /// An AI tool asked for a new pane beside the pane running `paneSessionId`,
-    /// below it or to its right. `folder` and `command` may be empty, meaning a
-    /// split's defaults; `name` names the pane, or is empty. `expectedTabId`:
-    /// the tab the daemon judged the split in, the pane to be split only while
-    /// it is in that tab; empty when there is nothing to check. Answer with
+    /// at `place`: "right", "down", "side" (whichever of the two is best there)
+    /// or "any" (also beside another of its tab, whichever is best). `folder` and
+    /// `command` may be empty, meaning a split's defaults; `name` names the pane,
+    /// or is empty. `expectedTabId`: the tab the daemon judged the split in, the
+    /// pane to be split only while it is in that tab; empty when there is nothing
+    /// to check. `requesterSessionId`: the session of that tool, empty for one in
+    /// no tab or from a daemon that did not grant CAP2_ORCHESTRATOR. Answer with
     /// answerPaneOpen().
-    void paneOpenRequested(uint requestId, const QString &paneSessionId, bool below,
+    void paneOpenRequested(uint requestId, const QString &paneSessionId, const QString &place,
                            const QString &folder, const QString &command, const QString &name,
-                           const QString &expectedTabId);
+                           const QString &expectedTabId, const QString &requesterSessionId);
     /// A remote client asked to split the pane running `paneSessionId`, the
     /// new pane below it or to its right (MSG_PANE_SPLIT). Nothing answers.
     void paneSplitRequested(const QString &paneSessionId, bool below);
@@ -491,6 +555,13 @@ signals:
     /// publishing the data that shows the outcome.
     void remoteBrowsingRequested(uint requestId, const QString &op, const QString &id, const QString &folderId,
                                  int index, const QString &text, const QString &url);
+    /// A remote client shows the chat of the pane running `sessionId`, or asks
+    /// for it afresh (`json` says how much of it), no remote client shows it any
+    /// more, and one asks for `action` in it: to be answered with
+    /// answerRemoteAction(). The JSON is as it came.
+    void chatOpenRequested(const QString &sessionId, const QString &json);
+    void chatCloseRequested(const QString &sessionId);
+    void chatActionRequested(uint requestId, const QString &sessionId, int action, const QString &json);
     /// An AI tool asked, by `op`, to "swap" the panes running `paneSessionId`
     /// and `otherSessionId`, to "rotate" the parent split of the pane running
     /// `paneSessionId`, or to "size" a split around that pane: its side gets
@@ -541,6 +612,12 @@ signals:
                           int timeoutMs, const QVariantMap &args);
 
 private:
+    // An ask of the app's own, waiting for the person (showAskRemotely()).
+    struct PaneAsk {
+        QVariantMap ask;
+        QDeadlineTimer deadline;
+    };
+    void _sendPaneAsk(const PaneAsk &waiting);
     void _forgetHandovers();
     void _bounceDock(int msec);
     void _onDaemonConnected();
@@ -557,10 +634,16 @@ private:
 
     QVariantMap _handovers;
     QVariantMap _handoverOwners;
+    QSet<QString> _openedByOwner;        // the ones of them their owner opened itself
+    // Those the person took back here, until a list comes without them: a close
+    // the daemon sent before it heard is not carried out on the list from before.
+    QSet<QString> _takenBack;
     // The next handover list is the first of a connection: what it holds was
     // handed over before this app heard, and is no handover made now.
     bool _handoversUnseen = true;
     QSet<uint> _asksShown;               // handed to QML, not over yet
+    QMap<uint, PaneAsk> _paneAsks;       // by the number it is known by here, so in the order made
+    uint _paneAsksMade = 0;
     QPointer<QWindow> _lastActiveWindow;
 
     struct TabNote {

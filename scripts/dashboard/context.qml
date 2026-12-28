@@ -18,14 +18,13 @@ DashboardDriver {
     id: t
     readonly property string aiId: "99999999-aaaa-4bbb-8ccc-eeeeeeeeeeee"
     /// The view's menu: its look and its pane's profile (named) as
-    /// submenus, then its text size.
+    /// submenus, Orchestrator, an AI tool running there, then its text size.
     function viewMenuRows() {
         var list = app.appSettings.profilesList, i = ai.terminal.profileSettings.currentProfileIndex
-        return "Chat View Look | Profile: " + list.get(i).text + " | - | Zoom In | Zoom Out | Actual Text Size"
+        return "Chat View Look | Profile: " + list.get(i).text + " | Orchestrator | - | Zoom In | Zoom Out | Actual Text Size"
     }
     property var ai: null
     property var shell: null
-    property var view: null
     property var spot: null
     property string lookWas: ""
 

@@ -26,7 +26,6 @@ DashboardDriver {
     readonly property string aiId: "66666666-aaaa-4bbb-8ccc-eeeeeeeeeeee"
     readonly property string pictures: probe.env("PICTURES")
     property var ai: null
-    property var view: null
     property var codeFm: null
     property var textFm: null
     property real sizeWas: 0
@@ -69,11 +68,6 @@ DashboardDriver {
     function toolOf(text, name) { return named(named(bubbleOf(text), "repliesCardTools"), name) }
     /// What `body` shows, as text: a rich text's paragraphs a line each.
     function shownOf(body) { return body ? body.getText(0, body.length).replace(/[\u2028\u2029]/g, "\n") : "" }
-    function laidOut(item) {
-        for (var i = item; i && i !== view.feed; i = i.parent)
-            if (i.forceLayout !== undefined) i.forceLayout()
-        return item
-    }
     function clickMiddle(item) {
         var p = laidOut(item).mapToItem(null, item.width / 2, item.height / 2)
         probe.clickInView(a, p.x, p.y, false, 0, 1)
@@ -88,7 +82,6 @@ DashboardDriver {
     // As Pane > Chat View Look lists them (ApplicationSettings.repliesLooks).
     readonly property var looks: ["crtPlus", "profileColors", "profileFont"]
     function pickLook(look) { a.paneActions.repliesLookActions[looks.indexOf(look)].trigger() }
-    function windowRoot() { var r = a.contentItem; while (r.parent) r = r.parent; return r }
     function picture(name) {
         if (pictures === "") return
         var path = pictures + "/spans-" + name + ".png"
@@ -101,8 +94,6 @@ DashboardDriver {
         var i = (Math.floor(y * dpr) * Math.round(item.width * dpr) + Math.floor(x * dpr)) * 4
         return [bytes[i + 2], bytes[i + 1], bytes[i]]
     }
-    function rgb(c) { return [Math.round(c.r * 255), Math.round(c.g * 255), Math.round(c.b * 255)] }
-    function apart(x, y) { return Math.max(Math.abs(x[0] - y[0]), Math.abs(x[1] - y[1]), Math.abs(x[2] - y[2])) }
     /// The color behind the `k`th character of `word` in `body`: halfway
     /// across it, halfway down its line (a space: none of a glyph's).
     function behind(body, word, k) {
@@ -203,6 +194,8 @@ DashboardDriver {
             ai = leaves(a, 0)[0]
             codeFm = Qt.createQmlObject("import QtQuick; FontMetrics {}", t)
             textFm = Qt.createQmlObject("import QtQuick; FontMetrics {}", t)
+            // Its colors drawn as they are (chateffects has them with effects).
+            ai.paneProfileSettings.loadFromString(noEffects(ai.paneProfileSettings.composeProfileString()))
             type(ai, "ARGV0=claude zsh -f '" + probe.env("MOVETAB_HERE") + "/ai-standin.zsh' " + aiId + " 60000 0\n")
             until(function() { return ai.terminal.aiRunning && ai.terminal.aiSession && ai.terminal.aiSession.sessionId === aiId }, "an AI tool, its session found")
         },

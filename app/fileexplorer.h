@@ -62,7 +62,7 @@
 /// disk: a path gone (just renamed, say) keeps the rest as it is.
 + (NSString *)canonicalPath:(NSString *)path;
 
-/// The colours of the pane's text: its text, the tree's background, the
+/// The colors of the pane's text: its text, the tree's background, the
 /// rule under the bar, and the selected row's, with the keyboard in the tree
 /// (`active`) or not.
 - (void)setText:(NSColor *)text background:(NSColor *)background rule:(NSColor *)rule

@@ -29,10 +29,13 @@
 // break before it, nothing in an empty prompt, while the tool works too.
 .pragma library
 .import "LastTurn.js" as LastTurn
+.import "PictureMarks.js" as PictureMarks
 
 var RULE = /^\s*[\u256d\u2570\u250c\u2514]?\u2500{20,}[\u256e\u256f\u2510\u2518]?\s*$/
 var MARK = /^[\u276f\u203a](?:\s|$)/
-var OPTION = /^[\u276f\u203a]\s*\d+\.\s/
+var OPTION = /^[\u276f\u203a>]\s*\d+\.\s/
+// Antigravity CLI's ">" too, for atPrompt() alone.
+var ANY_MARK = /^[\u276f\u203a>](?:\s|$)/
 var KEYS = /\b(?:enter|esc|return)\b[^\u00b7\n]*\b(?:confirm|select|dismiss|continue|cancel|exit)\b/i
 
 /// Whether `text`, the screen's last rows, has the tool's prompt drawn
@@ -40,19 +43,28 @@ var KEYS = /\b(?:enter|esc|return)\b[^\u00b7\n]*\b(?:confirm|select|dismiss|cont
 /// last such on the screen; and no menu's keys named by it, from the dozen
 /// rows above it (a notice the tool draws over it) down.
 function takesKeys(text) {
-    return _box(String(text).split("\n")) !== null
+    return _box(String(text).split("\n"), MARK) !== null
+}
+
+/// Whether `text` has the prompt of any tool Chat View shows drawn so: it has
+/// started, and no question of its start (its folder's trust, a sign-in, a
+/// list of sessions) is in the way. Antigravity CLI's notices over its prompt
+/// ("┃ esc to dismiss") are not: it takes what is typed meanwhile.
+function atPrompt(text) {
+    return _box(String(text).split("\n").filter(function(row) { return !/^\s*\u2503/.test(row) }), ANY_MARK) !== null
 }
 
 /// The rows of its two rules in `lines` where takesKeys() has the prompt
-/// drawn taking keys: { top, bottom }; else null.
-function _box(lines) {
+/// drawn taking keys, its first row starting with `mark`: { top, bottom };
+/// else null.
+function _box(lines, mark) {
     var end = lines.length
     while (end > 0 && lines[end - 1].trim() === "") end--
     var from = Math.max(0, end - 40), bottom = end - 1
     while (bottom > from && !RULE.test(lines[bottom])) bottom--
     var top = bottom - 1
     while (top >= from && !RULE.test(lines[top])) top--
-    if (top < from || top + 1 === bottom || !MARK.test(lines[top + 1]) || OPTION.test(lines[top + 1])) return null
+    if (top < from || top + 1 === bottom || !mark.test(lines[top + 1]) || OPTION.test(lines[top + 1])) return null
     for (var i = Math.max(from, top - 12); i < end; i++)
         if (KEYS.test(lines[i])) return null
     return { top: top, bottom: bottom }
@@ -83,7 +95,7 @@ var SCROLLED = /\s[\u2191\u2193]$/
 ///   to spare (they take nothing in an empty prompt).
 function draftOf(screen, tool) {
     var lines = screen && screen.lines ? screen.lines : [], styles = screen && screen.styles ? screen.styles : []
-    var box = _box(lines)
+    var box = _box(lines, MARK)
     if (!box || !ROOM_LEFT.hasOwnProperty(tool)) return null
     var room = lines[box.top].length - ROOM_LEFT[tool]
     var rows = [], whole = true, cursorAt = -1, cursorRow = -1
@@ -131,11 +143,15 @@ function draftOf(screen, tool) {
 /// Whether `drawn`, a draft as draftOf() reads it, is `typed`, the text that
 /// went into the prompt: the same but for the pictures' marks, which the
 /// tool draws its own way, and for the spaces a wrap takes.
-function sameDraft(drawn, typed) {
-    function plain(s) {
-        return String(s).replace(/\[image[^\]\n]*\]/gi, "\u0001").replace(/\s+/g, " ").trim()
-    }
-    return plain(drawn) === plain(typed)
+function sameDraft(drawn, typed) { return PictureMarks.plain(drawn) === PictureMarks.plain(typed) }
+
+/// Whether `draft` (draftOf()) is `typed`, as sameDraft() has it, or, pastes
+/// folded in it, the same around each of them.
+function holds(draft, typed) {
+    if (!draft || draft.text.trim() === "") return false
+    var parts = PictureMarks.plain(draft.text).split(/\s*\[Pasted text #\d+(?: \+\d+ lines?)?\]\s*/)
+    return new RegExp("^" + parts.map(function(p) { return p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") })
+                                 .join("[\\s\\S]+") + "$").test(PictureMarks.plain(typed))
 }
 
 /// Whether `draft` (draftOf()) is `prompt`, as Claude Code's transcript has

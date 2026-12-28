@@ -27,6 +27,7 @@ layout(std140, binding = 0) uniform ubuf {
     float screen_brightness;
     float bloom;
     float preserveAnsiColors;
+    vec4 backgroundColor;
 };
 
 layout(binding = 1) uniform sampler2D source;
@@ -59,7 +60,8 @@ void main() {
     txt_coords = curvatureCoords * (-1.0 + 2.0 * step(vec2(0.0), curvatureCoords) - 2.0 * step(vec2(1.0), curvatureCoords));
 #endif
 
-    vec3 txt_color = texture(source, txt_coords).rgb;
+    vec4 texel = texture(source, txt_coords);
+    vec3 txt_color = texel.rgb;
 
 #if CRT_RGB_SHIFT == 1
     vec2 displacement = vec2(rgbShift, 0.0);
@@ -81,7 +83,9 @@ void main() {
 #endif
 
 #if CRT_BLOOM == 1
-    vec3 bloomOnScreen = bloomColor * isScreen;
+    // A screen in its own colors holds its background too, which does not
+    // glow: only what is lighter than it does.
+    vec3 bloomOnScreen = max(bloomColor - backgroundColor.rgb * nativeAnsi, 0.0) * isScreen;
     finalColor += clamp(bloomOnScreen * bloom * bloomAlpha, 0.0, 0.5);
     float bloomScale = 1.0 + max(bloom, 0.0);
     finalColor /= bloomScale;
@@ -97,5 +101,7 @@ void main() {
     float noise = rand2(qt_TexCoord0) - 0.5;
     finalColor = clamp(finalColor + vec3(noise * 0.025 * (1.0 - nativeAnsi)), 0.0, 1.0);
 
-    fragColor = vec4(finalColor, qt_Opacity);
+    // The alpha of the picture goes with it, for terminal_dynamic.frag's
+    // ownColors.
+    fragColor = vec4(finalColor, qt_Opacity * mix(1.0, texel.a, isScreen));
 }

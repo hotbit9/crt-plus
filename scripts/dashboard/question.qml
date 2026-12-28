@@ -27,18 +27,15 @@ DashboardDriver {
     id: t
     readonly property string aiId: "a9a9a9a9-1111-4222-8333-555555555555"
     property var ai: null
-    property var view: null
     property int readWas: 0
     property int skipsWas: 0
     readonly property string pictures: probe.env("PICTURES")
-    function windowRoot() { var r = a.contentItem; while (r.parent) r = r.parent; return r }
     function picture(name) {
         if (pictures === "") return
         var path = pictures + "/question-" + name + ".png"
         windowRoot().grabToImage(function(result) { say((result.saveToFile(path) ? "      drawn: " : "FAIL  not drawn: ") + path) })
     }
 
-    function named(v, name) { return all(v, function(i) { return i.objectName === name }, true)[0] || null }
     function card() { return named(view, "repliesQuestion") }
     function cardShown() { var c = card(); return !!c && c.visible && view.question.options && view.question.options.length === 4 }
     function options() { return all(card(), function(i) { return i.objectName === "repliesQuestionOption" }, false) }

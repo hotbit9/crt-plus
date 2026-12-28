@@ -36,7 +36,7 @@ Flickable {
     /// `android`; null for nothing.
     property var setup: null
     property bool android: false
-    /// The pane's colours (Settings > Simulator > Pane).
+    /// The pane's colors (Settings > Simulator > Pane).
     property bool dark: true
     /// What is missing, in a few words, for the pane's header; "" for nothing.
     readonly property string title: _words.title || ""

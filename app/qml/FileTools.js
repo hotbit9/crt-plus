@@ -29,7 +29,8 @@ function isAction(actions, action) {
 function paneOf(item, tabId) {
     var owning = item._owningPane
     return { file: item.fileId, tab: tabId, openedBy: item.openedBy, openedOrder: item.openedOrder,
-             title: owning && owning.paneName ? owning.paneName : item.title, path: item.path, item: item }
+             handedOver: item.handedOver, title: owning && owning.paneName ? owning.paneName : item.title,
+             path: item.path, item: item }
 }
 
 /// The pane as FILE_LIST lists it to `requester`: its id and tab, whether it
@@ -77,15 +78,15 @@ function resolve(panes, requester, requesterTab, fileId) {
 /// is the app (main.qml's _fileEnv): what BrowserTools.carryOut reads for
 /// asking, closing and the Settings > AI switches (statuses, answer, tabOf,
 /// maySend, switchLabel, mayClose, mayCloseAny, closeLabel, closeAnyLabel,
-/// asker, show, drop, askLimits), and of its own: actions (fileActions),
-/// limits (fileLimits), panes() (every file pane of every window, paneOf
-/// each), isFile(path) (whether a file is there), open(paneSessionId, below,
-/// path, line, openedBy, done) (split that pane with a file pane;
-/// done(outcome, pane) once, as BrowserTools' open), openTab(paneSessionId,
-/// path, line, openedBy, done) (the same in a tab of its own in that pane's
-/// window), close(item, discard, done) (as BrowserTools' close, and outcome
-/// "unsaved": changes not saved, and not `discard`), nextOrder() and asks
-/// (the file panes' own).
+/// asker, show, drop, askLimits, isOrchestrator, paneLimit), and of its own:
+/// actions (fileActions), limits (fileLimits), panes() (every file pane of
+/// every window, paneOf each), isFile(path) (whether a file is there),
+/// open(paneSessionId, place, path, line, openedBy, done) (split that pane
+/// with a file pane; done(outcome, pane) once, as BrowserTools' open),
+/// openTab(paneSessionId, path, line, openedBy, done) (the same in a tab of
+/// its own in that pane's window), close(item, discard, done) (as
+/// BrowserTools' close, and outcome "unsaved": changes not saved, and not
+/// `discard`), nextOrder() and asks (the file panes' own).
 function carryOut(req, env) {
     var a = env.actions, s = env.statuses, answer = env.answer
     var args = req.args || {}
@@ -201,10 +202,10 @@ function _answerOk(pane, env, extra) {
     env.answer(env.statuses.ok, out)
 }
 
-/// FILE_OPEN: split the pane args.pane names, the requester's own when it
-/// names none, with a file pane that is the requester's, showing args.path
-/// from args.line, or a new file not saved yet without a path; or, with
-/// args.new_tab, in a tab of its own, behind, in that pane's window.
+/// FILE_OPEN: split the pane args.pane names, or for one where it is best,
+/// with a file pane that is the requester's, showing args.path from args.line,
+/// or a new file not saved yet without a path; or, with args.new_tab, in a tab
+/// of its own, behind, in that pane's window.
 function _open(req, args, env) {
     var s = env.statuses, answer = env.answer
     var unknown = _unknownKey(args, ["path", "line", "pane", "direction", "new_tab"], "opening an editor pane")
@@ -236,8 +237,8 @@ function _open(req, args, env) {
         return
     }
     var newTab = args.new_tab === true
-    var direction = _given(args.direction) ? args.direction : "right"
-    if (direction !== "right" && direction !== "down") {
+    var place = BrowserTools.placeOf(args)
+    if (place === "") {
         answer(s.refused, { error: "direction must be \"right\" or \"down\"" })
         return
     }
@@ -259,16 +260,18 @@ function _open(req, args, env) {
             answer(s.failed, { error: newTab ? "a tab cannot be opened now; ask again shortly"
                                              : "that pane cannot be split now; ask again shortly" })
         else
-            answer(s.failed, { error: "CRT Plus could not open the editor pane" })
+            answer(s.failed, { error: BrowserTools.notOpened(outcome, env)
+                                      || "CRT Plus could not open the editor pane" })
     }
     if (newTab) env.openTab(paneId, path, line, req.requester, done)
-    else env.open(paneId, direction === "down", path, line, req.requester, done)
+    else env.open(paneId, place, path, line, req.requester, done)
 }
 
 /// FILE_CLOSE, under the rules an AI tool's close of a pane has
 /// (BrowserTools' _close), and one more: a file with changes not saved
 /// closes only with args.discard, and only the requester's own: the
-/// person's changes are never thrown away by an AI tool.
+/// person's changes are never thrown away by an AI tool, nor any by an
+/// Orchestrator.
 function _close(req, args, pane, env) {
     var s = env.statuses, answer = env.answer
     var unknown = _unknownKey(args, ["discard"], "closing an editor pane")
@@ -283,6 +286,11 @@ function _close(req, args, pane, env) {
     if (!env.mayClose) {
         answer(s.notAllowed, { error: "AI tools may not close tabs or panes: the person can turn on \""
                                       + env.closeLabel + "\" in CRT Plus Settings > AI" })
+        return
+    }
+    var orchestrator = env.isOrchestrator(req.requester)
+    if (orchestrator && !BrowserTools.openedItself(pane, req.requester)) {
+        answer(s.notHandedOver, { error: BrowserTools.orchestratorClosesOwn })
         return
     }
     var own = !!req.requester && pane.openedBy === req.requester
@@ -303,13 +311,15 @@ function _close(req, args, pane, env) {
                                        + " not let an AI tool throw them away. Ask the person" })
             return
         }
-        if (args.discard !== true) {
-            answer(s.failed, { error: "the editor pane has changes not saved: save them first (file_pane_save), or"
-                                       + " give discard true to close it without them" })
+        if (orchestrator || args.discard !== true) {
+            answer(s.failed, { error: "the editor pane has changes not saved: save them first (file_pane_save)"
+                                      + (orchestrator ? ". An Orchestrator closes no pane with changes not saved, also"
+                                                        + " not with discard"
+                                                      : ", or give discard true to close it without them") })
             return
         }
     }
-    env.close(pane.item, own && args.discard === true, function(outcome) {
+    env.close(pane.item, own && !orchestrator && args.discard === true, function(outcome) {
         if (outcome === "pane" || outcome === "tab")
             answer(s.ok, { closed: outcome })
         else if (outcome === "unsaved")
@@ -393,6 +403,7 @@ function _ask(req, args, pane, env) {
         env.drop(askId)
         if (outcome === "allow") {
             item.openedBy = req.requester
+            item.handedOver = true
             item.openedOrder = env.nextOrder()
             var result = handedOver()
             result.already = false
@@ -419,7 +430,7 @@ function _ask(req, args, pane, env) {
     var asker = env.asker(req.requester) || { title: "", program: "" }
     var ai = AiCatalog.aiOfProcess(asker.program)
     var holderAi = holder ? AiCatalog.aiOfProcess(holder.program) : null
-    env.show({ askId: askId, kind: "file", secondsLeft: seconds,
+    env.show({ askId: askId, kind: "file", secondsLeft: seconds, askerSession: req.requester,
                askerAi: ai ? ai.name : "", askerTitle: asker.title || "",
                targetTitle: pane.title, targetPath: item.path, reason: reason,
                held: holder !== null, holderAi: holderAi ? holderAi.name : "",

@@ -29,7 +29,6 @@ DashboardDriver {
     readonly property string aiId: "77777777-aaaa-4bbb-8ccc-eeeeeeeeeeee"
     readonly property string pictures: probe.env("PICTURES")
     property var ai: null
-    property var view: null
 
     function named(v, name) { return v ? all(v, function(i) { return i.objectName === name }, true)[0] || null : null }
 
@@ -61,11 +60,6 @@ DashboardDriver {
             if (p.resources[i].objectName === "repliesCodeTones") return p.resources[i]
         return null
     }
-    function laidOut(item) {
-        for (var i = item; i && i !== view.feed; i = i.parent)
-            if (i.forceLayout !== undefined) i.forceLayout()
-        return item
-    }
     /// `b`'s card in sight, its top a little under the feed's.
     function bringIn(b) {
         view.following = false
@@ -75,14 +69,11 @@ DashboardDriver {
     // As Pane > Chat View Look lists them (ApplicationSettings.repliesLooks).
     readonly property var looks: ["crtPlus", "profileColors", "profileFont"]
     function pickLook(look) { a.paneActions.repliesLookActions[looks.indexOf(look)].trigger() }
-    function windowRoot() { var r = a.contentItem; while (r.parent) r = r.parent; return r }
     function picture(name) {
         if (pictures === "") return
         var path = pictures + "/tones-" + name + ".png"
         windowRoot().grabToImage(function(result) { say((result.saveToFile(path) ? "      drawn: " : "FAIL  not drawn: ") + path) })
     }
-    function rgb(c) { return [Math.round(c.r * 255), Math.round(c.g * 255), Math.round(c.b * 255)] }
-    function apart(x, y) { return Math.max(Math.abs(x[0] - y[0]), Math.abs(x[1] - y[1]), Math.abs(x[2] - y[2])) }
     /// How far `x` is from `y`, all three channels: a tone of one hue can be
     /// as far in its brightest channel and nearer in the others.
     function far(x, y) { return Math.abs(x[0] - y[0]) + Math.abs(x[1] - y[1]) + Math.abs(x[2] - y[2]) }
@@ -194,17 +185,6 @@ DashboardDriver {
         return [keyword, text]
     }
 
-    /// Loads the built-in profile `name` into the pane's tab.
-    function loadProfile(name) {
-        var list = app.appSettings.profilesList
-        for (var i = 0; i < list.count; i++) {
-            if (list.get(i).text === name) {
-                tabsOf(a).loadProfileForCurrentTab(list.get(i).obj_string)
-                return true
-            }
-        }
-        return check(false, "a built-in profile " + name)
-    }
     function hueOf(c) {
         var r = c[0] / 255, g = c[1] / 255, b = c[2] / 255, top = Math.max(r, g, b), d = top - Math.min(r, g, b)
         if (d === 0) return -1
@@ -300,6 +280,8 @@ DashboardDriver {
         function() { a = app.windows[0]; a.width = 1500; a.height = 900; probe.activate(a); until(function() { return ready(a, 0) }, "the first shell") },
         function() {
             ai = leaves(a, 0)[0]
+            // Its colors drawn as they are (chateffects has them with effects).
+            ai.paneProfileSettings.loadFromString(noEffects(ai.paneProfileSettings.composeProfileString()))
             type(ai, "ARGV0=claude zsh -f '" + probe.env("MOVETAB_HERE") + "/ai-standin.zsh' " + aiId + " 60000 0\n")
             until(function() { return ai.terminal.aiRunning && ai.terminal.aiSession && ai.terminal.aiSession.sessionId === aiId }, "an AI tool, its session found")
         },

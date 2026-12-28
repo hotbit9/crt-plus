@@ -28,12 +28,10 @@ DashboardDriver {
     readonly property string aiId: "88888888-9999-4aaa-8bbb-eeeeeeeeeeee"
     readonly property string pictures: probe.env("PICTURES")
     property var ai: null
-    property var view: null
     property string lookWas: ""
     property string profileWas: ""
     property var before: null
 
-    function named(v, name) { return all(v, function(i) { return i.objectName === name }, true)[0] || null }
     function leftOf(i) { return i.mapToItem(view, 0, 0).x }
     function rightOf(i) { return i.mapToItem(view, i.width, 0).x }
     function topOf(i) { return i.mapToItem(view, 0, 0).y }
@@ -72,11 +70,6 @@ DashboardDriver {
     function toolsOf(text) { var b = bubbleOf(text); return b ? named(b, "repliesCardTools") : null }
     function tool(text, name) { var k = toolsOf(text); return k ? named(k, "repliesTool" + name) : null }
     function keyOf(place) { return view.cardKeyOf(places[place][0], places[place][1]) }
-    function laidOut(item) {
-        for (var i = item; i && i !== view.feed; i = i.parent)
-            if (i.forceLayout !== undefined) i.forceLayout()
-        return item
-    }
     /// The person's click, as the Mac hands it to the window, at (x, y) of `item`.
     function clickAt(item, x, y, count) {
         var p = laidOut(item).mapToItem(null, x, y)
@@ -366,7 +359,33 @@ DashboardDriver {
         function() {
             selectedAsItShould(shortText, null, ", short, narrow pane")
             outsideOf(shortText, ", short, narrow pane")
+            // ---- a pane without the keyboard: a click on a card, beside its
+            // text or on it, gives its pane the keyboard
             a.width = 1500
+            view.selectCard(null)
+            leaves(a, 0)[0].split(Qt.Horizontal)
+            until(function() { return leaves(a, 0).length === 2 && ready(a, 0) }, "a second pane")
+        },
+        function() {
+            root(a, 0).focusPane(leaves(a, 0)[1])
+            until(function() { return !view.activeFocus && leaves(a, 0)[1].isFocused }, "the other pane with the keyboard")
+        },
+        function() {
+            clickAt(cardOf(shortText), 5, 5)
+            until(function() { return view.selectedCard === keyOf("short") && view.activeFocus && leaves(a, 0)[0].isFocused },
+                  "a click on a card's edge: selected, its pane with the keyboard")
+        },
+        function() {
+            view.selectCard(null)
+            root(a, 0).focusPane(leaves(a, 0)[1])
+            until(function() { return !view.activeFocus && leaves(a, 0)[1].isFocused }, "the other pane's again")
+        },
+        function() {
+            clickMiddle(bodyOf(shortText))
+            until(function() { return view.selectedCard === keyOf("short") && view.activeFocus && leaves(a, 0)[0].isFocused },
+                  "a click on its text: the same")
+        },
+        function() {
             app.appSettings.repliesLook = lookWas
             speech.stop("")
         }

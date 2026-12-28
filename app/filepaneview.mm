@@ -693,9 +693,9 @@ std::vector<NSUInteger> longLineCuts(NSString *text, NSFont *font)
     return cuts;
 }
 
-// ---- syntax colours ------------------------------------------------------------------
+// ---- syntax colors ------------------------------------------------------------------
 //
-// Only the lines in view are coloured, again as they scroll into view or are
+// Only the lines in view are colored, again as they scroll into view or are
 // edited, as temporary attributes of the layout manager, which neither change
 // the text nor its undo. A comment or string that began above them is told by
 // looking back at most LookBack characters for where it opened.
@@ -778,7 +778,7 @@ struct Syntax
     QSet<QString> keywords;
     QSet<QString> types;
     QSet<QString> literals;
-    QSet<QString> registers;       // names coloured as variables (assembly's registers)
+    QSet<QString> registers;       // names colored as variables (assembly's registers)
 };
 
 constexpr NSUInteger LookBack = 65536;
@@ -786,10 +786,10 @@ constexpr NSUInteger LookBack = 65536;
 // lines in view are longer (a minified file on one line).
 constexpr NSUInteger LineCap = 20000;
 // Of a longer line only this many characters either side of the middle of the
-// view, which holds far fewer, get their colours: a colour is far slower to
+// view, which holds far fewer, get their colors: a color is far slower to
 // set than to find (measured: 0.5 s to set those of a minified file's 3
 // million characters, 0.05 s to find them).
-constexpr NSUInteger ColourCap = 3000;
+constexpr NSUInteger ColorCap = 3000;
 
 QSet<QString> words(const char *list)
 {
@@ -1051,7 +1051,7 @@ const Syntax *syntaxFor(const QString &language)
         Syntax jsx = js;
         jsx.jsxTags = true;
         t.insert(QStringLiteral("jsx"), jsx);
-        // Named apart for the status bar; coloured as JavaScript, whose
+        // Named apart for the status bar; colored as JavaScript, whose
         // types are TypeScript's.
         t.insert(QStringLiteral("typescript"), js);
         t.insert(QStringLiteral("tsx"), jsx);
@@ -1924,7 +1924,7 @@ bool hasSmallLetter(const unichar *b, NSUInteger from, NSUInteger to)
     return false;
 }
 
-// Colours `b` up to `end` by `sx`. `inBlock`: 1 + the index of the block
+// Colors `b` up to `end` by `sx`. `inBlock`: 1 + the index of the block
 // comment the text begins in, or 0.
 void scanCode(const Syntax &sx, const unichar *b, NSUInteger end, int inBlock, std::vector<Span> &out)
 {
@@ -2408,7 +2408,7 @@ void scanCode(const Syntax &sx, const unichar *b, NSUInteger end, int inBlock, s
 
 // XML and HTML: state 0 text, 1 in a comment, 2 in a tag; and in a page's
 // <script> (3), <style> (4, 5 when it is Sass or Less) and PHP (6), whose
-// code scanCode colours, `inBlock` whether the text begins in one of its
+// code scanCode colors, `inBlock` whether the text begins in one of its
 // /* */ comments.
 void scanXml(const unichar *b, NSUInteger end, int state, bool inBlock, std::vector<Span> &out)
 {
@@ -2628,20 +2628,20 @@ void scanMarkdown(const unichar *b, NSUInteger end, bool inFence, std::vector<Sp
     }
 }
 
-// ---- colour themes ------------------------------------------------------------------
+// ---- color themes ------------------------------------------------------------------
 //
-// A theme colours the editor of a file: its text, selection, caret and line
+// A theme colors the editor of a file: its text, selection, caret and line
 // numbers, and each style. Chosen for a group of languages in Settings >
-// Editor (colourGroupOf), or for one file in its status bar. Each has a
+// Editor (colorGroupOf), or for one file in its status bar. Each has a
 // variant for a dark background and one for a light one, the one used told
-// by the background's luminance (lightText), then each colour made readable
+// by the background's luminance (lightText), then each color made readable
 // on that background (readable): a profile's or a custom background can be
-// any. "profile", the default, is the profile's text colour with the colours
+// any. "profile", the default, is the profile's text color with the colors
 // the editor always had.
 //
 // The background is chosen apart (backgroundChoice): the profile's, the
 // theme's dark or light one, either as macOS's appearance is (auto), or a
-// colour of the person's (custom).
+// color of the person's (custom).
 
 struct ThemeVariant
 {
@@ -2651,7 +2651,7 @@ struct ThemeVariant
     const char *styles[StyleCount];     // Plain's (nullptr) is the text's
 };
 
-struct ColourTheme
+struct ColorTheme
 {
     const char *id;
     const char *name;
@@ -2659,13 +2659,13 @@ struct ColourTheme
     ThemeVariant light;
 };
 
-// Every colour checked against its variant's background (WCAG ratio): the
+// Every color checked against its variant's background (WCAG ratio): the
 // text and every style at least 4.5:1.
-const std::vector<ColourTheme> &colourThemes()
+const std::vector<ColorTheme> &colorThemes()
 {
     //                                            Comment    String     Number     Keyword    Key        Tag
     //                                            Attr       Literal    Heading    Variable   Type       Directive
-    static const std::vector<ColourTheme> themes = {
+    static const std::vector<ColorTheme> themes = {
         { "profile", "Same as Profile",
           { "#1E1E1E", nullptr, nullptr,
             { nullptr, "#6A9955", "#CE9178", "#B5CEA8", "#C586C0", "#9CDCFE", "#569CD6",
@@ -2713,12 +2713,12 @@ const std::vector<ColourTheme> &colourThemes()
     return themes;
 }
 
-const ColourTheme &colourTheme(const QString &id)
+const ColorTheme &colorTheme(const QString &id)
 {
-    for (const ColourTheme &t : colourThemes())
+    for (const ColorTheme &t : colorThemes())
         if (id == QLatin1String(t.id))
             return t;
-    return colourThemes().front();
+    return colorThemes().front();
 }
 
 // Light text reads better on `background` than dark: white has the higher
@@ -2745,9 +2745,9 @@ QColor readable(const QColor &c, const QColor &background, double ratio)
 }
 
 // The groups of Settings > Editor (defaultAppGroupList) whose files take the
-// colours chosen there, by key, and their languages (languageNames): every
+// colors chosen there, by key, and their languages (languageNames): every
 // language is in one. PDFs and pictures have none.
-const std::vector<std::pair<const char *, const char *>> &colourGroupLanguages()
+const std::vector<std::pair<const char *, const char *>> &colorGroupLanguages()
 {
     static const std::vector<std::pair<const char *, const char *>> groups = {
         { "json", "json" },
@@ -2768,11 +2768,11 @@ const std::vector<std::pair<const char *, const char *>> &colourGroupLanguages()
     return groups;
 }
 
-QString colourGroupOf(const QString &language)
+QString colorGroupOf(const QString &language)
 {
     static const QHash<QString, QString> byLanguage = [] {
         QHash<QString, QString> h;
-        for (const auto &g : colourGroupLanguages())
+        for (const auto &g : colorGroupLanguages())
             for (const QString &l : QString::fromLatin1(g.second).split(QLatin1Char(' '), Qt::SkipEmptyParts))
                 h.insert(l, QString::fromLatin1(g.first));
         return h;
@@ -2783,16 +2783,16 @@ QString colourGroupOf(const QString &language)
 // What was chosen for one file in its pane (its status bar's theme, its
 // header's background), by its path: kept while the app runs, for its next
 // pane or reload, as a chosen language is; not saved. "" follows its group.
-struct FileColours
+struct FileColors
 {
     QString theme;
     QString background;
     QColor custom;
 };
 
-QHash<QString, FileColours> &chosenColours()
+QHash<QString, FileColors> &chosenColors()
 {
-    static QHash<QString, FileColours> chosen;
+    static QHash<QString, FileColors> chosen;
     return chosen;
 }
 
@@ -3307,13 +3307,13 @@ static NSFont *makeFont(const QString &family, const QString &source, CGFloat si
 }
 @end
 
-// The editor's layout manager. The syntax colours of what is in view are set
+// The editor's layout manager. The syntax colors of what is in view are set
 // as one change of it (highlightVisible): macOS looks up what is in view at
-// each change (measured: 21 s for the colours of long lines of Hindi).
+// each change (measured: 21 s for the colors of long lines of Hindi).
 @interface CRTFileLayoutManager : NSLayoutManager
 {
 @public
-    BOOL colouring;
+    BOOL coloring;
 }
 @end
 
@@ -3404,14 +3404,14 @@ enum StatusItem {
     StatusIndent,
     StatusEncoding,
     StatusEnding,
-    StatusTheme,  // the text's colours (FilePaneView::themeChoice)
+    StatusTheme,  // the text's colors (FilePaneView::themeChoice)
     StatusLanguage,
     StatusSize,   // a PDF's, a picture's or a page's, for the text's items
     StatusView,   // what that view shows (FilePaneView::setInfo)
     StatusItemCount
 };
 
-// A status bar item: its text in the pane's font and colour, no bezel.
+// A status bar item: its text in the pane's font and color, no bezel.
 @interface CRTFileStatusItem : NSButton
 {
 @public
@@ -3502,7 +3502,7 @@ enum StatusItem {
     CRTFileDropOutline *dropOutline;  // retained; made at the first drag of files
     BOOL dropOutlineShown;            // shown, or fading in
     NSUInteger dropOutlineFades;      // counts them: one turned round does not hide it
-    QColor dropTint;                  // the outline's: the text's colour
+    QColor dropTint;                  // the outline's: the text's color
     NSInteger dragSequence;           // the drag read last (readDrag:), 0 for none
     BOOL dragCarriesFiles;            // it has files or folders on it
     NSArray<NSString *> *dragFiles;   // retained: its files' paths, folders left out
@@ -3525,7 +3525,7 @@ enum StatusItem {
     CRTEase *noticeSlide;             // retained, while it slides
 
     CRTEase *flash;                   // retained, while lines flash (flashRanges:)
-    NSColor *flashColour;             // retained: theirs now, told from others by identity
+    NSColor *flashColor;             // retained: theirs now, told from others by identity
     CGFloat flashAlpha;               // its alpha at the start
 
     CRTEase *follow;                  // retained, while the text scrolls to a change (followChanges)
@@ -3537,6 +3537,7 @@ enum StatusItem {
 - (void)gripCursorSoon;
 - (void)layoutViews;
 - (NSView *)keyboardView;
+- (NSImage *)picture;
 - (NSArray<NSValue *> *)flashRuns;
 - (void)setFlashAlpha:(CGFloat)alpha;
 - (void)showContent:(NSView *)view;
@@ -3550,7 +3551,7 @@ enum StatusItem {
 - (void)showNotice:(NSString *)text first:(NSString *)first second:(NSString *)second animated:(BOOL)animated;
 - (void)hideNoticeAnimated:(BOOL)animated;
 - (void)revealNotice:(BOOL)on animated:(BOOL)animated;
-- (void)flashRanges:(NSArray<NSValue *> *)ranges colour:(NSColor *)colour;
+- (void)flashRanges:(NSArray<NSValue *> *)ranges color:(NSColor *)color;
 - (void)fadeFlash;
 - (void)endFlash;
 - (void)stopFollowing;
@@ -3699,7 +3700,7 @@ CRT_FILE_DROPS_GO_TO_PANE(NSTextView)
 @implementation CRTFileLayoutManager
 - (void)invalidateDisplayForCharacterRange:(NSRange)range
 {
-    if (!colouring)
+    if (!coloring)
         [super invalidateDisplayForCharacterRange:range];
 }
 @end
@@ -4199,6 +4200,27 @@ static const CFTimeInterval ExplorerSlideTime = 0.22;
 - (BOOL)acceptsFirstResponder
 {
     return !offWindow && !self.hidden && ![grip isScenePress:NSApp.currentEvent];
+}
+
+// Copy, of the Edit menu or Command-C, over a picture: the picture. Off over
+// Quick Look and a message, which have none.
+- (void)copy:(id)sender
+{
+    if (![self picture])
+        return;
+    NSPasteboard *board = [NSPasteboard generalPasteboard];
+    [board clearContents];
+    [board writeObjects:@[[self picture]]];
+}
+
+- (BOOL)validateMenuItem:(NSMenuItem *)item
+{
+    return item.action != @selector(copy:) || [self picture];
+}
+
+- (NSImage *)picture
+{
+    return shown == imageScroll ? imageView.image : nil;
 }
 
 // The host has the keyboard only over a picture, Quick Look or a message:
@@ -4875,25 +4897,25 @@ static const CFTimeInterval ExplorerSlideTime = 0.22;
     }] retain];
 }
 
-// `ranges` of the text marked in `colour`, fading out in about four fifths
+// `ranges` of the text marked in `color`, fading out in about four fifths
 // of a second, easing in and out: lines another program changed, as a
 // reload shows them. With Reduce Motion, marked as long, then gone at once;
 // not out of sight. While the text scrolls to them (followChanges) they stay
 // marked as they are, and fade once there.
-- (void)flashRanges:(NSArray<NSValue *> *)ranges colour:(NSColor *)colour
+- (void)flashRanges:(NSArray<NSValue *> *)ranges color:(NSColor *)color
 {
     [self endFlash];
-    if (!textView || !ranges.count || !colour || !inSight(self))
+    if (!textView || !ranges.count || !color || !inSight(self))
         return;
     NSLayoutManager *layout = textView.layoutManager;
     const NSUInteger length = textView.textStorage.length;
-    // A colour of its own (a copy): the flash's runs are told by it.
-    flashColour = [[colour colorWithAlphaComponent:colour.alphaComponent] retain];
-    flashAlpha = colour.alphaComponent;
+    // A color of its own (a copy): the flash's runs are told by it.
+    flashColor = [[color colorWithAlphaComponent:color.alphaComponent] retain];
+    flashAlpha = color.alphaComponent;
     for (NSValue *value in ranges) {
         const NSRange range = NSIntersectionRange(value.rangeValue, NSMakeRange(0, length));
         if (range.length)
-            [layout addTemporaryAttribute:NSBackgroundColorAttributeName value:flashColour forCharacterRange:range];
+            [layout addTemporaryAttribute:NSBackgroundColorAttributeName value:flashColor forCharacterRange:range];
     }
     [self fadeFlash];
 }
@@ -4903,7 +4925,7 @@ static const CFTimeInterval ExplorerSlideTime = 0.22;
     [flash stop];
     [flash release];
     flash = nil;
-    if (!flashColour)
+    if (!flashColor)
         return;
     const BOOL fades = !reducesMotion();
     flash = [[CRTEase easeIn:self time:0.8 step:^(double x) {
@@ -4914,24 +4936,24 @@ static const CFTimeInterval ExplorerSlideTime = 0.22;
     }] retain];
 }
 
-// The runs in the flash's colour, in `alpha` of it: where they are now, the
+// The runs in the flash's color, in `alpha` of it: where they are now, the
 // text edited meanwhile.
 - (void)setFlashAlpha:(CGFloat)alpha
 {
-    if (!textView || !flashColour)
+    if (!textView || !flashColor)
         return;
     NSLayoutManager *layout = textView.layoutManager;
-    NSColor *next = [[flashColour colorWithAlphaComponent:alpha] retain];
+    NSColor *next = [[flashColor colorWithAlphaComponent:alpha] retain];
     for (NSValue *value in [self flashRuns])
         [layout addTemporaryAttribute:NSBackgroundColorAttributeName value:next forCharacterRange:value.rangeValue];
-    [flashColour release];
-    flashColour = next;
+    [flashColor release];
+    flashColor = next;
 }
 
 - (NSArray<NSValue *> *)flashRuns
 {
     NSMutableArray<NSValue *> *runs = [NSMutableArray array];
-    if (!textView || !flashColour)
+    if (!textView || !flashColor)
         return runs;
     NSLayoutManager *layout = textView.layoutManager;
     const NSUInteger length = textView.textStorage.length;
@@ -4940,7 +4962,7 @@ static const CFTimeInterval ExplorerSlideTime = 0.22;
         NSRange range = NSMakeRange(at, 1);
         const id value = [layout temporaryAttribute:NSBackgroundColorAttributeName atCharacterIndex:at
                                 longestEffectiveRange:&range inRange:NSMakeRange(at, length - at)];
-        if (value == flashColour && range.length)
+        if (value == flashColor && range.length)
             [runs addObject:[NSValue valueWithRange:range]];
         at = std::max(NSMaxRange(range), at + 1);
     }
@@ -4956,13 +4978,13 @@ static const CFTimeInterval ExplorerSlideTime = 0.22;
     [flash stop];
     [flash release];
     flash = nil;
-    if (textView && flashColour) {
+    if (textView && flashColor) {
         NSLayoutManager *layout = textView.layoutManager;
         for (NSValue *value in [self flashRuns])
             [layout removeTemporaryAttribute:NSBackgroundColorAttributeName forCharacterRange:value.rangeValue];
     }
-    [flashColour release];
-    flashColour = nil;
+    [flashColor release];
+    flashColor = nil;
 }
 
 // The scroll to a change over, or stopped where it is, the person having
@@ -5044,7 +5066,7 @@ static const CFTimeInterval ExplorerSlideTime = 0.22;
 }
 
 // The path at the left, cut in its middle; the items at the right. Short
-// of room, the indentation goes first, then the colours, the counts
+// of room, the indentation goes first, then the colors, the counts
 // (shortened first), the encoding, the line endings, the caret, a file's
 // size (shortened first), what its view shows, that it is read-only, and the
 // language last.
@@ -5558,7 +5580,7 @@ static const CFTimeInterval ExplorerSlideTime = 0.22;
     return YES;
 }
 
-// Over the views in the pane, as the last of them; the text's colour, a
+// Over the views in the pane, as the last of them; the text's color, a
 // twelfth of it over the pane and all of it round it, with its corners.
 // It fades in and out (at once with Reduce Motion).
 - (void)showDropOutline:(BOOL)on
@@ -6089,25 +6111,25 @@ void FilePaneView::setGroupBackgrounds(const QVariantMap &backgrounds)
     emit appearanceChanged();
 }
 
-void FilePaneView::setGroupCustomBackgrounds(const QVariantMap &colours)
+void FilePaneView::setGroupCustomBackgrounds(const QVariantMap &colors)
 {
-    if (colours == m_groupCustomBackgrounds)
+    if (colors == m_groupCustomBackgrounds)
         return;
-    m_groupCustomBackgrounds = colours;
+    m_groupCustomBackgrounds = colors;
     applyAppearance();
     emit appearanceChanged();
 }
 
-// The theme of the text's colours: the file's, else its group's (by its
+// The theme of the text's colors: the file's, else its group's (by its
 // language: a language chosen in the status bar brings its group's), else
 // the profile's.
 QString FilePaneView::themeChoice() const
 {
     if (!m_fileTheme.isEmpty())
         return m_fileTheme;
-    const QString group = colourGroupOf(m_language);
+    const QString group = colorGroupOf(m_language);
     const QString theme = group.isEmpty() ? QString() : m_groupThemes.value(group).toString();
-    return theme.isEmpty() ? QStringLiteral("profile") : QLatin1String(colourTheme(theme).id);
+    return theme.isEmpty() ? QStringLiteral("profile") : QLatin1String(colorTheme(theme).id);
 }
 
 static bool isBackgroundChoice(const QString &choice)
@@ -6120,7 +6142,7 @@ QString FilePaneView::backgroundChoice() const
 {
     QString choice = m_fileBackground;
     if (choice.isEmpty()) {
-        const QString group = colourGroupOf(m_language);
+        const QString group = colorGroupOf(m_language);
         if (!group.isEmpty())
             choice = m_groupBackgrounds.value(group).toString();
     }
@@ -6132,7 +6154,7 @@ void FilePaneView::setBackgroundChoice(const QString &choice)
     if (!isBackgroundChoice(choice) || choice == m_fileBackground)
         return;
     m_fileBackground = choice;
-    keepChosenColours();
+    keepChosenColors();
     applyAppearance();
     emit appearanceChanged();
 }
@@ -6141,9 +6163,9 @@ QColor FilePaneView::customBackground() const
 {
     if (m_fileCustomBackground.isValid())
         return m_fileCustomBackground;
-    const QString group = colourGroupOf(m_language);
-    const QColor colour(group.isEmpty() ? QString() : m_groupCustomBackgrounds.value(group).toString());
-    return colour.isValid() ? colour : m_backgroundColor;
+    const QString group = colorGroupOf(m_language);
+    const QColor color(group.isEmpty() ? QString() : m_groupCustomBackgrounds.value(group).toString());
+    return color.isValid() ? color : m_backgroundColor;
 }
 
 void FilePaneView::setCustomBackground(const QColor &color)
@@ -6156,31 +6178,31 @@ void FilePaneView::setCustomBackground(const QColor &color)
         return;
     m_fileCustomBackground = opaque;
     m_fileBackground = QStringLiteral("custom");
-    keepChosenColours();
+    keepChosenColors();
     applyAppearance();
     emit appearanceChanged();
 }
 
-// The file's own choices, for its next pane or reload (chosenColours).
-void FilePaneView::keepChosenColours()
+// The file's own choices, for its next pane or reload (chosenColors).
+void FilePaneView::keepChosenColors()
 {
     if (m_path.isEmpty())
         return;
     if (m_fileTheme.isEmpty() && m_fileBackground.isEmpty() && !m_fileCustomBackground.isValid())
-        chosenColours().remove(m_path);
+        chosenColors().remove(m_path);
     else
-        chosenColours().insert(m_path, FileColours{m_fileTheme, m_fileBackground, m_fileCustomBackground});
+        chosenColors().insert(m_path, FileColors{m_fileTheme, m_fileBackground, m_fileCustomBackground});
 }
 
-// The colours the editor is drawn in, from the theme and the background
+// The colors the editor is drawn in, from the theme and the background
 // chosen and the profile's: the background first, then the theme's variant
-// for it (lightText), each colour readable on it (readable). The profile's
+// for it (lightText), each color readable on it (readable). The profile's
 // own text on its own background stays as the profile has it. What is not
 // text (a PDF, a picture, a page) has the profile's.
-void FilePaneView::resolveColours()
+void FilePaneView::resolveColors()
 {
     const bool text = m_kind == QLatin1String("text") || m_kind.isEmpty();
-    const ColourTheme &theme = colourTheme(text ? themeChoice() : QStringLiteral("profile"));
+    const ColorTheme &theme = colorTheme(text ? themeChoice() : QStringLiteral("profile"));
     const QString choice = text ? backgroundChoice() : QStringLiteral("profile");
     QColor background = m_backgroundColor.toRgb();
     if (choice == QLatin1String("dark")) {
@@ -6201,16 +6223,16 @@ void FilePaneView::resolveColours()
         fg = readable(fg, background, 4.5);
     m_editorBackground = background;
     m_editorText = fg;
-    m_styleColours.resize(StyleCount);
+    m_styleColors.resize(StyleCount);
     for (int s = 0; s < StyleCount; ++s)
-        m_styleColours[s] = variant.styles[s] ? readable(QColor(QLatin1String(variant.styles[s])), background, 4.5)
+        m_styleColors[s] = variant.styles[s] ? readable(QColor(QLatin1String(variant.styles[s])), background, 4.5)
                                               : QColor();
-    m_selectionColour = variant.selection ? CodeHighlighter::mix(background, QColor(QLatin1String(variant.selection)), 0.75)
+    m_selectionColor = variant.selection ? CodeHighlighter::mix(background, QColor(QLatin1String(variant.selection)), 0.75)
                                           : CodeHighlighter::mix(background, fg, 0.3);
-    m_caretColour = fg;
-    m_lineNumberColour = CodeHighlighter::mix(background, fg, variant.text ? 0.55 : 0.45);
+    m_caretColor = fg;
+    m_lineNumberColor = CodeHighlighter::mix(background, fg, variant.text ? 0.55 : 0.45);
     if (!profilePair)
-        m_lineNumberColour = readable(m_lineNumberColour, background, 3.0);
+        m_lineNumberColor = readable(m_lineNumberColor, background, 3.0);
 }
 
 void FilePaneView::setCornerRadius(qreal radius)
@@ -6242,7 +6264,7 @@ void FilePaneView::setSidebarShown(bool on)
 
 // ---- the file explorer ---------------------------------------------------------
 
-// The explorer in the colours of the text (resolveColours): its background a
+// The explorer in the colors of the text (resolveColors): its background a
 // shade off the file's, the selection the editor's.
 static void styleExplorer(CRTFilePaneHost *h, const QColor &text, const QColor &background, const QColor &selection)
 {
@@ -6289,7 +6311,7 @@ void FilePaneView::showExplorer(bool on, bool animated)
             // (showContent).
             [h addSubview:h->explorerClip];
             [h addSubview:h->explorerGrip];
-            styleExplorer(h, m_editorText, m_editorBackground, m_selectionColour);
+            styleExplorer(h, m_editorText, m_editorBackground, m_selectionColor);
         }
         [h showExplorer:on animated:animated];
     }
@@ -6482,7 +6504,7 @@ void FilePaneView::takePath(const QString &path, const QString &real)
     if (m_notice == Notice::Deleted)
         clearNotice();
     rememberZoom();   // kept for the new path too
-    keepChosenColours();
+    keepChosenColors();
     applyAppearance();   // the new language may be another group's
     highlightSoon();
     updateStatus();
@@ -6498,8 +6520,8 @@ void FilePaneView::takePath(const QString &path, const QString &real)
     }
 }
 
-// The profile's font and the colours chosen (resolveColours) on everything
-// shown, and the text's wrap, line numbers and syntax colours, unless `text`
+// The profile's font and the colors chosen (resolveColors) on everything
+// shown, and the text's wrap, line numbers and syntax colors, unless `text`
 // is false: a text going behind its page keeps its look, and its place, which
 // laying it out again would lose.
 void FilePaneView::applyAppearance(bool text)
@@ -6508,7 +6530,7 @@ void FilePaneView::applyAppearance(bool text)
         CRTFilePaneHost *h = m_host;
         if (!h)
             return;
-        resolveColours();
+        resolveColors();
         const bool dark = lightText(m_editorBackground);
         h.appearance = [NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
         NSColor *fg = nsColor(m_editorText);
@@ -6529,7 +6551,7 @@ void FilePaneView::applyAppearance(bool text)
         if (h->imageScroll)
             h->imageScroll.backgroundColor = bg;
         // The status bar: the profile's font, smaller and not zoomed with
-        // the text, and its colours.
+        // the text, and its colors.
         const CGFloat statusSize = CGFloat(std::clamp<qreal>(m_fontSize * 0.85, 10, 13));
         NSFont *statusFont = makeFont(m_fontFamily, m_fontSource, statusSize);
         [h->statusFont release];
@@ -6541,7 +6563,7 @@ void FilePaneView::applyAppearance(bool text)
         h->statusBar.layer.backgroundColor = nsColor(CodeHighlighter::mix(m_editorBackground, m_editorText, 0.05)).CGColor;
         h->statusRule.layer.backgroundColor = nsColor(CodeHighlighter::mix(m_editorBackground, m_editorText, 0.15)).CGColor;
         [h layoutViews];
-        styleExplorer(h, m_editorText, m_editorBackground, m_selectionColour);
+        styleExplorer(h, m_editorText, m_editorBackground, m_selectionColor);
 
         if (!h->textView || !text)
             return;
@@ -6558,8 +6580,8 @@ void FilePaneView::applyAppearance(bool text)
         tv.defaultParagraphStyle = paragraph;
         tv.backgroundColor = bg;
         tv.drawsBackground = YES;
-        tv.insertionPointColor = nsColor(m_caretColour);
-        tv.selectedTextAttributes = @{NSBackgroundColorAttributeName: nsColor(m_selectionColour)};
+        tv.insertionPointColor = nsColor(m_caretColor);
+        tv.selectedTextAttributes = @{NSBackgroundColorAttributeName: nsColor(m_selectionColor)};
         h->textScroll.backgroundColor = bg;
         NSTextStorage *storage = h->storage;
         if (storage.length) {
@@ -6592,7 +6614,7 @@ void FilePaneView::applyAppearance(bool text)
         ruler->numberFont = [[NSFont monospacedDigitSystemFontOfSize:std::max<CGFloat>(9, size * 0.8)
                                                               weight:NSFontWeightRegular] retain];
         [ruler->numberColor release];
-        ruler->numberColor = [nsColor(m_lineNumberColour) retain];
+        ruler->numberColor = [nsColor(m_lineNumberColor) retain];
         [ruler->backColor release];
         ruler->backColor = [nsColor(CodeHighlighter::mix(m_editorBackground, m_editorText, 0.04)) retain];
         [ruler fitThickness];
@@ -6692,6 +6714,8 @@ void FilePaneView::updatePolish()
     syncNativeFrame();
 }
 
+static void keepingPlace(NSTextView *tv, void (^change)());
+
 void FilePaneView::syncNativeFrame()
 {
     @autoreleasepool {
@@ -6706,9 +6730,10 @@ void FilePaneView::syncNativeFrame()
         // hidden on to another view in the window (NativeWebView's).
         if (away)
             releaseKeyboard();
+        NSRect frame = m_host.frame;
         if (qtView) {
             // Hidden, it keeps the size it was last shown at, so that its
-            // text is not laid out again for a pane of no size. Never shown
+            // text is not laid out again until it shows. Never shown
             // yet, in a tab behind, it takes the pane's own place, which a
             // tab behind is given (TerminalTabs sizes every tab to the
             // stack): sized to the window instead, it read as showing more
@@ -6719,25 +6744,31 @@ void FilePaneView::syncNativeFrame()
             const bool sized = r.width() >= 1 && r.height() >= 1;
             const double px = qtView.window ? qtView.window.backingScaleFactor : 2.0;
             QRectF placed;
-            if (isVisible() && sized) {
+            if (sized && (!away || m_shownSize.isEmpty())) {
                 placed = onDevicePixels(r, px);
                 if (!away)
                     m_shownSize = placed.size();
-            } else if (m_shownSize.isEmpty() && sized) {
-                placed = onDevicePixels(r, px);
             } else {
                 placed = QRectF(r.topLeft(), m_shownSize.isEmpty() ? QSizeF(NSWidth(qtView.bounds), NSHeight(qtView.bounds))
                                                                     : m_shownSize);
             }
-            NSRect f = hostRect(qtView, placed);
+            frame = hostRect(qtView, placed);
             if (away)
-                f.origin.x = -(NSWidth(f) + OffWindowGap);
+                frame.origin.x = -(NSWidth(frame) + OffWindowGap);
+        }
+        const NSRect f = frame;
+        const auto place = ^{
             if (!NSEqualRects(m_host.frame, f))
                 m_host.frame = f;
-        }
-        m_host->offWindow = away;
-        if (bool(m_host.hidden) != away)
-            m_host.hidden = away;
+            m_host->offWindow = away;
+            if (bool(m_host.hidden) != away)
+                m_host.hidden = away;
+        };
+        // Another width has the text laid out again.
+        if (!away && m_kind == QLatin1String("text") && m_host->textView && NSWidth(f) != NSWidth(m_host.frame))
+            keepingPlace(m_host->textView, place);
+        else
+            place();
         if (!away && wasAway) {
             scheduleKeyboardSync();
             highlightSoon();
@@ -7013,15 +7044,8 @@ bool FilePaneView::handleCommandKey(const QString &key, bool shift, bool option)
         }
         if (key == QLatin1String("x"))
             return send(@selector(cut:));
-        if (key == QLatin1String("c")) {
-            if (h->shown == h->imageScroll && h->imageView.image && ![h explorerHasKeyboard]) {
-                NSPasteboard *board = [NSPasteboard generalPasteboard];
-                [board clearContents];
-                [board writeObjects:@[h->imageView.image]];
-                return true;
-            }
+        if (key == QLatin1String("c"))
             return send(@selector(copy:));
-        }
         if (key == QLatin1String("v"))
             return send(shift && inText ? @selector(pasteAsPlainText:) : @selector(paste:));
         if (key == QLatin1String("a"))
@@ -7101,7 +7125,7 @@ void FilePaneView::newFile()
         if (moved)
             emit pathChanged();
         m_kind = QStringLiteral("text");
-        applyAppearance();   // as text, its group's colours
+        applyAppearance();   // as text, its group's colors
         emit kindChanged();
         updateStatus();
         countSoon();
@@ -7188,10 +7212,10 @@ void FilePaneView::load(const QString &path, const QString &real, bool keepPlace
             m_language = chosen.value();
             m_languageChosen = true;
         }
-        const FileColours colours = chosenColours().value(path);
-        m_fileTheme = colours.theme;
-        m_fileBackground = colours.background;
-        m_fileCustomBackground = colours.custom;
+        const FileColors colors = chosenColors().value(path);
+        m_fileTheme = colors.theme;
+        m_fileBackground = colors.background;
+        m_fileCustomBackground = colors.custom;
         ++m_textGeneration;
         m_characters = m_words = -1;
         m_countTimer->stop();
@@ -7373,6 +7397,17 @@ static void scrollToLineOf(NSTextView *tv, NSUInteger index, int third)
     else
         [tv scrollRangeToVisible:NSMakeRange(index, 0)];
     [tv scrollPoint:NSMakePoint(leftmostX(tv), topForLineOf(tv, index, third))];
+}
+
+// Runs `change`, which has the text laid out again, its lines not where they
+// were, and scrolls it back: the line at its top laid out for real
+// (scrollToLineOf), then as far into it as it was.
+static void keepingPlace(NSTextView *tv, void (^change)())
+{
+    const TextPlace place = textPlace(tv);
+    change();
+    scrollToLineOf(tv, place.topChar, 0);
+    scrollBack(tv, place, place.topChar);
 }
 
 // The characters of the lines in view, those at least half in view; laid out
@@ -7658,22 +7693,18 @@ void FilePaneView::setPreviewShown(bool on)
         if (on) {
             [m_host showWeb:[NSURL fileURLWithPath:m_path.toNSString()]];
             m_kind = QStringLiteral("web");
-            applyAppearance(false);   // the theme is the text's alone (resolveColours)
+            applyAppearance(false);   // the theme is the text's alone (resolveColors)
             if (m_modified)
                 showNotice(Notice::Message, tr("The page shows the file as saved, not the edits."));
         } else if (m_textLoadedFor == m_path && m_host->textScroll) {
-            NSTextView *tv = m_host->textView;
-            const TextPlace place = textPlace(tv);
-            [m_host showContent:m_host->textScroll];
-            m_kind = QStringLiteral("text");
-            applyAppearance();
-            // That has the text laid out again, its lines not where they
-            // were: scrollToLineOf lays out the one at the top for real.
-            scrollToLineOf(tv, place.topChar, 0);
-            scrollBack(tv, place, place.topChar);
+            keepingPlace(m_host->textView, ^{
+                [m_host showContent:m_host->textScroll];
+                m_kind = QStringLiteral("text");
+                applyAppearance();
+            });
         } else {
             QString why;
-            m_kind = QStringLiteral("text");   // for its colours
+            m_kind = QStringLiteral("text");   // for its colors
             if (!loadText(false, &why)) {
                 m_kind = QStringLiteral("web");
                 m_previewShown = true;
@@ -7824,7 +7855,7 @@ void FilePaneView::updateStatus()
                    label:tr("Language: %1").arg(language).toNSString() menu:YES];
             const QString themeId = themeChoice();
             const QString theme = themeId == QLatin1String("profile") ? tr("Profile Colors")
-                                                                      : tr(colourTheme(themeId).name);
+                                                                      : tr(colorTheme(themeId).name);
             [h setStatus:StatusTheme text:theme.toNSString() brief:nil
                    label:tr("Colors: %1").arg(theme).toNSString() menu:YES];
             const QString encoding = encodingName(m_encoding ? m_encoding : NSUTF8StringEncoding, m_bom);
@@ -8069,7 +8100,7 @@ QList<FilePaneView::StatusChoice> FilePaneView::statusChoices(int item) const
         // This file's, while the app runs; its group's are Settings > Editor's.
         header(tr("Colors for This File"));
         const QString current = themeChoice();
-        for (const ColourTheme &t : colourThemes())
+        for (const ColorTheme &t : colorThemes())
             add(tr(t.name), QLatin1String(t.id), current == QLatin1String(t.id));
         separator();
         add(tr("As in Settings › Editor"), QStringLiteral("group"), false);
@@ -8098,12 +8129,12 @@ void FilePaneView::nativeStatusChoice(int item, const QString &value)
             m_languageChosen = true;
             if (!m_path.isEmpty())
                 chosenLanguages().insert(m_path, value);
-            // The old language's colours go everywhere, not only where
+            // The old language's colors go everywhere, not only where
             // they are about to be drawn again.
             [h->textView.layoutManager removeTemporaryAttribute:NSForegroundColorAttributeName
                                               forCharacterRange:NSMakeRange(0, h->storage.length)];
             emit kindChanged();
-            applyAppearance();   // its group's colours
+            applyAppearance();   // its group's colors
             updateStatus();
             emit appearanceChanged();
         } else if (item == StatusTheme) {
@@ -8111,7 +8142,7 @@ void FilePaneView::nativeStatusChoice(int item, const QString &value)
             if (theme == m_fileTheme)
                 return;
             m_fileTheme = theme;
-            keepChosenColours();
+            keepChosenColors();
             applyAppearance();
             updateStatus();
             emit appearanceChanged();
@@ -8179,7 +8210,7 @@ void FilePaneView::setTextFormat(unsigned long encoding, bool bom, const QString
     updateStatus();
 }
 
-// ---- syntax colours ------------------------------------------------------------
+// ---- syntax colors ------------------------------------------------------------
 
 void FilePaneView::highlightSoon()
 {
@@ -8339,18 +8370,18 @@ void FilePaneView::highlightVisible()
         }
         NSColor *colors[StyleCount];
         for (int s = 0; s < StyleCount; ++s)
-            colors[s] = s < m_styleColours.size() && m_styleColours[s].isValid() ? nsColor(m_styleColours[s]) : nil;
-        std::vector<NSRange> shown;   // what gets its colours, line by line
+            colors[s] = s < m_styleColors.size() && m_styleColors[s].isValid() ? nsColor(m_styleColors[s]) : nil;
+        std::vector<NSRange> shown;   // what gets its colors, line by line
         std::vector<NSRange> *lines = &shown;
         [layout enumerateLineFragmentsForGlyphRange:glyphs
                                          usingBlock:^(NSRect rect, NSRect, NSTextContainer *, NSRange line, BOOL *) {
-            if (line.length > 2 * ColourCap) {
+            if (line.length > 2 * ColorCap) {
                 const NSUInteger middle = glyphNear(layout, line, NSMidX(visible) - NSMinX(rect));
-                line = NSIntersectionRange(line, NSMakeRange(middle > ColourCap ? middle - ColourCap : 0, 2 * ColourCap));
+                line = NSIntersectionRange(line, NSMakeRange(middle > ColorCap ? middle - ColorCap : 0, 2 * ColorCap));
             }
             lines->push_back([layout characterRangeForGlyphRange:line actualGlyphRange:nullptr]);
         }];
-        layout->colouring = YES;
+        layout->coloring = YES;
         for (const Span &span : spans) {
             const NSRange place = NSMakeRange(from + span.at, span.length);
             const auto line = std::partition_point(shown.begin(), shown.end(), [&](const NSRange &r) {
@@ -8360,7 +8391,7 @@ void FilePaneView::highlightVisible()
             if (color && line != shown.end() && NSMaxRange(place) > line->location)
                 [layout addTemporaryAttribute:NSForegroundColorAttributeName value:color forCharacterRange:place];
         }
-        layout->colouring = NO;
+        layout->coloring = NO;
         [layout invalidateDisplayForCharacterRange:range];
     }
 }
@@ -9055,7 +9086,7 @@ bool FilePaneView::reloadText()
                 [changed addObject:[NSValue valueWithRange:NSMakeRange(newStart[hunk.newFrom],
                                                                        newStart[hunk.newTo] - newStart[hunk.newFrom])]];
         }
-        [h flashRanges:changed colour:nsColor(m_selectionColour)];
+        [h flashRanges:changed color:nsColor(m_selectionColor)];
         if (!busy) {
             bool appended = false;
             const std::vector<NSRange> places = changedPlaces(hunks, oldLines, newLines, 0, before.length, &appended);
@@ -10125,7 +10156,7 @@ QVariantMap FilePaneView::agentEdit(const QString &text, int fromLine, int toLin
             // Shown as a reload shows the lines it changed.
             if (replacement.length > prefix)
                 [h flashRanges:@[[NSValue valueWithRange:NSMakeRange(range.location + prefix, replacement.length - prefix)]]
-                        colour:nsColor(m_selectionColour)];
+                        color:nsColor(m_selectionColor)];
             if (!busy) {
                 bool appended = false;
                 const std::vector<NSRange> places =
@@ -10206,7 +10237,7 @@ QString FilePaneView::agentSet(const QVariantMap &settings)
     }
     if (has("theme")) {
         QStringList ids;
-        for (const ColourTheme &t : ::colourThemes())
+        for (const ColorTheme &t : ::colorThemes())
             ids << QLatin1String(t.id);
         ids << QStringLiteral("group");
         if (!ids.contains(string("theme")))
@@ -10218,7 +10249,7 @@ QString FilePaneView::agentSet(const QVariantMap &settings)
     if (has("custom_background")) {
         custom = QColor(string("custom_background"));
         if (!string("custom_background").startsWith(QLatin1Char('#')) || !custom.isValid())
-            return QStringLiteral("custom_background must be a colour such as #1e1e1e");
+            return QStringLiteral("custom_background must be a color such as #1e1e1e");
         if (has("background") && string("background") != QLatin1String("custom"))
             return QStringLiteral("custom_background goes with background custom, or alone");
     }
@@ -10248,7 +10279,7 @@ QString FilePaneView::agentSet(const QVariantMap &settings)
         if (!m_fileBackground.isEmpty() || m_fileCustomBackground.isValid()) {
             m_fileBackground.clear();
             m_fileCustomBackground = QColor();
-            keepChosenColours();
+            keepChosenColors();
             applyAppearance();
             emit appearanceChanged();
         }
@@ -10487,23 +10518,23 @@ QVariantList FilePanes::defaultAppGroups()
     return out;
 }
 
-QVariantList FilePanes::colourThemes()
+QVariantList FilePanes::colorThemes()
 {
     QVariantList out;
-    for (const ColourTheme &t : ::colourThemes())
+    for (const ColorTheme &t : ::colorThemes())
         out << QVariantMap{{QStringLiteral("id"), QString::fromLatin1(t.id)},
                            {QStringLiteral("name"), FilePaneView::tr(t.name)}};
     return out;
 }
 
-QVariantList FilePanes::colourGroups()
+QVariantList FilePanes::colorGroups()
 {
     QVariantList out;
     for (const DefaultAppGroup &group : defaultAppGroupList()) {
-        bool coloured = false;
-        for (const auto &g : colourGroupLanguages())
-            coloured = coloured || qstrcmp(g.first, group.key) == 0;
-        if (!coloured)
+        bool colored = false;
+        for (const auto &g : colorGroupLanguages())
+            colored = colored || qstrcmp(g.first, group.key) == 0;
+        if (!colored)
             continue;
         out << QVariantMap{{QStringLiteral("key"), QString::fromLatin1(group.key)},
                            {QStringLiteral("name"), QString::fromLatin1(group.name)},

@@ -24,6 +24,8 @@ import QtQml.Models
 import QtQuick.Dialogs
 import "ProfileTools.js" as ProfileTools
 import "AiCatalog.js" as AiCatalog
+import "Orchestrator.js" as Orchestrator
+import "PaneSpot.js" as PaneSpot
 import "utils.js" as Utils
 import "Components"
 
@@ -68,7 +70,7 @@ Item {
     // slides: the title bar centres the title right of it, and the blur under
     // it is as wide (TerminalWindow).
     readonly property real sidebarVisibleWidth: sidebarLoader.item ? sidebarLoader.width + sidebarLoader.x : 0
-    // Whether its colour is a dark one: the blur under it (TerminalWindow) is
+    // Whether its color is a dark one: the blur under it (TerminalWindow) is
     // in macOS's dark material then. Read from the setting while the sidebar
     // is not made: the rooms panes leave as they move their own edges have
     // that blur too (paneRoomRects).
@@ -580,14 +582,32 @@ Item {
         return idx
     }
 
+    // Refuse the close of `leaves`, the pane of `sessionId` or with `wholeTab`
+    // its tab, that the AI tool of session `tool` asked for, when it may close
+    // none (appRoot.aiMayClose) or is an Orchestrator that did not open every
+    // one of them itself (rule 8 of Orchestrator.js, kept here). True once
+    // refused. The daemon judged it before sending it here, but the person may
+    // have ended the mark, taken the pane back or turned the switch off since.
+    function _refuseClose(leaves, tool, sessionId, wholeTab) {
+        if (!tool) return false
+        if (!appRoot.aiMayClose(tool))
+            sessionManager.refuseCloseNotAllowed(sessionId, wholeTab)
+        else if (appRoot.isOrchestrator(tool) && !leaves.every(function(l) { return openedByTool(l, tool) }))
+            sessionManager.refuseCloseNotOpened(sessionId, wholeTab)
+        else
+            return false
+        return true
+    }
+
     // Close the whole tab one of whose panes holds `sessionId`. Found by the
     // session, not by position: positions shift as tabs close, and a close that
     // arrives before the new ones would take the wrong tab.
     //
     // Nobody is asked here, so whoever wants the close, a person on a paired
     // device (`fromDevice`) or an AI tool, a file pane's changes not saved are
-    // never thrown away with the tab: it stays open.
-    function closeTabBySessionId(sessionId, fromDevice) {
+    // never thrown away with the tab: it stays open. `tool`: the AI tool's
+    // session, when the daemon says it (_refuseClose).
+    function closeTabBySessionId(sessionId, fromDevice, tool) {
         if (!sessionId || sessionId.length === 0) return
         for (var i = 0; i < tabsModel.count; i++) {
             var rootPane = tabRepeater.itemAt(i)
@@ -595,6 +615,7 @@ Item {
             var leaves = rootPane.allLeaves()
             for (var j = 0; j < leaves.length; j++) {
                 if (leaves[j].terminal && leaves[j].terminal.sessionId === sessionId) {
+                    if (_refuseClose(leaves, tool, sessionId, true)) return
                     if (leaves.some(function(l) { return !!l.fileView && l.fileView.modified })) {
                         // Only an AI tool waits for an answer.
                         if (!fromDevice) sessionManager.refuseCloseUnsaved(sessionId)
@@ -616,8 +637,9 @@ Item {
     // situation rather than leaving an empty tab behind.
     //
     // `fromDevice`: a person asked on a paired device and confirmed there;
-    // otherwise an AI tool did, or a daemon that does not say who asks.
-    function closePaneBySessionId(sessionId, fromDevice) {
+    // otherwise an AI tool did, or a daemon that does not say who asks. `tool`:
+    // as closeTabBySessionId's.
+    function closePaneBySessionId(sessionId, fromDevice, tool) {
         if (!sessionId || sessionId.length === 0) return
         for (var i = 0; i < tabsModel.count; i++) {
             var rootPane = tabRepeater.itemAt(i)
@@ -629,6 +651,7 @@ Item {
                 if (term.sessionId !== sessionId) continue
                 // Only reached from CLOSE_PANE: a paired device's, confirmed
                 // there, or an AI tool's, judged by the daemon.
+                if (_refuseClose([leaves[j]], tool, sessionId, false)) return
                 if (leaves.length === 1) {
                     // The pane is its tab and closes as its tab, but an AI tool
                     // never closes the last tab of the last window: the daemon
@@ -946,25 +969,117 @@ Item {
         return true
     }
 
+    /// Whether the AI tool of session `tool` opened the pane `leaf` itself and
+    /// still has it: not one the person, or another tool, handed over to it.
+    function openedByTool(leaf, tool) {
+        if (!tool) return false
+        if (leaf.terminal) return sessionManager.openedByItself(tool, leaf.terminal.getDaemonSessionId())
+        var shown = leaf.browser || leaf.simulator || leaf.android || leaf.fileView
+        return !!shown && shown.openedBy === tool && !shown.handedOver
+    }
+    /// How many panes of this window that is.
+    function panesOpenedByTool(tool) {
+        var count = 0
+        for (var i = 0; i < tabRepeater.count; i++) {
+            var rootPane = tabRepeater.itemAt(i)
+            if (rootPane && rootPane._alive)
+                count += rootPane.allLeaves().filter(function(l) { return openedByTool(l, tool) }).length
+        }
+        return count
+    }
+
+    /// Where a new pane of the AI tool of session `tool` goes, as { leaf,
+    /// below }: the pane to split, and whether under it or to its right; or
+    /// { outcome } with no leaf, "limit" when the tool has as many panes open
+    /// as it may (main.qml orchestratorAtLimit), or "no room". `leaf` is the
+    /// pane the tool named, or its own. `place`: "right" or "down", the side it
+    /// named; "side", the better side of `leaf`; or "any", when it named no
+    /// pane either: `leaf`, or a pane of the same tab it opened itself, never
+    /// the person's. `shape`: the width of the device the new pane shows to its
+    /// height, 0 for none. The choice is PaneSpot.js's; a tab's only pane is
+    /// split whatever room it has.
+    function _spotForAgent(leaf, place, tool, shape) {
+        if (appRoot.orchestratorAtLimit(tool)) return { outcome: "limit" }
+        if (place === "right" || place === "down") return { leaf: leaf, below: place === "down" }
+        var rootPane = leaf._rootPane(), leaves = rootPane.allLeaves(), cell = _cellOf(leaf.terminal)
+        var room = _roomsOf(rootPane, leaf)
+        if (place === "side" || rootPane.isLeaf)
+            return { leaf: leaf, below: PaneSpot.side(room(leaf), shape, cell, rootPane.isLeaf).below }
+        var mine = leaves.filter(function(l) { return l === leaf || (openedByTool(l, tool) && !l._splitting) })
+        var at = PaneSpot.pick(mine.map(room), shape, cell)
+        return at ? { leaf: mine[at.index], below: at.below } : { outcome: "no room" }
+    }
+
+    // A character of `terminal`, for the panes too that have none; a usual one
+    // before the terminal has a size, or with no terminal.
+    function _cellOf(terminal) {
+        var grid = terminal ? terminal.grid() : null
+        return grid && grid.inView > 1 && grid.rows > 1
+               ? { w: terminal.width / grid.inView, h: terminal.height / grid.rows } : { w: 8, h: 17 }
+    }
+    // A pane of `rootPane` as PaneSpot.js takes it, `own` being the asking
+    // tool's, or null: a function of the pane.
+    function _roomsOf(rootPane, own) {
+        var leaves = rootPane.allLeaves(), shares = paneShares(rootPane)
+        return function(l) {
+            var share = shares[leaves.indexOf(l)], device = l.simulator || l.android
+            return { w: share.w * rootPane.width, h: share.h * rootPane.height, own: l === own,
+                     shape: device ? device.screenShape || PaneSpot.PHONE : 0 }
+        }
+    }
+    /// A new terminal pane for the person in the tab `tabId`, where an AI
+    /// tool's goes that names no place, but any pane may be split; with room
+    /// in none, the largest is. False when the tab is not here.
+    function addPaneTo(tabId) {
+        var index = -1
+        for (var i = 0; i < tabsModel.count && index < 0; i++) if (tabIdAt(i) === tabId) index = i
+        var rootPane = index >= 0 && tabId ? tabRepeater.itemAt(index) : null
+        if (!rootPane) return false
+        if (_appending) {
+            _afterAppend = _afterAppend.concat([function() { addPaneTo(tabId) }])
+            return true
+        }
+        var free = rootPane.allLeaves().filter(function(l) { return l._alive && !l._splitting })
+        if (terminalWindow._restoreMode || !rootPane._alive || free.length === 0) return true
+        var rooms = free.map(_roomsOf(rootPane, null))
+        var withTerminal = free.filter(function(l) { return !!l.terminal })[0]
+        var cell = _cellOf(withTerminal ? withTerminal.terminal : null)
+        var at = rootPane.isLeaf ? null : PaneSpot.pick(rooms, 0, cell)
+        if (!at) {
+            var largest = PaneSpot.largest(rooms)
+            at = { index: largest, below: PaneSpot.side(rooms[largest], 0, cell, rootPane.isLeaf).below }
+        }
+        _appending = true
+        try {
+            free[at.index].split(at.below ? Qt.Vertical : Qt.Horizontal)
+        } finally {
+            _appending = false
+        }
+        broadcastAllTabMetadata()
+        _runAfterAppend()
+        return true
+    }
+
     /// Split the pane running `paneSessionId` for an AI tool, the new pane
-    /// below it or to its right, named `name` (empty: automatic), in `folder`
-    /// and running `command` (empty: a split's defaults). The focus stays where
-    /// it is. `expectedTabId`: the tab the daemon judged the split in
-    /// (CAP2_APP_TAB_CHECK), or empty when there is nothing to check. Calls
-    /// `answer(outcome, sessionId, tabId)` once: "ok" with the new pane's
+    /// where `place` says (_spotForAgent), named `name` (empty: automatic), in
+    /// `folder` and running `command` (empty: a split's defaults). The focus
+    /// stays where it is. `expectedTabId`: the tab the daemon judged the split
+    /// in (CAP2_APP_TAB_CHECK), or empty when there is nothing to check.
+    /// `tool`: the AI tool's session, or empty for the person's own split.
+    /// Calls `answer(outcome, sessionId, tabId)` once: "ok" with the new pane's
     /// session id and its tab's id, "tab changed" when the pane is no longer in
     /// that tab, "refused" when no pane of this window runs that session or it
-    /// cannot be split now, "failed" when the split gave no pane or the pane
-    /// went before it had a session id, and "unknown" when no id came within
-    /// _sessionWaitMs. `focusNew`: the new pane takes the focus instead, as
-    /// for a split the person made.
-    function splitPaneForAgent(paneSessionId, below, folder, command, name, answer, expectedTabId, focusNew) {
+    /// cannot be split now, "limit" and "no room" (_spotForAgent), "failed"
+    /// when the split gave no pane or the pane went before it had a session id,
+    /// and "unknown" when no id came within _sessionWaitMs. `focusNew`: the new
+    /// pane takes the focus instead, as for a split the person made.
+    function splitPaneForAgent(paneSessionId, place, folder, command, name, answer, expectedTabId, tool, focusNew) {
         // One change to the tabs at a time, as for appends (see _appending): a
         // split also builds a terminal that waits for its session in a nested
         // event loop.
         if (_appending) {
             _afterAppend = _afterAppend.concat([function() {
-                splitPaneForAgent(paneSessionId, below, folder, command, name, answer, expectedTabId, focusNew)
+                splitPaneForAgent(paneSessionId, place, folder, command, name, answer, expectedTabId, tool, focusNew)
             }])
             return
         }
@@ -981,6 +1096,11 @@ Item {
             answer("refused", "", "")
             return
         }
+        var spot = _spotForAgent(leaf, place, tool, 0)
+        if (!spot.leaf) {
+            answer(spot.outcome, "", "")
+            return
+        }
         var props = { paneName: name || "", autoFocusOnStart: !!focusNew }
         if (folder) props.initialWorkDir = folder
         if (command) {
@@ -991,7 +1111,7 @@ Item {
         var made = null
         _appending = true
         try {
-            made = leaf.split(below ? Qt.Vertical : Qt.Horizontal, props, !focusNew)
+            made = spot.leaf.split(spot.below ? Qt.Vertical : Qt.Horizontal, props, !focusNew)
         } finally {
             _appending = false
         }
@@ -1013,18 +1133,19 @@ Item {
     }
 
     /// Split the pane running `paneSessionId` for an AI tool with a browser
-    /// pane opening `url`, below it or to its right. The page is `openedBy`'s,
-    /// that tool's session, and the `openedOrder`th an AI tool opened. The
-    /// focus stays where it is. Calls `done(outcome, page, tabId)` once: "ok"
-    /// with the new page and its tab's id, "no pane" when no pane of this
-    /// window runs that session, "refused" when it cannot be split now, and
-    /// "failed" when the split gave no page. A page waits for nothing, but the
-    /// split still takes its turn after an append, as splitPaneForAgent's
-    /// does: the tabs are not changed while one is being built.
-    function splitBrowserForAgent(paneSessionId, below, url, openedBy, openedOrder, done) {
+    /// pane opening `url`, where `place` says (_spotForAgent). The page is
+    /// `openedBy`'s, that tool's session, and the `openedOrder`th an AI tool
+    /// opened. The focus stays where it is. Calls `done(outcome, page, tabId)`
+    /// once: "ok" with the new page and its tab's id, "no pane" when no pane of
+    /// this window runs that session, "refused" when it cannot be split now,
+    /// "limit" and "no room" (_spotForAgent), and "failed" when the split gave
+    /// no page. A page waits for nothing, but the split still takes its turn
+    /// after an append, as splitPaneForAgent's does: the tabs are not changed
+    /// while one is being built.
+    function splitBrowserForAgent(paneSessionId, place, url, openedBy, openedOrder, done) {
         if (_appending) {
             _afterAppend = _afterAppend.concat([function() {
-                splitBrowserForAgent(paneSessionId, below, url, openedBy, openedOrder, done)
+                splitBrowserForAgent(paneSessionId, place, url, openedBy, openedOrder, done)
             }])
             return
         }
@@ -1037,8 +1158,13 @@ Item {
             done("refused", null, "")
             return
         }
-        var made = leaf.split(below ? Qt.Vertical : Qt.Horizontal,
-                              { paneKind: "browser", url: url, openedBy: openedBy, openedOrder: openedOrder }, true)
+        var spot = _spotForAgent(leaf, place, openedBy, 0)
+        if (!spot.leaf) {
+            done(spot.outcome, null, "")
+            return
+        }
+        var made = spot.leaf.split(spot.below ? Qt.Vertical : Qt.Horizontal,
+                                   { paneKind: "browser", url: url, openedBy: openedBy, openedOrder: openedOrder }, true)
         if (!made || !made.browser) {
             done("failed", null, "")
             return
@@ -1050,15 +1176,15 @@ Item {
     }
 
     /// Split the pane running `paneSessionId` for an AI tool with a simulator
-    /// pane showing device `udid`, booted if it is shut down, below it or to
-    /// its right. The pane is `openedBy`'s, that tool's session, and the
+    /// pane showing device `udid`, booted if it is shut down, where `place`
+    /// says (_spotForAgent). The pane is `openedBy`'s, that tool's session, and the
     /// `openedOrder`th simulator pane an AI tool opened. Calls
     /// `done(outcome, simulator, tabId)` once, as splitBrowserForAgent does,
     /// `simulator` the new pane's simulatorComponent item.
-    function splitSimulatorForAgent(paneSessionId, below, udid, openedBy, openedOrder, done) {
+    function splitSimulatorForAgent(paneSessionId, place, udid, openedBy, openedOrder, done) {
         if (_appending) {
             _afterAppend = _afterAppend.concat([function() {
-                splitSimulatorForAgent(paneSessionId, below, udid, openedBy, openedOrder, done)
+                splitSimulatorForAgent(paneSessionId, place, udid, openedBy, openedOrder, done)
             }])
             return
         }
@@ -1071,8 +1197,16 @@ Item {
             done("refused", null, "")
             return
         }
-        var made = leaf.split(below ? Qt.Vertical : Qt.Horizontal,
-                              { paneKind: "simulator", udid: udid, openedBy: openedBy, openedOrder: openedOrder }, true)
+        // By its kind: whether one that folds is open is known once it is shown.
+        var device = simulatorDevices.devices.find(function(d) { return d.udid === udid })
+        var spot = _spotForAgent(leaf, place, openedBy, device && !device.handheld ? PaneSpot.TABLET : PaneSpot.PHONE)
+        if (!spot.leaf) {
+            done(spot.outcome, null, "")
+            return
+        }
+        var made = spot.leaf.split(spot.below ? Qt.Vertical : Qt.Horizontal,
+                                   { paneKind: "simulator", udid: udid, openedBy: openedBy, openedOrder: openedOrder },
+                                   true)
         if (!made || !made.simulator) {
             done("failed", null, "")
             return
@@ -1082,14 +1216,14 @@ Item {
     }
 
     /// Split the pane running `paneSessionId` for an AI tool with an Android
-    /// pane showing AVD `avd`, its emulator booted if none runs it, below it
-    /// or to its right, as splitSimulatorForAgent splits it with a simulator
+    /// pane showing AVD `avd`, its emulator booted if none runs it, where
+    /// `place` says, as splitSimulatorForAgent splits it with a simulator
     /// pane: the same simulator tools act in both. Calls `done(outcome,
     /// android, tabId)` once, `android` the new pane's androidComponent item.
-    function splitAndroidForAgent(paneSessionId, below, avd, openedBy, openedOrder, done) {
+    function splitAndroidForAgent(paneSessionId, place, avd, openedBy, openedOrder, done) {
         if (_appending) {
             _afterAppend = _afterAppend.concat([function() {
-                splitAndroidForAgent(paneSessionId, below, avd, openedBy, openedOrder, done)
+                splitAndroidForAgent(paneSessionId, place, avd, openedBy, openedOrder, done)
             }])
             return
         }
@@ -1102,8 +1236,14 @@ Item {
             done("refused", null, "")
             return
         }
-        var made = leaf.split(below ? Qt.Vertical : Qt.Horizontal,
-                              { paneKind: "android", avd: avd, openedBy: openedBy, openedOrder: openedOrder }, true)
+        var device = androidEmulators.devices.find(function(d) { return d.name === avd })
+        var spot = _spotForAgent(leaf, place, openedBy, device && device.shape > 0 ? device.shape : PaneSpot.PHONE)
+        if (!spot.leaf) {
+            done(spot.outcome, null, "")
+            return
+        }
+        var made = spot.leaf.split(spot.below ? Qt.Vertical : Qt.Horizontal,
+                                   { paneKind: "android", avd: avd, openedBy: openedBy, openedOrder: openedOrder }, true)
         if (!made || !made.android) {
             done("failed", null, "")
             return
@@ -1295,15 +1435,15 @@ Item {
 
     /// Split the pane running `paneSessionId` for an AI tool with a file
     /// pane showing the file at `path` from line `line` (0 for its start),
-    /// or a new file not saved yet for a `path` of "", below it or to its
-    /// right. The pane is `openedBy`'s, that tool's session, and the
+    /// or a new file not saved yet for a `path` of "", where `place` says
+    /// (_spotForAgent). The pane is `openedBy`'s, that tool's session, and the
     /// `openedOrder`th file pane an AI tool opened. Calls
     /// `done(outcome, fileView, tabId)` once, as splitBrowserForAgent does,
     /// `fileView` the new pane's fileComponent item.
-    function splitFileForAgent(paneSessionId, below, path, line, openedBy, openedOrder, done) {
+    function splitFileForAgent(paneSessionId, place, path, line, openedBy, openedOrder, done) {
         if (_appending) {
             _afterAppend = _afterAppend.concat([function() {
-                splitFileForAgent(paneSessionId, below, path, line, openedBy, openedOrder, done)
+                splitFileForAgent(paneSessionId, place, path, line, openedBy, openedOrder, done)
             }])
             return
         }
@@ -1316,9 +1456,14 @@ Item {
             done("refused", null, "")
             return
         }
-        var made = leaf.split(below ? Qt.Vertical : Qt.Horizontal,
-                              { paneKind: "file", path: path, line: line, openedBy: openedBy,
-                                openedOrder: openedOrder }, true)
+        var spot = _spotForAgent(leaf, place, openedBy, 0)
+        if (!spot.leaf) {
+            done(spot.outcome, null, "")
+            return
+        }
+        var made = spot.leaf.split(spot.below ? Qt.Vertical : Qt.Horizontal,
+                                   { paneKind: "file", path: path, line: line, openedBy: openedBy,
+                                     openedOrder: openedOrder }, true)
         if (!made || !made.fileView) {
             done("failed", null, "")
             return
@@ -1332,7 +1477,8 @@ Item {
     /// a `path` of "", built as openFileTab builds one (no shell). The pane is
     /// `openedBy`'s and the `openedOrder`th, as splitFileForAgent's. Calls
     /// `done(outcome, fileView, tabId)` once its pane is built: "ok", or
-    /// "refused" while the tabs cannot change (canReopenTab), or "failed".
+    /// "refused" while the tabs cannot change (canReopenTab), "limit"
+    /// (main.qml orchestratorAtLimit), or "failed".
     function openFileTabForAgent(path, line, openedBy, openedOrder, done) {
         if (_appending) {
             _afterAppend = _afterAppend.concat([function() {
@@ -1342,6 +1488,10 @@ Item {
         }
         if (!canReopenTab()) {
             done("refused", null, "")
+            return
+        }
+        if (appRoot.orchestratorAtLimit(openedBy)) {
+            done("limit", null, "")
             return
         }
         var leafData = { type: "leaf", kind: "file", path: path, isFocused: true,
@@ -1401,7 +1551,11 @@ Item {
     /// the person gave the tab, or "", and `panes` [{ kind, item }], `kind`
     /// "file", "browser", "simulator" or "android" and `item` the pane's
     /// fileComponent, page, simulatorComponent or androidComponent item.
-    function paneTabsForAgent() {
+    /// With `all`, every tab, a terminal pane as { kind: "terminal", item: its
+    /// TerminalContainer, orchestrator }, and each tab with its `layout`
+    /// (paneLayout) and `shares` (paneShares); not one with a pane going, whose
+    /// panes are not those of its layout.
+    function paneTabsForAgent(all) {
         var out = []
         for (var i = 0; i < tabsModel.count; i++) {
             var rootPane = tabRepeater.itemAt(i)
@@ -1415,14 +1569,21 @@ Item {
                          : leaf.isAndroid ? "android" : ""
                 var item = kind === "file" ? leaf.fileView : kind === "browser" ? leaf.browser
                          : kind === "simulator" ? leaf.simulator : leaf.android
-                if (kind === "") panes = null          // a terminal pane: the daemon knows this tab
-                else if (item && leaf._alive) panes.push({ kind: kind, item: item })
+                if (item && leaf._alive) panes.push({ kind: kind, item: item })
+                else if (kind === "" && !all) panes = null          // a terminal pane: the daemon knows this tab
+                else if (kind === "" && leaf.terminal)
+                    panes.push({ kind: "terminal", item: leaf.terminal, orchestrator: !!leaf.orchestratorSetBy })
             }
-            if (!panes || panes.length === 0) continue
-            out.push({ tab: entry.tabUuid, index: i, window: windowUuid, windowTitle: customWindowTitle,
-                       title: displayTitle(entry.customTitle, entry.title, entry.currentDir, entry.foregroundProcess,
-                                           entry.foregroundProcessLabel),
-                       customTitle: entry.customTitle, panes: panes })
+            if (!panes || panes.length === 0 || (all && panes.length !== leaves.length)) continue
+            var tab = { tab: entry.tabUuid, index: i, window: windowUuid, windowTitle: customWindowTitle,
+                        title: displayTitle(entry.customTitle, entry.title, entry.currentDir, entry.foregroundProcess,
+                                            entry.foregroundProcessLabel),
+                        customTitle: entry.customTitle, panes: panes }
+            if (all) {
+                tab.layout = paneLayout(rootPane)
+                tab.shares = paneShares(rootPane)
+            }
+            out.push(tab)
         }
         return out
     }
@@ -1543,8 +1704,8 @@ Item {
     /// is not made.
     function splitPaneForRemote(paneSessionId, below) {
         var t = _terminalForSession(paneSessionId)
-        splitPaneForAgent(paneSessionId, below, t ? t.liveCurrentDir() : "", "", "",
-                          function(outcome, sessionId, tabId) {}, "")
+        splitPaneForAgent(paneSessionId, below ? "down" : "right", t ? t.liveCurrentDir() : "", "", "",
+                          function(outcome, sessionId, tabId) {}, "", "")
     }
 
     /// The props that run `command` in a new terminal through the person's
@@ -1731,6 +1892,7 @@ Item {
         var cmd = request.command
         var background = request.background
         var openToken = request.openToken
+        if (!background && openToken === "") appRoot.dashboardAwaits()
         _appending = true
         try {
             tabsModel.append({ title: "", customTitle: request.title || "", currentDir: "",
@@ -2178,6 +2340,15 @@ Item {
                 var leaves = rootPane.allLeaves()
                 for (var i = 0; i < leaves.length; i++)
                     leaves[i].isMainPane = (leaves[i].terminal === t)
+            }
+            // The tab's Orchestrator again, unless it has another by now:
+            // its AI tool, resumed, is then told that it is one no longer.
+            if (node.orchestratorSetBy) {
+                if (orchestratorOf(rootPane)) _tellOrchestrator(placed, Orchestrator.ended())
+                else {
+                    placed.orchestratorSetBy = node.orchestratorSetBy
+                    placed.orchestratorRules = node.orchestratorRules || ""
+                }
             }
             // As _restoreLeaf: kept under the session this pane gets. And
             // resumed in its new shell once that is at its prompt.
@@ -3157,6 +3328,19 @@ Item {
         if (key === "" && index >= 0 && index < list.count) key = list.get(index).obj_string
         if (key !== "") leaf._profileZooms[key] = leaf.paneProfileSettings.fontScaling
     }
+    /// The text of `terminal`, in one of the panes here, at `scaling`. The
+    /// focused pane's goes the way of Zoom In and Zoom Out.
+    function zoomTerminal(terminal, scaling) {
+        var leaf = terminal._owningPane, root = currentRootSplitPane()
+        if (!leaf || !leaf.paneProfileSettings) return
+        leaf._zoomed = true
+        var focused = !!root && root.focusedLeaf() === leaf
+        if (focused && appRoot.activeTerminalWindow === terminalWindow) {
+            appSettings.fontScaling = scaling
+            terminalWindow.profileSettings.syncFromAppSettings()
+        } else if (focused) terminalWindow.profileSettings.fontScaling = scaling
+        leaf.paneProfileSettings.fontScaling = scaling
+    }
     /// View > Zoom In or Zoom Out, of the terminal's text in the pane focused.
     function terminalZoomed() {
         var root = currentRootSplitPane()
@@ -3285,6 +3469,7 @@ Item {
                     term.paneIndex = j
                     term.paneCount = leaves.length
                     term.paneMain = leaves[j] === mainLeaf
+                    term.paneOrchestrator = leaves[j].orchestratorSetBy
                     term.panePlace = places[j] || ""
                     term.paneName = leaves[j].paneName || ""
                 }
@@ -3343,6 +3528,134 @@ Item {
             else words.push(v + h)
         }
         return words
+    }
+
+    /// How a tab is split, its panes by their place in allLeaves() order from
+    /// 0: "|" between those side by side, "/" between one above another, a
+    /// split within another in parentheses, as "0|(1/2)".
+    function paneLayout(rootPane) {
+        var next = 0
+        function walk(node, within) {
+            if (node.isLeaf) return String(next++)
+            var mark = node.splitOrientation === Qt.Horizontal ? "|" : "/"
+            var both = walk(node.child1, mark) + mark + walk(node.child2, mark)
+            return within === "" || within === mark ? both : "(" + both + ")"
+        }
+        return walk(rootPane, "")
+    }
+
+    /// The part of its tab each pane has, in allLeaves() order, every kind of
+    /// pane: { x, y, w, h }, each a share of the tab, 0 to 1, from its left and
+    /// top. From the splits as their dividers are (SplitPane._splitRatio),
+    /// also in a tab never shown; an expanded pane has the part it has when
+    /// it is not.
+    function paneShares(rootPane) {
+        var shares = []
+        function walk(node, x, y, w, h) {
+            if (!node) return
+            if (node.isLeaf) { shares.push({ x: x, y: y, w: w, h: h }); return }
+            var first = node._splitRatio()
+            if (node.splitOrientation === Qt.Horizontal) {
+                walk(node.child1, x, y, w * first, h)
+                walk(node.child2, x + w * first, y, w * (1 - first), h)
+            } else {
+                walk(node.child1, x, y, w, h * first)
+                walk(node.child2, x, y + h * first, w, h * (1 - first))
+            }
+        }
+        walk(rootPane, 0, 0, 1, 1)
+        return shares
+    }
+    /// The rows and columns the panes with these shares (paneShares) are in,
+    /// for a grid with a cell for each: [column, its end, row, its end] for
+    /// each pane, counted from 1 as a grid's lines are. Edges less than a
+    /// twenty-fifth of the tab apart are one line, dividers set about level by
+    /// hand, so that these change only as the order of the rows or columns
+    /// does; but never both edges of one pane, which would leave it no cell.
+    function _gridPlaces(shares) {
+        // The line each edge along an axis is on, by the edge.
+        function lines(at, size) {
+            var starts = [], ends = [], line = {}, count = 0, first = -1
+            for (var i = 0; i < shares.length; i++) {
+                starts.push(edge(shares[i][at]))
+                ends.push(edge(shares[i][at] + shares[i][size]))
+            }
+            starts.concat(ends).sort(function(a, b) { return a - b }).forEach(function(e) {
+                if (line[e] !== undefined) return
+                var closes = ends.some(function(end, i) { return end === e && starts[i] >= first })
+                if (count === 0 || closes || e - first > 0.04) {
+                    count++
+                    first = e
+                }
+                line[e] = count
+            })
+            return line
+        }
+        // As the sums of shares come out, to a millionth.
+        function edge(share) { return Math.round(share * 1e6) / 1e6 }
+        var columns = lines("x", "w"), rows = lines("y", "h")
+        return shares.map(function(s) {
+            return [columns[edge(s.x)], columns[edge(s.x + s.w)], rows[edge(s.y)], rows[edge(s.y + s.h)]]
+        })
+    }
+
+    // --- Orchestrator -----------------------------------------------------------
+    //
+    // One pane of a tab can be its Orchestrator: the AI tool in it gives out
+    // the work, to panes it opens or was handed, and does none itself. The
+    // mark is the pane's (SplitPane.orchestratorSetBy) and gives the tool no
+    // right over any other. In a tab of its own the pane keeps it.
+
+    /// The Orchestrator among `rootPane`'s panes; null when none is.
+    function orchestratorOf(rootPane) {
+        return rootPane.allLeaves().find(function(l) { return l.orchestratorSetBy !== "" }) || null
+    }
+
+    /// Make `leaf`, a terminal pane, its tab's Orchestrator, set by `by`,
+    /// "person" or "ai", in place of the one the tab has; or, `by` being "",
+    /// no longer. `rules` is the id of its set of rules, the standard one
+    /// when left out for a pane that has none. The AI tools whose role it
+    /// changes are told so. Whether an AI tool may ask for it is asked
+    /// before: nothing is refused here.
+    function setOrchestrator(leaf, by, rules) {
+        if (!leaf || !leaf.terminal) return
+        var had = leaf.orchestratorRules
+        if (by === "" || rules === undefined) rules = by === "" ? "" : had
+        if (leaf.orchestratorSetBy === by && had === rules) return
+        var before = orchestratorOf(leaf._rootPane())
+        if (before) {
+            before.orchestratorSetBy = ""
+            before.orchestratorRules = ""
+        }
+        leaf.orchestratorSetBy = by
+        leaf.orchestratorRules = rules
+        broadcastAllTabMetadata()     // the daemon is told of the mark
+        var now = by !== "" ? leaf : null
+        var limit = appSettings.orchestratorPaneLimit
+        var set = Orchestrator.setOf(appSettings.orchestratorRuleSets, rules)
+        if (before === now) {         // the same pane: set by another, or other rules
+            if (now && had !== rules) _tellOrchestrator(now, Orchestrator.asMessage(Orchestrator.changed(limit, set)))
+            return
+        }
+        if (before) _tellOrchestrator(before, Orchestrator.ended())
+        if (now) _tellOrchestrator(now, Orchestrator.asMessage(Orchestrator.begins(by, limit, set)))
+    }
+
+    // As a message from CRT Plus: the daemon types one line for it into the
+    // pane, once the person does not type there, no question waits and the
+    // prompt box holds nothing, and the tool reads the message.
+    function _tellOrchestrator(leaf, text) {
+        sessionManager.sendCrtPlusNotice(leaf.terminal.getDaemonSessionId(), text)
+    }
+    /// Tell each tab's Orchestrator what `textFor` gives for the id of its set
+    /// of rules, "" for nothing.
+    function tellOrchestrators(textFor) {
+        for (var i = 0; i < tabRepeater.count; i++) {
+            var rootPane = tabRepeater.itemAt(i)
+            var leaf = rootPane ? orchestratorOf(rootPane) : null
+            var text = leaf && leaf.terminal ? textFor(leaf.orchestratorRules) : ""
+            if (text !== "") _tellOrchestrator(leaf, text)
+        }
     }
 
     /// `node`'s split tree as panePlaceWords walks it, without its browser
@@ -3523,6 +3836,28 @@ Item {
             nativeAlert.message(title, qsTr("The history could not be cleared: the session service could not be reached. Nothing was cleared."))
     }
 
+    /// Close `leaf`, a pane of this window named `name` on its card in the
+    /// Dashboard, once the person has confirmed it: there it is closed unseen,
+    /// and one click from the menu's other items. Its note and its file's
+    /// changes are asked about after that, as at any close (closePane).
+    function closePaneAsking(leaf, name) {
+        var only = leaf._rootPane().isLeaf, last = only && tabsModel.count <= 1
+        var quits = last && !appRoot.windowCloseDestroysSessions(terminalWindow)
+        var says = []
+        if (quits) says.push(qsTr("It is the last pane of the last window: CRT Plus quits."))
+        else if (last) says.push(qsTr("It is the last pane of its window, which closes too."))
+        else if (only) says.push(qsTr("It is the only pane of its tab, which closes too."))
+        if (leaf.terminal)
+            says.push(quits ? qsTr("What runs in it is kept for the next launch.")
+                            : qsTr("What runs in it stops. Reopen Closed Tab opens it again until CRT Plus quits."))
+        var shown = leaf.terminal || leaf.browser || leaf.simulator || leaf.android || leaf.fileView
+        if (!nativeAlert.confirm(qsTr("Close “%1”?").arg(name), says.join(" "), qsTr("Close"))) return
+        // Its pane as it is by then: the question runs a nested event loop, in
+        // which it can go, be split or trade places with another.
+        leaf = _leafOfTerminal(shown)
+        if (leaf) leaf._rootPane().closePane(leaf)
+    }
+
     function resetPaneName(leaf) {
         if (!leaf) leaf = paneMenuLeaf(currentIndex)
         if (!leaf || leaf.paneName === "") return
@@ -3662,6 +3997,29 @@ Item {
         var url = appSettings.webHomePage
         if (url !== "") rememberBrowserPort(url)
         if (leaf.split(orientation, { paneKind: "browser", url: url }))
+            broadcastAllTabMetadata()
+    }
+
+    /// Help > CRT Plus Help and Keyboard Shortcuts: the help (Utils.helpUrl)
+    /// at `topic`, a section or topic's id in it, or for "" from its start, in
+    /// a browser pane beside the current tab's focused pane, as Split with
+    /// Browser opens one. One of the tab's panes that shows the help already
+    /// is focused instead, and stays where it is without a `topic`. The
+    /// Dashboard closes, which is drawn over them.
+    function openHelp(topic) {
+        var leaf = paneMenuLeaf(currentIndex)
+        if (!leaf || leaf._splitting) return
+        if (!leaf._alive || !leaf.isLeaf || _indexOfRootPane(leaf._rootPane()) < 0) return
+        dashboardShown = false
+        var url = Utils.helpUrl + (topic ? "#" + topic : "")
+        var leaves = leaf._rootPane().allLeaves()
+        for (var i = 0; i < leaves.length; i++) {
+            var page = leaves[i].browser
+            if (!leaves[i]._alive || !page || !Utils.isHelpUrl(page.address)) continue
+            leaves[i]._browserButton(function(b) { if (topic) b.openAddress(url) })
+            return
+        }
+        if (leaf.split(Qt.Horizontal, { paneKind: "browser", url: url }))
             broadcastAllTabMetadata()
     }
 
@@ -3911,8 +4269,8 @@ Item {
              : leaf.android ? leaf.android.simulatorId : ""
     }
 
-    /// The pane with this id in the Dashboard, as { index, tabId, leaf }, its
-    /// tab's index and id; null when no tab here has it.
+    /// The pane with this id in the Dashboard, as { tabs, index, tabId, leaf },
+    /// this item and its tab's index and id; null when no tab here has it.
     function dashboardLeaf(id) {
         if (!id) return null
         for (var i = 0; i < tabRepeater.count; i++) {
@@ -3921,7 +4279,7 @@ Item {
             var leaves = rootPane.allLeaves()
             for (var j = 0; j < leaves.length; j++)
                 if (leaves[j]._alive && _dashboardIdOf(leaves[j]) === id)
-                    return { index: i, tabId: tabIdAt(i), leaf: leaves[j] }
+                    return { tabs: tabsRoot, index: i, tabId: tabIdAt(i), leaf: leaves[j] }
         }
         return null
     }
@@ -3944,12 +4302,17 @@ Item {
             var name = displayTitle(entry.customTitle, entry.title, entry.currentDir, entry.foregroundProcess,
                                     entry.foregroundProcessLabel)
             tabs.push({ id: entry.tabUuid, name: name, win: win })
-            var leaves = rootPane.allLeaves()
+            // The Orchestrator's card is above the others, which have the
+            // places of a tab without it.
+            var leaves = rootPane.allLeaves(), lead = orchestratorOf(rootPane)
+            var places = _gridPlaces(paneShares(rootPane).filter(function(share, k) { return leaves[k] !== lead }))
             for (var j = 0; j < leaves.length; j++) {
+                var place = leaves[j] !== lead ? places.shift() : undefined
                 var node = _dashboardNode(leaves[j], leaves.length === 1 || leaves[j].isMainPane ? name : "",
                                           helperAt, now)
                 if (!node) continue
                 node.tab = entry.tabUuid
+                if (place) node.place = place
                 // Its card's colors (Dashboard._tick).
                 node.profile = leaves[j].effectiveProfile
                 nodes.push(node)
@@ -3969,8 +4332,8 @@ Item {
             if (leaf.browser) {
                 var b = leaf.browser
                 helper.kind = "web"
-                helper.url = b.bookmarksShown ? qsTr("Bookmarks") : Utils.shownUrl(b.address)
-                helper.address = b.bookmarksShown ? "" : String(b.address)
+                helper.url = Utils.pageLabel(b.address, b.bookmarksShown)
+                helper.address = b.bookmarksShown || Utils.isHelpUrl(b.address) ? "" : String(b.address)
             } else if (leaf.fileView) {
                 var path = leaf.fileView.path, dot = path.lastIndexOf(".")
                 helper.kind = "editor"
@@ -3992,21 +4355,33 @@ Item {
         var node = { id: id, up: sessionManager.handoverOwners[id] || "you", session: true,
                      name: leaf.paneName || tabName || leaf.paneHeaderTitle,
                      dir: remote ? (t.foregroundProcessLabel || t.foregroundProcessName) : shortDir(t.currentDir),
-                     out: out, "in": t.lastTypedMs }
+                     out: out, "in": t.lastTypedMs, prompt: t.lastPromptMs }
+        if (leaf.canOrchestrate) {
+            node.orchestrator = leaf.orchestratorSetBy !== ""
+            node.rules = Orchestrator.setOf(appSettings.orchestratorRuleSets, leaf.orchestratorRules).id
+        }
         var turn = AiCatalog.turnOfTitle(t.title)
         if (t.aiRunning) {
             node.kind = "ai"
             node.tool = t.aiTool
+            node.service = AiCatalog.serviceOf(t.aiTool)
+            // Whose transcript tells what it uses, and of its plan (Dashboard._tick).
+            node.ai = { name: t.aiTool, program: AiCatalog.processOf(t.aiTool), session: t.aiSessionId }
+            // What the tool's footer says runs in its background.
+            var footer = t.toolFooter()
+            if (footer && footer.tasks !== "") node.background = footer.tasks
+            if (footer && footer.left >= 0 && footer.leftWords === "until auto-compact") node.compactLeft = footer.left
             node.task = t.aiTask
             // A question of the tool's waiting on its screen needs the person,
             // whatever its title's mark says (as RepliesView._asking reads
-            // it); the Dashboard's prompt box takes nothing meanwhile
-            // (dashboard.js gatePrompt).
+            // it).
             if (t.questionOnScreen()) node.asking = true
             node.state = node.asking ? "waiting" : AiCatalog.stateInPane(leaf.agentNeedsPerson, t.aiState, t.title, now - out)
         } else if (remoteTool !== "") {
             node.kind = "ai"
             node.tool = qsTr("%1 over %2").arg(remoteTool).arg(t.foregroundProcessName)
+            node.service = AiCatalog.serviceOf(remoteTool)
+            node.ai = { name: remoteTool, program: "", session: "" }
             node.task = AiCatalog.taskOfTitle(t.title)
             node.state = _needsPerson(leaf) ? "waiting" : turn === 1 ? "working" : "quiet"
         } else {
@@ -4653,6 +5028,31 @@ Item {
         }
     }
 
+    /// Profile `index`, as `text` has it, for pane `leaf` of this window: false
+    /// when it is none of its.
+    function giveProfile(leaf, index, text) {
+        for (var i = 0; i < tabsModel.count; i++) {
+            var rootPane = tabRepeater.itemAt(i)
+            if (!rootPane || !rootPane._alive || rootPane.allLeaves().indexOf(leaf) < 0) continue
+            if (i === tabBar.currentIndex && leaf.isFocused) {
+                terminalWindow.profileSettings.currentProfileIndex = index
+                loadProfileForCurrentTab(text)
+                return true
+            }
+            _keepPaneZoom(leaf)
+            setPaneLooks([{ tabIndex: i, leaf: leaf }], [text], [index])
+            leaf._profileKey = text
+            leaf._profileKeyIndex = index
+            var zoom = leaf._profileZooms[text]
+            if (zoom !== undefined) {
+                leaf.paneProfileSettings.fontScaling = zoom
+                leaf._zoomed = true
+            }
+            return true
+        }
+        return false
+    }
+
     /// Every stored profile index here, for ApplicationSettings.profileUses:
     /// the window's own, and per tab its row's and each of its panes'.
     function profileHolders() {
@@ -4879,6 +5279,9 @@ Item {
         }
     }
 
+    /// The terminal running `sessionId` (a TerminalContainer), or null.
+    function terminalOfSession(sessionId) { return sessionId ? _findSessionLeaf(sessionId).terminal : null }
+
     /// The pane holding `sessionId`, across every tab: its tab index (-1 when no
     /// pane holds it), how many panes that tab has, and its terminal.
     function _findSessionLeaf(sessionId) {
@@ -5081,6 +5484,16 @@ Item {
         return _terminalForSession(id)
     }
 
+    /// What the note window calls `session`, the AI session last seen in
+    /// terminal `t`: its tool's name while that runs there, else that it is
+    /// the last one, on this Mac when the pane is connected to another
+    /// computer, whose AI tools are not seen here. As of now: each time the
+    /// note opens it is looked at again.
+    function _noteAiHeading(t, session) {
+        if (t.aiRunning && t.aiTool === session.tool) return session.tool
+        return (t.runsElsewhereNow() ? qsTr("Last session on this Mac: %1") : qsTr("Last session: %1")).arg(session.tool)
+    }
+
     /// Select the tab of the pane showing terminal `t` and focus that pane.
     /// False when the pane is gone.
     function _showPane(t) {
@@ -5193,7 +5606,7 @@ Item {
                 finish("busy", qsTr("A tab cannot be opened while panes are being rearranged."))
         } else if (choice === "paneRight" || choice === "paneDown") {
             if (inFront) _showPane(t)
-            splitPaneForAgent(t.getDaemonSessionId(), choice === "paneDown",
+            splitPaneForAgent(t.getDaemonSessionId(), choice === "paneDown" ? "down" : "right",
                               startIn, line, "",
                               function(outcome) {
                                   if (outcome === "ok")
@@ -5204,7 +5617,7 @@ Item {
                                       finish("failed", qsTr("The pane could not be split."))
                                   else
                                       finish("unknown", "")
-                              }, "", inFront)
+                              }, "", "", inFront)
         } else {
             finish("failed", "")
         }
@@ -5361,12 +5774,13 @@ Item {
         // The AI session the window shows, and offers to resume.
         var aiTerminal = _noteAiTerminal(id, scope)
         var aiSession = aiTerminal ? aiTerminal.aiSessionForNote() : ({})
+        var aiSection = aiSession.sessionId ? Object.assign({ heading: _noteAiHeading(aiTerminal, aiSession) }, aiSession) : ({})
 
         // One remembered size per note kind, not per session: a per-session
         // entry would outlive its session in the preferences.
         _noteEditorOpen = true
         var text = nativeAlert.promptNote(title, hint, seedText, _noteSizeKey(scope),
-                                          subject !== "" ? kind : "", aiSession)
+                                          subject !== "" ? kind : "", aiSection)
         var closeChoice = nativeAlert.lastNoteAction()
         _noteEditorOpen = false
 
@@ -5779,7 +6193,6 @@ Item {
                         visible: shutDownMouse.containsMouse && !shutDownMouse.pressed
                         delay: 700
                         text: shutDownMark.Accessible.name
-                        dark: tabsRoot.isDark
                     }
                 }
             }
@@ -5906,7 +6319,6 @@ Item {
                         visible: avdShutDownMouse.containsMouse && !avdShutDownMouse.pressed
                         delay: 700
                         text: avdShutDownMark.Accessible.name
-                        dark: tabsRoot.isDark
                     }
                 }
             }
@@ -6492,7 +6904,7 @@ Item {
     // its header's Background button (SplitPane fileBackgroundButton) or its
     // menu's: the one it has checked. One chosen is the file's own while
     // the app runs, over its group's in Settings > Editor; Custom… asks for
-    // the colour (fileBackgroundDialog), the file's present one picked.
+    // the color (fileBackgroundDialog), the file's present one picked.
     Menu {
         id: fileBackgroundMenu
         property Item view: null
@@ -6708,9 +7120,9 @@ Item {
     Menu {
         id: addressMenu
         // The pane whose field opened it, and, as they were then: the page's
-        // address ("" for the bookmarks manager, which has none of its own),
-        // the text chosen in the field, the point clicked in the field, and
-        // the name of the browser macOS opens web addresses in.
+        // address ("" for the bookmarks manager and the help, which have none
+        // to give), the text chosen in the field, the point clicked in the
+        // field, and the name of the browser macOS opens web addresses in.
         property Item pane: null
         property Item field: null
         property point at: Qt.point(0, 0)
@@ -6797,7 +7209,7 @@ Item {
         addressMenu.pane = pane
         addressMenu.field = field
         addressMenu.at = Qt.point(x, y)
-        addressMenu.address = page && !page._isManager() ? page.address : ""
+        addressMenu.address = page && !page._isManager() && !Utils.isHelpUrl(page.address) ? page.address : ""
         addressMenu.selection = typing ? field.selectedText : ""
         addressMenu.browserName = shareHelper.defaultBrowserName()
         addressMenu.popup(field, x, y)
@@ -7245,13 +7657,7 @@ Item {
                                 var root = tabRepeater.itemAt(currentIndex)
                                 if (root) {
                                     var leaf = root.focusedLeaf()
-                                    if (leaf) {
-                                        leaf._aaCancelIdleBadge()
-                                        if (leaf.paneBadgeCount > 0) {
-                                            leaf.paneBadgeCount = 0
-                                            root.badgeCountChanged()
-                                        }
-                                    }
+                                    if (leaf) leaf.markSeen()
                                 }
                             }
 
@@ -7506,7 +7912,6 @@ Item {
                                     delay: 500
                                     textFormat: Text.PlainText
                                     text: tabsRoot.handoverTooltip(tabButton.handedOver)
-                                    dark: tabsRoot.isDark
                                 }
 
                                 // Full tab title tooltip on hover
@@ -7516,7 +7921,6 @@ Item {
                                     delay: 2000
                                     textFormat: Text.PlainText
                                     text: tabTitleLabel.text
-                                    dark: tabsRoot.isDark
                                 }
                                 cursorShape: tabsRoot._dragActive && tabsRoot._dragSourceIndex === index
                                              ? Qt.ClosedHandCursor
@@ -7722,6 +8126,9 @@ Item {
                     id: tabHost
                     property Item pane: null
                     readonly property bool isCurrent: StackLayout.isCurrentItem
+                    // The tab's note, for its panes' headers (SplitPane).
+                    readonly property bool noted: model.hasNote
+                    readonly property bool noteUnsaved: model.noteUnsaved
                     // StackLayout sizes only the current tab and leaves the
                     // others at 0x0, so a tab opened in the background had no
                     // terminal size until it was shown and its program ran at

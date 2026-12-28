@@ -78,7 +78,7 @@ harness_run() {
         MOVETAB_SOCKET="$dir/sessiond.sock" MOVETAB_DIR="$dir" MOVETAB_HERE="$HERE"
         MOVETAB_TIMEOUT_MS=$((limit * 1000 - 5000)) "$@")
     [ "$platform" != offscreen ] || vars+=(QT_QUICK_BACKEND=software)
-    case $name in relaunch|fronttab|clearhistory|clearmodes|clearrace) launches=2 ;; esac
+    case $name in relaunch|fronttab|profileshift|clearhistory|clearmodes|clearrace|aipanes) launches=2 ;; esac
     [ "$launches" = 1 ] || vars+=(STANDIN_STAY=1 MOVETAB_RETURN=1)
     [ -z "${ENDS_CLEAN:-}" ] || vars+=(MOVETAB_RETURN=1)
     case " $WITH_STANDIN " in *" $name "*)
@@ -113,6 +113,8 @@ harness_run() {
     ! grep -q '^QT: .*Error: ' "$out" || wrong="${wrong:-an error in the QML}"
     [ -z "${ENDS_CLEAN:-}" ] || ! grep -Eq "^ENDING: .*($ENDS_CLEAN)\.qml:[0-9]+: .*Error: " "$out" \
         || wrong="${wrong:-an error in the QML as it ended}"
+    # A launch before the last says so of its own checks, and the last PASSED of its.
+    ! grep -q '^FAILED' "$out" || wrong="${wrong:-a check failed}"
     [ -n "$wrong" ] || grep -q '^PASSED' "$out" || wrong="not done"
     if [ -z "$wrong" ]; then
         echo "[PASS] $name ($platform): $(grep -c '^ok ' "$out") checks"

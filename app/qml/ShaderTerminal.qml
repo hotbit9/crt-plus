@@ -64,6 +64,15 @@ Item {
 
     property real ambientLight: profileSettings.ambientLight * 0.2
 
+    // How opaque the screen's background is drawn, the text staying as it
+    // is: below 1 while the app is not the active one
+    // (TerminalWindow.terminalOpacity).
+    property real screenOpacity: terminalWindow.terminalOpacity
+    // Whether what is under the screen shows through as it fades in or out.
+    property bool blending: false
+    // Whether parts of the picture may keep their own colors (OwnColors).
+    property bool ownColors: false
+
     property size virtualResolution
     property size marginFraction
     property size screenResolution
@@ -121,13 +130,11 @@ Item {
         property real frameShininess: profileSettings.frameShininess
         property real bloom: parent.bloomSource ? profileSettings.effectiveBloom * 2.5 : 0
         property real preserveAnsiColors: profileSettings.preserveAnsiColors ? 1.0 : 0.0
-        // How opaque the screen's background is drawn, the text staying as it
-        // is: below 1 while the app is not the active one
-        // (TerminalWindow.terminalOpacity).
-        property real screenOpacity: terminalWindow.terminalOpacity
+        property real screenOpacity: parent.screenOpacity
+        property real ownColors: parent.ownColors ? 1.0 : 0.0
 
         anchors.fill: parent
-        blending: false
+        blending: parent.blending
 
         Image {
             id: noiseTexture

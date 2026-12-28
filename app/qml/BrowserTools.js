@@ -42,7 +42,41 @@ function openableUrl(url) {
 /// (SplitPane's browserComponent), in the tab with id `tabId`.
 function paneOf(page, tabId) {
     return { browser: page.browserId, tab: tabId, url: String(page.url), title: page.title || "",
-             openedBy: page.openedBy, openedOrder: page.openedOrder, page: page }
+             openedBy: page.openedBy, openedOrder: page.openedOrder, handedOver: page.handedOver, page: page }
+}
+
+/// Whether `requester` opened `pane` itself, of any kind (paneOf), and still
+/// has it: not one handed over to it.
+function openedItself(pane, requester) {
+    return !!requester && pane.openedBy === requester && !pane.handedOver
+}
+
+/// Why an Orchestrator's close of a pane is refused that it did not open
+/// itself, whatever the Settings > AI switches let AI tools close (rule 8 of
+/// Orchestrator.js, kept here).
+var orchestratorClosesOwn = "you are your tab's Orchestrator, which may close only panes it opened itself, not one of"
+                            + " the person's, another AI tool's or one handed over to you. Ask the person to close it"
+
+/// Where a new pane goes, of any kind, from the `pane` and `direction` a tool
+/// named (TerminalTabs._spotForAgent): the side it named, else the better side
+/// of the pane it named, else wherever is best; "" for a side there is not.
+function placeOf(args) {
+    if (args.direction !== undefined && args.direction !== null)
+        return args.direction === "right" || args.direction === "down" ? args.direction : ""
+    return args.pane !== undefined && args.pane !== null ? "side" : "any"
+}
+
+/// Why no pane was opened, of any kind, for open's `outcome` "limit" or "no
+/// room"; "" for the others.
+function notOpened(outcome, env) {
+    if (outcome === "limit")
+        return "you are your tab's Orchestrator, and as many panes you opened are open as Settings > AI allows, "
+             + env.paneLimit + ": reuse one of them, or close one whose task is done"
+    if (outcome === "no room")
+        return "no pane you may split in this tab is large enough for two that can be read: reuse a pane, close one"
+             + " that is no longer needed, or open a tab with open_tab. To split one all the same, name its pane_id"
+             + " and a direction"
+    return ""
 }
 
 /// The browser pane a request means among `panes` (paneOf each), as
@@ -76,12 +110,16 @@ function resolve(panes, requester, requesterTab, browserId) {
 /// statuses (the protocol's numbers by name), answer(status, result),
 /// panes() (every browser pane of every window, paneOf each), tabOf(sessionId)
 /// (the id of the tab whose pane runs that session, null when none),
-/// open(paneSessionId, below, url, openedBy, done) (split that pane with a
-/// browser pane opening url; done(outcome, pane) once, outcome "ok", "no
-/// pane", "refused" or "failed"), and maySend and switchLabel: the Settings
+/// open(paneSessionId, place, url, openedBy, done) (split that pane, or
+/// another of its tab, with a browser pane opening url, as placeOf says;
+/// done(outcome, pane) once, outcome "ok", "no pane", "refused", "limit", "no
+/// room" or "failed"), isOrchestrator(sessionId) (whether that session's pane
+/// is its tab's Orchestrator), paneLimit (the panes one may have open, 0 for no
+/// limit), and maySend and switchLabel: the Settings
 /// switch that lets AI tools type into tabs, and its name. For close and
-/// ask: mayClose, mayCloseAny, closeLabel and closeAnyLabel (the switches
-/// that let AI tools close tabs, and any tab, and their names),
+/// ask: mayClose, mayCloseAny, closeLabel and closeAnyLabel (whether the
+/// requester may close any pane, and one not its own; and the names of the
+/// switches that let AI tools do so),
 /// close(page, done) (close that page's pane as an AI tool's close of a
 /// pane; done(outcome) once, outcome "pane", "tab", "last window" or
 /// "gone"), asker(sessionId) ({ title, program } of the requester's tab
@@ -172,16 +210,16 @@ function _isAction(actions, action) {
     return false
 }
 
-/// BROWSER_OPEN: split the pane args.pane names, the requester's own when it
-/// names none, with a browser pane at args.url that is the requester's.
+/// BROWSER_OPEN: split the pane args.pane names, or for one where it is best,
+/// with a browser pane at args.url that is the requester's.
 function _open(req, args, env) {
     var s = env.statuses, answer = env.answer
     if (!openableUrl(args.url)) {
         answer(s.refused, { error: "url must be an http or https address, a file:/// path or an about: page" })
         return
     }
-    var direction = args.direction === undefined || args.direction === null ? "right" : args.direction
-    if (direction !== "right" && direction !== "down") {
+    var place = placeOf(args)
+    if (place === "") {
         answer(s.refused, { error: "direction must be \"right\" or \"down\"" })
         return
     }
@@ -190,9 +228,11 @@ function _open(req, args, env) {
         answer(s.refused, { error: "pane must be a terminal pane's id" })
         return
     }
-    env.open(paneId, direction === "down", args.url, req.requester, function(outcome, pane) {
+    env.open(paneId, place, args.url, req.requester, function(outcome, pane) {
         if (outcome === "ok")
             answer(s.ok, { browser: pane.browser, tab: pane.tab, url: pane.url })
+        else if (notOpened(outcome, env) !== "")
+            answer(s.failed, { error: notOpened(outcome, env) })
         else if (outcome === "no pane")
             answer(s.noPane, { error: "no terminal pane with that id is open in CRT Plus" })
         else if (outcome === "refused")
@@ -245,8 +285,10 @@ function _link(req, args, env) {
 
 /// BROWSER_CLOSE, under the rules an AI tool's close of a pane has: the
 /// switch that lets AI tools close tabs, and a pane not the requester's
-/// only with the one that lets them close any. Its tab goes with it when it
-/// is the only pane there, but never the last tab of the last window.
+/// only with the one that lets them close any; and an Orchestrator's only of
+/// a pane it opened itself, also without the switch when the person set it
+/// (main.qml aiMayClose). Its tab goes with it when it is the only pane
+/// there, but never the last tab of the last window.
 function _close(req, args, pane, env) {
     var s = env.statuses, answer = env.answer
     if (Object.keys(args).length > 0) {
@@ -256,6 +298,10 @@ function _close(req, args, pane, env) {
     if (!env.mayClose) {
         answer(s.notAllowed, { error: "AI tools may not close tabs or panes: the person can turn on \""
                                       + env.closeLabel + "\" in CRT Plus Settings > AI" })
+        return
+    }
+    if (env.isOrchestrator(req.requester) && !openedItself(pane, req.requester)) {
+        answer(s.notHandedOver, { error: orchestratorClosesOwn })
         return
     }
     if ((!req.requester || pane.openedBy !== req.requester) && !env.mayCloseAny) {
@@ -349,6 +395,7 @@ function _ask(req, args, pane, env) {
         if (outcome === "allow") {
             page.openedBy = req.requester
             page.openedOrder = env.nextOrder()
+            page.handedOver = true
             var result = handedOver()
             result.already = false
             answer(s.ok, result)
@@ -369,7 +416,7 @@ function _ask(req, args, pane, env) {
     var asker = env.asker(req.requester) || { title: "", program: "" }
     var ai = AiCatalog.aiOfProcess(asker.program)
     var holderAi = holder ? AiCatalog.aiOfProcess(holder.program) : null
-    env.show({ askId: askId, kind: "browser", secondsLeft: seconds,
+    env.show({ askId: askId, kind: "browser", secondsLeft: seconds, askerSession: req.requester,
                askerAi: ai ? ai.name : "", askerTitle: asker.title || "",
                targetTitle: pane.title, targetUrl: pane.url, reason: reason,
                held: holder !== null, holderAi: holderAi ? holderAi.name : "",

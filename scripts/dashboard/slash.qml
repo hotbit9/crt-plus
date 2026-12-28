@@ -26,11 +26,9 @@ DashboardDriver {
     id: t
     readonly property string aiId: "99999999-aaaa-4bbb-8ccc-dddddddddddd"
     property var ai: null
-    property var view: null
     property string inputWas: ""
     property real interruptedWas: 0
 
-    function named(v, name) { return all(v, function(i) { return i.objectName === name }, true)[0] || null }
     /// What the view draws, top to bottom: "you: <prompt>", "ai: <answer>",
     /// "command: <line> → <what it wrote back>", "now", "empty".
     function drawn() {
@@ -110,7 +108,7 @@ DashboardDriver {
         function() {
             // ---- "/" lists them
             pressSlash()
-            until(function() { return listShown() && view._addedCommands.length > 0 }, "the list, with the commands added")
+            until(function() { return listShown() && view.commandsKnown._added.length > 0 }, "the list, with the commands added")
         },
         function() {
             same(view.promptBox.text, "/", "the \"/\" in the box")

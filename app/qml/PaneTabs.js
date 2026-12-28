@@ -3,9 +3,12 @@
 // https://github.com/hotbit9
 
 .pragma library
+.import "BrowserTools.js" as BrowserTools
 .import "TabActions.js" as TabActions
 // What an AI tool may do to a tab of browser, simulator, Android or file panes
-// alone (MSG_BROWSER_REQ with a PANE_TAB_* action, shared/local_protocol.h).
+// alone (MSG_BROWSER_REQ with a PANE_TAB_* action, shared/local_protocol.h), the
+// list of every tab as it is laid out (PANE_LIST), and what one may do about a
+// tab's Orchestrator (PANE_ORCHESTRATOR).
 // Such a tab runs no session, and the daemon knows tabs by their sessions: its
 // tab list leaves the tab out, and its tab actions and tab close cannot name
 // it. The helper asks here instead when the daemon has no tab by the id it was
@@ -40,6 +43,24 @@ function entryOf(tab, requester) {
     }
 }
 
+/// A tab as PANE_LIST lists it to `requester`: as entryOf, with its terminal
+/// panes, its layout, and each pane's part of it. Whose a terminal is, and what
+/// is in it, the daemon's own list says.
+function laidOutEntryOf(tab, requester) {
+    var entry = entryOf(tab, requester)
+    entry.layout = tab.layout
+    entry.panes = entry.panes.map(function(pane, i) {
+        var p = tab.panes[i], share = tab.shares[i]
+        var out = p.kind !== "terminal" ? pane
+                : { kind: p.kind, id: p.id, columns: p.columns, in_view: p.columnsInView, rows: p.rows,
+                    orchestrator: p.orchestrator }
+        out.width = Math.round(share.w * 100)
+        out.height = Math.round(share.h * 100)
+        return out
+    })
+    return entry
+}
+
 /// Decides one request and answers it exactly once. `req` holds {requester,
 /// action, args} as main.qml's carryOutBrowserRequest builds it; the tab is
 /// named by args.tab_id. `env`:
@@ -48,7 +69,10 @@ function entryOf(tab, requester) {
 ///   answer(status, result)  answers the request (once)
 ///   tabs()         every window's tabs of panes alone, as [{ tab, index,
 ///                  window, windowTitle, title, customTitle, panes: [{ kind,
-///                  id, title, openedBy, item }] }] (main.qml _paneTabs)
+///                  id, title, openedBy, handedOver, item }] }] (main.qml
+///                  _paneTabs)
+///   allTabs()      every tab of every window so, with terminal panes, layout
+///                  and shares
 ///   tabOf(sessionId)  the id of the tab a session runs in, or null
 ///   tabValues      sessionManager.tabActionValues(): the facts and limits
 ///                  TabActions reads
@@ -56,21 +80,35 @@ function entryOf(tab, requester) {
 ///                  "busy"
 ///   resizeWindow(tabId, width, height)  as carryOutTabAction's
 ///   moveTab(tabId, besideId, position)  as carryOutTabAction's
-///   mayClose, mayCloseAny, closeLabel, closeAnyLabel  the Settings > AI
-///                  switches the pane tools close by, and their words
+///   mayClose, mayCloseAny, closeLabel, closeAnyLabel  as BrowserTools reads
+///                  them
+///   isOrchestrator(sessionId)  as BrowserTools reads it
+///   orchestratorRules(sessionId)  what the pane running that session is told
+///                  as its tab's Orchestrator, "" when it is not
+///   terminalPane(sessionId)  the terminal pane running that session, as {
+///                  setBy, tabSetBy, holder, aiRunning }: who made it its tab's
+///                  Orchestrator, "person", "ai" or "", and who the one its tab
+///                  has; the session it is handed over to, "" for none; and
+///                  whether an AI tool runs in it. Null for no such pane
+///   setOrchestrator(sessionId, by)  TerminalTabs.setOrchestrator of that pane
 ///   closeTab(tabId, items, done)  TerminalTabs.closePaneTabForAgent
 function carryOut(req, env) {
     var a = env.actions, s = env.statuses, answer = env.answer
     var args = req.args || {}
-    if (req.action === a.list) {
-        var unknownList = _unknownKey(args, [], "listing tabs of panes alone")
+    if (req.action === a.list || req.action === a.listAll) {
+        var all = req.action === a.listAll
+        var unknownList = _unknownKey(args, [], all ? "listing tabs" : "listing tabs of panes alone")
         if (unknownList !== "") {
             answer(s.refused, { error: unknownList })
             return
         }
-        answer(s.ok, { tabs: env.tabs().map(function(t) {
-            return entryOf(_withOwners(t, req.requester, env), req.requester)
+        answer(s.ok, { tabs: (all ? env.allTabs() : env.tabs()).map(function(t) {
+            return (all ? laidOutEntryOf : entryOf)(_withOwners(t, req.requester, env), req.requester)
         }) })
+        return
+    }
+    if (req.action === a.orchestrator) {
+        _orchestrate(req, args, env)
         return
     }
     if (!isAction(a, req.action)) {
@@ -132,7 +170,7 @@ function _withOwners(tab, requester, env) {
     out.panes = tab.panes.map(function(p) {
         var openedBy = p.openedBy || ""
         if (openedBy !== "" && openedBy !== requester && env.tabOf(openedBy) === null) openedBy = ""
-        return { kind: p.kind, id: p.id, title: p.title, openedBy: openedBy, item: p.item }
+        return Object.assign({}, p, { openedBy: openedBy })
     })
     return out
 }
@@ -148,6 +186,11 @@ function _close(req, args, tab, env) {
     if (!env.mayClose) {
         answer(s.notAllowed, { error: "AI tools may not close tabs or panes: the person can turn on \""
                                       + env.closeLabel + "\" in CRT Plus Settings > AI" })
+        return
+    }
+    if (env.isOrchestrator(req.requester)
+            && !tab.panes.every(function(pane) { return BrowserTools.openedItself(pane, req.requester) })) {
+        answer(s.notHandedOver, { error: BrowserTools.orchestratorClosesOwn })
         return
     }
     var i, p
@@ -189,6 +232,53 @@ function _close(req, args, tab, env) {
         else
             answer(s.noPane, { error: "that tab was closed" })
     })
+}
+
+// PANE_ORCHESTRATOR: what the requester's own pane is told of it, or, with
+// "on", a pane made its tab's Orchestrator, or no longer. The mark gives an AI
+// tool no right it did not have, and what the person set stands.
+function _orchestrate(req, args, env) {
+    var s = env.statuses, answer = env.answer
+    var unknown = _unknownKey(args, ["on", "pane"], "setting a tab's Orchestrator")
+    if (unknown !== "") {
+        answer(s.refused, { error: unknown })
+        return
+    }
+    if (args.on === undefined && args.pane === undefined) {
+        answer(s.ok, { rules: env.orchestratorRules(req.requester) })
+        return
+    }
+    if (typeof args.on !== "boolean" || (args.pane !== undefined && typeof args.pane !== "string")) {
+        answer(s.refused, { error: "on must be true or false, and pane a pane's session" })
+        return
+    }
+    var id = args.pane === undefined ? req.requester : args.pane
+    var pane = env.terminalPane(id)
+    if (!pane) {
+        answer(s.noPane, { error: "no terminal pane has that id" })
+        return
+    }
+    if (id !== req.requester && pane.holder !== req.requester) {
+        answer(s.notHandedOver, { error: "that pane is " + (pane.holder === "" ? "the person's" : "another AI tool's")
+                                         + ": you may set this for your own pane, or for one you opened or were"
+                                         + " handed over" })
+        return
+    }
+    // Asked for a pane the person set, "on" changes nothing: made the AI tool's
+    // doing, it could be ended by it next.
+    if (args.on ? pane.tabSetBy === "person" && pane.setBy === "" : pane.setBy === "person") {
+        answer(s.notHandedOver, { error: args.on
+            ? "the person made another pane of that tab its Orchestrator, and only they can change that. Ask them"
+            : "the person made that pane its tab's Orchestrator, and only they can end that. Ask them" })
+        return
+    }
+    if (args.on && id !== req.requester && !pane.aiRunning) {
+        answer(s.failed, { error: "no AI tool runs in that pane now: start one there first" })
+        return
+    }
+    var changed = args.on !== (pane.setBy !== "")
+    if (changed) env.setOrchestrator(id, args.on ? "ai" : "")
+    answer(s.ok, { changed: changed })
 }
 
 function _unknownKey(args, keys, what) {

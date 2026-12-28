@@ -27,6 +27,11 @@ var FORBIDDEN = ["useCustomCommand", "customCommand", "editorCommand",
 var COMMAND_DEFAULTS = { "useCustomCommand": false, "customCommand": "", "editorCommand": "",
                          "remoteEditorCommand": "", "promptCharacters": "$, #, %, >" }
 
+// The sounds Chat View prints with, and those of a prompt sent (PrintingSound
+// makes them), in the order Settings lists them.
+var PRINTING_SOUNDS = ["computer", "teletype", "dotmatrix", "keys", "beeps", "modem"]
+var PROMPT_SOUNDS = ["buzz", "typebar", "chirp", "bell", "burst", "none"]
+
 // The ranges the Settings sliders allow (StyledSlider defaults to 0..1).
 // windowOpacity has no control in Settings: its floor keeps a window visible.
 var KEYS = {
@@ -63,6 +68,18 @@ var KEYS = {
     "blinkingCursor": { type: "boolean" },
     "solidFrameColor": { type: "boolean" },
     "flatFrame": { type: "boolean" },
+    // Chat View's printing of new replies, and its sound.
+    "slowPrinting": { type: "boolean" },
+    "slowPrintingSpeed": { type: "integer", min: 10, max: 400 },
+    "slowPrintingLongest": { type: "number", min: 1, max: 30 },
+    "printingSound": { type: "boolean" },
+    "printingSoundVolume": { type: "number", min: 0, max: 1 },
+    "printingSoundName": { type: "choice", of: PRINTING_SOUNDS },
+    "promptSound": { type: "choice", of: PROMPT_SOUNDS },
+    // What Chat View's Now line says while an AI tool thinks, a line each,
+    // and while it compacts; "" for the app's own words.
+    "thinkingMessages": { type: "lines", most: 20, longest: 80 },
+    "compactingMessage": { type: "lines", most: 1, longest: 80 },
     "backgroundColor": { type: "color" },
     "fontColor": { type: "color" },
     "frameColor": { type: "color" },
@@ -87,7 +104,26 @@ var NO_RASTERIZATION = 0
 var LOAD_DEFAULTS = { "terminalColorScheme": "cool-retro-term", "preserveAnsiColors": false,
                       "frameTopBottom": 1.0, "solidFrameColor": false, "flatFrame": false,
                       "paneHeaderTitleColor": "", "paneHeaderTitleSpace": -1,
-                      "cursorShape": 0, "cursorCharacter": "" }
+                      "cursorShape": 0, "cursorCharacter": "",
+                      "slowPrinting": false, "slowPrintingSpeed": 60, "slowPrintingLongest": 6,
+                      "printingSound": false, "printingSoundVolume": 0.7,
+                      "printingSoundName": "computer", "promptSound": "buzz",
+                      "thinkingMessages": "", "compactingMessage": "" }
+
+// Those of Chat View: its printing, and what its Now line says.
+var CHAT_KEYS = ["slowPrinting", "slowPrintingSpeed", "slowPrintingLongest",
+                 "printingSound", "printingSoundVolume", "printingSoundName", "promptSound",
+                 "thinkingMessages", "compactingMessage"]
+
+/// The CHAT_KEYS of `look` (a profile's settings, or ApplicationSettings), and
+/// LOAD_DEFAULTS' for one it does not hold or holds as another type.
+function chatOf(look) {
+    var out = {}
+    CHAT_KEYS.forEach(function(key) {
+        out[key] = typeof look[key] === typeof LOAD_DEFAULTS[key] ? look[key] : LOAD_DEFAULTS[key]
+    })
+    return out
+}
 
 // A surrogate without its other half counts as the 3 bytes of U+FFFD.
 function _utf8Bytes(text) {
@@ -159,6 +195,18 @@ function _checkValue(key, value) {
     case "scheme":
         return typeof value === "string" && SCHEMES.indexOf(value) >= 0
                ? "" : key + " must be one of: " + SCHEMES.join(", ")
+    case "choice":
+        return typeof value === "string" && rule.of.indexOf(value) >= 0
+               ? "" : key + " must be one of: " + rule.of.join(", ")
+    case "lines":
+        if (typeof value !== "string") return key + " must be text"
+        var lines = value.split("\n")
+        if (lines.length > rule.most)
+            return key + " must be " + (rule.most === 1 ? "one line" : "at most " + rule.most + " lines, separated by \\n")
+        for (var i = 0; i < lines.length; i++)
+            if (_characters(lines[i]) > rule.longest || CONTROL.test(lines[i]) || FORMAT.test(lines[i]))
+                return key + " must have lines of at most " + rule.longest + " visible characters"
+        return ""
     case "cursor":
         if (typeof value !== "string") return key + " must be text"
         if (value === "") return ""
@@ -404,6 +452,69 @@ function findProfile(names, name) {
 function indexAfterRemoval(index, removed) {
     if (typeof index !== "number" || index < 0) return index
     return index > removed ? index - 1 : index === removed ? -1 : index
+}
+
+/// The profile list's rows as a saved layout names them, each by its name
+/// and whether it is built in: `list` is ApplicationSettings.profilesList.
+function profileRows(list) {
+    var rows = []
+    for (var i = 0; i < list.count; i++) {
+        var row = list.get(i)
+        rows.push({ text: row.text, builtin: !!row.builtin })
+    }
+    return rows
+}
+
+/// The built-in profiles added since a saved layout names the rows it was
+/// saved with (profileRows): one saved without them had a list without these.
+var ADDED_BUILTINS = ["Mother Ship 6000"]
+
+/// The rows a layout saved without its own (profileRows) was saved with, the
+/// list now `rows`: these without the built-ins added since (ADDED_BUILTINS).
+function rowsBefore(rows) {
+    return rows.filter(function(row) { return !(row.builtin && ADDED_BUILTINS.indexOf(row.text) >= 0) })
+}
+
+/// For each of rows `then`, its row in rows `now`: the one of the same name,
+/// built in or not alike, the second of two such the second; -1 for one gone.
+function rowsMoved(then, now) {
+    var key = function(row) { return (row.builtin ? "b " : "c ") + row.text }
+    var seen = {}, out = []
+    for (var i = 0; i < then.length; i++) {
+        var k = key(then[i]), n = seen[k] = (seen[k] || 0) + 1, found = -1
+        for (var j = 0; j < now.length && found < 0; j++)
+            if (key(now[j]) === k && --n === 0) found = j
+        out.push(found)
+    }
+    return out
+}
+
+/// Every profile index in saved layout `state` (a profileIndex anywhere in
+/// it: its tabs', their panes', at any depth) named by its row in the list
+/// now, `rows`, when the layout was saved with other rows: its own
+/// (state.profiles), or before the layout named them, the list before the
+/// built-ins added since (rowsBefore). An index past the rows it was saved
+/// with, or of a row gone, becomes no profile (-1). The layout is changed in
+/// place; returns whether any index moved.
+function remapSavedProfiles(state, rows) {
+    var then = Array.isArray(state.profiles) ? state.profiles : rowsBefore(rows)
+    var moved = rowsMoved(then, rows), changed = false
+    var same = moved.length === rows.length && moved.every(function(to, from) { return to === from })
+    if (same) return false
+    var visit = function(node) {
+        if (!node || typeof node !== "object") return
+        if (Array.isArray(node)) { node.forEach(visit); return }
+        for (var k in node) {
+            if (k === "profileIndex" && typeof node[k] === "number" && node[k] >= 0) {
+                var to = node[k] < moved.length ? moved[node[k]] : -1
+                if (to !== node[k]) { node[k] = to; changed = true }
+            } else {
+                visit(node[k])
+            }
+        }
+    }
+    visit(state.windows)
+    return changed
 }
 
 /// What uses profile `index`: `holders` has one entry per window,

@@ -63,6 +63,9 @@ Item {
         var l = leaves(win, row)
         return l.length > 0 && l.every(function(x) { return !x.terminal || pid(x) > 0 || sid(x) !== "" })
     }
+    /// The last step of a launch that ends as the person quits the app: says
+    /// `text`, or how many checks failed, and quits.
+    function done(text) { say(failures ? "FAILED: " + failures : text); patience = 20000; probe.quit(); until(function() { return false }, "the quit") }
 
     function _refuseSeen() {
         if (probe.seen() === 0) return false

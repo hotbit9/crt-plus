@@ -33,14 +33,12 @@ DashboardDriver {
     id: t
     readonly property string aiId: "88888888-9999-4aaa-8bbb-cccccccccccc"
     property var ai: null
-    property var view: null
     property int escapesWere: 0
     property int sendNowsWere: 0
     readonly property string pictures: probe.env("PICTURES")
     property var faded: []
     property real fadedSince: 0
 
-    function named(v, name) { return all(v, function(i) { return i.objectName === name }, true)[0] || null }
     /// What the view draws, top to bottom: "you: <prompt>", "you (queued):
     /// <prompt>", "ai: <answer>", "now", "empty"; each where the next frame
     /// draws it (laidOut), a card read as it comes in, its turn's taking
@@ -92,16 +90,6 @@ DashboardDriver {
         press("\u0013", "s", 1, 1)
     }
     function pressEscape() { press("\u001b", "\u001b", 53, 0) }
-    /// `item` placed where it is drawn. A Column places what has just come
-    /// into it, or shows again, at the next frame and not at once: until then
-    /// a new card reads as at the top of the feed, where a click misses it.
-    /// The Columns around it, innermost first, place theirs now (the feed's
-    /// following to its end with them).
-    function laidOut(item) {
-        for (var i = item; i && i !== view.feed; i = i.parent)
-            if (i.forceLayout !== undefined) i.forceLayout()
-        return item
-    }
     /// All of `item` in the feed's sight.
     function inSight(item) {
         var top = laidOut(item).mapToItem(view.feed, 0, 0).y
@@ -139,7 +127,6 @@ DashboardDriver {
             if (item.data[i] && item.data[i].objectName === "repliesToolTip") return item.data[i]
         return null
     }
-    function windowRoot() { var r = a.contentItem; while (r.parent) r = r.parent; return r }
     function picture(name) {
         if (pictures === "") return
         var path = pictures + "/queued-" + name + ".png"
@@ -335,14 +322,14 @@ DashboardDriver {
             escapesWere = escapes()
             view.promptBox.text = "a draft"
             pressEscape()
+            same(view.promptBox.text, "", "Escape with text in the box: the text cleared")
             pressEscape()
-            until(function() { return transcript().indexOf("[Request interrupted by user]") >= 0 }, "Escape with text in the box: the turn stopped")
+            pressEscape()
+            until(function() { return transcript().indexOf("[Request interrupted by user]") >= 0 }, "Escape in the empty box: the turn stopped")
         },
         function() {
             same(escapes(), escapesWere + 1, "one Escape for two in a row")
-            same(view.promptBox.text, "a draft", "the text kept")
-            view.promptBox.text = ""
-            until(function() { return !working() && drawn().indexOf("now") < 0 }, "Now gone")
+            until(function() { return !working() && drawn().indexOf("now") < 0 && view.sentPrompts.count === 0 }, "Now gone, its turn read")
         },
         function() {
             var d = drawn()

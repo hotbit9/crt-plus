@@ -34,7 +34,7 @@ import "utils.js" as Utils
 // user@host for a remote pane; a split tab shows how many panes it has, and a
 // click on its card lists them in it, under its lines and indented, a card
 // each with the pane's badge, title, note and place. Its chevron folds them away. Beside each title, an icon: a small terminal window in the
-// profile's colours (CardIcon), unless Settings > Sidebar > Show Session
+// profile's colors (CardIcon), unless Settings > Sidebar > Show Session
 // Icons is off.
 //
 // A click on a card selects its tab, a click on a pane's card also focuses
@@ -58,9 +58,9 @@ import "utils.js" as Utils
 // only while Cmd is held (commandHeld): a Cmd-click opens one, in the
 // default browser or, for a folder, in a new tab with Option held too.
 //
-// Each card is in its own terminal profile's colours (CardTheme): a tab's in
+// Each card is in its own terminal profile's colors (CardTheme): a tab's in
 // its focused pane's, the profile the tab follows, a pane's in its own; or,
-// with Settings > Sidebar > Use Profile Colors off, all in the colours picked
+// with Settings > Sidebar > Use Profile Colors off, all in the colors picked
 // there. Around them the sidebar is in Settings > Sidebar > Sidebar Color,
 // through which the desktop behind the window shows, blurred, as far as
 // Sidebar Opacity lets it (TerminalWindow puts it there). The divider at its
@@ -72,7 +72,7 @@ import "utils.js" as Utils
 // Sidebar on), and at the top, as the tabs do, while it does not
 // (TerminalTabs.sidebarPanelTop). In full screen, where the title bar is
 // gone, a bar across its top, beside the strip and as high, in the strip's
-// colour, has the title bar's buttons; the panel, its frame and its cards
+// color, has the title bar's buttons; the panel, its frame and its cards
 // start under it.
 Rectangle {
     id: sidebar
@@ -87,12 +87,12 @@ Rectangle {
 
     // The panel takes Settings > Sidebar > Sidebar Color in light and dark
     // mode alike, at Sidebar Opacity; the cards on it keep their own
-    // profiles' colours, opaque. Its divider goes by the colour alone, as
+    // profiles' colors, opaque. Its divider goes by the color alone, as
     // does the blur under it.
     readonly property color _panelColor: appSettings.sidebarColor || appSettings.defaultSidebarColors.sidebarColor
     readonly property real _panelOpacity: Utils.clamp(appSettings.sidebarOpacity, 0, 1)
     readonly property bool isDark: Utils.isDark(_panelColor)
-    // Utils.mix takes colours, not names: a name mixes to transparent.
+    // Utils.mix takes colors, not names: a name mixes to transparent.
     readonly property color _dividerColor: Utils.mix(_panelColor, isDark ? Qt.rgba(1, 1, 1, 1) : Qt.rgba(0, 0, 0, 1), 0.15)
 
     function _clampedWidth(w) {
@@ -305,8 +305,8 @@ Rectangle {
                               : [leaf.fileView.title]
         } else if (leaf.browser) {
             var b = leaf.browser
-            var shown = b.bookmarksShown ? qsTr("Bookmarks") : Utils.shownUrl(b.address)
-            var host = b.bookmarksShown ? "" : Utils.urlHost(b.address)
+            var shown = Utils.pageLabel(b.address, b.bookmarksShown)
+            var host = b.bookmarksShown || Utils.isHelpUrl(b.address) ? "" : Utils.urlHost(b.address)
             lines = b.title ? [b.title, host || shown] : [shown]
         } else if (leaf.android) {
             // An Android emulator's: its AVD, and what it is doing.
@@ -1114,35 +1114,35 @@ Rectangle {
         function onItemRemoved() { sidebar.rootsChanged() }
     }
 
-    // A card's colours: a terminal profile's background and text colours, and
+    // A card's colors: a terminal profile's background and text colors, and
     // mixes of the two, so they follow the profile. The title is in the
-    // profile's text colour, as the terminal has it, and the lines under it
-    // are dimmer, mixed toward the background. A colour moves only where it
+    // profile's text color, as the terminal has it, and the lines under it
+    // are dimmer, mixed toward the background. A color moves only where it
     // would stand under minContrast against the selected card, of the cards
-    // at rest the nearest to the text colour: the lines toward the text
-    // colour, the title toward white or black.
+    // at rest the nearest to the text color: the lines toward the text
+    // color, the title toward white or black.
     // With Settings > Sidebar > Use Profile Colors off, every card takes the
-    // colours picked there instead, as they are: the card's for the
-    // background, the title's for the text colour (the hover, pressed and
+    // colors picked there instead, as they are: the card's for the
+    // background, the title's for the text color (the hover, pressed and
     // selected cards are mixed from the two as from a profile's), the
     // borders', and the secondary text's for the lines under the title. The
     // badge still keeps its digits readable. The selected card's, a pane's
     // card's and a split tab's group's (its fill and its edge, on the tab
     // shown and on another) are mixed or taken from those until one is
-    // picked for them too; with profile colours, always.
+    // picked for them too; with profile colors, always.
     component CardTheme: QtObject {
         property QtObject profile: null
 
-        // Settings > Sidebar > Use Profile Colors, off. A colour picked there
+        // Settings > Sidebar > Use Profile Colors, off. A color picked there
         // that is empty is drawn as it starts. Settings > Sidebar sets it,
-        // to show the colours picked there whatever the setting.
+        // to show the colors picked there whatever the setting.
         property bool picked: !appSettings.sidebarUseProfileColors
         readonly property var _defaults: appSettings.defaultSidebarColors
         readonly property color bg: picked ? (appSettings.sidebarCardColor || _defaults.sidebarCardColor)
                                   : profile ? profile.backgroundColor : "#000000"
         readonly property color fg: picked ? (appSettings.sidebarCardTitleColor || _defaults.sidebarCardTitleColor)
                                   : profile ? profile.fontColor : "#ffffff"
-        // A colour picked for what is otherwise mixed or taken from the
+        // A color picked for what is otherwise mixed or taken from the
         // others: empty while none is.
         function _own(key) { return picked ? appSettings[key] : "" }
         readonly property color cardColor: bg
@@ -1150,7 +1150,7 @@ Rectangle {
         readonly property color selectedColor: _own("sidebarCardSelectedColor")
                                                || Utils.mix(bg, fg, appSettings.sidebarSelectionStrength)
         // A split tab's card holding its panes' cards (Card.grouped), and
-        // those cards: the text colour over the card's own, a quarter of
+        // those cards: the text color over the card's own, a quarter of
         // Selection Strength stronger at each step, so that each stands apart
         // from the one before. The tab's card at rest (groupColor, the card's
         // own until one is picked), under the pointer; a pane's card at rest,
@@ -1166,7 +1166,7 @@ Rectangle {
         readonly property color paneColor: _ownPane || Utils.mix(bg, fg, 2 * _groupStep)
         readonly property color paneHoverColor: _ownPane ? Utils.mix(paneColor, fg, _groupStep)
                                                          : Utils.mix(bg, fg, 3 * _groupStep)
-        // A pressed card is its colour this much nearer the text colour.
+        // A pressed card is its color this much nearer the text color.
         readonly property real pressStrength: 0.05
         readonly property color edgeColor: picked ? (appSettings.sidebarCardBorderColor || _defaults.sidebarCardBorderColor)
                                          : Utils.mix(bg, fg, 0.25)
@@ -1174,8 +1174,8 @@ Rectangle {
         // the cards' until one is picked.
         readonly property color groupEdgeColor: _own("sidebarGroupBorderColor") || edgeColor
         // Settings > Sidebar > Selected Group Border, Profile Color: the tab
-        // shown's in its profile's text colour, as Use Profile Colors draws
-        // the selected border, whichever colours the cards are in. A tab's
+        // shown's in its profile's text color, as Use Profile Colors draws
+        // the selected border, whichever colors the cards are in. A tab's
         // card is in the profile the tab follows, its focused pane's.
         readonly property color _profileFg: profile ? profile.fontColor : fg
         readonly property color profileEdgeColor: readable(_profileFg, groupSelectedColor, minContrast)
@@ -1185,7 +1185,6 @@ Rectangle {
         // edge and the tab shown's group's, 1 to 4 px, drawn inside them as
         // any edge is.
         readonly property int selectedEdgeWidth: Math.max(1, Math.min(4, Math.round(appSettings.sidebarSelectedBorderWidth)))
-        readonly property color tooltipColor: Utils.mix(bg, fg, 0.12)
         readonly property color titleColor: picked ? fg : readable(fg, selectedColor, minContrast)
         // The note, a split tab's pane count and its mark; the folder or
         // user@host a little brighter.
@@ -1212,8 +1211,8 @@ Rectangle {
         // `c`, or `c` moved in tenths until it stands `least` against `on`:
         // toward `toward` when given, else toward white when it is the
         // lighter of the two, toward black when it is the darker, so that
-        // light text on dark stays so. Where not even the colour it moves
-        // toward does, that colour.
+        // light text on dark stays so. Where not even the color it moves
+        // toward does, that color.
         function readable(c, on, least, toward) {
             if (Utils.contrast(c, on) >= least) return c
             if (toward === undefined)
@@ -1226,7 +1225,7 @@ Rectangle {
         }
 
         // The text of a card not selected (Card._ink): `c` over `on`, the
-        // card's colour, at Settings > Sidebar > Unselected Text Opacity, or
+        // card's color, at Settings > Sidebar > Unselected Text Opacity, or
         // nearer `c` in steps of 0.05 as far as it takes to stand 4.5:1 on
         // it (WCAG's for small text), or minContrast where `c` itself stands
         // less than that; `c` where not even `c` does. dimAmount is how much
@@ -1243,9 +1242,9 @@ Rectangle {
             return a >= 1 ? c : Utils.mix(on, c, a)
         }
 
-        // The dimmest mix of the background and text colours, from `alpha` of
-        // the text colour up, that stands minContrast against `on`; at most
-        // the title's colour.
+        // The dimmest mix of the background and text colors, from `alpha` of
+        // the text color up, that stands minContrast against `on`; at most
+        // the title's color.
         function shade(alpha, on) {
             for (var a = alpha; a < 0.999; a += 0.05) {
                 var c = Utils.mix(bg, fg, a)
@@ -1254,7 +1253,7 @@ Rectangle {
             return readable(fg, on, minContrast)
         }
 
-        // Selected text's background: the system's selection colour, mixed
+        // Selected text's background: the system's selection color, mixed
         // in tenths toward the card's background until `text` on it stands
         // minContrast; light on a light card, dark on a dark one.
         function selectionColor(system, text) {
@@ -1266,31 +1265,25 @@ Rectangle {
         }
 
         // An icon's outline on the card: `c`, or where it would hardly stand
-        // apart from the card's colour (under 1.5 to 1), mixed in tenths
+        // apart from the card's color (under 1.5 to 1), mixed in tenths
         // toward white on a dark card, black on a light one, until it does.
         function iconFrame(c) {
             return readable(c, cardColor, 1.5, isDark ? Qt.rgba(1, 1, 1, 1) : Qt.rgba(0, 0, 0, 1))
         }
     }
 
-    // The AI tool's marker's tooltip, as the tab strip has it, in a card's
-    // colours: it says what the card does not. The card's text has none: the
-    // current card shows all of it.
-    component HandoverToolTip: ToolTip {
+    // The AI tool's marker's tooltip, as the tab strip has it: it says what
+    // the card does not. The card's text has none: the current card shows all
+    // of it.
+    component HandoverToolTip: StyledToolTip {
         id: tip
-        property QtObject theme: null
         delay: 500
         width: Math.min(implicitWidth, 360)
         contentItem: Text {
             textFormat: Text.PlainText
             text: tip.text
             wrapMode: Text.Wrap
-            color: tip.theme ? tip.theme.titleColor : "#333333"
-        }
-        background: Rectangle {
-            color: tip.theme ? tip.theme.tooltipColor : "#F5F5F5"
-            border.color: tip.theme ? tip.theme.edgeColor : "#CCCCCC"
-            radius: 4
+            color: tip.textColor
         }
     }
 
@@ -1314,14 +1307,14 @@ Rectangle {
         }
     }
 
-    // A card's icon: a small terminal window in `profile`'s colours, its body
-    // in the background colour, its outline in the frame's (made to stand
+    // A card's icon: a small terminal window in `profile`'s colors, its body
+    // in the background color, its outline in the frame's (made to stand
     // apart from the card, theme.iconFrame) or, for a profile with no frame,
-    // in the body's own, and on it, in the text colour, `glyph`
+    // in the body's own, and on it, in the text color, `glyph`
     // (sidebar.promptGlyph, splitGlyph): a prompt, or the dividers of a split
     // tab. On a pane's card `region` (paneRegion) is that pane's part of its
-    // tab, tinted. A soft shadow in the outline's colour lifts it off the
-    // card, even where its body is the card's own colour.
+    // tab, tinted. A soft shadow in the outline's color lifts it off the
+    // card, even where its body is the card's own color.
     //
     // In the proportions of the system's terminal window symbol (measured at
     // 100 pt, medium weight: a body 117 by 90, its lines 9.5 thick, its
@@ -1345,9 +1338,9 @@ Rectangle {
 
         readonly property color fill: profile ? profile.backgroundColor : "black"
         readonly property color ink: profile ? profile.fontColor : "white"
-        // The outline's colour: the frame's as it is drawn, made to stand
+        // The outline's color: the frame's as it is drawn, made to stand
         // apart from the card; with no frame, the body's own, as it is, so
-        // that a dark body is not ringed in a light line (the frame colour
+        // that a dark body is not ringed in a light line (the frame color
         // remote clients get in the session's META,
         // PreprocessedTerminal.metaFrameColor, is the body's then too).
         readonly property bool framed: !!profile && profile.frameSize > 0
@@ -1358,7 +1351,7 @@ Rectangle {
         implicitHeight: Math.round(size * 90 / 117)
         Accessible.ignored: true
 
-        // A browser's: the system's globe, in the card's title colour, as
+        // A browser's: the system's globe, in the card's title color, as
         // high as the window drawn for a terminal and centred where it is. A
         // simulator pane's: a handheld device, drawn the same way; a file
         // pane's, a page of text.
@@ -1371,9 +1364,9 @@ Rectangle {
             anchors.centerIn: parent
             width: icon.height
             height: icon.height
-            readonly property color _colour: icon.theme ? icon.theme.titleColor : "white"
+            readonly property color _color: icon.theme ? icon.theme.titleColor : "white"
             source: visible ? "image://sfsymbol/" + (icon._device ? "ipodtouch" : icon._file ? "doc.text" : "globe") + "?size="
-                              + Math.round(icon.height) + "&mono=1&color=" + String(_colour).substring(1) : ""
+                              + Math.round(icon.height) + "&mono=1&color=" + String(_color).substring(1) : ""
             sourceSize: Qt.size(2 * Math.round(icon.height), 2 * Math.round(icon.height))
             fillMode: Image.PreserveAspectFit
         }
@@ -1416,7 +1409,7 @@ Rectangle {
                 color: icon.fill
             }
 
-            // The pane's part, in the text colour at 40 %; at the body's edge the
+            // The pane's part, in the text color at 40 %; at the body's edge the
             // outline covers it, as far as the body's own round corners.
             Rectangle {
                 visible: !!icon.region
@@ -1486,7 +1479,7 @@ Rectangle {
         }
     }
 
-    // A tab's card, or a pane's, in `theme`'s colours: the icon, the badge,
+    // A tab's card, or a pane's, in `theme`'s colors: the icon, the badge,
     // the title and the AI tool's marker, the note, the place, and for a
     // split tab how many panes it has. It reports the left button as a
     // MouseArea does, and the right button on its own: a second right click
@@ -1623,13 +1616,13 @@ Rectangle {
         readonly property bool _iconShown: appSettings.sidebarShowSessionIcons
         // A split tab's card with its panes' cards listed in it (the row's
         // groupFill and groupEdge): the row draws its fill under them all
-        // and its edge round them all, in the colours this card has, so the
+        // and its edge round them all, in the colors this card has, so the
         // card draws no edge of its own and lifts with them, not by itself.
         // Selected, the edge alone marks it: the selected fill is left to
         // the focused pane's card, in it.
         property bool grouped: false
         readonly property int edgeWidth: selected && theme ? theme.selectedEdgeWidth : 1
-        readonly property color edgeColour: !theme ? "transparent"
+        readonly property color edgeColor: !theme ? "transparent"
             : grouped ? (selected ? theme.groupSelectedEdgeColor : theme.groupEdgeColor)
             : selected ? theme.selectedEdgeColor : theme.edgeColor
 
@@ -1767,33 +1760,33 @@ Rectangle {
                                  : body.implicitHeight + 2 * _padding
         clip: _fullness > 0 && _fullness < 1
         radius: 8
-        // Its colour away from the pointer. In a split tab's card (pane,
+        // Its color away from the pointer. In a split tab's card (pane,
         // Card.grouped), a step apart from it and from each other
         // (CardTheme.paneColor).
-        readonly property color _restColour: !theme ? "transparent"
+        readonly property color _restColor: !theme ? "transparent"
             : grouped ? (selected ? theme.groupSelectedColor : theme.groupColor)
             : selected ? theme.selectedColor
             : pane ? theme.paneColor : theme.cardColor
         color: {
             if (!theme) return "transparent"
-            var base = !_hovered ? _restColour
+            var base = !_hovered ? _restColor
                      : grouped ? (selected ? theme.groupSelectedHoverColor : theme.groupHoverColor)
                      : selected ? theme.selectedColor
                      : pane ? theme.paneHoverColor : theme.hoverColor
             return cardMouse.pressed && !cardMouse.dragged ? Utils.mix(base, theme.fg, theme.pressStrength) : base
         }
         // Its text, `c`: dimmed on a card neither selected nor under the
-        // pointer (CardTheme.dimmed), on its colour away from the pointer.
+        // pointer (CardTheme.dimmed), on its color away from the pointer.
         // The tab shown's card is selected, grouped too; of a split tab's
         // panes, the focused one's on the tab shown.
         readonly property bool _dimmed: !selected && !_hovered
-        function _ink(c) { return _dimmed && theme ? theme.dimmed(c, _restColour) : c }
+        function _ink(c) { return _dimmed && theme ? theme.dimmed(c, _restColor) : c }
         border.width: grouped ? 0 : edgeWidth
         // Lifted while it can be moved: once held still (moveHold), so a
         // drag from its text will move it, and while it moves.
         scale: _grabbed && !grouped ? 1.03 : 1
         Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
-        border.color: edgeColour
+        border.color: edgeColor
         Behavior on color { ColorAnimation { duration: 80 } }
 
         HoverHandler { id: cardHover }
@@ -1893,7 +1886,7 @@ Rectangle {
         }
 
         // Under the selected line's text: a copy of it in plain text, laid
-        // out as it is, its lines as far apart, drawn in no colour but the
+        // out as it is, its lines as far apart, drawn in no color but the
         // selection's; for a line cut short, a box under all it shows.
         Item {
             id: selLayer
@@ -1901,7 +1894,7 @@ Rectangle {
             anchors.fill: parent
             z: -1
             visible: !!card._selField
-            readonly property color colour: card.theme && card._selField
+            readonly property color fill: card.theme && card._selField
                 ? card.theme.selectionColor(card.palette.highlight, card._selField.color) : "transparent"
 
             TextEdit {
@@ -1924,7 +1917,7 @@ Rectangle {
                         : TextEdit.NoWrap
                 color: "transparent"
                 selectedTextColor: "transparent"
-                selectionColor: selLayer.colour
+                selectionColor: selLayer.fill
                 transform: Scale {
                     yScale: card._selField && card._selField.lineHeightMode === Text.ProportionalHeight
                             ? card._selField.lineHeight : 1
@@ -1934,7 +1927,7 @@ Rectangle {
                 visible: card._selWhole
                 width: card._selField ? Math.min(parent.width, card._selField.contentWidth) : 0
                 height: card._selField ? Math.min(parent.height, card._selField.contentHeight) : 0
-                color: selLayer.colour
+                color: selLayer.fill
             }
         }
 
@@ -1963,7 +1956,7 @@ Rectangle {
                     size: card.iconSize
                     glyph: card.iconGlyph
                     region: card.iconRegion
-                    opacity: card._dimmed && card.theme ? card.theme.dimAmount(card.theme.titleColor, card._restColour) : 1
+                    opacity: card._dimmed && card.theme ? card.theme.dimAmount(card.theme.titleColor, card._restColor) : 1
                     Layout.preferredWidth: implicitWidth
                     Layout.preferredHeight: implicitHeight
                     Layout.alignment: Qt.AlignVCenter
@@ -2048,7 +2041,6 @@ Rectangle {
                     HandoverToolTip {
                         visible: handoverHover.hovered && !sidebar._moveRow
                         text: sidebar.tabs.handoverTooltip(card.handedOver)
-                        theme: card.theme
                     }
                 }
 
@@ -2086,10 +2078,10 @@ Rectangle {
                         // Brighter under the pointer, as the title; on a
                         // dimmed card dimmed with its text, as the chevron
                         // is (card._ink), now that it shows there too.
-                        readonly property color _colour: !card.theme ? "white"
+                        readonly property color _color: !card.theme ? "white"
                             : noteHover.hovered ? card.theme.titleColor : card._ink(card.theme.summaryColor)
                         source: visible ? "image://sfsymbol/note.text?size=12&mono=1&color="
-                                          + String(_colour).substring(1) : ""
+                                          + String(_color).substring(1) : ""
                         sourceSize: Qt.size(24, 24)
                         fillMode: Image.PreserveAspectFit
                     }
@@ -2114,7 +2106,6 @@ Rectangle {
                         visible: noteHover.hovered && !noteMouse.pressed
                         delay: 700
                         text: card.noteActionText
-                        dark: card.theme ? card.theme.isDark : false
                     }
                 }
 
@@ -2171,7 +2162,7 @@ Rectangle {
                 textFormat: Text.StyledText
                 // Only the link under the pointer underlined, with Cmd held:
                 // StyledText underlines every link, so the others are only
-                // coloured.
+                // colored.
                 text: sidebar.noteMarkup(card.note, card._noteLinks,
                                          sidebar.commandHeld ? card._hoveredNoteLink : -1, linkColor)
                 wrapMode: Text.Wrap
@@ -2246,7 +2237,7 @@ Rectangle {
                     : Math.min(branchText.implicitWidth,
                                Math.floor(Math.max(_room - placeOneLine.implicitWidth, _room * 0.4)))
 
-                // In the place's colour, as high as its capitals, centred on
+                // In the place's color, as high as its capitals, centred on
                 // the first line.
                 GitHostIcon {
                     id: branchIcon
@@ -2385,7 +2376,7 @@ Rectangle {
         }
     }
 
-    // The top bar, in full screen only: in the tab strip's colour, with the
+    // The top bar, in full screen only: in the tab strip's color, with the
     // title bar's buttons in the title bar's style, the title bar being gone.
     Rectangle {
         id: topBar
@@ -2557,7 +2548,6 @@ Rectangle {
                         visible: closeMouse.containsMouse && !closeMouse.pressed
                         delay: 700
                         text: qsTr("Close the Dashboard")
-                        dark: allWork.dark
                     }
                     Accessible.role: Accessible.Button
                     Accessible.name: qsTr("Close Dashboard")
@@ -2605,7 +2595,7 @@ Rectangle {
             // What the cards' icons show: a prompt, or how the tab is divided.
             readonly property var glyph: split ? sidebar.splitGlyph(places) : sidebar.promptGlyph
             readonly property bool expanded: split && sidebar.isExpanded(tabUuid)
-            // The pane the tab's colours are from: its focused one, whose
+            // The pane the tab's colors are from: its focused one, whose
             // profile the tab follows (SplitPane._syncPaneToWindow); with a
             // daemon that keeps no tab notes, its note too (_readNote).
             readonly property Item tabLeaf: {
@@ -2813,7 +2803,7 @@ Rectangle {
             }
 
             // The tab's card while its panes' cards are listed in it
-            // (Card.grouped): its fill under them all, in its colour as it is
+            // (Card.grouped): its fill under them all, in its color as it is
             // drawn, and over them, its edge round them all (groupEdge). From
             // its top to the bottom of the panes' cards, as far as they have
             // grown in, so that it folds back to the tab's card alone.
@@ -3007,7 +2997,7 @@ Rectangle {
                 radius: tabCard.radius
                 color: "transparent"
                 border.width: tabCard.edgeWidth
-                border.color: tabCard.edgeColour
+                border.color: tabCard.edgeColor
             }
         }
     }
