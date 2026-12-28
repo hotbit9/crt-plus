@@ -52,6 +52,7 @@ visit 120 cocoa
 send 90 cocoa
 command 90 cocoa
 panellinks 60 cocoa
+gitlinks 60 cocoa
 hover 60 cocoa
 details 90 cocoa
 gone 60 cocoa

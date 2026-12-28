@@ -118,7 +118,7 @@ div.use span:empty,div.use small:empty{display:none}
 .n.sim::before{content:"";position:absolute;top:7px;left:50%;width:28px;height:7px;margin-left:-14px;border-radius:4px;background:#000;border:1px solid #2a2e38}
 .n.sim .screen{margin:6px auto 0;width:44px;height:58px;border-radius:7px;background:linear-gradient(160deg,#173d2c,#10213b);display:grid;place-items:center;font-size:9px;color:#b8d7c6;overflow:hidden;padding:2px}
 .n.sim .t{text-align:center}.n.sim .m{text-align:center}
-.n.you{border:1px solid #4aa8ff;border-radius:22px;background:#0d1522;padding:8px 16px;font-weight:600;color:#cfe4ff;--c:var(--in)}
+.n.you{border:1px solid #4aa8ff;border-radius:22px;background:#0d1522;padding:8px 16px;font-weight:600;text-align:center;color:#cfe4ff;--c:var(--in)}
 /* A card in its pane's profile's colors (dashboard.js paint): its
    background, its text, the dim text and the edge mixed from the two, its
    status (--c) readable on it. Plain, without the tint of its status under
@@ -160,6 +160,8 @@ div.use span:empty,div.use small:empty{display:none}
 .tok{margin:0 18px;display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
 .tok div{background:#0a0e0b;border:1px solid #1a221d;border-radius:8px;padding:6px 8px}
 .tok b{display:block;font-size:14px;font-variant-numeric:tabular-nums}.tok span{color:var(--dim);font-size:10.5px}
+.limits{margin:0 18px;display:grid;gap:8px;font-size:12px;font-variant-numeric:tabular-nums}.limits .lim{gap:8px}.limits .lim i{flex:1;height:8px;border-radius:4px}
+.limits .lim>span:first-child{width:52px;text-transform:capitalize}.limits .lim>span:last-child{width:36px;text-align:right}.limits .resets{margin:2px 0 0 60px;color:var(--dim);font-size:11px}
 .left{margin:6px 18px 0;color:var(--text);font-size:12px}.left.low{color:rgb(var(--wait))}
 .ctx{margin:6px 18px 0;height:5px;border-radius:3px;background:#1a221d;overflow:hidden}.ctx i{display:block;height:100%;background:rgb(var(--work))}
 .files{list-style:none;margin:0;padding:0 18px;font-size:12px}
@@ -190,6 +192,7 @@ div.use span:empty,div.use small:empty{display:none}
 .toast{position:fixed;left:50%;bottom:60px;transform:translateX(-50%);background:#1f3a2a;color:#d6f5e1;padding:8px 14px;border-radius:8px;z-index:60;pointer-events:none}
 .qbtn svg{display:block;width:14px;height:14px;margin:auto;fill:none;stroke:currentColor;stroke-width:1.2;stroke-linecap:round;stroke-linejoin:round}
 .drawer dt{color:var(--dim)}.drawer dd{margin:0;overflow-wrap:anywhere}
+.drawer dd .to{text-align:left;color:#8fc7ff;cursor:pointer;overflow-wrap:anywhere}.drawer dd .to:hover,.drawer dd .to:focus-visible{text-decoration:underline}
 .drawer dd .dirty{display:block;color:#e8c46a;font-size:11px}
 .drawer h4{margin:14px 18px 6px;font-size:11px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em}
 .flow{margin:0 18px;height:46px;border-radius:8px;background:#0a0e0b;border:1px solid #1a221d;flex:none}

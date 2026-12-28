@@ -85,9 +85,10 @@ QString hostOfUrl(const QString &url);
 /// (branch.<name>.remote), else "origin", else the first remote with a url.
 /// Rewritten as git rewrites it, by the longest url.<base>.insteadOf prefix
 /// it starts with, in `config` or in `userConfig` (the person's own git
-/// config files, which usually hold those). Empty when it has no remote.
+/// config files, which usually hold those). Empty when it has no remote. With
+/// `remote`, that one's, empty when it has none of that name.
 QString remoteUrlFromConfig(const QByteArray &config, const QString &branch,
-                            const QByteArray &userConfig = {});
+                            const QByteArray &userConfig = {}, const QString &remote = {});
 
 /// Where a repository whose `config` file holds `config` is hosted, while on
 /// `branch`: hostOfUrl of remoteUrlFromConfig, "git" when it has no remote.
@@ -126,6 +127,9 @@ public:
     /// shown (GitBranch::remoteUrlFromConfig, GitBranch::shownUrl), kept as
     /// hostOf() is; empty in no repository or with no remote.
     QString urlOf(const QString &folder);
+    /// The same of its remote named `remote`, read each time; empty when it
+    /// has none of that name.
+    QString urlOf(const QString &folder, const QString &remote);
 
 private:
     struct Entry {

@@ -2,9 +2,10 @@
 // https://crtplus.fromhelloworld.com
 // https://github.com/hotbit9
 //
-// What the AI tools at work are using outside their panes: the web, the files
-// of this Mac they search, read or write, a device, for the Dashboard's cards of
-// it; and what the shells they left running do, for Chat View.
+// What the AI tools at work are using outside their panes: the web, a git
+// server, the files of this Mac they search, read or write, a device, for the
+// Dashboard's cards of it; and what the shells they left running do, for Chat
+// View.
 
 #ifndef AIUSES_H
 #define AIUSES_H
@@ -35,20 +36,29 @@ public:
     /// again as it ends or is stopped.
     Q_INVOKABLE void readShells(int requestId, const QString &session);
 
+    /// The pull request `session`, Claude Code's session id, opened last,
+    /// given by pullRequestRead() with `requestId`: read on the same thread,
+    /// from where the last read of its transcript ended.
+    Q_INVOKABLE void readPullRequest(int requestId, const QString &session);
+
 signals:
+    /// `url` its page, and `branch` the one it was opened from; both "" for none.
+    void pullRequestRead(int requestId, const QString &url, const QString &branch);
     /// In the order they started, each the description the tool gave it, or
     /// the first line of its command that does something: not one that goes to
     /// a folder or sets variables.
     void shellsRead(int requestId, const QStringList &shells);
     /// By session id, [{ kind, name, act, detail, folder, path, endedAt }], in
-    /// the order they started: `kind` "web", "files" or "device", "" for an action that uses
-    /// none of them; `name` a device's name, "" when the action does not tell
+    /// the order they started: `kind` "web", "git", "files" or "device", "" for
+    /// an action that uses none of them; `name` a device's name, or a git
+    /// server's ("GitHub", or its address), "" when the action does not tell
     /// which; `act` "read" or "write" for a file read or written, "" for
-    /// anything else; `detail` that file's name, what is searched for or in, or
-    /// the site; `folder` the path of the folder that file is in, "" for
-    /// anything else; `path` that file's own, from the root, "" where that is
-    /// not known; `endedAt` in ms, 0 while it goes on. Those that ended a minute
-    /// ago or more are left out.
+    /// anything else; `detail` that file's name, what is searched for or in,
+    /// the site, or what is done at the git server and the repository; `folder`
+    /// the path of the folder that file is in, "" for anything else; `path`
+    /// that file's own, from the root, "" where that is not known; `endedAt` in
+    /// ms, 0 while it goes on. Those that ended a minute ago or more are left
+    /// out.
     void usesRead(int requestId, const QVariantMap &uses);
 
 private:
@@ -69,7 +79,19 @@ private:
         QList<Use> uses;
     };
 
+    // The pull request of the session last asked for.
+    struct PullRequest {
+        QString session;
+        QString path;
+        qint64 at = 0;
+        QStringList calls;   // that open one, their results not read yet
+        QString url;
+        QString branch;
+        QString lastBranch;  // the one the last line read that tells it is on
+    };
+
     static void follow(Followed &followed);
+    static void follow(PullRequest &pull);
     static QStringList shellsOf(const QString &session);
     static void record(const QByteArray &line, QList<Use> &uses);
     // `cwd`: the folder the tool is in.
@@ -77,10 +99,15 @@ private:
     // The file at `path` is what `use` uses, by `name`.
     static void useFile(const QString &path, const QString &name, Use &use);
     static void useOfCommand(const QString &command, const QString &cwd, Use &use);
+    // The git server at `url` is what `use` uses, for `action`; false for a
+    // url on this Mac.
+    static bool useGit(const QString &url, const QString &action, Use &use);
+    static bool useOfGit(const QString &command, QString cwd, Use &use);
     static void useOfFiles(const QString &command, bool searches, QString cwd, Use &use);
 
     QThreadPool m_reader;
     QHash<QString, Followed> m_followed;  // m_reader's one thread only
+    PullRequest m_pull;                   // so too
 };
 
 #endif // AIUSES_H

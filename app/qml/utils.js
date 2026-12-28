@@ -453,6 +453,18 @@ function gitRepoName(url) {
     return gitRemote(url).path.split("/").filter(function(p) { return p !== ""; }).slice(-2).join("/");
 }
 
+/* The web page of a branch, from its repository's `remote` url: on GitHub and
+ * Bitbucket (`host`, as fileIO.gitHost has it) only, whose pages are known;
+ * "" elsewhere.
+ */
+function gitBranchPage(remote, host, branch) {
+    if (!remote || !branch || (host !== "github" && host !== "bitbucket")) return "";
+    var m = /^(?:ssh:\/\/)?(?:[^@\/]+@)?([^:\/]+)[:\/](.+?)(?:\.git)?\/?$/.exec(remote.replace(/^https?:\/\//, ""));
+    if (!m) return "";
+    var base = "https://" + m[1].replace(/:\d+$/, "") + "/" + m[2];
+    return base + (host === "github" ? "/tree/" : "/src/") + encodeURI(branch);
+}
+
 /* `url` as a browser's address field shows it: without "https://", "www."
  * and a lone trailing "/", "example.com" for "https://www.example.com/".
  */

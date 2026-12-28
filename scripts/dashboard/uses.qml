@@ -2,8 +2,8 @@
 // https://crtplus.fromhelloworld.com
 // https://github.com/hotbit9
 //
-// What an AI tool uses that no pane shows (AiUses): the web, this Mac's files,
-// a device, read from its transcript as an action starts and ends, a command
+// What an AI tool uses that no pane shows (AiUses): the web, a git server,
+// this Mac's files, a device, read from its transcript as an action starts and ends, a command
 // that only names a program being none. Then its cards in the Dashboard, each
 // beside the session's with dots both ways, in both views: over no other
 // card, nothing moving as they come, one of a kind for all of it, and gone
@@ -142,6 +142,23 @@ DashboardDriver {
         function() {
             same(told(), "device:iPhone Test: device:iPhone or iPad: device:Android: device:iPhone Test: device:iPad Pro: web::example.com device::",
                  "devices by their names, a build for any device or this Mac none, a site, not this Mac's own")
+            // A repository made by hand: no git runs, and no server is asked.
+            probe.run("mkdir -p ~/work/repo/.git ~/work/here/.git; for r in repo here; do echo 'ref: refs/heads/main' > ~/work/$r/.git/HEAD; done; "
+                      + "printf '[remote \"origin\"]\n\turl = https://me:secret@github.com/owner/name.git\n[remote \"own\"]\n\turl = ssh://git@git.example.com:2222/srv/git/site.git\n' > ~/work/repo/.git/config; "
+                      + "printf '[remote \"origin\"]\n\turl = /srv/other\n' > ~/work/here/.git/config")
+            file++
+            write(readId, [bash("cd repo && git add -A && git commit -m 'git push' && git push origin main"), bash("A=\"$(b c)\" git -C ~/work/repo push own main"),
+                           bash("git -C repo pull --rebase | tail -3"), bash("git clone --depth 1 git@bitbucket.org:a/b.git /tmp/b"), bash("git fetch https://u:p@gitlab.com/g/s/p.git"),
+                           bash("cd $X && git fetch"), bash("git -C here push"), bash("git clone /srv/a /tmp/a"), bash("git -C repo status; git -C repo log origin/main"), bash("echo git push"),
+                           bash("gh pr view 12 --json title"), bash("gh api repos/a/b"), bash("gh --version"), bash("curl -sL https://github.com/a/b/raw/x?token=1"),
+                           start("WebFetch", { url: "https://github.com/a/b/issues/3" })])
+            read()
+            until(function() { return got !== null }, "git servers read")
+        },
+        function() {
+            same(told(), "git:GitHub:push owner/name git:git.example.com:push git/site git:GitHub:pull owner/name git:Bitbucket:clone a/b git:GitLab:fetch s/p git::fetch"
+                         + " git:GitHub:pr view git:GitHub:api git:GitHub:a/b git:GitHub:a/b",
+                 "git servers by the remote asked, no user or password told, one unknown without a name; none for a remote on this Mac or a command that asks none")
         },
         // ---- the shells left running
         function() { readShells(); until(function() { return shells !== null }, "read with no transcript") },
@@ -205,17 +222,17 @@ DashboardDriver {
             places = cards()
             same(JSON.parse(places).length >= 2, true, "both sessions' cards read")
             calls = 100
-            write(aiId, [start("WebSearch", { query: "nostromo crew" }), bash("grep -rn foo ."), bash("adb devices")])
+            write(aiId, [start("WebSearch", { query: "nostromo crew" }), bash("grep -rn foo ."), bash("adb devices"), bash("git push git@github.com:owner/name.git main")])
             until(function() { return used() !== "" }, "used")
         },
         function() { pause(1500) },
         function() {
-            same(used(), "Android|Files|Webnostromo crew", "a card of each")
+            same(used(), "Android|Files|GitHubpush owner/name|Webnostromo crew", "a card of each")
             same(cloud(), "Claude", "its service's still there")
             same(cards(), places, "no other card moved")
             same(over(), "0", "and none is over another")
             same(crossed(), "0", "nor on another's path")
-            same(inPage("return String(document.querySelectorAll('path.wire.use').length)"), "4", "a path to each, its service's too")
+            same(inPage("return String(document.querySelectorAll('path.wire.use').length)"), "5", "a path to each, its service's too")
             check(Number(inPage("return String(new Set([...document.querySelectorAll('#wires circle')].map(c => c.getAttribute('fill'))).size)")) === 2, "dots both ways")
             check(inPage("return document.querySelector('div.use.web').getAttribute('aria-label')").indexOf(" uses Web: nostromo crew") > 0, "said by VoiceOver")
             picture("all")
@@ -223,22 +240,24 @@ DashboardDriver {
             until(function() { return used().indexOf("Webexample.com") >= 0 }, "the web's next")
         },
         function() {
-            same(used(), "Android|Files|Webexample.com", "the same card, for all of a kind")
+            same(used(), "Android|Files|GitHubpush owner/name|Webexample.com", "the same card, for all of a kind")
             tabsOf(a).showDashboardView(tabsOf(a).tabsModel.get(0).tabUuid)
             pause(1200)
         },
         function() {
-            same(used(), "Android|Files|Webexample.com", "in the tab's view too")
+            same(used(), "Android|Files|GitHubpush owner/name|Webexample.com", "in the tab's view too")
+            same(inPage("const y = document.querySelector('.n.you'), r = document.createRange(); r.selectNodeContents(y); const t = r.getBoundingClientRect(), b = y.getBoundingClientRect();"
+                        + "return String(Math.abs(t.left + t.right - b.left - b.right) < 3 && Math.abs(t.top + t.bottom - b.top - b.bottom) < 4)"), "true", "You in the middle of its card")
             same(over(), "0", "none over another")
             same(crossed(), "0", "nor on another's path")
             picture("tab")
             ended = Date.now()
-            write(aiId, [end(102), end(103), end(104)])
+            write(aiId, [end(102), end(103), end(104), end(105)])
             pause(3000)
         },
         function() { same(cloud(), "Claude", "its actions ended, it asks its service again") },
         function() {
-            same(used(), "Android|Files|Webexample.com", "still there 3 s after")
+            same(used(), "Android|Files|GitHubpush owner/name|Webexample.com", "still there 3 s after")
             until(function() { return used() === "" }, "gone")
         },
         function() {

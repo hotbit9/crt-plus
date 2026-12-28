@@ -254,15 +254,8 @@ Rectangle {
         else Qt.openUrlExternally(href)
     }
 
-    /// The web page of a branch, from its repository's remote url: on
-    /// GitHub and Bitbucket only, whose pages are known; empty elsewhere.
-    function branchPageUrl(remote, host, branch) {
-        if (!remote || !branch || (host !== "github" && host !== "bitbucket")) return ""
-        var m = /^(?:ssh:\/\/)?(?:[^@\/]+@)?([^:\/]+)[:\/](.+?)(?:\.git)?\/?$/.exec(remote.replace(/^https?:\/\//, ""))
-        if (!m) return ""
-        var base = "https://" + m[1].replace(/:\d+$/, "") + "/" + m[2]
-        return base + (host === "github" ? "/tree/" : "/src/") + encodeURI(branch)
-    }
+    /// The web page of a branch (Utils.gitBranchPage).
+    function branchPageUrl(remote, host, branch) { return Utils.gitBranchPage(remote, host, branch) }
 
     // A full stop or comma after an address is the sentence's. A closing
     // bracket is the address's only when the address opened one.

@@ -2084,6 +2084,7 @@ mark { border-radius: 3px; background: #5c4712; color: inherit; }
       <tr><td>Marked <b>Orchestrator</b></td><td>The tab's Orchestrator, above the other cards</td></tr>
       <tr><td>Dashed, with <b>in</b> and a tab's name</td><td>A pane of another tab. Click it to go to that tab's view</td></tr>
       <tr><td>A small blue <b>Web</b>, <b>Files</b> or <b>Device</b> label</td><td>Something Claude Code uses right now that no pane shows. While it reads or writes a file, the label says so, with the file's name and its folder below: double-click it to show the file in Finder. It goes away by itself</td></tr>
+      <tr><td>A small blue <b>GitHub</b>, <b>GitLab</b>, <b>Bitbucket</b> or git server's name</td><td>Claude Code is asking that server for something, such as <b>push</b> or <b>pr create</b>, with the repository where it is known. It goes away by itself</td></tr>
       <tr><td>A small blue <b>Background</b> label</td><td>What the AI tool left running, such as <b>1 shell</b>. It stays until that ends, also while the tool itself is quiet</td></tr>
       <tr><td>A small blue cloud, such as <b>Claude</b> or <b>OpenAI</b></td><td>The AI tool is working with its online service. With Claude Code it goes away while only a command runs on your Mac, such as a long build</td></tr>
       <tr><td><b>You</b></td><td>You, at the top of a tab that you opened</td></tr>
@@ -2127,13 +2128,13 @@ mark { border-radius: 3px; background: #5c4712; color: inherit; }
     <figure data-film="dashboard" data-at="79" aria-label="Animation: a click on the Dashboard button in a CRT Plus title bar shows the window's two tabs as groups of cards joined by lines, with dots moving along them: Claude Code with a shell and a web page, Codex with a simulator. Claude Code's card is marked Orchestrator. Codex's card turns amber, Needs you. Pointed at, it lights up and shows a round button, and the button a menu, Open Terminal and Open Command. Open Terminal opens a small window with its Chat View over the map, and a click on an answer there, Dark blue, sets it working again. The iPhone's button opens the phone in a window beside it, where the app's header turns blue. Each card with an open window has a violet outline and a glowing button. The red dots close the windows. A click on Claude Code's card opens its details: last prompt, what it does now, and tokens"></figure>
     <p>Click a card. A panel at the right shows, as far as it is known:</p>
     <ul>
-      <li><b>State</b>, <b>Role</b>, <b>Program</b>, <b>Task</b>, <b>Address</b>, <b>File</b>, <b>Folder</b> and <b>App</b>, whichever apply.</li>
+      <li><b>State</b>, <b>Role</b>, <b>Program</b>, <b>Task</b>, <b>Address</b>, <b>File</b>, <b>Folder</b> and <b>App</b>, whichever apply. Click the folder to open it in Finder.</li>
       <li><b>Opened by</b>, and <b>Uses</b>: the panes it holds.</li>
-      <li><b>Git:</b> the branch of its folder, <b>changes not committed</b> while there are some, and the remote.</li>
+      <li><b>Git:</b> the branch of its folder, <b>changes not committed</b> while there are some, the pull request Claude Code opened for it, and the remote. With a repository on GitHub or Bitbucket, click the branch to open its page in the browser pane of its tab, made when there is none; a pull request on GitHub opens so too. <kbd>⌘</kbd>-click opens it in your browser.</li>
       <li><b>Last prompt</b> and who gave it, <b>Now</b>, and <b>Last answer</b>.</li>
       <li><b>Tokens</b> read and written, and how much of the context is used.</li>
       <li><b>Left until auto-compact:</b> how much room Claude Code has before it compacts the conversation by itself. When you have not set its <b>autoCompactWindow</b>, it shows only once Claude Code itself says it, near the end.</li>
-      <li><b>Plan usage:</b> how much of the session's and the week's limits Codex or Claude Code has used, as of its last answer. For Claude Code, <a href="#dashboard-plans">turn it on first</a>.</li>
+      <li><b>Plan usage:</b> a bar for the session's and the week's limits of Codex or Claude Code, filled as far as they were used at its last answer, with the day and time each resets. For Claude Code, <a href="#dashboard-plans">turn it on first</a>.</li>
       <li><b>Files it touches</b>, each read or edited.</li>
       <li><b>In and out, last minute:</b> green bars for what came out, blue bars for what went in.</li>
       <li><b>Recent:</b> what happened since the Dashboard opened, newest first.</li>

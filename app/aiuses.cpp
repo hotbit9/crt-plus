@@ -4,6 +4,7 @@
 
 #include "aiuses.h"
 #include "aisessionlookup.h"
+#include "gitbranch.h"
 
 #include <QDateTime>
 #include <QDir>
@@ -23,7 +24,8 @@ constexpr qint64 kTailBytes = 1024 * 1024;
 // How long an action that ended is told, and a transcript nobody asks for kept.
 constexpr qint64 kKeptMs = 60 * 1000;
 constexpr qsizetype kDetailMax = 80;
-// How far back a transcript is searched for the shells left running.
+// How far back a transcript is searched for the shells left running, and for a
+// pull request.
 constexpr qint64 kShellTailBytes = 32 * 1024 * 1024;
 
 QString shortened(const QString &text)
@@ -56,6 +58,12 @@ bool isLocalSite(const QString &site)
 {
     return site.isEmpty() || site == QLatin1String("localhost") || site.startsWith(QLatin1String("127."))
            || site == QLatin1String("::1") || site == QLatin1String("0.0.0.0");
+}
+
+// Whether `site`'s pages are of repositories, by their owner and name.
+bool isGitSite(const QString &site)
+{
+    return site == QLatin1String("github.com") || site == QLatin1String("gitlab.com") || site == QLatin1String("bitbucket.org");
 }
 
 // The name Xcode gives the simulator with the id in `command`; "" for none.
@@ -193,6 +201,22 @@ QString pathFrom(const QString &cwd, const QString &path)
     return QDir::cleanPath(QDir(cwd).filePath(path));
 }
 
+// The program `command` runs, by its name, its arguments left in `command`:
+// after variables set for it and the programs that run another. "" for none.
+QString takeProgram(ShellCommand &command)
+{
+    static const QRegularExpression before(QStringLiteral("^(?:\\w+=.*|sudo|time|command|then|do|if)$"),
+                                           QRegularExpression::DotMatchesEverythingOption);
+    while (!command.words.isEmpty() && before.match(command.words.first()).hasMatch())
+        command.words.removeFirst();
+    return command.words.isEmpty() ? QString() : command.words.takeFirst().section(QLatin1Char('/'), -1);
+}
+
+bool isOption(const QString &word)
+{
+    return word.startsWith(QLatin1Char('-'));
+}
+
 // The folder `path` is in, the home folder as "~".
 QString folderOf(const QString &path)
 {
@@ -248,6 +272,77 @@ void AiUses::readShells(int requestId, const QString &session)
         QMetaObject::invokeMethod(this, [this, requestId, shells] { emit shellsRead(requestId, shells); },
                                   Qt::QueuedConnection);
     });
+}
+
+void AiUses::readPullRequest(int requestId, const QString &session)
+{
+    m_reader.start([this, requestId, session] {
+        if (m_pull.session != session || m_pull.path.isEmpty())
+            m_pull = PullRequest{session, AiSessionLookup::transcriptOf(QStringLiteral("claude"), session), 0, {}, {}, {}, {}};
+        follow(m_pull);
+        QMetaObject::invokeMethod(this, [this, requestId, url = m_pull.url, branch = m_pull.branch] { emit pullRequestRead(requestId, url, branch); },
+                                  Qt::QueuedConnection);
+    });
+}
+
+// Read the whole lines written since the last time for a pull request opened:
+// one Claude Code says is the session's ("pr-link"), or the page "gh pr create"
+// answers with.
+void AiUses::follow(PullRequest &pull)
+{
+    QFile file(pull.path);
+    if (pull.path.isEmpty() || !file.open(QIODevice::ReadOnly) || file.size() == pull.at)
+        return;
+    if (file.size() < pull.at)
+        pull.at = 0;
+    pull.at = qMax(pull.at, file.size() - kShellTailBytes);
+    if (!file.seek(pull.at))
+        return;
+    const QByteArray data = file.readAll();
+    static const QRegularExpression page(QStringLiteral("https://[\\w.-]+/[\\w.-]+/[\\w.-]+/pull/\\d+"));
+    // The branch told last before `end`.
+    const auto branchBefore = [&data, &pull](qsizetype end) {
+        static const QByteArray key("\"gitBranch\":\"");
+        const qsizetype at = end > 0 ? data.lastIndexOf(key, end - 1) : -1, start = at + key.size();
+        return at < 0 ? pull.lastBranch : QString::fromUtf8(data.mid(start, data.indexOf('"', start) - start));
+    };
+    qsizetype from = 0;
+    for (qsizetype end; (end = data.indexOf('\n', from)) >= 0; from = end + 1) {
+        const QByteArrayView line = QByteArrayView(data).sliced(from, end - from);
+        const bool said = line.contains("\"pr-link\""), opens = line.contains("gh pr create");
+        if (!said && !opens && (pull.calls.isEmpty() || !line.contains("\"tool_result\"")))
+            continue;
+        const QJsonObject r = QJsonDocument::fromJson(line.toByteArray()).object();
+        if (r.value(QStringLiteral("type")).toString() == QLatin1String("pr-link")) {
+            const QString url = page.match(r.value(QStringLiteral("prUrl")).toString()).captured();
+            if (url.isEmpty() || url == pull.url)
+                continue;
+            // It tells no branch: that of the line before it that does.
+            pull.url = url;
+            pull.branch = branchBefore(from);
+            continue;
+        }
+        for (const QJsonValue &value : r.value(QStringLiteral("message")).toObject().value(QStringLiteral("content")).toArray()) {
+            const QJsonObject block = value.toObject();
+            const QString type = block.value(QStringLiteral("type")).toString();
+            if (type == QLatin1String("tool_use")
+                && runs(unquoted(block.value(QStringLiteral("input")).toObject().value(QStringLiteral("command")).toString()), QStringLiteral("gh\\s+pr\\s+create"), false)) {
+                pull.calls << block.value(QStringLiteral("id")).toString();
+            } else if (type == QLatin1String("tool_result") && pull.calls.removeOne(block.value(QStringLiteral("tool_use_id")).toString())) {
+                // Its text, or the texts it is made of.
+                const QJsonValue content = block.value(QStringLiteral("content"));
+                QString text = content.toString();
+                for (const QJsonValue &part : content.toArray())
+                    text += part.toObject().value(QStringLiteral("text")).toString() + QLatin1Char('\n');
+                if (const QString url = page.match(text).captured(); !url.isEmpty()) {
+                    pull.url = url;
+                    pull.branch = r.value(QStringLiteral("gitBranch")).toString();
+                }
+            }
+        }
+    }
+    pull.lastBranch = branchBefore(from);
+    pull.at += from;
 }
 
 QStringList AiUses::shellsOf(const QString &session)
@@ -421,8 +516,15 @@ void AiUses::useOf(const QString &tool, const QVariantMap &input, const QString 
 {
     const auto given = [&input](const char *name) { return input.value(QLatin1String(name)).toString(); };
     if (tool == QLatin1String("WebSearch") || tool == QLatin1String("WebFetch")) {
+        if (isGitSite(siteOf(given("url"))) && useGit(given("url"), QString(), use))
+            return;
         use.kind = QStringLiteral("web");
         use.detail = tool == QLatin1String("WebSearch") ? shortened(given("query")) : siteOf(given("url"));
+        return;
+    }
+    if (tool.startsWith(QLatin1String("mcp__github__"))) {
+        use.kind = QStringLiteral("git");
+        use.name = QStringLiteral("GitHub");
         return;
     }
     if (tool.startsWith(QLatin1String("mcp__claude-in-chrome__"))) {
@@ -448,8 +550,96 @@ void AiUses::useOf(const QString &tool, const QVariantMap &input, const QString 
         useOfCommand(given("command"), cwd, use);
 }
 
-// What a shell command uses: a device before the web, the web before files, a
-// search in them before one written, and that before one read.
+bool AiUses::useGit(const QString &url, const QString &action, Use &use)
+{
+    // scheme://[user@]host[:port]/path, or as ssh has it, [user@]host:path.
+    static const QRegularExpression parts(QStringLiteral("^(?:[\\w+.-]+://(?:[^@/]*@)?([^/:?#]+)(?::\\d+)?(?:/|$)|(?:[^@/]*@)?([^:/]+):)([^?#]*)"));
+    const QRegularExpressionMatch match = parts.match(url);
+    if (!match.hasMatch())
+        return false;
+    const QString host = (match.captured(1) + match.captured(2)).toLower(), known = GitBranch::hostOfUrl(url);
+    const bool github = known == QLatin1String("github"), page = action.isEmpty();
+    use.kind = QStringLiteral("git");
+    use.name = github ? QStringLiteral("GitHub") : known == QLatin1String("bitbucket") ? QStringLiteral("Bitbucket")
+               : host.contains(QLatin1String("gitlab")) ? QStringLiteral("GitLab") : host;
+    // The owner and the name: a page's path starts with them, a repository's
+    // ends with them.
+    const QStringList path = match.captured(3).split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    QString repository = (page ? path.first(qMin<qsizetype>(2, path.size())) : path.last(qMin<qsizetype>(2, path.size()))).join(QLatin1Char('/'));
+    if (repository.endsWith(QLatin1String(".git")))
+        repository.chop(4);
+    use.detail = shortened(action + QLatin1Char(' ') + repository);
+    return true;
+}
+
+// The first command of `command` that asks a git server: git's own that do,
+// or GitHub's and GitLab's tools. The server is read from the repository's
+// settings; one that cannot be told goes without a name.
+bool AiUses::useOfGit(const QString &command, QString cwd, Use &use)
+{
+    static const QStringList asking{QStringLiteral("push"), QStringLiteral("pull"), QStringLiteral("fetch"),
+                                    QStringLiteral("clone"), QStringLiteral("ls-remote")};
+    static const QStringList local{QStringLiteral("alias"), QStringLiteral("completion"), QStringLiteral("config"), QStringLiteral("help"), QStringLiteral("version")};
+    static const QRegularExpression verb(QStringLiteral("^[a-z][a-z-]*$"));
+    const auto goTo = [](const QString &from, const QString &folder) {
+        return folder.startsWith(QLatin1String("~/")) ? QDir::homePath() + folder.mid(1) : pathFrom(from, folder);
+    };
+    for (ShellCommand each : commandsOf(command)) {
+        const QString program = takeProgram(each);
+        QStringList &words = each.words;
+        if (program == QLatin1String("cd")) {
+            words.removeIf(isOption);
+            if (!words.isEmpty())
+                cwd = goTo(cwd, words.first());
+        } else if (program == QLatin1String("gh") || program == QLatin1String("glab")) {
+            if (words.isEmpty() || !verb.match(words.first()).hasMatch() || local.contains(words.first()))
+                continue;
+            use.kind = QStringLiteral("git");
+            use.name = program == QLatin1String("gh") ? QStringLiteral("GitHub") : QStringLiteral("GitLab");
+            use.detail = words.size() > 1 && verb.match(words.at(1)).hasMatch() ? words.at(0) + QLatin1Char(' ') + words.at(1) : words.at(0);
+            return true;
+        } else if (program == QLatin1String("git")) {
+            QString folder = cwd;
+            while (!words.isEmpty() && isOption(words.first())) {
+                const QString option = words.takeFirst();
+                if ((option == QLatin1String("-C") || option == QLatin1String("-c")) && !words.isEmpty()) {
+                    const QString value = words.takeFirst();
+                    if (option == QLatin1String("-C"))
+                        folder = goTo(folder, value);
+                }
+            }
+            if (words.isEmpty() || !asking.contains(words.first()))
+                continue;
+            const QString action = words.takeFirst();
+            words.removeIf(isOption);
+            // An address given, else the remote named, else the one it follows.
+            const bool clones = action == QLatin1String("clone");
+            for (const QString &word : std::as_const(words)) {
+                if (useGit(word, action, use))
+                    return true;
+                if (!clones)
+                    break;
+            }
+            GitBranchCache repositories;
+            QString url = clones || words.isEmpty() ? QString() : repositories.urlOf(folder, words.first());
+            if (url.isEmpty() && !clones)
+                url = repositories.urlOf(folder);
+            if (clones || !url.isEmpty()) {
+                if (useGit(url, action, use))
+                    return true;
+                continue;   // on this Mac
+            }
+            use.kind = QStringLiteral("git");
+            use.detail = action;
+            return true;
+        }
+    }
+    return false;
+}
+
+// What a shell command uses: a device before a git server, that before the
+// web, the web before files, a search in them before one written, and that
+// before one read.
 void AiUses::useOfCommand(const QString &command, const QString &cwd, Use &use)
 {
     const QString bare = unquoted(command);
@@ -475,9 +665,13 @@ void AiUses::useOfCommand(const QString &command, const QString &cwd, Use &use)
         use.name = QStringLiteral("Android");
         return;
     }
+    if (useOfGit(command, cwd, use))
+        return;
     if (runs(bare, QStringLiteral("curl|wget"), true)) {
         static const QRegularExpression address(QStringLiteral("https?://[^\\s'\"]+"));
-        const QString site = siteOf(address.match(command).captured());
+        const QString url = address.match(command).captured(), site = siteOf(url);
+        if (isGitSite(site) && useGit(url, QString(), use))
+            return;
         if (!isLocalSite(site)) {
             use.kind = QStringLiteral("web");
             use.detail = site;
@@ -495,8 +689,6 @@ void AiUses::useOfCommand(const QString &command, const QString &cwd, Use &use)
 // file last.
 void AiUses::useOfFiles(const QString &command, bool searches, QString cwd, Use &use)
 {
-    static const QRegularExpression before(QStringLiteral("^(?:\\w+=.*|sudo|time|command|then|do|if)$"),
-                                           QRegularExpression::DotMatchesEverythingOption);
     static const QStringList searchers{QStringLiteral("grep"), QStringLiteral("egrep"), QStringLiteral("fgrep"), QStringLiteral("rg"), QStringLiteral("ag")};
     static const QStringList readers{QStringLiteral("cat"), QStringLiteral("head"), QStringLiteral("tail"), QStringLiteral("less"), QStringLiteral("nl")};
     static const QStringList scripted{QStringLiteral("sed"), QStringLiteral("awk")};   // what to do comes before the file
@@ -507,13 +699,9 @@ void AiUses::useOfFiles(const QString &command, bool searches, QString cwd, Use 
     };
     for (ShellCommand each : commandsOf(command)) {
         keep(written, each.output);
-        while (!each.words.isEmpty() && before.match(each.words.first()).hasMatch())
-            each.words.removeFirst();
-        if (each.words.isEmpty())
-            continue;
-        const QString program = each.words.takeFirst().section(QLatin1Char('/'), -1);
+        const QString program = takeProgram(each);
         const bool inPlace = program == QLatin1String("sed") && !each.words.filter(QRegularExpression(QStringLiteral("^-i"))).isEmpty();
-        each.words.removeIf([](const QString &word) { return word.startsWith(QLatin1Char('-')); });
+        each.words.removeIf(isOption);
         const bool second = each.words.size() > 1;
         if (program == QLatin1String("cd") && !each.words.isEmpty())
             cwd = pathFrom(cwd, each.words.first());

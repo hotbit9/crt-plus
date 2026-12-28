@@ -365,10 +365,8 @@ function drawPlans() {
   if (!box.hidden) for (const ai of ais) {
     const p = el("div", "plan"); p.append(el("b", null, ai.name), el("span", null, ai.sessions + (ai.sessions === 1 ? " session" : " sessions")));
     for (const l of liveLimits(ai.limits)) {
-      const used = Math.round(l.used), s = el("span", used >= 90 ? "lim low" : "lim"), bar = el("i"), full = el("u");
-      full.style.width = Math.min(100, used) + "%"; bar.append(full);
-      s.append(document.createTextNode(spanName(l)), bar, document.createTextNode(used + "%"));
-      s.title = used + "% of the " + spanName(l) + " used. The " + spanName(l) + " resets " + resetTime(l) + ".";
+      const s = limitBar(l);
+      s.title = Math.round(l.used) + "% of the " + spanName(l) + " used. The " + spanName(l) + " resets " + resetTime(l) + ".";
       p.append(s);
     }
     box.append(p);
@@ -1048,13 +1046,14 @@ function wireLinks(boxes = cardBoxes()) {
 function clearLinks() { for (const k of links) if (k.p) k.p.remove(); links = []; clearTimeout(linkTimer); linkTimer = 0; }
 
 // ---- what an AI tool uses that no pane shows ----
-// The web, files, a device, what it left running in the background, the
+// The web, a git server, files, a device, what it left running in the background, the
 // service it asks: a small card of each beside the session's, for as long as
 // the app tells it (Dashboard._readUses), dots running both ways between the
 // two meanwhile. In no layout: it takes the nearest free place around the
 // session's card, and nothing moves as it comes and goes.
 const USE_KINDS = {
   web: { name: "Web", icon: "M8 1.5a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13M1.5 8h13M8 1.5c-4.6 4-4.6 9 0 13M8 1.5c4.6 4 4.6 9 0 13" },
+  git: { name: "Git server", icon: "M4.5 5.5v5M4.5 2a1.75 1.75 0 1 0 0 3.5a1.75 1.75 0 1 0 0-3.5M4.5 10.5a1.75 1.75 0 1 0 0 3.5a1.75 1.75 0 1 0 0-3.5M11.5 3.5a1.75 1.75 0 1 0 0 3.5a1.75 1.75 0 1 0 0-3.5M11.5 7c0 2.5-3.5 2-7 3.5" },
   files: { name: "Files", icon: "M1.5 12.5v-9h4l1.5 2h6.5v2M9.8 8a2.4 2.4 0 1 0 0 4.8a2.4 2.4 0 1 0 0-4.8M11.6 12.2l2.6 2.6" },
   device: { name: "Device", icon: "M4.5 1.5h7a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1M7 12.5h2" },
   background: { name: "Background", icon: "M2.5 2.5h11a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1M4.5 6l2 2l-2 2M8.5 10.5h3" },
@@ -1245,10 +1244,13 @@ function onWindows(ids) {
 // What the button opens: the app's window on that pane, its Chat View or
 // terminal, page, file or device (DashboardPanel), beside the card.
 function openWindow(ev, id) {
-  const card = shownCard(id); if (!card) return;
-  // Where it is to be, and the details' edge, if they are only now opening.
-  const r = atRest(() => card.getBoundingClientRect()), right = document.body.getBoundingClientRect().right - covered;
-  ask(ev, { do: "chat", id, x: r.left, y: r.top, w: r.width, h: r.height, right });
+  const card = shownCard(id); if (card) ask(ev, { do: "chat", id, ...placeBeside(card) });
+}
+// Where `card` is to be, and the details' edge, if they are only now opening:
+// what a window beside it goes by.
+function placeBeside(card) {
+  const r = atRest(() => card.getBoundingClientRect());
+  return { x: r.left, y: r.top, w: r.width, h: r.height, right: document.body.getBoundingClientRect().right - covered };
 }
 
 // ---- what the button on a terminal's card offers: the window a click on it opens, or a prompt alone ----
@@ -1385,7 +1387,7 @@ function fillDrawer(id) {
   if (n.app) rows.push(["App", n.app]);
   rows.push(["Opened by", up ? (up === YOU ? "You" : up.name + (up.tab !== n.tab ? " (in " + tabName(up.tab) + ")" : "")) : "—"]);
   const k = kids(id); if (k.length) rows.push(["Uses", k.map(x => x.name).join(", ")]);
-  for (const [a, b] of rows) dl.append(el("dt", null, a), el("dd", null, b));
+  for (const [a, b] of rows) dl.append(el("dt", null, a), el("dd", a === "Folder" ? "folder" : null, b));
   drawGit(id);
   drawTalk(id);
   drawFlow(id); drawLog(id);
@@ -1458,24 +1460,41 @@ function compactLeft(n, d) {
 // that have not begun anew since it was told, their names, and when they do.
 const liveLimits = limits => (Array.isArray(limits) ? limits : []).filter(l => l.resetsAt > Date.now());
 const isWeek = l => l.minutes >= 7 * 24 * 60, spanName = l => isWeek(l) ? "week" : "session";
-const resetTime = l => new Date(l.resetsAt).toLocaleString([], { weekday: isWeek(l) ? "short" : undefined, hour: "numeric", minute: "2-digit" });
-// As the details show it: a cell for each.
+const resetTime = l => new Date(l.resetsAt).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+// One as a bar, filled as far as it is used, between its name and the percent.
+function limitBar(l) {
+  const used = Math.round(l.used), s = el("span", used >= 90 ? "lim low" : "lim"), bar = el("i"), full = el("u");
+  full.style.width = Math.min(100, used) + "%"; bar.append(full);
+  s.append(el("span", null, spanName(l)), bar, el("span", null, used + "%"));
+  return s;
+}
+// As the details show it: a bar for each, and when it resets.
 function drawLimits(limits, talk) {
   const live = liveLimits(limits);
   if (!live.length) return;
-  const t = el("div", "tok limits");
-  for (const l of live) { const c = el("div"); c.append(el("b", null, Math.round(l.used) + "%"), el("span", null, "of the " + spanName(l) + " used")); t.append(c); }
-  talk.append(el("h4", null, "Plan usage"), t, el("div", "src", "As of its last answer. " + live.map(l => "The " + spanName(l) + " resets " + resetTime(l)).join(". ") + "."));
+  const t = el("div", "limits");
+  for (const l of live) { const c = el("div"); c.append(limitBar(l), el("div", "resets", "Resets " + resetTime(l))); t.append(c); }
+  talk.append(el("h4", null, "Plan usage"), t, el("div", "src", "As of its last answer."));
+}
+// One of the details of `id` that leads somewhere (`place`, Dashboard._open).
+function placeLink(id, place, text, title) {
+  const b = el("button", "to", text); b.title = title;
+  b.onclick = ev => { const card = shownCard(id); if (card) ask(ev, { do: "open", id, place, outside: ev.metaKey, ...placeBeside(card) }); };
+  return b;
 }
 // The git repository the pane's folder is in: its branch, said to have changes
-// not committed while it has, and where its remote is; nothing for a folder in
-// none.
+// not committed while it has, its pull request, and where its remote is;
+// nothing for a folder in none. That folder itself leads to Finder.
 function drawGit(id) {
   const g = gits[id], box = $("git"); box.textContent = "";
+  const folder = $("dl").querySelector(".folder");
+  if (folder) folder.replaceChildren(g && g.folder ? placeLink(id, "folder", folder.textContent, "Open in Finder") : folder.textContent);
   if (!g || !g.branch) return;
-  const dl = el("dl"), branch = el("dd", null, g.branch);
+  const dl = el("dl"), branch = el("dd", null, g.page ? undefined : g.branch), web = " in a web pane. Command-click for your browser";
+  if (g.page) branch.append(placeLink(id, "branch", g.branch, "Open its page" + web));
   if (g.dirty) branch.append(el("small", "dirty", "changes not committed"));
   dl.append(el("dt", null, "Branch"), branch);
+  if (g.pull) { const pull = el("dd"); pull.append(placeLink(id, "pull", "#" + g.pull, "Open it" + web)); dl.append(el("dt", null, "Pull request"), pull); }
   if (g.remote) dl.append(el("dt", null, "Remote"), el("dd", null, g.remote));
   box.append(el("h4", null, "Git"), dl);
 }

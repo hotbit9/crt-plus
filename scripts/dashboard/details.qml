@@ -22,6 +22,7 @@ import QtQuick
 DashboardDriver {
     id: t
     readonly property string home: probe.run("printf %s \"$HOME\"")
+    readonly property string pictures: probe.env("PICTURES")
     property var turns: ({})
     property int asked: 9000
     /// `records`, one JSON record a line, into `path` under HOME.
@@ -609,10 +610,14 @@ DashboardDriver {
             var id = leaves(a, 0)[3].fileView.fileId, soon = Date.now() + 3600000
             dash(a).tell({ details: { id: id, prompt: "Hi", context: 200250, compactAt: 267000,
                                       limits: [{ minutes: 300, used: 41.6, resetsAt: soon }, { minutes: 10080, used: 17, resetsAt: soon }] } })
+            var resets = "Resets " + inPage("return new Date(" + soon + ").toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })")
             until(function() { return inPage("return [...document.querySelectorAll('#talk .left, #talk .limits > div')].map(e => e.textContent).join(' | ')")
-                                      === "25% left until auto-compact | 42%of the session used | 17%of the week used" }, "what is left until it compacts, and of its plan used")
+                                      === "25% left until auto-compact | session42%" + resets + " | week17%" + resets }, "what is left until it compacts, and of its plan used, with the day and time it resets")
+            same(inPage("return [...document.querySelectorAll('#talk .limits i')].map(e => Math.round(e.firstChild.offsetWidth / e.offsetWidth * 100)).join()"), "42,17", "each a bar filled as far")
+            pause(1000)
         },
         function() {
+            if (pictures) probe.pictureOfDashboard(a, pictures + "/details-limits.png")
             var id = leaves(a, 0)[3].fileView.fileId
             dash(a).tell({ details: { id: id, prompt: "Hi", limits: [{ minutes: 300, used: 90, resetsAt: Date.now() - 1000 }] } })
             until(function() { return inPage("return String(document.querySelectorAll('#talk .left, #talk .limits').length)") === "0" }, "none with neither known, nor of a span that has begun anew")

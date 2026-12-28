@@ -223,7 +223,7 @@ DashboardView {
         var tools = []
         var ais = []
         var pickedThere = false
-        var pickedWorks = false
+        var pickedWorks = false, pickedSession = ""
         for (var i = 0; i < built.nodes.length; i++) {
             var node = built.nodes[i]
             if (node.session) {
@@ -258,6 +258,8 @@ DashboardView {
             if (node.id === _picked) {
                 pickedThere = true
                 pickedWorks = node.state === "working"
+                var tool = tools[tools.length - 1]
+                pickedSession = tool && tool.id === node.id ? tool.session : ""
                 if (_pickedDir !== undefined && node.dir !== _pickedDir) _readGit()
                 _pickedDir = node.dir
             }
@@ -268,6 +270,7 @@ DashboardView {
         if (_picked !== "") {
             _pickedCardWorks = pickedWorks
             turnFollower.follow()
+            _readPull(pickedSession)
         }
         // A tab shown that is gone: all the work instead.
         if (tabs.dashboardView !== "all"
@@ -314,10 +317,11 @@ DashboardView {
 
     // What the AI tools use that no pane shows, told the page as { id, uses:
     // [{ kind, name, act, detail, folder, path }] } for each that uses any, as
-    // it changes. The web, this Mac's files, a device, for a tool at work, as
+    // it changes. The web, a git server, this Mac's files, a device, for a tool at work, as
     // its transcript tells it (AiUses): Claude Code's only, which writes an
     // action as it starts. Most take under a second: each is shown for _useStays after it
-    // ended. The last of a kind stands for all of it, a device for itself.
+    // ended. The last of a kind stands for all of it, a device or a git
+    // server for itself.
     // And "background", what the tool's footer says it left running ("1
     // shell"), at work or at rest, for as long as it says so. And "cloud", the
     // service it asks for its answers, while it works with no action of its
@@ -332,6 +336,8 @@ DashboardView {
     /// What shows a file in Finder, a property so that another can stand in
     /// for it.
     property QtObject finder: shareHelper
+    /// What opens a folder there, so too.
+    property QtObject folders: fileIO
     function _readUses(tools, now) {
         _tools = tools
         if (_usesRequest !== 0) return
@@ -485,7 +491,9 @@ DashboardView {
     }
 
     // The git repository the picked pane's folder is in, as its details show
-    // it: { id, branch, dirty, remote }, only the id with none, the remote as
+    // it: { id, folder, branch, dirty, remote, page, pull }: whether it has a
+    // folder on this Mac; no more with no repository; whether its branch has a
+    // web page and the number of its pull request; the remote as
     // "host/owner/name" (Utils.gitRemoteName), so that no user or password
     // reaches the page. A terminal's folder, an editor's file's; none while
     // a remote program runs (ssh...), whose folder is elsewhere, nor for a
@@ -494,6 +502,39 @@ DashboardView {
     // changes, and as fileIO's check of changes ends, which asking starts
     // when one is due; told the page when it changes.
     property var _git: null
+    // Where those lead, never told the page: the folder, the branch's web page
+    // and its pull request's.
+    property var _places: ({})
+    // The pull request the picked pane's Claude Code session opened last, as
+    // its transcript tells it (AiUses): { session, url, branch }. GitHub is
+    // not asked.
+    property var _pull: null
+    property int _pullRequest: 0
+    property string _pullSession: ""
+    function _readPull(session) {
+        if (session === "" || _pullRequest !== 0 || !_git || !_git.page) return
+        _pullSession = session
+        _pullRequest = appRoot.nextTurnRequest()
+        aiUses.readPullRequest(_pullRequest, session)
+    }
+    Connections {
+        target: aiUses
+        function onPullRequestRead(requestId, url, branch) {
+            if (requestId !== dashboard._pullRequest) return
+            dashboard._pullRequest = 0
+            var was = dashboard._pull
+            if (was && was.session === dashboard._pullSession && was.url === url && was.branch === branch) return
+            dashboard._pull = { session: dashboard._pullSession, url: url, branch: branch }
+            if (dashboard._live && dashboard._picked !== "") dashboard._readGit()
+        }
+    }
+    /// The number of `pull` when it is of `session` and of `branch`, whose web
+    /// page is `page`; "" when not.
+    function _pullOf(pull, session, branch, page) {
+        if (!pull || pull.session !== session || pull.branch !== branch) return ""
+        var start = page.split("/tree/")[0] + "/pull/"
+        return pull.url.toLowerCase().indexOf(start.toLowerCase()) === 0 ? pull.url.substring(start.length) : ""
+    }
     function _readGit() {
         var found = appRoot.dashboardLeaf(_picked)
         var leaf = found ? found.leaf : null
@@ -501,13 +542,24 @@ DashboardView {
         var path = leaf && leaf.fileView ? leaf.fileView.path : ""
         var folder = t ? (tabs.isRemoteProcess(t.foregroundProcessName) ? "" : t.currentDir)
                        : path.substring(0, path.lastIndexOf("/"))
-        var git = { id: _picked }
+        var git = { id: _picked }, places = { folder: folder }
+        if (folder !== "") git.folder = true
         var branch = folder !== "" ? fileIO.gitBranch(folder) : ""
         if (branch !== "") {
             git.branch = branch
             git.dirty = fileIO.gitDirty(folder)
-            git.remote = Utils.gitRemoteName(fileIO.gitRemoteUrl(folder))
+            var remote = fileIO.gitRemoteUrl(folder)
+            git.remote = Utils.gitRemoteName(remote)
+            places.branch = Utils.gitBranchPage(remote, fileIO.gitHost(folder), branch)
+            if (places.branch !== "") git.page = true
+            var session = t && t.aiSession ? t.aiSession.sessionId || "" : ""
+            var number = _pullOf(_pull, session, branch, places.branch)
+            if (number !== "") {
+                git.pull = number
+                places.pull = _pull.url
+            }
         }
+        _places = places
         if (_git && JSON.stringify(git) === JSON.stringify(_git)) return
         _git = git
         tell({ git: git })
@@ -593,6 +645,27 @@ DashboardView {
         return { ok: true }
     }
 
+    // Where one of the picked pane's details leads: its folder, in Finder; a
+    // web page as a link in its terminal goes, to its tab's web pane, made
+    // when there is none, here in the Dashboard's window on it, or to the
+    // default browser with Command held (`outside`) or as Settings > Web says.
+    function _open(request) {
+        var found = appRoot.dashboardLeaf(request.id), to = request.id === _picked ? _places[request.place] : ""
+        if (!found || !to) return
+        if (request.place === "folder") {
+            folders.openFolder(to)
+            return
+        }
+        if (request.outside || !appSettings.browserOpensLinks) {
+            Qt.openUrlExternally(to)
+            return
+        }
+        var leaf = found.leaf._openWebLink(to), panel = leaf ? _panelFor(leaf) : null
+        if (!panel) return
+        var card = mapToGlobal(request.x, request.y), page = mapToGlobal(0, 0)
+        panel.openOn(leaf, Qt.rect(card.x, card.y, request.w, request.h), Qt.rect(page.x, page.y, request.right, height))
+    }
+
     onAsked: function(request) {
         switch (request["do"]) {
         case "view":
@@ -617,6 +690,9 @@ DashboardView {
         case "go":
             tabs.dashboardShown = false
             appRoot.showDashboardPane(request.id)
+            break
+        case "open":
+            _open(request)
             break
         case "finder":
             finder.showInFinder(request.path)

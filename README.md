@@ -28,7 +28,7 @@ Point at a card and click its button: an agent's Chat View, a terminal, a web pa
 
 ### Every detail, one click away
 
-Last prompt and answer, what it is doing now, tokens, git branch and recent activity. While Claude Code searches the web, reads a file or leaves a command running, a small card shows it. A bar at the top says how much of your Codex plan is used, and of Claude Code's once you turn that on.
+Last prompt and answer, what it is doing now, tokens, git branch and recent activity. Click the folder, the branch or its pull request to open it. While Claude Code searches the web, reads a file, pushes to GitHub or another git server, or leaves a command running, a small card shows it. A bar at the top says how much of your Codex plan is used, and of Claude Code's once you turn that on.
 
 Press ⌃⌘D, or click the Dashboard button in the title bar.
 
@@ -38,9 +38,13 @@ Press ⌃⌘D, or click the Dashboard button in the title bar.
 
 CRT Plus started because I was running half a dozen AI coding agents at once and could not tell my windows apart. A different phosphor color per window — green for one project, amber for another — fixed that at a glance. The glow, the scanlines and the curved glass stayed, because they make the hours in a terminal feel like yours.
 
-Since then it has grown into the one app I run my whole day in. Claude Code, Codex, Gemini CLI and Copilot CLI work side by side in their own tabs and panes, next to the web page I am building and the iOS simulator I am testing on. I hand out several tasks at once and still see, at a glance, which agent is working, which one needs me, and what each one is for.
+Since then it has grown into the one app I run my whole day in. Each project gets a tab, and in it each task gets its own AI: Claude Code on a feature, Codex on the tests, Antigravity on a bug, next to the web pages and apps I am building, the iOS and Android simulators I test them on, and the code editors I work in.
 
-The agents can run it too. Its built-in tools let them open tabs, pass tasks to each other, read a web page or tap through a simulator, while I stay in control of what they are allowed to touch.
+More agents used to mean more work for me, carrying messages from one to the next. Now they talk to each other. I make one of them the Orchestrator and tell it what I need. It opens a pane for each task, hands out the work, follows it and reports back to me, while I stay in control of what the agents are allowed to touch.
+
+The Dashboard is my bird's-eye view of it all. Every project is a group of cards, updated live: who is working, who is waiting for me, and who is talking to whom. From there I can answer an agent or give it the next task, without hunting through tabs.
+
+And work should be fun. Every tab or pane can wear its own profile: a green phosphor screen, a warm amber one, or colors and effects of my own. My favorite is Mother Ship 6000, where an agent's replies in Chat View print out slowly, with the sounds of a ship's computer from an old sci-fi movie. It makes a long day of work a lot more enjoyable.
 
 And when I leave my desk, the work comes with me. CRT Plus for iOS picks up the same sessions on my iPhone or iPad, so I can check on an agent, answer it or give it the next task from anywhere.
 
@@ -237,11 +241,23 @@ iPhone & iPad · iOS 26+ · One-time purchase · Coming soon to the App Store as
 
 ### What is CRT Plus?
 
-CRT Plus for Mac is a free retro terminal app for macOS that combines authentic CRT simulation (phosphor glow, scanlines, screen curvature) with modern features like split panes, browser, editor and simulator panes, a live Dashboard of your agents, per-tab profiles, session persistence, and a bundled MCP server for AI coding tools like Claude Code, Codex, Copilot CLI, Gemini CLI and Antigravity CLI. The terminal is open source; session persistence and the AI tools are free, closed-source parts included in the download. [CRT Plus for iOS](#crt-plus-for-ios) is an optional companion app for iPhone and iPad.
+CRT Plus for Mac is a free retro terminal app for macOS that combines authentic CRT simulation (phosphor glow, scanlines, screen curvature) with modern features like split panes, browser, editor and simulator panes, a live Dashboard of your agents, an Orchestrator that hands out their work, Chat View for your conversations with them, per-tab profiles, session persistence, and a bundled MCP server for AI coding tools like Claude Code, Codex, Copilot CLI, Gemini CLI and Antigravity CLI. The terminal is open source; session persistence and the AI tools are free, closed-source parts included in the download. [CRT Plus for iOS](#crt-plus-for-ios) is an optional companion app for iPhone and iPad.
 
 ### Is CRT Plus good for AI coding and agentic workflows?
 
 Yes. CRT Plus is designed with AI coding in mind, and lets you orchestrate your AI agents from a retro terminal. Claude Code, Codex, Copilot CLI, Gemini CLI and Antigravity CLI can open tabs and panes, hand tasks to each other and report back, and work in a browser, editor or simulator pane beside you, all where you can see them and step in. You decide in Settings how far they may go, and a different CRT profile for each tab or pane shows at a glance which agent is which.
+
+### What is the Dashboard?
+
+A bird's-eye view of a window: every tab and pane as a card, who opened what, what each AI tool is doing right now and which one needs you. Dots run along the lines as they talk to each other, and a card opens its terminal, Chat View, web page, file or device in a window of its own, so you can step in without leaving it.
+
+### What does the Orchestrator do?
+
+It hands out the work. Make a pane the Orchestrator of its tab and its AI tool splits a job into tasks, gives each one to an AI in a pane of its own, follows them and reports back to you, instead of doing the tasks itself. It follows the rules in Settings, which you can change, and you can write rule sets of your own for other kinds of work.
+
+### What is Chat View?
+
+The conversation with an AI tool as cards, in place of its terminal: prompts and replies with their formatting, tables, highlighted code and diagrams, what the tool is doing, and its questions to answer with a click. You can queue prompts, dictate them and drop files in. The terminal keeps running underneath, and you can switch back at any time.
 
 ### Can AI tools control my terminal without asking?
 
@@ -249,7 +265,7 @@ Only within limits you set. An AI tool running in a CRT Plus tab can open new ta
 
 ### What makes CRT Plus different from cool-retro-term?
 
-CRT Plus adds browser panes, editor panes for files, iPhone, iPad and Android simulator panes, split panes, a tab sidebar, notes, and tools that let AI agents work with your tabs. It also adds per-tab and per-pane profiles, session persistence via a background daemon (`crt-sessiond`), clickable file paths with line:column support, Finder Services integration, drag-and-drop, dock badge notifications, and a 256-color VGA profile — all while keeping the authentic CRT aesthetic.
+It keeps the authentic CRT look and adds a place to work with AI agents: the Dashboard shows them all at a glance, the Orchestrator hands out the work, and Chat View turns a terminal conversation into cards. Beside them are browser, editor, and iPhone, iPad and Android simulator panes, split panes, a tab sidebar, notes, and tools that let AI agents work with your tabs. For fun there is Mother Ship 6000, a profile that prints replies slowly, with the sounds of a ship's computer. CRT Plus also adds per-tab and per-pane profiles, session persistence via a background daemon (`crt-sessiond`), clickable file paths with line:column support, Finder Services integration, drag-and-drop, dock badge notifications, and a 256-color VGA profile.
 
 ### Which versions of macOS does CRT Plus work on?
 

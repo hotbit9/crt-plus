@@ -46,6 +46,12 @@ QByteArray readSmall(const QString &path)
     return f.read(kMaxRead);
 }
 
+QByteArray readConfig(const QString &path)
+{
+    QFile f(path);
+    return f.open(QIODevice::ReadOnly) ? f.read(kMaxConfigRead) : QByteArray();
+}
+
 // The folder a `.git` file in `dir` points to, as git reads it: its one line
 // is "gitdir: <path>" with the line break dropped, the path relative to `dir`
 // or absolute. Empty when it says anything else.
@@ -106,7 +112,7 @@ QString GitBranch::hostOfUrl(const QString &url)
 }
 
 QString GitBranch::remoteUrlFromConfig(const QByteArray &config, const QString &branch,
-                                      const QByteArray &userConfig)
+                                      const QByteArray &userConfig, const QString &remote)
 {
     QString section, sub, branchRemote;
     QStringList names, urls;          // each remote's first url, in order
@@ -150,9 +156,11 @@ QString GitBranch::remoteUrlFromConfig(const QByteArray &config, const QString &
             bases << sub;
         }
     }
-    int at = names.indexOf(branchRemote);
-    if (at < 0) at = names.indexOf(QStringLiteral("origin"));
-    if (at < 0 && !urls.isEmpty()) at = 0;
+    int at = names.indexOf(remote.isEmpty() ? branchRemote : remote);
+    if (at < 0 && remote.isEmpty()) {
+        at = names.indexOf(QStringLiteral("origin"));
+        if (at < 0 && !urls.isEmpty()) at = 0;
+    }
     if (at < 0)
         return {};
     QString url = urls.at(at);
@@ -295,6 +303,14 @@ QString GitBranchCache::urlOf(const QString &folder)
     return entryOf(folder).url;
 }
 
+QString GitBranchCache::urlOf(const QString &folder, const QString &remote)
+{
+    const Entry e = entryOf(folder);
+    if (!e.hasConfig)
+        return {};
+    return GitBranch::shownUrl(GitBranch::remoteUrlFromConfig(readConfig(e.config), e.branch, m_userConfig, remote));
+}
+
 void GitBranchCache::checkUserConfig()
 {
     // Where git looks for them: the XDG one, then ~/.gitconfig, which wins.
@@ -351,12 +367,7 @@ GitBranchCache::Entry GitBranchCache::entryOf(const QString &folder)
         e.branch = GitBranch::fromHead(readSmall(e.head));
         e.config = GitBranch::configFileOf(e.repo.gitDir);
         e.hasConfig = GitBranch::stampOf(e.config, e.configStamp);
-        QByteArray config;
-        if (e.hasConfig) {
-            QFile f(e.config);
-            if (f.open(QIODevice::ReadOnly))
-                config = f.read(kMaxConfigRead);
-        }
+        const QByteArray config = e.hasConfig ? readConfig(e.config) : QByteArray();
         const QString url = GitBranch::remoteUrlFromConfig(config, e.branch, m_userConfig);
         e.host = url.isEmpty() ? QStringLiteral("git") : GitBranch::hostOfUrl(url);
         e.url = GitBranch::shownUrl(url);

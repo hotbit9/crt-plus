@@ -415,6 +415,17 @@ void DashboardView::nativeAsked(WKScriptMessage *message)
         request.insert(QStringLiteral("id"), id);
         for (const char *place : {"x", "y", "w", "h", "right"})
             request.insert(QLatin1String(place), page.value(QLatin1String(place)).toDouble());
+    } else if (what == QLatin1String("open")) {
+        // Which of its details, not an address: the app knows where it leads.
+        static const QStringList places{QStringLiteral("folder"), QStringLiteral("branch"), QStringLiteral("pull")};
+        const QString place = page.value(QStringLiteral("place")).toString();
+        if (!m_ids.contains(id) || !places.contains(place))
+            return;
+        request.insert(QStringLiteral("id"), id);
+        request.insert(QStringLiteral("place"), place);
+        request.insert(QStringLiteral("outside"), page.value(QStringLiteral("outside")).toBool());
+        for (const char *side : {"x", "y", "w", "h", "right"})
+            request.insert(QLatin1String(side), page.value(QLatin1String(side)).toDouble());
     } else if (what == QLatin1String("send")) {
         // What a person types in the prompt box: a line or a few, as long as a
         // prompt goes.
