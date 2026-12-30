@@ -710,6 +710,9 @@ private:
     // Set while this item gives the page the keyboard itself, so that change
     // does not emit pageFocused (the pane already knows).
     bool m_takingKeyboard = false;
+    // Set while this item takes the keyboard from the page itself
+    // (releaseKeyboard), which then does not get it back.
+    bool m_releasingKeyboard = false;
     // Frozen: the view that had the keyboard, the page's or that of a window it
     // opened, to get it back after. Only compared, as the view may be gone.
     const void *m_hadKeyboard = nullptr;

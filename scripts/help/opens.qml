@@ -3,16 +3,18 @@
 // https://github.com/hotbit9
 //
 // Help > CRT Plus Help and Keyboard Shortcuts, as the menu bar fires them: the
-// help opens in one pane beside the focused one, with the keyboard; asked for
-// again, that pane is focused, and goes to the topic asked for; its own links,
-// the toolbar's Back, Forward and Reload and its search field work; its name
-// stands for its address wherever that is shown, and it is no page to keep.
+// help opens in a window of its own, large enough to read, with the keyboard,
+// also with ad blocking off, which a new pane is told of as its page loads;
+// asked for again, that window comes to the front, and goes to the topic asked
+// for; its own links, the toolbar's Back, Forward and Reload and its search
+// field work; its name stands for its address wherever that is shown, and it is
+// no page to keep.
 import QtQuick
 HelpDriver {
     id: t
     property var leaf: null
     property var page: null
-    property var shell: null
+    property var terminals: null    // the window with the shell; `a`: the help's
     property int loads: 0
     Connections { target: t.page; function onLoadingChanged() { if (t.page.loading) t.loads++ } }
     function at(topic) { return function() { return page.address === helpUrl + (topic ? "#" + topic : "") && shown(page) } }
@@ -23,16 +25,27 @@ HelpDriver {
         function() {
             // About is in the app's own menu, where Qt puts it.
             same(probe.menuTitles("Help").join(" | "), "CRT Plus Help | Keyboard Shortcuts", "the Help menu")
-            shell = leaves(a, 0)[0].terminal
-            a.sidebarShown = true
+            terminals = a
+            app.appSettings.browserBlockAds = false
             menu("CRT Plus Help")
-            until(function() { return leaves(a, 0).length === 2 && helps(0).length === 1 && shown(helps(0)[0].browser) }, "the help in a pane")
+            until(function() { return app.windows.length === 2 }, "a window for the help")
+        },
+        function() {
+            a = app.windows[1]
+            probe.activate(a)       // as the app asks, which in here activates none
+            until(function() { return a.tabCount === 1 && helps(0).length === 1 && shown(helps(0)[0].browser) }, "the help in it")
+        },
+        function() {
+            a.sidebarShown = true
+            app.appSettings.browserBlockAds = true
+            until(function() { return shown(helps(0)[0].browser) }, "the help still, ad blocking turned on")
         },
         function() { pause(400) },
         function() {
             leaf = helps(0)[0]; page = leaf.browser
             same(page.title, "CRT Plus Help", "its page has loaded")
-            same(leaves(a, 0).map(function(l) { return l.browser ? "help" : "shell" }).join(), "shell,help", "beside the focused pane, at its right")
+            same(leaves(a, 0).length + " " + leaves(terminals, 0).length, "1 1", "alone in its window, the shell alone in its own")
+            check(a.width >= Math.min(1280, a.screen.desktopAvailableWidth) && a.height >= Math.min(900, a.screen.desktopAvailableHeight), "large enough: " + a.width + "x" + a.height)
             same(page.openedBy, "", "the person's pane, not an AI tool's")
             check(leaf.isFocused && page.activeFocus, "it has the focus and the keyboard")
             same(field(leaf).text, "CRT Plus Help", "the address field")
@@ -58,24 +71,31 @@ HelpDriver {
         function() { ask(page, "scrollTo(0, 60); window.mark = 7; document.getElementById('panes').hidden + ',' + scrollY") },
         function() {
             same(answer.value, "false,60", "the topic's section shows")
-            root(a, 0).focusPane(leaves(a, 0)[0])
-            check(shell.activeFocus || !page.activeFocus, "the shell focused")
+            probe.activate(terminals)
+            until(function() { return terminals.active }, "the shell's window in front")
+        },
+        function() {
             loads = 0
             menu("CRT Plus Help")
-            until(function() { return leaf.isFocused && page.activeFocus }, "the help focused")
+            probe.activate(a)
+            until(function() { return leaf.isFocused && page.activeFocus }, "the help in front")
         },
         function() { pause(500) },
         function() {
-            same(leaves(a, 0).length, 2, "no second pane")
+            same(app.windows.length + " " + leaves(a, 0).length, "2 1", "no second window or pane")
             same(page.address + " " + loads, helpUrl + "#panes-split 0", "the help left where it was")
-            root(a, 0).focusPane(leaves(a, 0)[0])
+            probe.activate(terminals)
+            until(function() { return terminals.active }, "the shell's window in front")
+        },
+        function() {
             menu("Keyboard Shortcuts")
+            probe.activate(a)
             until(at("shortcuts"), "the shortcuts")
         },
         function() { ask(page, "document.getElementById('shortcuts').hidden + ',' + document.getElementById('panes').hidden + ',' + window.mark") },
         function() {
             same(answer.value, "false,true,7", "their section shows, in the page there was")
-            same(leaves(a, 0).length, 2, "no second pane")
+            same(app.windows.length + " " + leaves(a, 0).length, "2 1", "no second window or pane")
             check(leaf.isFocused && page.activeFocus, "focused, with the keyboard")
             menu("Keyboard Shortcuts")
             pause(700)
@@ -120,7 +140,7 @@ HelpDriver {
         function() { ask(page, "document.getElementById('search').value + ',' + document.getElementById('results').hidden") },
         function() {
             same(answer.value, ",true", "Esc clears it")
-            same(leaves(a, 0).length, 2, "and closes nothing")
+            same(leaves(a, 0).length, 1, "and closes nothing")
             // What the page can reach: nothing.
             ask(page, "window.violations = []; document.addEventListener('securitypolicyviolation', e => violations.push(e.violatedDirective));"
                 + " var i = new Image(); i.onload = () => violations.push('LOADED'); i.src = '" + probe.env("SERVER") + "/page?n=x';"

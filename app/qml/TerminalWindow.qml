@@ -67,7 +67,8 @@ ApplicationWindow {
         if (typeof appRoot !== "undefined" && appRoot)
             appRoot.releaseShellCreation(terminalWindow)
     }
-    // Made for a tab of another window (main.qml moveTab): it opens with none.
+    // Made for a tab of another window (main.qml moveTab) or for the help
+    // (openHelp): it opens with none.
     property bool awaitsTab: false
     property bool _wasRestored: false
     property bool _pendingRestoreRefresh: false
@@ -635,12 +636,12 @@ ApplicationWindow {
         appRoot.dashboardAwaits()
         Qt.callLater(function() { terminalTabs.openBrowserSplit(orientation) })
     }
-    // The help at `topic`, guarded in the same way (TerminalTabs.openHelp).
+    // The help at `topic`, guarded in the same way (main.qml openHelp).
     function _openHelpGuarded(topic) {
         var now = Date.now()
         if (now - _lastSplitTime < 300) return
         _lastSplitTime = now
-        Qt.callLater(function() { terminalTabs.openHelp(topic) })
+        Qt.callLater(function() { appRoot.openHelp(terminalWindow, topic) })
     }
     // A file pane, guarded as _splitGuarded is: a new file, or with `choose`
     // one chosen in the Open panel (TerminalTabs.chooseFileSplit), once the
@@ -664,6 +665,13 @@ ApplicationWindow {
     /// front: false when none does.
     function showFilePane(path) {
         return terminalTabs.showFilePane(path)
+    }
+    /// The help in this window, and in a tab of it (main.qml openHelp).
+    function showHelpPane(topic) {
+        return terminalTabs.showHelpPane(topic)
+    }
+    function openHelpTab(topic) {
+        terminalTabs.openHelpTab(topic)
     }
     /// Each of this window's files with changes not saved asked about, for a
     /// quit (main.qml confirmUnsavedFilesForQuit): false when cancelled.
@@ -1005,7 +1013,7 @@ ApplicationWindow {
             if (page) page.actualSize()
         }
     }
-    // The help in a browser pane (TerminalTabs.openHelp). No ⌘?: macOS keeps
+    // The help, in a window of its own (main.qml openHelp). No ⌘?: macOS keeps
     // it for its own Show Help Menu, on unless the person turns it off
     // (System Settings > Keyboard), and opens the Help menu, these first in it.
     Action {

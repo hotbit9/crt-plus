@@ -4032,27 +4032,31 @@ Item {
             broadcastAllTabMetadata()
     }
 
-    /// Help > CRT Plus Help and Keyboard Shortcuts: the help (Utils.helpUrl)
-    /// at `topic`, a section or topic's id in it, or for "" from its start, in
-    /// a browser pane beside the current tab's focused pane, as Split with
-    /// Browser opens one. One of the tab's panes that shows the help already
-    /// is focused instead, and stays where it is without a `topic`. The
-    /// Dashboard closes, which is drawn over them.
-    function openHelp(topic) {
-        var leaf = paneMenuLeaf(currentIndex)
-        if (!leaf || leaf._splitting) return
-        if (!leaf._alive || !leaf.isLeaf || _indexOfRootPane(leaf._rootPane()) < 0) return
-        dashboardShown = false
-        var url = Utils.helpUrl + (topic ? "#" + topic : "")
-        var leaves = leaf._rootPane().allLeaves()
-        for (var i = 0; i < leaves.length; i++) {
-            var page = leaves[i].browser
-            if (!leaves[i]._alive || !page || !Utils.isHelpUrl(page.address)) continue
-            leaves[i]._browserButton(function(b) { if (topic) b.openAddress(url) })
-            return
+    /// The help, when a pane of this window shows it, in front (main.qml
+    /// openHelp): at `topic`, a section or topic's id in it, or where it is
+    /// for "". The Dashboard closes, which is drawn over the panes. False
+    /// when none does.
+    function showHelpPane(topic) {
+        for (var i = 0; i < tabsModel.count; i++) {
+            var rootPane = tabRepeater.itemAt(i)
+            var leaves = rootPane ? rootPane.allLeaves() : []
+            for (var j = 0; j < leaves.length; j++) {
+                var leaf = leaves[j]
+                if (!leaf._alive || !leaf.browser || !Utils.isHelpUrl(leaf.browser.address)) continue
+                dashboardShown = false
+                selectTabFaded(i, function() {
+                    if (!leaf._alive) return
+                    leaf._browserButton(function(b) { if (topic) b.openAddress(Utils.helpUrl + "#" + topic) })
+                })
+                return true
+            }
         }
-        if (leaf.split(Qt.Horizontal, { paneKind: "browser", url: url }))
-            broadcastAllTabMetadata()
+        return false
+    }
+    /// A tab of the help at `topic`, in front, in the window made for it
+    /// (main.qml openHelp). The caller asks canReopenTab() first.
+    function openHelpTab(topic) {
+        _openPaneTab({ kind: "browser", url: Utils.helpUrl + (topic ? "#" + topic : "") })
     }
 
     /// A file pane beside the current tab's focused pane, split
@@ -4132,13 +4136,18 @@ Item {
             tabsRoot.openFileTab(path)
         }
     }
-    /// A tab whose one pane is a file pane showing `path`, in front: built from
-    /// a tree of that pane as a closed tab is put back (reopenClosedTab), so no
-    /// shell is started for it. The caller asks canReopenTab() first. Returns
-    /// the new tab's id, "" when there is none.
+    /// A tab whose one pane is a file pane showing `path`, in front. The caller
+    /// asks canReopenTab() first. Returns the new tab's id, "" when there is
+    /// none.
     function openFileTab(path) {
+        return _openPaneTab({ kind: "file", path: path })
+    }
+    // A tab whose one pane is `pane`, one that runs no shell, in front: built
+    // from a tree of that pane as a closed tab is put back (reopenClosedTab),
+    // so no shell is started for it.
+    function _openPaneTab(pane) {
         var profile = _newTabProfile()
-        return reopenClosedTab({ splitTree: { type: "leaf", kind: "file", path: path, isFocused: true },
+        return reopenClosedTab({ splitTree: Object.assign({ type: "leaf", isFocused: true }, pane),
                                  index: tabsModel.count, customTitle: "",
                                  profileString: profile.string, profileIndex: profile.index,
                                  autoAnswer: "inherit" }, true)

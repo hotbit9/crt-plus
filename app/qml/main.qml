@@ -2282,7 +2282,8 @@ QtObject {
     /// background nothing is activated, which would bring the app forward.
     /// `commandLine`: the window for the launch's -e and --workdir
     /// (_openCommandLineWindow). `forTab`: the window for a tab of another
-    /// (moveTab), which opens with none, at { x, y, width, height }.
+    /// (moveTab) or for the help (openHelp), which opens with none, at
+    /// { x, y, width, height }.
     function _createWindow(profileString, workDir, inFront, commandLine, forTab) {
         var props = {}
         if (profileString && profileString !== "")
@@ -2408,6 +2409,27 @@ QtObject {
                  tabs: win.tabCount, emptied: emptied }
     }
 
+    /// Help > CRT Plus Help and Keyboard Shortcuts in window `from`: the help
+    /// at `topic`, a section or topic's id in it, or for "" from its start, in
+    /// a window of its own. A window that shows it already comes to the front
+    /// instead.
+    function openHelp(from, topic) {
+        for (var i = 0; i < windows.length; i++) {
+            if (!windows[i].showHelpPane(topic)) continue
+            _activateWindowAndFocus(windows[i])
+            return
+        }
+        _createWindow(from.defaultProfileString, "", true, false, _helpWindowPlace(from)).openHelpTab(topic)
+    }
+    // Wide enough for the help's list of topics beside its text and pictures,
+    // over the middle of `from`, whole on that screen.
+    function _helpWindowPlace(from) {
+        var width = 1280, height = 900 + windowChrome.titleBarHeight()
+        return _wholeOnScreen({ x: from.x + (from.width - width) / 2, y: from.y + (from.height - height) / 2,
+                                width: width, height: height },
+                              Qt.point(from.x + from.width / 2, from.y + from.height / 2))
+    }
+
     // As large as the window the tab is from, or as a new one when that one is
     // in full screen; whole on the screen it goes to, whose prompt would else
     // be below its edge.
@@ -2415,7 +2437,11 @@ QtObject {
         var bar = windowChrome.titleBarHeight()
         var g = { x: place ? place.x : from.x + 30, y: place ? place.y : from.y + 30,
                   width: from.fullscreen ? 1024 : from.width, height: from.fullscreen ? 768 + bar : from.height }
-        var room = windowChrome.screenRoomAt(Qt.point(g.x, g.y))
+        return _wholeOnScreen(g, Qt.point(g.x, g.y))
+    }
+    // The place `g` for a window, made to fit the screen `point` is on.
+    function _wholeOnScreen(g, point) {
+        var room = windowChrome.screenRoomAt(point)
         g.width = Math.min(g.width, room.width)
         g.height = Math.min(g.height, room.height)
         g.x = Math.max(room.x, Math.min(g.x, room.x + room.width - g.width))

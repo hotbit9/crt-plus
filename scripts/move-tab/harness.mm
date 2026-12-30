@@ -1459,13 +1459,23 @@ public:
     /// A key of the person's, pressed in `window` and handed, as the Mac does,
     /// to the view that has the keyboard there, a web page's own too; `code`
     /// is its virtual key code.
-    Q_INVOKABLE void keyTyped(QQuickWindow *window, const QString &text, int code) const
+    /// With `plain`, what the key types without Option, Option is held.
+    Q_INVOKABLE void keyTyped(QQuickWindow *window, const QString &text, int code, const QString &plain = QString()) const
     {
         NSWindow *w = reinterpret_cast<NSView *>(window->winId()).window;
-        for (NSEventType type : {NSEventTypeKeyDown, NSEventTypeKeyUp})
-            [w sendEvent:[NSEvent keyEventWithType:type location:NSZeroPoint modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
-                                      windowNumber:w.windowNumber context:nil characters:text.toNSString()
-                       charactersIgnoringModifiers:text.toNSString() isARepeat:NO keyCode:ushort(code)]];
+        for (NSEventType type : {NSEventTypeKeyDown, NSEventTypeKeyUp}) {
+            NSEvent *key = [NSEvent keyEventWithType:type location:NSZeroPoint
+                                       modifierFlags:plain.isEmpty() ? 0 : NSEventModifierFlagOption
+                                           timestamp:NSProcessInfo.processInfo.systemUptime
+                                        windowNumber:w.windowNumber context:nil characters:text.toNSString()
+                         charactersIgnoringModifiers:(plain.isEmpty() ? text : plain).toNSString()
+                                           isARepeat:NO keyCode:ushort(code)];
+            // Taken from the app's queue, it is NSApp.currentEvent, as a key of
+            // the person's is: Qt tells by it a key from an input method's text.
+            [NSApp postEvent:key atStart:YES];
+            [w sendEvent:[NSApp nextEventMatchingMask:NSEventMaskFromType(type) untilDate:nil
+                                               inMode:NSDefaultRunLoopMode dequeue:YES] ?: key];
+        }
     }
     /// Whether `page`, a browser pane's, would let a navigation of `type` (a
     /// WKNavigationType) go to `address`, one of the app's own pages, as

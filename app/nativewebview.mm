@@ -2748,12 +2748,15 @@ void NativeWebView::setContentBlocking(bool on)
     // A load held back for the list goes ahead, unless blocking is on and the
     // list still compiles; else the page shown reloads, so that what it shows
     // follows the switch. It reloads as the person's reload() does, a waiting
-    // dialog answered as Cancel first, or the reload would wait for it.
+    // dialog answered as Cancel first, or the reload would wait for it. A
+    // first page still loading is left to load, by the rules just set: with
+    // none shown there is nothing to reload, and to try would take the leave
+    // of one of the app's own pages (willNavigate), which then stays blank.
     if (m_deferredUrl.isValid()) {
         loadDeferredUrl();
     } else {
         @autoreleasepool {
-            if (m_webView.URL)
+            if (m_webView.URL && m_webView.backForwardList.currentItem)
                 reload();
         }
     }
@@ -3053,6 +3056,15 @@ void NativeWebView::nativeFirstResponder(bool is)
     guardKeyboard(is);
     if (is)
         nativeBecameFirstResponder();
+    else if (!m_releasingKeyboard)
+        // Qt's requestActivate() gives its own view the keyboard, though this
+        // item still has the focus: given back. Not from another view, such as
+        // the page the person clicked in. Queued: which one has it is known
+        // only after the change.
+        QMetaObject::invokeMethod(this, [this] {
+            if (!m_tearingDown && m_webView.superview && m_webView.window.firstResponder == m_webView.superview)
+                syncKeyboard();
+        }, Qt::QueuedConnection);
 }
 
 // The page took the keyboard, or a window it opened did, its page or its
@@ -3118,7 +3130,9 @@ void NativeWebView::releaseKeyboard()
                     m_hadKeyboard = popup.webView;
             }
         }
+        m_releasingKeyboard = true;
         [m_webView.window makeFirstResponder:host];
+        m_releasingKeyboard = false;
     }
 }
 

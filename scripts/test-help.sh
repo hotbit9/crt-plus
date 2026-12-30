@@ -3,8 +3,8 @@
 # https://crtplus.fromhelloworld.com -- hotbit9 on GitHub
 #
 # Checks the app's help (Help > CRT Plus Help, app/qml/help.html): that it opens
-# in a web pane of the tab in front, one for the tab, and that no web page can
-# go to it, nor to the bookmarks manager, the app's other page of its own.
+# in a window of its own, one for the app, and that no web page can go to it, nor
+# to the bookmarks manager, the app's other page of its own.
 #
 # Runs the app's real QML in a program of its own (move-tab/harness.sh). Nothing
 # here reaches the CRT Plus you run, or its daemon; "opens" and "gate" have a web

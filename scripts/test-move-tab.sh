@@ -61,6 +61,7 @@ fronttab 150 offscreen
 profileshift 120 offscreen
 owndrag 300 cocoa
 arrows 90 cocoa
+optionkeys 60 cocoa
 clearhistory 120 cocoa
 clearmodes 120 cocoa
 clearrace 120 cocoa
