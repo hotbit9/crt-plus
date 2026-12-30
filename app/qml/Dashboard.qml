@@ -12,8 +12,9 @@ import "utils.js" as Utils
 // each, drawn by its page (DashboardView, dashboard.js).
 //
 // What the page is given, its model, is read every half second while it is in
-// sight, and nothing at all otherwise: { tabs: [{ id, name, win }], nodes },
-// a node being a pane:
+// sight, and nothing at all otherwise: { tabs: [{ id, name, win, edge }], nodes },
+// `edge` being its group's border, { color, width }, for the tab in front alone
+// (_markFront), a node being a pane:
 //   id       its terminal's session id, or the id its page, file or device has
 //   tab      its tab's id; up: the id of the AI tool that opened it, "you"
 //   place    its pane's place among its tab's, which its card has among
@@ -67,6 +68,10 @@ DashboardView {
                                 Qt.rect(screen.virtualX, screen.virtualY, screen.width, screen.height))
     }
     readonly property var _shownPanels: appRoot.dashboardPanels.filter(function(p) { return p.dashboard === dashboard && p.visible })
+    // What is typed over the page goes to the terminal's, as what is typed in
+    // its Chat View away from the prompt box goes into that (RepliesView).
+    typedInto: _shownPanels.filter(function(p) { return p.terminal })[0] || null
+    onTyped: typedInto.focusPage()
     // The cards they are open on, which the page marks.
     readonly property string _windowed: JSON.stringify(_shownPanels.map(function(p) { return p._id }).sort())
     on_WindowedChanged: tell({ windows: JSON.parse(_windowed) })
@@ -279,6 +284,7 @@ DashboardView {
             tell({ view: "all" })
         }
         _tellAis(ais, now)
+        _markFront(built)
         model = built
         _pickAwaited(built.nodes)
         if (events.length > 0) tell({ events: events })
@@ -299,9 +305,10 @@ DashboardView {
         nodes.forEach(function(n) { known[n.id] = true })
         _awaited = { known: known, found: "", left: 60 }
     }
-    // Picked once there, and made to stand out until it is clicked (dashboard.js
+    // Picked once there, a terminal made to stand out for a while (dashboard.js
     // onFresh): in all the work where that is shown, else in its tab's view.
-    // Not a pane an AI tool opened meanwhile.
+    // Its card says New until it is opened (appRoot.dashboardNew). Not a pane
+    // an AI tool opened meanwhile.
     function _pickAwaited(nodes) {
         if (!_awaited) return
         var wait = _awaited
@@ -311,7 +318,10 @@ DashboardView {
         if (!made) return
         wait.found = made.id
         if (tabs.dashboardView !== "all") tabs.dashboardView = made.tab
-        tell({ fresh: made.id })
+        var there = appRoot.dashboardLeaf(made.id)
+        var opened = !there || there.leaf.opened
+        if (!opened) appRoot.dashboardNew[made.id] = true
+        tell({ fresh: made.id, opened: opened })
         _readDetails(made.id)
     }
 
@@ -604,6 +614,27 @@ DashboardView {
         _cardColors[key] = colors
         return colors
     }
+    // The group of the tab in front, edged as its card in the tab sidebar is,
+    // in the color and width Settings > Sidebar gives that; made readable on
+    // the group, which is dark whatever the profile.
+    TabSidebar.CardTheme { id: frontCard }
+    readonly property color _groupGround: "#19231d"   // dashboard.html .group
+    function _markFront(built) {
+        var id = tabs.tabIdAt(tabs.currentIndex), leaf = tabs.paneMenuLeaf(tabs.currentIndex)
+        var tab = built.tabs.filter(function(t) { return t.id === id })[0]
+        if (!tab || !leaf) return
+        frontCard.profile = leaf.effectiveProfile
+        tab.edge = {
+            color: _hex(cardRules.readable(built.nodes.filter(function(n) { return n.tab === id }).length > 1 ? frontCard.groupSelectedEdgeColor : frontCard.selectedEdgeColor,
+                                           _groupGround, frontCard.minContrast)),
+            width: frontCard.selectedEdgeWidth
+        }
+    }
+    Connections {
+        target: dashboard.tabs
+        enabled: dashboard._live
+        function onCurrentIndexChanged() { Qt.callLater(dashboard._tick) }
+    }
     function _channel(v) { return Math.round(Math.max(0, Math.min(1, v)) * 255) }
     function _hex(c) {
         return "#" + [c.r, c.g, c.b].map(function(v) { var h = _channel(v).toString(16); return h.length < 2 ? "0" + h : h }).join("")
@@ -616,6 +647,19 @@ DashboardView {
         var found = appRoot.dashboardLeaf(id)
         if (!node || !found) return
         found.tabs.closePaneAsking(found.leaf, node.name)
+        _closed()
+    }
+    /// Close the tab `id` with all of its panes, the person asked first.
+    function _closeTab(id) {
+        var tab = (model.tabs || []).filter(function(t) { return t.id === id })[0]
+        var node = (model.nodes || []).filter(function(n) { return n.tab === id })[0]
+        var found = node ? appRoot.dashboardLeaf(node.id) : null
+        if (!tab || !found) return
+        found.tabs.closeTabAsking(found.index, tab.name)
+        _closed()
+    }
+    // After either: shown without it, unless this went with it.
+    function _closed() {
         if (!tabs || !tabs.dashboardShown) return
         _tick()
         tabs.focusDashboard()
@@ -709,9 +753,16 @@ DashboardView {
             var found = appRoot.dashboardLeaf(request.id)
             tell({ sent: Object.assign({ id: request.id }, _send(found ? found.leaf : null, request)) })
             break
+        case "takeBack":
+            tabs.takeBackFromAI([request.id])
+            _tick()
+            break
         case "close":
             // Not from inside the menu's own loop: the question runs another.
             Qt.callLater(_close, request.id)
+            break
+        case "closeTab":
+            Qt.callLater(_closeTab, request.tab)
             break
         case "newPane":
             appRoot.addPaneTo(request.tab)

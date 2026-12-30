@@ -34,7 +34,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(dirname "$SCRIPT_DIR")"
 HERE="$SCRIPT_DIR/dashboard"
-WITH_STANDIN="work links talk visit headtips headnotes orchestrator rules paneasks"
+WITH_STANDIN="work links talk visit headtips headnotes orchestrator rules paneasks newpill handback"
 SECONDS_EACH="${SECONDS_EACH:-10}"
 PICTURES="${PICTURES:-}"
 [ -z "$PICTURES" ] || { mkdir -p "$PICTURES"; PICTURES="$(cd "$PICTURES" && pwd)"; }
@@ -132,7 +132,11 @@ panemenu 150 cocoa
 chateffects 300 cocoa
 chatcurve 300 cocoa
 chatcpu 300 cocoa
-paneasks 150 cocoa"
+paneasks 150 cocoa
+newpill 120 cocoa
+around 90 cocoa
+corners 90 cocoa
+handback 120 cocoa"
 for name in "$@"; do
     grep -q "^$name " <<< "$TESTS" || { echo "error: no test $name, only" $(cut -d' ' -f1 <<< "$TESTS") >&2; exit 2; }
 done
@@ -147,7 +151,7 @@ while read -r name limit platform; do
     caps2=$((0xFFFFFFFF)); [ "$name" != links ] || caps2=$((0xFFFFFFFF & ~(1 << 27)))
     # These press their keys as the Mac hands them over, Control and Command
     # mapped as the app maps them (harness.mm).
-    keys=0; [[ " replies queued midturn slash caption voice handsfree times chat select youselect table typing elapsed zoom context copied code compact compactqueue history spans styles background chatlinks printing notes toolnotes printsounds chateffects chatcurve " != *" $name "* ]] || keys=1
+    keys=0; [[ " replies queued midturn slash caption voice handsfree times chat select youselect table typing elapsed zoom context copied code compact compactqueue history spans styles background chatlinks printing notes toolnotes printsounds chateffects chatcurve corners " != *" $name "* ]] || keys=1
     # These open menus, which the harness keeps from the screen.
     menus=0; [[ " menu handsfree replies queued zoom context copied diagrams tabletools chatlinks profilemenus panemenu orchestrator rules chateffects chatcurve panel " != *" $name "* ]] || menus=1
     # chat opens the Settings tab Speech, which reads speech up to its end.

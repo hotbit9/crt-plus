@@ -25,7 +25,7 @@ DashboardDriver {
     property string said
     function picture(name) { if (pictures) check(probe.pictureOfDashboard(a, pictures + "/" + name + ".png"), "a picture: " + name) }
     function tellPage(message) { inPage("(window.told || window.dashboard)(" + JSON.stringify(message) + "); return ''") }
-    function idOf(leaf) { return tabsOf(a)._dashboardIdOf(leaf) }
+    function idOf(leaf) { return tabsOf(a).dashboardIdOf(leaf) }
     function named(name) { return leaves(a, 0).filter(function(l) { return names[idOf(l)] === name })[0] }
     function shares(win, row) {
         return tabsOf(win).paneShares(root(win, row)).map(function(s) { return [s.x, s.y, s.w, s.h].map(function(v) { return Math.round(v * 100) }).join(",") }).join(" ")

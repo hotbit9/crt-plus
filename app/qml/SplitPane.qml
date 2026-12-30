@@ -75,6 +75,14 @@ Item {
         var content = browser || simulator || android || fileView
         return !!content && !!content.place.host
     }
+    /// Open somewhere: focused in the tab in front, with no Dashboard over it,
+    /// in the Dashboard's window, or on a remote client that shows it now. Its
+    /// card there says New no more (appRoot.dashboardNew).
+    readonly property bool opened: isLeaf
+        && ((isFocused && !terminalTabs.dashboardShown && _rootPane().shouldHaveFocus)
+            || (!!terminal && terminal.remoteWatching)
+            || appRoot.dashboardPanels.some(function(p) { return p.visible && p.leaf === splitPaneRoot }))
+    onOpenedChanged: if (opened) delete appRoot.dashboardNew[terminalTabs.dashboardIdOf(splitPaneRoot)]
     // Whether this pane, or one inside it, is a simulator or Android pane: the
     // window bar's simulator button is lit while the tab in front has one.
     readonly property bool hasSimulatorPane: isLeaf ? !!simulator || !!android
@@ -162,7 +170,7 @@ Item {
     // with what the pane shows as paneDim does, and is saved in the split tree.
     property var dashboardWindow: null
     // The pane's own frame Size and corner Radius (0 to 1 each), set by
-    // dragging its frame's corners (frameCornerDrag); -1 for none: the
+    // dragging its frame's corners (FrameCorners); -1 for none: the
     // profile's (a terminal pane's) or Settings' (a browser, simulator or
     // file pane's). Saved in the split tree (_saveOwnFrame). A terminal pane
     // keeps them in its profile (ProfileSettings.paneFrameSize,
@@ -1676,22 +1684,22 @@ Item {
         return !!(id && h && h[id] !== undefined)
     }
     // The AI tool it is handed over to, as the tab strip's marker takes it:
-    // [{ session, ownerTitle }], empty when it is not handed over. Its header
+    // [{ id, ownerTitle }], empty when it is not handed over. Its header
     // and its card in the tab sidebar show it. A browser, simulator, Android
     // or file pane's is the AI tool that opened it, was handed it or borrows
     // its device (openedBy), while that tool's session runs in a tab
-    // (appRoot.paneHolder). `session` is what Take Back from AI is given
-    // (TerminalTabs.takeBackFromAI): a file pane's is its fileId, and the
-    // others', which have none, "".
+    // (appRoot.paneHolder). `id` is what Take Back from AI is given
+    // (TerminalTabs.takeBackFromAI): a terminal's session, and any other
+    // pane's own id.
     readonly property var handedOver: {
         var page = browser || simulator || android || fileView
         if (page) {
             var holder = page.openedBy !== "" ? appRoot.paneHolder(page.openedBy) : null
-            return holder ? [{ session: fileView ? fileView.fileId : "", ownerTitle: holder.title }] : []
+            return holder ? [{ id: page.browserId || page.simulatorId || page.fileId, ownerTitle: holder.title }] : []
         }
         var id = terminal ? terminal.sessionId : ""
         var h = sessionManager.handovers
-        return (id && h && h[id] !== undefined) ? [{ session: id, ownerTitle: h[id] }] : []
+        return (id && h && h[id] !== undefined) ? [{ id: id, ownerTitle: h[id] }] : []
     }
     readonly property int shownBadgeCount: handedOverToAI ? 0 : paneBadgeCount
     // An AI tool runs here and asks for the person's attention, as the badge
@@ -4474,7 +4482,8 @@ Item {
                 Accessible.description: lines.join(" ")
             }
 
-            // Handed over to an AI tool: the tab strip's marker.
+            // Handed over to an AI tool: the tab strip's marker. A click opens
+            // its menu, Take Back from AI.
             HeaderGlyph {
                 id: paneHandoverGlyph
                 visible: splitPaneRoot.handedOver.length > 0
@@ -4710,7 +4719,7 @@ Item {
             readonly property bool overReplies: _over(paneRepliesGlyph)
             readonly property bool overPins: _over(panePins)
             readonly property bool overCompacted: _over(paneHeaderCompacted)
-            cursorShape: (overNoteBadge || overClose || overExpand || overRemote || overPins || overCompacted
+            cursorShape: (overNoteBadge || overClose || overExpand || overHandover || overRemote || overPins || overCompacted
                           || (overReplies && paneRepliesGlyph.eligible))
                          ? Qt.PointingHandCursor : Qt.ArrowCursor
             // The Chat View glyph's tooltip, at once after a click on it
@@ -4755,6 +4764,7 @@ Item {
                                : overExpandWhole ? "whole" : ""
                 var shownMode = splitPaneRoot.expandedMode
                 var keys = expandMode === "wide" || expandMode === "tall" ? _stepKeysOf(modifiers) : 0
+                var handover = overHandover
                 var remote = overRemote
                 var replies = overReplies
                 var pins = overPins
@@ -4763,6 +4773,8 @@ Item {
                 splitPaneRoot._rootPane().focusPane(splitPaneRoot)
                 if (pins) {
                     panePinsPopup.open()
+                } else if (handover) {
+                    terminalTabs.openHandoverMenu(paneHandoverGlyph, splitPaneRoot.handedOver)
                 } else if (compacted) {
                     // Seen: the mark goes.
                     if (splitPaneRoot.terminal) splitPaneRoot.terminal.compacted = null
@@ -4799,7 +4811,7 @@ Item {
             onDoubleClicked: function(mouse) {
                 if ((overExpandWide || overExpandTall) && _stepKeysOf(mouse.modifiers) !== 0)
                     _click(mouse.modifiers)
-                else if (!overClose && !overExpand && !overRemote && !overReplies && !overPins && !overCompacted
+                else if (!overClose && !overExpand && !overHandover && !overRemote && !overReplies && !overPins && !overCompacted
                          && !overNoteBadge)
                     splitPaneRoot.parentSplitPane ? terminalTabs.openRenamePaneDialog(splitPaneRoot)
                                                   : terminalTabs.openRenameDialog(terminalTabs.currentIndex)
@@ -6952,161 +6964,36 @@ Item {
         from: 1.0; to: 0.0; duration: 1000
     }
 
-    // The frame round the pane's terminal (TerminalFrame) or its page or
-    // simulated screen (paneFrame), in paneArea: its outer edges (left, top,
-    // right, bottom), its side and top/bottom borders' thickness (side,
-    // ends), the latter's share of the former (ratio: Top/bottom), the
-    // window scale a Size gives the side's at (scale:
-    // Utils.frameSideBorder), its inner corners' radius in pixels as drawn
-    // (radius) and the Radius setting that gives a radius in pixels
-    // (radiusSetting). Null for a pane whose frame is not its own to
-    // drag: a branch, one closing, or a promoted survivor's wrapper, whose
-    // content the pane that took it over shows. While the terminal shows
-    // its Chat View, the frame round that view (RepliesView.frame), where the
-    // terminal is, unless that is the profile's.
-    readonly property var _frameEdges: {
-        var content = terminal || browser || simulator || android || fileView
-        if (!isLeaf || !_alive || !content || content._owningPane !== splitPaneRoot) return null
-        if (browser || simulator || android || fileView) {
-            var fx = paneFrame.x - paneArea.x, fy = paneFrame.y - paneArea.y
-            return { left: fx, top: fy, right: fx + paneFrame.width, bottom: fy + paneFrame.height,
-                     side: paneFrame.frameSide, ends: paneFrame.frameTopBottom,
-                     ratio: Utils.clamp(paneFrame.topBottomSetting, 0.05, 1), scale: 1,
-                     radius: paneFrame.innerRadius, radiusSetting: Utils.panelFrameRadiusSetting }
-        }
-        if (_chatFramed) {
-            var chat = terminal.repliesView ? terminal.repliesView.frame : null
-            if (!chat) return null
-            return { left: 0, top: paneHeaderHeight, right: paneArea.width, bottom: paneArea.height,
-                     side: chat.frameSide, ends: chat.frameTopBottom,
-                     ratio: Utils.clamp(chat.topBottomSetting, 0.05, 1), scale: 1,
-                     radius: chat.innerRadius, radiusSetting: Utils.panelFrameRadiusSetting }
-        }
-        var ps = paneProfileSettings
-        if (!ps) return null
-        // Worked out from the terminal's own size, under the header, as the
-        // terminal works its frame out (ShaderTerminal.frameSize).
-        var scale = terminalWindow.normalizedWindowScale
-        var side = ps.frameSize > 0 ? Utils.frameSideBorder(ps.frameSize, scale, paneArea.width,
-                                                            paneArea.height - paneHeaderHeight) : 0
-        return { left: 0, top: paneHeaderHeight, right: paneArea.width, bottom: paneArea.height,
-                 side: side, ends: side * ps._frameTopBottom, ratio: ps._frameTopBottom, scale: scale,
-                 radius: ps.screenRadius, radiusSetting: Utils.screenRadiusSetting }
-    }
-    // Dragging a corner of that frame gives the pane a frame Size of its own
-    // (setPaneFrame): thicker inwards, thinner outwards, the screen's corner
-    // following the pointer along its diagonal, at the profile's (or
-    // Settings') Top/bottom share, up to the Settings slider's 1 but never
-    // down to no frame. Pressed with Command held, a Radius of its own
-    // instead: rounder inwards, squarer outwards, within the Settings
-    // slider's range. A double click gives it the profile's (Settings')
-    // Size and Radius again. Each of the four corners takes it, from a
-    // little past the screen's corner out: a press on the screen still
-    // selects text. Not under the header while it shows, whose glyphs keep
-    // their clicks (on a frame that holds the header, the top corners are
-    // taken only along the sides, under it), nor the outermost pixels,
-    // where the window's own resize edges may be; a divider is beside the
-    // pane, not in it. Over the terminal, whose mouse area takes a press on
-    // its frame too.
-    MouseArea {
-        id: frameCornerDrag
+    // The corners of the frame round the pane's terminal (TerminalFrame) or its
+    // page or simulated screen (paneFrame), dragged (FrameCorners). No frame
+    // for a pane whose frame is not its own to drag: a branch, one closing, or
+    // a promoted survivor's wrapper, whose content the pane that took it over
+    // shows. While the terminal shows its Chat View, the frame round that view
+    // (RepliesView.frame), where the terminal is, unless that is the
+    // profile's. Not under the header while it shows, whose glyphs keep their
+    // clicks (on a frame that holds the header, the top corners are taken only
+    // along the sides, under it); a divider is beside the pane, not in it.
+    FrameCorners {
+        objectName: "paneFrameCorners"
         anchors.fill: paneArea
         z: 102
-        readonly property var frame: splitPaneRoot._frameEdges
-        enabled: (!!frame && frame.side > 0) || pressed
-        hoverEnabled: true
-        // The corner under a point: { right, bottom } (which corner), or null.
-        function cornerAt(x, y) {
-            var f = frame
-            if (!f || !(f.side > 0)) return null
-            if (paneHeader.visible && y < paneHeader.y - paneArea.y + paneHeader.height) return null
-            // How far past the screen's corner each border is taken, and the
-            // outer edge left alone.
-            var reach = 12
-            var edgeX = Math.min(3, f.side / 2), edgeY = Math.min(3, f.ends / 2)
-            var right = x >= (f.left + f.right) / 2, bottom = y >= (f.top + f.bottom) / 2
-            // Distances in from the corner's outer edges
-            var dx = right ? f.right - x : x - f.left
-            var dy = bottom ? f.bottom - y : y - f.top
-            if (dx < edgeX || dy < edgeY || dx > f.side + reach || dy > f.ends + reach) return null
-            if (dx > f.side && dy > f.ends) return null   // the screen
-            return { right: right, bottom: bottom }
+        frame: {
+            var content = terminal || browser || simulator || android || fileView
+            if (!isLeaf || !_alive || !content || content._owningPane !== splitPaneRoot) return null
+            if (browser || simulator || android || fileView)
+                return ofPanel(paneFrame, paneFrame.x - paneArea.x, paneFrame.y - paneArea.y, paneFrame.width, paneFrame.height)
+            var under = paneArea.height - paneHeaderHeight
+            if (_chatFramed)
+                return terminal.repliesView ? ofPanel(terminal.repliesView.frame, 0, paneHeaderHeight, paneArea.width, under) : null
+            return paneProfileSettings ? ofProfile(paneProfileSettings, paneHeaderHeight, paneArea.width, under) : null
         }
-        containmentMask: QtObject {
-            function contains(point: point) : bool {
-                return !!frameCornerDrag.cornerAt(point.x, point.y)
-            }
-        }
-        cursorShape: _hovered && _hovered.right !== _hovered.bottom ? Qt.SizeBDiagCursor : Qt.SizeFDiagCursor
-        property var _hovered: null
-        onPositionChanged: function(mouse) {
-            if (!pressed) {
-                _hovered = cornerAt(mouse.x, mouse.y)
-                return
-            }
-            if (!_pressedCorner) return
-            // Command pressed or let go during the drag: the drag goes on
-            // from here, changing the other, from the frame as it is now.
-            var radiusDrag = (mouse.modifiers & Qt.MetaModifier) !== 0
-            if (radiusDrag !== _radiusDrag) {
-                _radiusDrag = radiusDrag
-                _pressedAt = Qt.point(mouse.x, mouse.y)
-                _pressedFrame = frame
-                _dragging = true
-                return
-            }
-            var f = _pressedFrame, c = _pressedCorner
-            if (!f) return
-            // How far the pointer went in from where it was pressed (or
-            // Command last changed), on each axis, toward the screen
-            var inX = (_pressedAt.x - mouse.x) * (c.right ? 1 : -1)
-            var inY = (_pressedAt.y - mouse.y) * (c.bottom ? 1 : -1)
-            if (!_dragging && Math.abs(inX) < 3 && Math.abs(inY) < 3) return
-            _dragging = true
-            if (_radiusDrag) {
-                // The middle of the corner's curve, (1 - √½) of the radius in
-                // from the screen's corner on each axis, follows the pointer
-                // along the corner's diagonal: the curve is round whatever
-                // the Top/bottom share.
-                var curveIn = (inX + inY) / 2
-                splitPaneRoot.setPaneFrame(splitPaneRoot.paneFrameSize,
-                                           f.radiusSetting(f.radius + curveIn / (1 - Math.SQRT1_2)))
-                return
-            }
-            var along = (inX + f.ratio * inY) / (1 + f.ratio * f.ratio)
-            // Never thinner than 4 (or than it was, if thinner): the frame
-            // stays, and its corners with it.
-            var thinnest = Math.min(4, f.side)
-            splitPaneRoot.setPaneFrame(Utils.frameSettingForSideBorder(Math.max(thinnest, f.side + along), f.scale),
-                                       splitPaneRoot.paneFrameRadius)
-        }
-        // Where it was pressed, the frame then, which corner, and whether
-        // Command is held (Meta here: AA_MacDontSwapCtrlAndMeta), the drag
-        // changing the Radius while it is and the Size while not; no corner
-        // after a double click, so a move before letting go sets nothing
-        // again. A pointer that has not yet gone 3 pixels sets nothing
-        // either, so a click that slips gives the pane nothing of its own.
-        property point _pressedAt
-        property var _pressedFrame: null
-        property var _pressedCorner: null
-        property bool _radiusDrag: false
-        property bool _dragging: false
-        onPressed: function(mouse) {
-            _pressedAt = Qt.point(mouse.x, mouse.y)
-            _pressedFrame = frame
-            _pressedCorner = cornerAt(mouse.x, mouse.y)
-            _radiusDrag = (mouse.modifiers & Qt.MetaModifier) !== 0
-            _hovered = _pressedCorner
-            _dragging = false
-            // Focused, as by a press on the screen, so the menus' Reset
-            // Frame acts on it; one focused already keeps the keyboard where
-            // it is, unflashed.
-            if (!splitPaneRoot.isFocused) splitPaneRoot._rootPane().focusPane(splitPaneRoot)
-        }
-        onDoubleClicked: {
-            _pressedCorner = null
-            splitPaneRoot.setPaneFrame(-1, -1)
-        }
+        above: paneHeader.visible ? paneHeader.y - paneArea.y + paneHeader.height : 0
+        ownSize: splitPaneRoot.paneFrameSize
+        ownRadius: splitPaneRoot.paneFrameRadius
+        onFramed: function(size, radius) { splitPaneRoot.setPaneFrame(size, radius) }
+        // Focused, as by a press on the screen, so the menus' Reset Frame acts
+        // on it; one focused already keeps the keyboard where it is, unflashed.
+        onCornerPressed: if (!splitPaneRoot.isFocused) splitPaneRoot._rootPane().focusPane(splitPaneRoot)
     }
 
     /// Where this pane's edge, Option-dragged (edgeGrip), is held on its
@@ -8209,15 +8096,8 @@ Item {
             property bool handedOver: false
             // The pane is the person's again: they took it back
             // (TerminalTabs.takeBackFromAI), or chose another file to show in
-            // it, which the AI tool was not given. Saved now rather than by
-            // the periodic save: a crash before that would bring the pane back
-            // as the tool's.
-            function takeBack() {
-                if (openedBy === "") return
-                openedBy = ""
-                openedOrder = 0
-                Qt.callLater(appRoot.saveSessionState)
-            }
+            // it, which the AI tool was not given.
+            function takeBack() { appRoot.takeBackPage(this) }
             onPersonOpenedFile: takeBack()
             // The pane is going with its tab or its own close: an AI tool's
             // ask for it is settled then.

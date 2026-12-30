@@ -63,12 +63,14 @@ Item {
     readonly property bool _takesPictures: AiCatalog.pictureMark(tool) !== null
 
     /// Start the feed, or start it afresh, `earlier` turns before the last one
-    /// in it: everything told again under a new epoch.
+    /// in it: everything told again under a new epoch. With no tool known, as
+    /// before the first look at the pane's processes, once one is; ended, if
+    /// none is by then (toolGone).
     function open(earlier) {
         _earlier = Math.max(0, Math.min(_mostEarlier, Math.floor(earlier) || 0))
         active = true
         _toolWas = tool
-        if (tool === "") _end("ended")
+        if (tool === "") toolGone.start()
         else _restart()
     }
     function _restart() {
@@ -91,6 +93,8 @@ Item {
         turnRows.clear()
         follower.reset()
         asker.readAsking()
+        // Or _tick would read first, and the turns go before the state.
+        _askedAt = Date.now()
         _tick()
         _tellState()
         _tellSent()

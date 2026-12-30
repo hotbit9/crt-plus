@@ -31,11 +31,14 @@ DashboardDriver {
     property point at
     property int count: 0
     property var tree: null
+    property real size: 0
+    property real larger: 0
     property string zooms: ""   // the text sizes of the AI tool's pane
     property var sizes: []
 
     readonly property var panel: app.dashboardPanel
     function inPanel(name) { return all(panel.contentItem.parent, function(i) { return i.objectName === name }, true)[0] || null }
+    function chatSize() { return ai.terminal.repliesView.textSize }
     function sessionView() { return all(panel.contentItem, function(i) { return i.pixelWidth !== undefined && i.zoomBy !== undefined }, true)[0] || null }
     function chat() { return ai.terminal.repliesView }
     function grid(leaf) { return JSON.stringify([display(leaf).sessionSize.width, display(leaf).sessionSize.height]) }
@@ -173,6 +176,14 @@ DashboardDriver {
             until(function() { return screenOf(shell).indexOf("typed-42") >= 0 }, "what is typed there runs in the pane")
         },
         function() { pause(500) },
+        // typed over the page: there too, from its first letter
+        function() { probe.activate(a); until(function() { return a.active }, "the Dashboard's window in front") },
+        function() {
+            probe.keyInDashboard(a, "o", 31); probe.keyInDashboard(a, "v", 9)
+            probe.activate(panel)   // the Mac's doing, for an app in front
+            until(function() { return panel.active && /ov\s*$/.test(screenOf(shell)) }, "typed over the page: at the shell's prompt, the window with the keyboard")
+        },
+        function() { shell.terminal.sendKeys("\u0015"); pause(300) },
         function() {
             same(grid(shell), grids.shell, "its columns and rows are what they were")
             picture("shell")
@@ -231,7 +242,14 @@ DashboardDriver {
         function() { pause(1000) },
         function() { openFrom(ai); until(function() { return panel && panel.visible && panel.terminal === ai.terminal }, "open on the AI tool") },
         function() { place(60, 70, 610, 470); pause(700) },
-        function() { panel.zoomBy(2); if (panel.chatShown) press("panelChatButton"); until(function() { return sessionView() }, "its terminal") },
+        function() { check(panel.chatShown, "its Chat View"); size = chatSize(); press("panelLargerButton"); until(function() { return chatSize() > size }, "Larger Text: larger there") },
+        function() { larger = chatSize(); press("panelLargerButton"); until(function() { return chatSize() > larger }, "again: larger still") },
+        function() { press("panelSmallerButton"); until(function() { return chatSize() === larger }, "Smaller Text: a step back") },
+        function() { picture("sizes"); press("panelLargerButton"); until(function() { return chatSize() > larger }, "and larger again") },
+        function() { press("panelChatButton"); until(function() { return sessionView() }, "its terminal") },
+        function() { pause(400) },
+        function() { size = sessionView().zoom; press("panelLargerButton"); until(function() { return Math.abs(sessionView().zoom / size - 1.1) < 0.001 }, "the terminal's text too") },
+        function() { press("panelSmallerButton"); until(function() { return Math.abs(sessionView().zoom - size) < 0.001 }, "and back") },
         function() { pause(400) },
         function() {
             var v = sessionView(), was = v.zoom

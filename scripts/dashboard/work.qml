@@ -22,6 +22,7 @@ DashboardDriver {
     property int told: 0
     property var asked: []
     readonly property string dir: probe.env("MOVETAB_DIR")
+    readonly property string pictures: probe.env("PICTURES")
     readonly property string home: probe.run("printf %s \"$HOME\"")
     readonly property string hostile: "</script><img src=x onerror=\"document.title='hacked'\"><b id=boo>&amp;"
 
@@ -109,6 +110,22 @@ DashboardDriver {
             same(inPage("return [...document.querySelectorAll('#groups .n.away')].map(e => e.dataset.id).join()"), [s.lead, s.two].join(), "the one over it and the one it opened, in other tabs, at its edge")
             same(inPage("return document.querySelector('#groups .n.away .tabname').textContent").replace(/ — .*/, ""), "in Lead", "named with their tabs")
             same(inPage("return document.querySelectorAll('#wires path:not(.use)').length"), "3", "a path to each from the one it came from")
+            // ---- the one over it clicked: picked there; Back leads out
+            click("document.querySelector('#groups .n.away')")
+            until(function() { return inPage("return document.getElementById('drawer').classList.contains('open') ? document.getElementById('drawer').dataset.id : ''") === s.lead }, "a click on the one over it: its details")
+        },
+        function() { pause(900) },
+        function() {
+            same(tabsOf(a).dashboardView, rows(a)[1], "the same tab's view still")
+            same(inPage("return [...document.querySelectorAll('#crumb button')].map(b => b.textContent).join()"), "‹  All work", "no other way back")
+            same(inPage("return document.querySelector('#groups .n.picked').dataset.id"), s.lead, "its card marked")
+            check(Number(inPage("return document.querySelector('#groups .n.away').getBoundingClientRect().top - document.querySelector('#groups .back').getBoundingClientRect().bottom")) > 0, "Back over it")
+            if (pictures) probe.pictureOfDashboard(a, pictures + "/work-back.png")
+            click("document.querySelector('#groups .back')")
+            until(function() { return tabsOf(a).dashboardView === "all" }, "Back: all the work")
+        },
+        function() { pause(900) },
+        function() {
             // ---- states
             tabsOf(a).showDashboardView("all")
             title(leaf("lead"), "◐ Plan the work"); title(leaf("two"), "⠋ codex")
@@ -157,7 +174,7 @@ DashboardDriver {
             until(function() { return logOf().indexOf("outOutput") >= 0 }, "its output, in its log")
         },
         function() {
-            same(inPage("return [...document.querySelectorAll('#wires path:not(.use)')].map(p => p.getAttribute('class')).sort().join()"), "wire cross,wire live", "the path to it, live as it works, and to the one it opened in another tab")
+            same(inPage("return [...document.querySelectorAll('#wires path:not(.use)')].map(p => p.getAttribute('class')).sort().join()"), "wire cross lit,wire live lit", "the path to it, live as it works, and to the one it opened in another tab")
             tabsOf(a).showDashboardView("all")
             pause(900)
         },

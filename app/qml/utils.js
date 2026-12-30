@@ -184,7 +184,7 @@ function frameShininessFromSetting(shininess) {
 
 // A profile's Screen Radius setting (0 to 1) as the frame shader takes it, in
 // pixels; and the setting, clamped to its range, that gives `pixels`: a
-// frame's corner dragged with Command held (SplitPane's frameCornerDrag).
+// frame's corner dragged with Command held (FrameCorners).
 function screenRadiusFromSetting(radius) {
     return lint(4.0, 120.0, radius);
 }
@@ -235,7 +235,7 @@ function frameSideBorder(frameSize, windowScale, width, height) {
 
 // The frame Size setting (0 to 1) that gives left and right borders `border`
 // thick (frameSideBorder, before its cap), clamped to the setting's range: a
-// frame's corner dragged (SplitPane's frameCornerDrag).
+// frame's corner dragged (FrameCorners).
 function frameSettingForSideBorder(border, windowScale) {
     if (!(border > 0))
         return 0;

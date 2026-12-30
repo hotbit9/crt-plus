@@ -44,7 +44,7 @@ META, CREATE_SCROLLBACK, NOTE, NOTE_STATE = 0x27, 0x41, 0x55, 0x56
 TAB_LIST_REQ, TAB_LIST_RESP = 0x69, 0x6A
 BROWSER_REQ, BROWSER_RESP, TAB_ACTION_REQ, TAB_ACTION_RESP = 0x9E, 0x9F, 0xA0, 0xA1
 CONTROL_STATUS, RESTORE_CONTROL = 0x3C, 0x3D
-HANDOVER_STATE, TURN = 0x7A, 0xA8
+HANDOVER_STATE, HANDOVER_REVOKE, TURN = 0x7A, 0x7B, 0xA8
 TAB_READ_RESP, TAB_READ_ACK_REQ = 0x5C, 0x83
 TAB_ACTION_RENAME_PANE = 0x02
 TAB_LINK = 0xB0
@@ -328,6 +328,12 @@ def from_app(kind, payload):
         sid = r.take(36).decode(); s = sessions.get(sid)
         if s and s['alive']:
             app.send(FG_INFO, sid.encode() + struct.pack('<I', program(s)) + s16('zsh') + s16(os.path.expanduser('~')))
+    elif kind == HANDOVER_REVOKE:
+        sid = r.take(36).decode()
+        log('HANDOVER_REVOKE', sid)
+        left = {t: o for t, o in said.get('handovers', {}).items() if t != sid}
+        with open(os.path.join(folder, 'handovers.json.part'), 'w') as f: json.dump(left, f)
+        os.replace(f.name, os.path.join(folder, 'handovers.json'))
     elif kind == TAB_READ_RESP: log('TAB_READ_RESP', r.u32(), r.u8())
     elif kind == TAB_NOTICE: log('TAB_NOTICE', r.take(36).decode(), json.dumps(r.str().decode()))
     elif kind == PANE_ASK:

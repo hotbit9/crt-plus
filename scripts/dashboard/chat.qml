@@ -74,7 +74,7 @@ DashboardDriver {
     /// The bottom right corner of the frame the pane's corners drag, in the
     /// window: half way across its side and bottom borders.
     function corner() {
-        var e = ai._frameEdges
+        var e = edges(ai)
         return ai.mapToItem(null, e.right - e.side / 2, e.bottom - e.ends / 2)
     }
     /// A press on that corner, moved `by` pixels in along its diagonal in
@@ -195,7 +195,7 @@ DashboardDriver {
             var f = view.frame
             same(!!f && f.framed, false, "no frame at Size 0")
             same(leftOf(view.feed) + " " + rightOf(view.feed) + " " + topOf(view.feed), "0 " + view.width + " 0", "the replies from the view's edges")
-            same(ai._frameEdges ? ai._frameEdges.side : -1, 0, "nothing to drag: not the terminal's frame under the view")
+            same(edges(ai) ? edges(ai).side : -1, 0, "nothing to drag: not the terminal's frame under the view")
             same(ai.hasOwnFrame, false, "no frame of the pane's own")
 
             // ---- a frame
@@ -212,7 +212,7 @@ DashboardDriver {
             var box = named(view, "repliesPromptArea")
             check(bottomOf(box) <= view.height - f.frameTopBottom && leftOf(box) >= f.frameSide && rightOf(box) <= view.width - f.frameSide,
                   "the prompt box inside it")
-            var e = ai._frameEdges, at = view.mapToItem(ai, 0, 0)
+            var e = edges(ai), at = view.mapToItem(ai, 0, 0)
             check(!!e && e.side === f.frameSide && e.ends === f.frameTopBottom && e.radius === f.innerRadius && e.scale === 1,
                   "the corners to drag: the chat frame's")
             same([e.left, e.top, e.right - e.left, e.bottom - e.top].join(" "), [at.x, at.y, view.width, view.height].join(" "), "where the view is")
@@ -307,7 +307,7 @@ DashboardDriver {
             pickLook("profileColors")
             ai.terminal.repliesOnly = false
             same(ai.paneFrameSize + " " + ai.paneFrameRadius + " " + ai.hasOwnFrame, "0.3 -1 true", "the view off: the terminal's frame, its own")
-            var e = ai._frameEdges
+            var e = edges(ai)
             check(!!e && e.side > 0 && e.scale === terminalWindowScale(), "the corners to drag: the terminal's frame: "
                   + (e ? e.side + " " + e.scale + " / " + terminalWindowScale() : e) + ", its profile's Size " + ps._frameSize)
             pause(300)

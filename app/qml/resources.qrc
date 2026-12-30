@@ -44,6 +44,7 @@
         <file>ProfileSettings.qml</file>
         <file>TerminalContainer.qml</file>
         <file>SplitPane.qml</file>
+        <file>FrameCorners.qml</file>
         <file>TabPane.qml</file>
         <file>TabCarry.qml</file>
         <file>BrowserStartPage.qml</file>

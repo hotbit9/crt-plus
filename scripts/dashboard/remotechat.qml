@@ -16,8 +16,9 @@
 // a pick and once in words, no prompt goes meanwhile, and one that is gone
 // is not answered. A stop ends the turn; one before the tool wrote anything
 // brings the prompt back, for the remote client's box, not the pane's.
-// Opened again, everything comes afresh; the tool gone, it says so. With no
-// daemon. cocoa only.
+// Opened again, everything comes afresh; the tool gone, it says so; opened
+// with none known, it waits for one a while before it does. With no daemon.
+// cocoa only.
 import QtQuick
 DashboardDriver {
     id: t
@@ -25,6 +26,7 @@ DashboardDriver {
     readonly property string shotName: "0a0a0a0a-1111-4222-8333-444444444444.png"
     property var ai: null
     property int readWas: 0
+    property double since: 0
     property string answer: ""
     property int answers: 0
     property string firstId: ""
@@ -120,6 +122,7 @@ DashboardDriver {
     function count(text) { return Object.keys(turns).filter(function(at) { return turns[at].prompt === text }).length }
 
     // ---- the tool's
+    function startTool() { type(ai, "ARGV0=claude zsh -f '" + probe.env("MOVETAB_HERE") + "/ai-standin.zsh' " + aiId + " 7000 0 pictures composer\n") }
     function read() { return probe.run("cat ~/.claude/standin-" + aiId + ".input") }
     function readSince() { return read().slice(readWas) }
     function markRead() { readWas = read().length }
@@ -146,7 +149,7 @@ DashboardDriver {
             ai = leaves(a, 0)[0]
             probe.run("mkdir -p \"$HOME/Library/Application Support/CRT Plus/Image Pastes\" && printf png > \"$HOME/Library/Application Support/CRT Plus/Image Pastes/" + shotName + "\"")
             probe.run("mkdir -p ~/.claude/commands && printf -- '---\\ndescription: Say hello to someone\\nargument-hint: <name>\\n---\\nHello\\n' > ~/.claude/commands/greet.md")
-            type(ai, "ARGV0=claude zsh -f '" + probe.env("MOVETAB_HERE") + "/ai-standin.zsh' " + aiId + " 7000 0 pictures composer\n")
+            startTool()
             until(function() { return ai.terminal.aiRunning && ai.terminal.aiSession && ai.terminal.aiSession.sessionId === aiId }, "an AI tool, its session found")
         },
         // ---- opened, no turn yet
@@ -423,8 +426,26 @@ DashboardDriver {
         function() {
             same(gone, "ended", "and it says so")
             same(wrong, 0, "every message in its order, the state first (" + epochs + " epochs)")
+            // ---- opened with no tool known: as one the app has not seen yet
+            gone = ""
+            since = Date.now()
             ai.terminal.openChatFeed(20)
-            same(ai.terminal.chatFeed.active, false, "opened with no tool: over at once")
+            same(gone, "", "opened with no tool: not over at once")
+            until(function() { return gone === "ended" }, "over once none was found")
+        },
+        function() {
+            check(Date.now() - since > 2500, "after a while")
+            readWas = epochs
+            gone = ""
+            loaded = false
+            startTool()
+            ai.terminal.openChatFeed(20)
+            until(function() { ai.terminal.aiRunningNow(); return gone !== "" || epochs > readWas && loaded }, "opened as the tool starts")
+        },
+        function() {
+            same(gone, "", "the chat starts, never said to be over")
+            same(wrong, 0, "the state first there too")
+            same(state.tool, "claude", "with its tool")
         }
     ]
 }

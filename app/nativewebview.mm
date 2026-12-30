@@ -416,6 +416,8 @@ static NSString *userAgentApplicationName()
 
 - (void)keyDown:(NSEvent *)event
 {
+    if (owner && owner->takesKey(event))
+        return;
     if (owner)
         owner->nativePersonInput();
     [super keyDown:event];

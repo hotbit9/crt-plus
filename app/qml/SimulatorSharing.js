@@ -515,14 +515,15 @@ function _grant(sh, w, holder) {
 }
 
 // The lease of `d` is over, `why`: "returned", "closed" (the borrower's pane
-// went), "gone" (its AI tool did), "idle" or "moved" (its pane shows another
-// device). The device goes to the next in line, else back to its holder.
+// went), "gone" (its AI tool did), "idle", "moved" (its pane shows another
+// device) or "taken" (the person took its pane back from the AI tool). The
+// device goes to the next in line, else back to its holder.
 function _endLease(sh, d, why) {
     var lease = d.lease
     d.lease = null
     // Its pane goes with it -- unless it went first, or shows another device now,
-    // which makes it the borrower's own.
-    if (lease.item && why !== "closed" && why !== "moved") sh.env.close(lease.item, function() {})
+    // which makes it the borrower's own, or is the person's.
+    if (lease.item && why !== "closed" && why !== "moved" && why !== "taken") sh.env.close(lease.item, function() {})
     var panes = sh.env.panes().filter(function(p) { return p.item !== lease.item })
     var holder = holderOf(sh, d.udid, panes)
     var next = d.queue[0]
@@ -695,6 +696,7 @@ function _checkLease(sh, d) {
     var pane = sh.env.panes().filter(function(p) { return p.item === lease.item })[0]
     if (!pane) _endLease(sh, d, "closed")
     else if (pane.item.udid !== d.udid) _endLease(sh, d, "moved")
+    else if (pane.openedBy !== lease.borrower) _endLease(sh, d, "taken")
     else if (!_running(sh, lease.borrower)) _endLease(sh, d, "gone")
     else if (_idleSince(sh, lease.borrower, lease.grantedAt)) _endLease(sh, d, "idle")
 }

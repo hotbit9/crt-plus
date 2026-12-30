@@ -5,7 +5,9 @@
 // The Dashboard's cards, each in its pane's profile's colors: three panes on
 // three profiles, one of them light, each card in its own; a pane's profile
 // changed, its card alone drawn again, in the new colors, where it was moved;
-// zoomed, and closed and opened again, still so; every built-in profile's
+// zoomed, and closed and opened again, still so; the group of the tab in front
+// edged as its card in the sidebar, following the tab, its focused pane and
+// the width in Settings; every built-in profile's
 // text at 4.5:1 or more in every state, worked out and as the page draws it;
 // colors that are not "#rrggbb" left out; work given to the page with no
 // colors drawn as before. cocoa only.
@@ -26,7 +28,7 @@ DashboardDriver {
         check(false, "a built-in profile " + name)
         return ""
     }
-    function idOf(leaf) { return tabsOf(a)._dashboardIdOf(leaf) }
+    function idOf(leaf) { return tabsOf(a).dashboardIdOf(leaf) }
     function cardVar(id, name) {
         return inPage("const e = document.querySelector('#groups .n[data-id=\"" + id + "\"]'); return e ? e.style.getPropertyValue('" + name + "') : 'none'")
     }
@@ -68,6 +70,14 @@ DashboardDriver {
                 node("zsh", "t4", "shell", "", "zsh", { tool: "zsh", session: true })
             ]
         }
+    }
+    /// The groups' borders that stand out: the tab's id, color and width.
+    function edges() {
+        return inPage("return [...document.querySelectorAll('#groups .group.front')].map(g => g.dataset.tab + ' ' + g.style.getPropertyValue('--edge') + ' ' + getComputedStyle(g).borderColor + ' ' + g.style.getPropertyValue('--edge-more')).join()")
+    }
+    function edgeOf(row, leaf, more) {
+        var c = leaf.paneProfileSettings.fontColor, d = dash(a)
+        return tabsOf(a).tabIdAt(row) + " " + d._hex(c) + " rgb(" + d._rgb(c).split(",").join(", ") + ") " + more + "px"
     }
     // A profile's colors as a pane draws them.
     function colorsOf(name) {
@@ -130,6 +140,34 @@ DashboardDriver {
         function() { dash(a).showView("all"); pause(900) },
         function() {
             same(cardVar(idOf(panes[1]), "--pbg"), dash(a)._hex(panes[1].paneProfileSettings.backgroundColor), "faded out and in: still in its colors")
+            // ---- the tab in front's group, edged as its card in the sidebar
+            same(tabsOf(a).currentIndex, 1, "the second tab in front")
+            same(edges(), edgeOf(1, panes[2], app.appSettings.sidebarSelectedBorderWidth - 1), "its group alone, in its profile's text color")
+            app.appSettings.sidebarSelectedBorderWidth = 3
+            tabsOf(a).currentIndex = 0
+            root(a, 0).focusPane(panes[0])
+            panes[0].paneProfileSettings.loadFromString(profile("CRT Plus"))
+            until(function() { return edges() === edgeOf(0, panes[0], 2) }, "the first tab in front, three points wide: its group instead")
+        },
+        function() {
+            if (pictures) picture("front")
+            root(a, 0).focusPane(panes[1])
+            pause(900)   // its tab's own profile is loaded as it comes in front
+        },
+        function() {
+            panes[1].paneProfileSettings.loadFromString(profile("E-Ink"))
+            pause(1300)
+        },
+        function() {
+            var ground = hexColor(String(dash(a)._groupGround))
+            check(ratio(panes[1].paneProfileSettings.fontColor, ground) < 3, "its pane on E-Ink focused, whose text would not show on the group")
+            check(ratio(hexColor(edges().split(" ")[1]), ground) >= 3, "its color made to: " + edges())
+            app.appSettings.sidebarSelectedBorderWidth = 1
+            tabsOf(a).currentIndex = 1
+            until(function() { return edges().indexOf(tabsOf(a).tabIdAt(1)) === 0 }, "the second tab in front again")
+        },
+        function() { pause(900) },
+        function() {
             // ---- every built-in profile, every state
             var d = dash(a), list = app.appSettings.profilesList, low = [], states = ["working", "waiting", "quiet", "done"]
             built = []
@@ -146,8 +184,11 @@ DashboardDriver {
             }
             check(built.length >= 20, built.length + " built-in profiles")
             same(low.join("; "), "", "every built-in profile: all text 4.5:1 or more, worked out")
+            pause(1300)   // the app's own model told, with the last of them
+        },
+        function() {
             // As the page draws them: every kind of card, every profile.
-            var nodes = [], tabs = []
+            var nodes = [], tabs = [], d = dash(a)
             built.forEach(function(b, i) {
                 tabs.push({ id: "p" + i, name: b.name, win: 1 })
                 ;[["ai", "working", { tool: "Claude Code", task: "A task" }], ["shell", "quiet", { tool: "zsh" }], ["web", "working", { url: "example.com" }],

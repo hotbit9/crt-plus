@@ -755,7 +755,7 @@ Rectangle {
         // The pane it is opened for, and what takeBackFromAI takes for it while
         // it is handed over to an AI tool, as when it opened.
         property Item leaf: null
-        property var handedOverSessions: []
+        property var handedOver: []
         MenuItem { action: closePaneAction }
         MenuSeparator { }
         MenuItem { action: renamePaneAction }
@@ -774,9 +774,9 @@ Rectangle {
         }
         MenuItem {
             text: qsTr("Take Back from AI")
-            visible: paneMenu.handedOverSessions.length > 0
+            visible: paneMenu.handedOver.length > 0
             height: visible ? implicitHeight : 0
-            onTriggered: sidebar.tabs.takeBackFromAI(paneMenu.handedOverSessions)
+            onTriggered: sidebar.tabs.takeBackFromAI(paneMenu.handedOver)
         }
         MenuSeparator { }
         MenuItem { action: expandPaneWideAction }
@@ -805,9 +805,7 @@ Rectangle {
             return
         }
         paneMenu.leaf = leaf
-        // A browser or simulator pane's AI tool has no session to take back.
-        paneMenu.handedOverSessions = (leaf.handedOver || []).map(function(pane) { return pane.session })
-                                                             .filter(function(session) { return session !== "" })
+        paneMenu.handedOver = leaf.handedOver.map(function(pane) { return pane.id })
         paneMenu.popup()
     }
 
@@ -2018,8 +2016,10 @@ Rectangle {
                     }
                 }
 
-                // Handed over to an AI tool: the tab strip's marker.
+                // Handed over to an AI tool: the tab strip's marker, and its
+                // menu on a click, which selects nothing.
                 Image {
+                    id: handoverMark
                     visible: card.handedOver.length > 0
                     source: visible ? "image://sfsymbol/sparkles?size=12&mono=1&dark="
                                       + (card.theme && card.theme.isDark ? "1" : "0") : ""
@@ -2030,7 +2030,16 @@ Rectangle {
                     fillMode: Image.PreserveAspectFit
                     opacity: 0.7
 
-                    HoverHandler { id: handoverHover }
+                    HoverHandler { id: handoverHover; cursorShape: Qt.PointingHandCursor }
+                    MouseArea {
+                        anchors.fill: parent
+                        anchors.margins: -3
+                        acceptedButtons: Qt.LeftButton
+                        onPressed: card.buttonPressed()
+                        onClicked: sidebar.tabs.openHandoverMenu(handoverMark, card.handedOver)
+                        // A double click opens it once.
+                        onDoubleClicked: {}
+                    }
                     HandoverToolTip {
                         visible: handoverHover.hovered && !sidebar._moveRow
                         text: sidebar.tabs.handoverTooltip(card.handedOver)

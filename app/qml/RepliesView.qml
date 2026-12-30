@@ -391,6 +391,13 @@ FocusScope {
         queueCheck.start()
         return true
     }
+    /// ↑ in the empty box with prompts queued that editQueue() did not take, the
+    /// tool's own prompt holding text or not to be read: a notice says so, true.
+    function queueKept() {
+        if (!_queueEdits || box.text !== "" || _asking || _queueWait || _toolDraftWait || !terminal || terminal.sendingParts) return false
+        speechNotice = { code: "queue", message: qsTr("%1's own prompt is in use, so the queued messages stay in its queue: look in the terminal.").arg(tool) }
+        return true
+    }
     Timer {
         id: queueCheck
         interval: 100
@@ -459,7 +466,9 @@ FocusScope {
         prompts.takeBack()
         _takeDraftBack()
         _takeToolDraft()
-        _fade()
+        // At once in the Dashboard's window, which turns from pane to pane.
+        if (shown && terminal && terminal.chatHost) opacity = 1
+        else _fade()
         _readAll()
     }
     // Out of sight, or gone with its pane: its microphone closed, and what it
@@ -3210,7 +3219,7 @@ FocusScope {
     // profile's frame is round the terminal, as Web > Web Frame's is round a
     // browser pane's page (PanelFrame); or the pane's own Size and Radius
     // (TerminalContainer.chatFrameSize, chatFrameRadius), which dragging its
-    // corners sets (SplitPane.frameCornerDrag, which reads it here). Over
+    // corners sets (FrameCorners, which reads it here). Over
     // what the view shows, which is inside it (inside), on the view's
     // color, which hides what would show past its inner corners. Off at
     // Size 0.
@@ -6034,7 +6043,7 @@ FocusScope {
                         questionCard.forceActiveFocus()
                         return
                     }
-                    if (event.key === Qt.Key_Up && !(event.modifiers & ~Qt.KeypadModifier) && !box.inputMethodComposing && view.editQueue()) {
+                    if (event.key === Qt.Key_Up && !(event.modifiers & ~Qt.KeypadModifier) && !box.inputMethodComposing && (view.editQueue() || view.queueKept())) {
                         event.accepted = true
                         return
                     }

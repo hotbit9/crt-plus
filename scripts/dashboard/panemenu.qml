@@ -62,7 +62,7 @@ DashboardDriver {
         return p !== "" ? "the pane's: " + p : ""
     }
     function frameOf() { return named(pane, "paneFrameMenu") }
-    function frameMiddle(leaf) { var f = leaf._frameEdges; return f ? { x: f.left + f.side / 2, y: (f.top + f.bottom) / 2 } : null }
+    function frameMiddle(leaf) { var f = edges(leaf); return f ? { x: f.left + f.side / 2, y: (f.top + f.bottom) / 2 } : null }
 
     steps: [
         function() {
@@ -83,7 +83,7 @@ DashboardDriver {
         },
         function() { leaves(a, 0)[0].paneProfileSettings.frameSize = 0.6; pause(300) },
         function() {
-            var l = leaves(a, 0), f = l[0]._frameEdges
+            var l = leaves(a, 0), f = edges(l[0])
             check(!!f && f.side > 2, "a terminal with a frame: " + (f ? f.side : "none"))
             var m = frameMiddle(l[0])
             rightClick(l[0], m.x, m.y)
@@ -100,7 +100,7 @@ DashboardDriver {
         function() {
             var l = leaves(a, 0)
             l[0].terminal.repliesOnly = true
-            until(function() { var v = l[0].terminal.repliesView; return !!v && v.opacity === 1 && !!l[0]._frameEdges && l[0]._frameEdges.side > 2 }, "its Chat View, framed")
+            until(function() { var v = l[0].terminal.repliesView; return !!v && v.opacity === 1 && !!edges(l[0]) && edges(l[0]).side > 2 }, "its Chat View, framed")
         },
         function() { var l = leaves(a, 0), m = frameMiddle(l[0]); rightClick(l[0], m.x, m.y); pause(300) },
         function() {

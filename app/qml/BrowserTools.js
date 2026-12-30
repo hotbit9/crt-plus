@@ -328,8 +328,7 @@ function _close(req, args, pane, env) {
 /// requester's, as one it opened; one ask per requester and per pane waits
 /// at a time, and the person's no stands for askLimits.cooldownMs. Unlike a
 /// tab, a pane another AI tool holds is asked for too, the dialog naming
-/// that tool: a browser pane has no Take Back from AI, so the dialog is
-/// where the person moves it from one AI tool to another.
+/// that tool: the person moves it from one AI tool to another there.
 function _ask(req, args, pane, env) {
     var s = env.statuses, answer = env.answer, asks = env.asks, limits = env.askLimits
     // The person's own pages are opened by "": nobody asks as them.

@@ -369,6 +369,29 @@ ApplicationWindow {
                 onMenuWanted: function(x, y) { panel._popUp(sessionMenu, sessionLoader.item, x, y) }
             }
         }
+        // As in the pane: the frame round its Chat View, where that is not its
+        // profile's, or else its terminal's, the pane's own from then on.
+        FrameCorners {
+            objectName: "dashboardPanelCorners"
+            readonly property bool ofChat: panel.chatShown && !panel.terminal.repliesProfileFramed
+            readonly property QtObject profile: panel.terminal ? panel.terminal.profileSettings : null
+            anchors.fill: parent
+            z: 102
+            frame: !panel.visible || !profile ? null
+                 : !ofChat ? ofProfile(profile, 0, width, height)
+                 : panel.terminal.repliesView ? ofPanel(panel.terminal.repliesView.frame, 0, 0, width, height) : null
+            ownSize: ofChat ? panel.terminal.chatFrameSize : profile ? profile.paneFrameSize : -1
+            ownRadius: ofChat ? panel.terminal.chatFrameRadius : profile ? profile.paneScreenRadius : -1
+            onFramed: function(size, radius) {
+                if (ofChat) {
+                    panel.terminal.chatFrameSize = size
+                    panel.terminal.chatFrameRadius = radius
+                } else {
+                    profile.paneFrameSize = size
+                    profile.paneScreenRadius = radius
+                }
+            }
+        }
     }
 
     // Edit > Copy and Paste, which reach a page and a file without this: the
@@ -583,6 +606,26 @@ ApplicationWindow {
                     text: modelData.label
                     onClicked: panel._act(function(device) { device.control(modelData.control, modelData.failed) })
                 }
+            }
+            // A terminal's text, in its Chat View too.
+            TitleBar.BarButton {
+                objectName: "panelSmallerButton"
+                visible: !!panel.terminal
+                symbol: "textformat.size.smaller"
+                glyphScale: 0.7
+                dark: bar.dark
+                text: qsTr("Smaller Text")
+                shortcutKeys: "Meta+-"
+                onClicked: panel.zoomBy(-1)
+            }
+            TitleBar.BarButton {
+                objectName: "panelLargerButton"
+                visible: !!panel.terminal
+                symbol: "textformat.size.larger"
+                dark: bar.dark
+                text: qsTr("Larger Text")
+                shortcutKeys: "Meta++"
+                onClicked: panel.zoomBy(1)
             }
             TitleBar.BarButton {
                 objectName: "panelChatButton"

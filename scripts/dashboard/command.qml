@@ -54,8 +54,13 @@ DashboardDriver {
     function over(js) { var at = middleOf(js); probe.hoverDashboard(a, at[0], at[1]) }
     /// The window to the bottom left, where it stays for its pane.
     function aside() { var p = app.dashboardPanel; p.x = a.x + 20; p.y = a.y + a.height - 120 }
+    /// The choice marked under the pointer.
+    function marked() { return inPage("return [...document.querySelectorAll('.choices button')].filter(b => getComputedStyle(b).backgroundColor === 'rgb(37, 99, 184)').map(b => b.textContent).join()") }
     function offered(then) { until(function() { return choices() === "Open Terminal,Open Command" }, then) }
 
+    function zoomNow() { return inPage("return document.getElementById('zpct').textContent") }
+    property string zoomWas: ""
+    property point pinchAt
     steps: [
         function() { a = app.windows[0]; a.width = 1200; a.height = 700; probe.activate(a); until(function() { return ready(a, 0) }, "the first shell") },
         function() { leaves(a, 0)[0].split(Qt.Horizontal); until(function() { return leaves(a, 0).length === 2 && ready(a, 0) }, "a shell beside it") },
@@ -87,11 +92,13 @@ DashboardDriver {
         function() { same(choices(), "", "none"); aside(); probe.activate(a); pick(ai, "the other picked") },
         function() { pause(600) },
         // ---- the pointer on it
-        function() { over(button); offered("the pointer on it: the prompt offered") },
+        function() { over(button); pause(1500) },
+        function() { same(choices(), "", "the pointer on it: nothing offered at once"); offered("offered once it rests there") },
         function() { if (pictures) probe.pictureOfDashboard(a, pictures + "/command-choices.png"); over("document.getElementById('crumb')"); pause(100) },
         function() { over(choice(1)); pause(500) },
         function() {
             same(choices(), "Open Terminal,Open Command", "on the way to it: still there")
+            same(marked(), "Open Command", "the one under the pointer marked")
             over("document.getElementById('crumb')")
             until(function() { return choices() === "" }, "the pointer gone: it goes")
         },
@@ -114,6 +121,8 @@ DashboardDriver {
             write("quick one")
             check(/^quick one\|.*\|ready$/.test(box()), "ready to send: " + box())
             if (pictures) probe.pictureOfDashboard(a, pictures + "/command-box.png")
+            probe.keyInDashboard(a, "x", 7)
+            check(!app.dashboardPanel.active, "a key typed in the box leaves the window as it is")
             readWas = read(aiId).length
             inPage("document.querySelector('#qp .row button').click(); return 1")
             pause(700)
@@ -128,6 +137,8 @@ DashboardDriver {
         function() { aside(); probe.activate(app.dashboardPanel); pause(400) },
         function() { over(cardOfPane(asker)); pause(200) },
         function() { over("[...document.querySelectorAll('.qbtn')].find(b => b.dataset.id === '" + asker.terminal.dashboardId + "')"); offered("over another card's button: offered") },
+        function() { same(marked(), "", "none marked yet"); over(choice(0)); until(function() { return marked() === "Open Terminal" }, "the pointer on the first: marked") },
+        function() { over(choice(1)); until(function() { return marked() === "Open Command" }, "on the second: that one alone"); if (pictures) probe.pictureOfDashboard(a, pictures + "/command-marked.png") },
         function() { var at = middleOf(choice(1)); probe.clickDashboardBehind(a, at[0], at[1]); until(function() { return /^\|.*\|held$/.test(box()) }, "one click: its box") },
         function() { same(inPage("return document.getElementById('drawer').dataset.id"), asker.terminal.dashboardId, "its card picked"); check(!!chatOf(ai), "the window stays"); probe.activate(a); pick(asker, "it") },
         function() { pause(400) },
@@ -141,6 +152,20 @@ DashboardDriver {
         function() { click(choice(1)); until(function() { return /^\|.*\|held$/.test(box()) }, "its box") },
         function() { same(choices(), "", "the offer gone"); write("quick two"); readWas = read(aiId).length; probe.keyInDashboard(a, "\r", 36); until(function() { return read(aiId).slice(readWas).indexOf("quick two") >= 0 }, "Return sends it") },
         function() { until(function() { return inPage("return document.getElementById('log').textContent").indexOf("Prompt sent") >= 0 }, "Recent: Prompt sent"); same(read(aiId).slice(readWas).split("quick two").length - 1, 1, "sent once"); same(box(), "", "the box gone"); check(!!chatOf(asker), "the window still on the other") },
+        // ---- typed over the page with no box there: into the window
+        function() { probe.activate(a); pause(300) },
+        function() {
+            chatOf(asker).promptBox.text = ""
+            probe.keyInDashboard(a, "\uf702", 123)
+            check(!app.dashboardPanel.active, "an arrow stays the page's")
+            probe.keyInDashboard(a, "h", 4); probe.keyInDashboard(a, "i", 34)
+            probe.keyInDashboard(a, " ", 49); probe.keyInDashboard(a, "y", 16)
+            same(chatOf(asker).promptBox.text, "", "kept until the window has the keyboard")
+            // The Mac's doing, for an app in front.
+            probe.activate(app.dashboardPanel)
+            until(function() { return app.dashboardPanel.active && chatOf(asker).promptBox.text === "hi y" }, "letters, and a space after them: in the window's prompt box, which has the keyboard")
+        },
+        function() { chatOf(asker).promptBox.text = ""; probe.activate(a); pause(300) },
         // ---- Esc
         function() { var at = middleOf(button); probe.contextClickDashboard(a, at[0], at[1], false); until(function() { return choices() !== "" }, "a right click: offered") },
         function() { probe.keyInDashboard(a, "\u001b", 53); until(function() { return choices() === "" }, "Esc closes it"); same(inPage("return document.getElementById('drawer').classList.contains('open')"), "1", "not the details") },
@@ -184,6 +209,28 @@ DashboardDriver {
             dash(a).asked({ "do": "send", id: asker.terminal.dashboardId, text: "echo not-run", ai: true })
             pause(900)
         },
-        function() { check(asker.terminal.recentText(asker.terminal.screenLines()).indexOf("not-run") < 0, "its prompt is not given to the shell") }
+        function() {
+            check(asker.terminal.recentText(asker.terminal.screenLines()).indexOf("not-run") < 0, "its prompt is not given to the shell")
+            // ---- a pinch on the page while the window has the keyboard
+            dash(a).openBeside(a, asker)
+            until(function() { return app.dashboardPanel.visible && app.dashboardPanel.leaf === asker }, "the window on a pane")
+        },
+        function() { pause(700) },
+        function() {
+            var p = app.dashboardPanel
+            probe.activate(p)
+            zoomWas = zoomNow()
+            pinchAt = dash(a).mapFromGlobal(p.x + p.width / 2, p.y + p.height / 2)
+            probe.pinchDashboard(a, pinchAt.x, pinchAt.y, .2)
+            pause(500)
+        },
+        function() {
+            var p = app.dashboardPanel, c = dash(a).mapFromGlobal(p.x, p.y)
+            same(zoomNow(), zoomWas, "a pinch over the window is not the page's")
+            // A place of the canvas the window does not cover.
+            c = JSON.parse(inPage("for (let x = 20; x < innerWidth; x += 20) for (let y = innerHeight - 20; y > 0; y -= 20) if ((x < " + (c.x - 20) + " || x > " + (c.x + p.width + 20) + " || y < " + (c.y - 40) + " || y > " + (c.y + p.height + 20) + ") && document.elementFromPoint(x, y).closest('#canvas')) return JSON.stringify([x, y])"))
+            probe.pinchDashboard(a, c[0], c[1], .2)
+            until(function() { return parseInt(zoomNow()) > parseInt(zoomWas) }, "a pinch beside it zooms the page: " + zoomWas)
+        }
     ]
 }

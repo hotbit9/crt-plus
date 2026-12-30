@@ -10,7 +10,8 @@
 // pane, Close closes it, wherever in its tab it has gone meanwhile, its tab
 // with it when it is the only one there, the Dashboard staying. A Control-click
 // opens no details. Over the background, New Tab, or in a tab's group or view
-// New Pane, put where PaneSpot.js says, the Dashboard staying. In the details,
+// New Pane, put where PaneSpot.js says, the Dashboard staying, and Close Tab…,
+// which asks first and closes the tab with all of its panes. In the details,
 // over text picked there, Copy, which copies it. The Dashboard opens on the tab
 // in front, a pane picked (front.qml): each time, All work is chosen first, so
 // that the cards of both tabs are there and none is picked. The menus are kept
@@ -184,7 +185,7 @@ DashboardDriver {
             until(menuOpened, "a right click in its group, on no card: a menu")
         },
         function() {
-            same(shown(), "New Pane", "New Pane alone")
+            same(shown(), "New Pane | - | Close Tab…", "New Pane and Close Tab")
             check(probe.chooseInMenu("New Pane"), "chosen")
             until(function() { return leaves(a, 2).length === 2 && ready(a, 2) && inPage("return " + cardOfPane(leaves(a, 2)[1]) + " ? 1 : 0") === "1" }, "a second pane, its card there")
         },
@@ -195,9 +196,12 @@ DashboardDriver {
             until(function() { return standsOut(leaves(a, 2)[1]) }, "the new pane's card picked, standing out")
         },
         function() {
-            same(inPage("return document.querySelectorAll('.n.fresh').length"), "2", "the new tab's too, not clicked yet")
+            same(inPage("return document.querySelectorAll('.n .newpill').length"), "2", "New on it and on the new tab's, neither opened yet")
             click(card(leaves(a, 2)[1].terminal.dashboardId))
-            until(function() { return inPage("return document.querySelectorAll('.n.fresh').length") === "1" }, "clicked: it stands out no more, the other does")
+            until(function() { return !standsOut(leaves(a, 2)[1]) }, "clicked: it stands out no more")
+        },
+        function() {
+            same(inPage("return document.querySelectorAll('.n .newpill').length"), "2", "and is New still: its details are not the pane")
         },
         function() {
             contextClickAt(inGroup(2))
@@ -221,12 +225,37 @@ DashboardDriver {
             until(menuOpened, "a right click on its background")
         },
         function() {
-            same(shown(), "New Pane", "New Pane there")
+            same(shown(), "New Pane | - | Close Tab…", "the same there")
             check(probe.chooseInMenu("New Pane"), "chosen")
             until(function() { return leaves(a, 0).length === 3 && ready(a, 0) }, "a third pane in that tab")
         },
         function() { allWork() },
         function() { pause(800) },
+        function() {
+            // ---- Close Tab…, of the last tab's group: asked first
+            nativeAlert.taken()
+            asked = []
+            nativeAlert.answerWith(false, 1, "")
+            contextClickAt(inGroup(2))
+            until(menuOpened, "a right click in the third tab's group")
+        },
+        function() {
+            check(probe.chooseInMenu("Close Tab…"), "Close Tab chosen")
+            until(function() { asked = asked.concat(nativeAlert.taken()); return asked.length > 0 }, "a question")
+        },
+        function() { pause(600) },
+        function() {
+            check(asked.length === 1 && /^Close “.+”\?$/.test(asked[0]), "naming the tab, once: " + asked.join())
+            same(a.tabCount + " " + leaves(a, 2).length, "3 3", "Cancel: the tab stays, with its panes")
+            nativeAlert.answerWith(true, 1, "")
+            contextClickAt(inGroup(2))
+            until(menuOpened, "once more")
+        },
+        function() {
+            check(probe.chooseInMenu("Close Tab…"), "chosen")
+            until(function() { return a.tabCount === 2 && inPage("return document.querySelectorAll('#groups .group[data-tab]').length") === "2" }, "Close: the tab gone, its group too")
+        },
+        function() { check(tabsOf(a).dashboardShown && leaves(a, 0).length === 3, "the Dashboard stays, and the other tabs' panes"); pause(800) },
         function() {
             // ---- the details: Copy over text picked there
             click(card(leaves(a, 0)[0].terminal.dashboardId))

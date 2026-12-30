@@ -261,7 +261,7 @@ Menu {
         onTriggered: ksession.restoreSessionControl()
     }
     // The pane's frame back at its profile's Size and Radius, while it has
-    // either of its own (its corners dragged, SplitPane's frameCornerDrag).
+    // either of its own (its corners dragged, FrameCorners).
     // The action acts on the focused pane, which the right click opening
     // this menu made this one, as the expand items below do.
     MenuItem {

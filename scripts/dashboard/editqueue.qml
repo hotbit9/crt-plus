@@ -183,6 +183,10 @@ DashboardDriver {
             check(!ToolPrompt.holds({ text: "see [Image #41]" }, "look " + PictureMarks.mark(1)), "not for other words")
             same(PictureMarks.numbered(one.text), "see [Image #1] and [Image #2]\n[Image #3] too, not [Image #7]", "a remote client's have their numbers")
             same(PictureMarks.without(one.text), "see and \ntoo, not ", "without them")
+            // ---- the tool's prompt with its history's label over it is read
+            var rule = new Array(61).join("\u2500"), rows = ["\u2500\u2500\u2500 History 100/100 " + rule, "\u276f sent before", rule + rule]
+            same(ToolPrompt.draftOf({ lines: rows, styles: ["", "00" + new Array(12).join("0"), ""], cursorRow: 1, cursorIndex: 13 }, "Claude Code").text, "sent before", "a prompt walked back to")
+            check(!ToolPrompt.takesKeys(["\u2500\u2500\u2500 A title " + rule, "text", rule].join("\n")), "no prompt where its mark is not")
             // ---- pictures the tool numbers its own way: each prompt's card
             // gone with its own turn, two read at once too
             until(function() { return !view._works && view._loaded }, "at rest")

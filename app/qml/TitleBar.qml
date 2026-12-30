@@ -97,6 +97,8 @@ Rectangle {
         property bool dark: false
         property bool lit: false
         property real glyphOpacity: 1.0
+        /// Of the size it is fitted to, for one of two that differ by it.
+        property real glyphScale: 1.0
         property string shortcutKeys: ""
         // Modifiers in the order macOS writes them, ⌃⌥⇧⌘. The app keeps Ctrl
         // and Meta apart (AA_MacDontSwapCtrlAndMeta): Meta is ⌘, Ctrl is ⌃.
@@ -138,8 +140,8 @@ Rectangle {
                 source: "image://sfsymbol/" + barButton.symbol + "?size=15&mono=1"
                         + (barButton.lit ? "&color=" + (barButton.dark ? "0a84ff" : "007aff")
                                          : "&dark=" + (barButton.dark ? "1" : "0"))
-                width: sourceSize.width * _fit / 2
-                height: sourceSize.height * _fit / 2
+                width: sourceSize.width * _fit / 2 * barButton.glyphScale
+                height: sourceSize.height * _fit / 2 * barButton.glyphScale
                 fillMode: Image.PreserveAspectFit
                 // Greyed while the button is disabled.
                 opacity: barButton.enabled ? barButton.glyphOpacity : 0.35

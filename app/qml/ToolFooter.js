@@ -30,6 +30,9 @@
 // A rule of box-drawing lines across the screen, as Claude Code draws above
 // and below its prompt (rounded at the ends in its older versions).
 var RULE = /^\s*[\u256d\u2570\u250c\u2514]?\u2500{20,}[\u256e\u256f\u2510\u2518]?\s*$/
+// The one above it with a label in it (ToolPrompt.js), and what is under it.
+var LABELED = /^\u2500{2,} \S.*? \u2500{2,}$/
+var MARK = /^\u276f(?:\s|$)/
 // An agent's row: its mark, its name, then, two spaces or more apart, what
 // it does and how long and how many tokens.
 var AGENT = /^\s{0,6}[\u23fa\u25ef\u25cf\u25cb\u25c9\u25ce]\s+(\S+)(.*)$/
@@ -71,7 +74,7 @@ function read(tool, text) {
         // typed in the box: the last turn's end line, an earlier one's being
         // higher up, under the lines of the turns after it.
         var top = rule - 1
-        while (top >= 0 && !RULE.test(lines[top])) top--
+        while (top >= 0 && !RULE.test(lines[top]) && !(LABELED.test(lines[top]) && MARK.test(lines[top + 1]))) top--
         var end = top - 1
         while (end >= 0 && lines[end].trim() === "") end--
         var last = end >= 0 ? lines[end] : ""

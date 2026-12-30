@@ -23,6 +23,7 @@
 class QTimer;
 struct SavedFile;
 
+Q_FORWARD_DECLARE_OBJC_CLASS(NSEvent);
 Q_FORWARD_DECLARE_OBJC_CLASS(NSObject);
 Q_FORWARD_DECLARE_OBJC_CLASS(CRTWebView);
 Q_FORWARD_DECLARE_OBJC_CLASS(CRTWebViewBridge);
@@ -447,6 +448,8 @@ public:
     /// Whether a click that brings its window forward is the page's too, as it
     /// is not in Safari.
     virtual bool takesFirstClick() const { return false; }
+    /// A key pressed in the page: true once it went elsewhere, not to the page.
+    virtual bool takesKey(NSEvent *) { return false; }
     // Whether a frame of the page shows a login field, as its script reports
     // it; and none does, as a new page replaces it. Each call also looks for
     // the AutoFill item again (canFillPasswords).

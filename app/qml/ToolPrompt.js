@@ -32,6 +32,9 @@
 .import "PictureMarks.js" as PictureMarks
 
 var RULE = /^\s*[\u256d\u2570\u250c\u2514]?\u2500{20,}[\u256e\u256f\u2510\u2518]?\s*$/
+// The rule above it with a label in it, as Claude Code draws it while Up walks
+// the prompts sent before ("\u2500\u2500\u2500 History 100/100 \u2500\u2500\u2500", 2.1.358).
+var LABELED = /^\u2500{2,} \S.*? \u2500{2,}$/
 var MARK = /^[\u276f\u203a](?:\s|$)/
 var OPTION = /^[\u276f\u203a>]\s*\d+\.\s/
 // Antigravity CLI's ">" too, for atPrompt() alone.
@@ -63,7 +66,7 @@ function _box(lines, mark) {
     var from = Math.max(0, end - 40), bottom = end - 1
     while (bottom > from && !RULE.test(lines[bottom])) bottom--
     var top = bottom - 1
-    while (top >= from && !RULE.test(lines[top])) top--
+    while (top >= from && !RULE.test(lines[top]) && !(LABELED.test(lines[top]) && mark.test(lines[top + 1]))) top--
     if (top < from || top + 1 === bottom || !mark.test(lines[top + 1]) || OPTION.test(lines[top + 1])) return null
     for (var i = Math.max(from, top - 12); i < end; i++)
         if (KEYS.test(lines[i])) return null

@@ -6,7 +6,7 @@
 
 #include "dashboardview.h"
 
-#include <QCoreApplication>
+#include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPointer>
@@ -83,6 +83,11 @@ static WKContentWorld *scriptWorld()
     if (owner && [item.representedObject isKindOfClass:[NSString class]])
         owner->nativeClosePane(QString::fromNSString(item.representedObject));
 }
+- (void)closeTab:(NSMenuItem *)item
+{
+    if (owner && [item.representedObject isKindOfClass:[NSString class]])
+        owner->nativeCloseTab(QString::fromNSString(item.representedObject));
+}
 - (void)newPane:(NSMenuItem *)item
 {
     if (owner && [item.representedObject isKindOfClass:[NSString class]])
@@ -126,6 +131,11 @@ static WKWebViewConfiguration *pageConfiguration()
 DashboardView::DashboardView(QQuickItem *parent)
     : NativeWebView(pageConfiguration(), parent)
 {
+    connect(qGuiApp, &QGuiApplication::focusWindowChanged, this, &DashboardView::giveTyped);
+    // Not kept for a window that does not come forward.
+    m_typedWait.setSingleShot(true);
+    m_typedWait.setInterval(1000);
+    connect(&m_typedWait, &QTimer::timeout, this, &DashboardView::dropTyped);
     @autoreleasepool {
         m_delegate = [[CRTDashboardDelegate alloc] init];
         m_delegate->owner = this;
@@ -141,13 +151,20 @@ DashboardView::DashboardView(QQuickItem *parent)
             initWithRect:NSZeroRect
                  options:NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited | NSTrackingActiveInActiveApp | NSTrackingInVisibleRect
                    owner:m_delegate userInfo:nil] autorelease]];
+        DashboardView *self = this;   // which removes the monitor as it goes
+        m_pinchMonitor = [[NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskMagnify handler:^NSEvent *(NSEvent *event) {
+            return self->takesPinch(event) ? nil : event;
+        }] retain];
         loadPage();
     }
 }
 
 DashboardView::~DashboardView()
 {
+    dropTyped();
     @autoreleasepool {
+        [NSEvent removeMonitor:m_pinchMonitor];
+        [m_pinchMonitor release];
         m_delegate->owner = nullptr;
         for (NSTrackingArea *area in webView().trackingAreas) {   // which does not retain its owner
             if (area.owner == m_delegate)
@@ -200,6 +217,7 @@ void DashboardView::nativePageLoaded()
 // The page's process ended, as in a crash.
 void DashboardView::nativePageGone()
 {
+    m_inField = false;
     setReady(false);
     m_gone = true;
     reloadPage();
@@ -366,29 +384,114 @@ void DashboardView::send(const QByteArray &json)
     }
 }
 
+// Whether the page is what is at `screen`, no window of the Dashboard's nor
+// another of the app's over it, and where in the page that is.
+bool DashboardView::pageAt(NSPoint screen, QJsonObject *at) const
+{
+    WKWebView *view = webView();
+    NSWindow *window = view.window;
+    if (!m_ready || !m_shown || !window || view.hiddenOrHasHiddenAncestor)
+        return false;
+    for (NSWindow *child in window.childWindows) {
+        if (child.visible && NSPointInRect(screen, child.frame))
+            return false;
+    }
+    for (NSWindow *other in NSApp.orderedWindows) {
+        if (other == window)
+            break;
+        if (other.visible && NSPointInRect(screen, other.frame))
+            return false;
+    }
+    const NSPoint p = [view convertPoint:[window convertPointFromScreen:screen] fromView:nil];
+    *at = {{QStringLiteral("x"), p.x}, {QStringLiteral("y"), view.flipped ? p.y : view.bounds.size.height - p.y}};
+    return NSPointInRect(p, view.bounds);
+}
+
+// AppKit gives a pinch to the window with the keyboard, which the Dashboard's
+// window on a pane may have, or to what has it in this one: the page is told.
+bool DashboardView::takesPinch(NSEvent *event)
+{
+    @autoreleasepool {
+        QJsonObject at;
+        const NSPoint p = event.locationInWindow;
+        if (!pageAt(event.window ? [event.window convertPointToScreen:p] : p, &at))
+            return false;
+        at.insert(QStringLiteral("by"), event.magnification);
+        send(QJsonDocument(QJsonObject{{QStringLiteral("pinch"), at}}).toJson(QJsonDocument::Compact));
+        return true;
+    }
+}
+
 // WebKit tells a page of the pointer only while its window has the keyboard,
 // which the Dashboard's window on a pane may have: the page is told here then.
 void DashboardView::nativePointer(NSEvent *event)
 {
     @autoreleasepool {
-        WKWebView *view = webView();
-        NSWindow *window = view.window;
-        bool over = event && m_ready && m_shown && !window.keyWindow;
-        // Not through a window of the Dashboard's over it.
-        for (NSWindow *child in over ? window.childWindows : @[])
-            over = over && !(child.visible && NSPointInRect([window convertPointToScreen:event.locationInWindow], child.frame));
+        NSWindow *window = webView().window;
+        QJsonObject place;
+        const bool over = event && !window.keyWindow && pageAt([window convertPointToScreen:event.locationInWindow], &place);
         if (!over && !m_pointerTold)
             return;
         m_pointerTold = over;
-        QJsonValue at;
-        if (over) {
-            const NSPoint p = [view convertPoint:event.locationInWindow fromView:nil];
-            at = QJsonObject{{QStringLiteral("x"), p.x}, {QStringLiteral("y"), view.flipped ? p.y : view.bounds.size.height - p.y}};
-        } else if (event && window.keyWindow) {
+        if (!over && event && window.keyWindow)
             return;   // WebKit's to tell again
-        }
+        const QJsonValue at = over ? QJsonValue(place) : QJsonValue();
         send(QJsonDocument(QJsonObject{{QStringLiteral("pointer"), at}}).toJson(QJsonDocument::Compact));
     }
+}
+
+// The keys RepliesView._typesIntoBox takes, by the text they type.
+static bool types(NSEvent *event)
+{
+    if (event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl))
+        return false;
+    NSString *text = event.characters;
+    if (text.length == 0)
+        return true;   // a dead key's accent, waiting for the next key
+    const unichar c = [text characterAtIndex:0];
+    return c > 0x20 && c != 0x7f && !(c >= 0xf700 && c <= 0xf8ff);
+}
+
+bool DashboardView::takesKey(NSEvent *event)
+{
+    // Behind a key that waits for the window, every other: a space, Return.
+    if (!m_typedInto || m_inField || (m_typed.isEmpty() && !types(event)))
+        return false;
+    m_typed.append([event retain]);
+    if (m_typed.size() == 1) {
+        m_typedInto->requestActivate();
+        m_typedWait.start();
+    }
+    giveTyped();
+    return true;
+}
+
+// The keys go to the window as if pressed there, an input method composing
+// there, once it has the keyboard: before, nothing in it takes them.
+void DashboardView::giveTyped()
+{
+    if (m_typed.isEmpty() || !m_typedInto || QGuiApplication::focusWindow() != m_typedInto)
+        return;
+    @autoreleasepool {
+        m_typedWait.stop();
+        emit typed();
+        NSWindow *to = reinterpret_cast<NSView *>(m_typedInto->winId()).window;
+        const QList<NSEvent *> events = std::exchange(m_typed, {});
+        for (NSEvent *event : events) {
+            [to.firstResponder keyDown:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+                                                   modifierFlags:event.modifierFlags timestamp:event.timestamp
+                                                    windowNumber:to.windowNumber context:nil characters:event.characters
+                                     charactersIgnoringModifiers:event.charactersIgnoringModifiers
+                                                       isARepeat:event.isARepeat keyCode:event.keyCode]];
+            [event release];
+        }
+    }
+}
+
+void DashboardView::dropTyped()
+{
+    for (NSEvent *event : std::exchange(m_typed, {}))
+        [event release];
 }
 
 void DashboardView::nativeAsked(WKScriptMessage *message)
@@ -405,7 +508,7 @@ void DashboardView::nativeAsked(WKScriptMessage *message)
         if (view != QLatin1String("all") && !m_tabIds.contains(view))
             return;
         request.insert(QStringLiteral("view"), view);
-    } else if (what == QLatin1String("pick") || what == QLatin1String("go")) {
+    } else if (what == QLatin1String("pick") || what == QLatin1String("go") || what == QLatin1String("takeBack")) {
         if (!m_ids.contains(id))
             return;
         request.insert(QStringLiteral("id"), id);
@@ -443,6 +546,9 @@ void DashboardView::nativeAsked(WKScriptMessage *message)
                  page.value(QStringLiteral("editable")).toBool(), page.value(QStringLiteral("selected")).toBool(),
                  page.value(QStringLiteral("x")).toDouble(), page.value(QStringLiteral("y")).toDouble());
         return;
+    } else if (what == QLatin1String("field")) {
+        m_inField = page.value(QStringLiteral("on")).toBool();
+        return;
     } else if (what != QLatin1String("unpick")) {
         return;
     }
@@ -460,6 +566,12 @@ void DashboardView::nativeClosePane(const QString &paneId)
 {
     if (m_ids.contains(paneId))
         emit asked({{QStringLiteral("do"), QStringLiteral("close")}, {QStringLiteral("id"), paneId}});
+}
+
+void DashboardView::nativeCloseTab(const QString &tabId)
+{
+    if (m_tabIds.contains(tabId))
+        emit asked({{QStringLiteral("do"), QStringLiteral("closeTab")}, {QStringLiteral("tab"), tabId}});
 }
 
 void DashboardView::nativeOrchestrator(const QString &paneId, bool on, const QString *rules)
@@ -534,10 +646,13 @@ void DashboardView::showMenu(const QString &paneId, const QString &tabId, bool n
             add(QT_TRANSLATE_NOOP("DashboardView", "Close Pane…"), @selector(closePane:), m_delegate)
                 .representedObject = paneId.toNSString();
         }
-        if (m_tabIds.contains(tabId))
+        if (m_tabIds.contains(tabId)) {
             add(QT_TRANSLATE_NOOP("DashboardView", "New Pane"), @selector(newPane:), m_delegate)
                 .representedObject = tabId.toNSString();
-        else if (newTab)
+            [menu addItem:[NSMenuItem separatorItem]];
+            add(QT_TRANSLATE_NOOP("DashboardView", "Close Tab…"), @selector(closeTab:), m_delegate)
+                .representedObject = tabId.toNSString();
+        } else if (newTab)
             add(QT_TRANSLATE_NOOP("DashboardView", "New Tab"), @selector(newTab:), m_delegate);
         if (editable) {
             add(QT_TRANSLATE_NOOP("DashboardView", "Cut"), @selector(cut:), view).enabled = selected;

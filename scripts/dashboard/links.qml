@@ -21,17 +21,25 @@ DashboardDriver {
     property bool reduced: false
     readonly property string dir: probe.env("MOVETAB_DIR")
     readonly property string home: probe.run("printf %s \"$HOME\"")
+    readonly property string pictures: probe.env("PICTURES")
 
     function write(name, value) { probe.run("cat > " + dir + "/" + name + ".part <<'XXX'\n" + JSON.stringify(value) + "\nXXX\nmv " + dir + "/" + name + ".part " + dir + "/" + name + ".json") }
     function leaf(name) { for (var l of leaves(a, 0).concat(leaves(a, 1))) if (l.terminal && sid(l) === s[name]) return l; return null }
     function node(name) { var id = s[name] || name; return dash(a).model.nodes.filter(function(n) { return n.id === id })[0] }
     function names() { var r = { [fileId]: "file" }; for (var k in s) r[s[k]] = k; return r }
+    function named(list) { var n = names(); return list.split(",").filter(function(x) { return x }).map(function(x) { return x.split(">").map(function(id) { return n[id] || id }).join(">") }).sort().join() }
     /// What hangs from what in the page: each path's "up>id", by the names
     /// above, sorted; not the path of two panes that hang from neither.
     function drawn() {
-        var n = names()
-        return inPage("return [...document.querySelectorAll('#wires path:not(.link, .use)')].map(p => p.dataset.up + '>' + p.dataset.id).join()")
-               .split(",").filter(function(x) { return x }).map(function(x) { return x.split(">").map(function(id) { return n[id] || id }).join(">") }).sort().join()
+        return named(inPage("return [...document.querySelectorAll('#wires path:not(.link, .use)')].map(p => p.dataset.up + '>' + p.dataset.id).join()"))
+    }
+    /// The lines that stand out, the picked card's, as in drawn(), those of two
+    /// panes that hang from neither too: each wider than the others, over
+    /// them all.
+    function lit() {
+        return named(inPage("const w = p => parseFloat(getComputedStyle(p).strokeWidth), all = [...document.querySelectorAll('#wires path')], on = all.filter(p => p.classList.contains('lit')), off = all.filter(p => !on.includes(p));"
+                      + "if (on.some(p => off.some(q => w(q) >= w(p) || all.indexOf(q) > all.indexOf(p)))) return 'no wider, or under another';"
+                      + "return on.map(p => (p.dataset.up || p.dataset.from) + '>' + (p.dataset.from ? p.dataset.to : p.dataset.id)).join()"))
     }
     function topOf(id) { return Number(inPage("const e = " + card(id) + "; return e ? e.getBoundingClientRect().top : -1")) }
     /// What the page animated since asked last: cards and paths by their
@@ -98,6 +106,11 @@ DashboardDriver {
             click(card(s.near))
             until(function() { return inPage("return document.getElementById('dl').textContent").indexOf("Opened by" + node("lead").name) >= 0 }, "its details: the tool's")
         },
+        // ---- the lines of the card picked
+        function() { pause(400) },
+        function() { same(lit(), "lead>near", "picked: its line stands out"); click(card(s.lead)); until(function() { return lit() === "lead>far,lead>file,lead>near" }, "the tool picked: those to all it holds") },
+        function() { pause(400) },
+        function() { if (pictures) probe.pictureOfDashboard(a, pictures + "/links-lit.png"); click(card(s.near)); until(function() { return lit() === "lead>near" }, "the first again: its own alone") },
         function() {
             // ---- the tool reads the other tab, as its owner
             write("reads", { [s.far]: 1 })
@@ -116,6 +129,7 @@ DashboardDriver {
             dots("link near>far from its start", "a pane acting on one it does not hold: a path of their own")
         },
         function() {
+            same(lit(), "lead>near,near>far", "which stands out too, the pane being the one picked")
             // ---- the other tab's screen changes
             type(leaf("far"), "for i in $(seq 1 8); do echo tick $i; sleep 0.3; done\n")
             pause(4000)
@@ -126,7 +140,7 @@ DashboardDriver {
             write("handovers", {})
             until(function() { return node("far").up === "you" && node("near").up === "you" }, "taken back: no one's")
         },
-        function() { until(function() { return drawn() === "lead>file" }, "the file's path alone") },
+        function() { until(function() { return drawn() === "lead>file" && lit().indexOf("lead") < 0 }, "the file's path alone, none of the picked one's") },
         function() { pause(1500) },
         function() { same(flows(names()), "", "taken back: no dot") }
     ]

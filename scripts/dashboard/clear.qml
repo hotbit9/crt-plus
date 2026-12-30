@@ -35,10 +35,10 @@ DashboardDriver {
     /// closed), its scroll, and each card, by its pane's id, as the window
     /// shows them.
     function geo() {
-        return JSON.parse(inPage("const c = document.getElementById('canvas'), d = document.getElementById('drawer'), cr = c.getBoundingClientRect();"
+        return JSON.parse(inPage(onCanvas + "const d = document.getElementById('drawer'), cr = c.getBoundingClientRect();"
             + "const cards = {}; for (const n of document.querySelectorAll('#groups .n')) { const r = n.getBoundingClientRect(); cards[n.dataset.id] = { l: r.left, r: r.right, t: r.top, b: r.bottom } }"
             + "return JSON.stringify({ left: cr.left, top: cr.top, right: cr.left + c.clientWidth, bottom: cr.top + c.clientHeight,"
-            + " edge: d.classList.contains('open') ? d.getBoundingClientRect().left : cr.left + c.clientWidth, x: c.scrollLeft, most: c.scrollWidth - c.clientWidth, cards })"))
+            + " edge: d.classList.contains('open') ? d.getBoundingClientRect().left : cr.left + c.clientWidth, x: c.scrollLeft - padX, most: (c.scrollWidth - 2 * padX) - c.clientWidth, cards })"))
     }
     /// The header's back button, title, counts and buttons: those that reach
     /// past where the details start, how many rows the counts take, whether
@@ -57,7 +57,7 @@ DashboardDriver {
     }
     /// Whether the card of `id` is all in sight, clear of the details.
     function inSight(g, id) { var c = g.cards[id]; return !!c && c.l >= g.left - .5 && c.r <= g.edge + .5 && c.t >= g.top - .5 && c.b <= g.bottom + .5 }
-    function scrollTo(x) { inPage("document.getElementById('canvas').scrollLeft = " + x + "; return ''") }
+    function scrollTo(x) { inPage(onCanvas + "c.scrollLeft = padX + " + x + "; return ''") }
     /// Every card brought clear of the details, at one end of the scroll or
     /// the other: "" when so, else the first that is not.
     function unreached() {
@@ -204,11 +204,12 @@ DashboardDriver {
             // ---- a drag
             scrollTo(g.most)
             was = geo().x
-            probe.dragDashboard(a, g.left + 20, g.bottom - 30, g.most + 60, 0)
-            until(function() { return geo().x < was }, "the canvas dragged")
+            probe.dragDashboard(a, g.left + 20, g.bottom - 30, g.most, 0)
+            pause(400)
         },
         function() {
-            same(geo().x, 0, "dragged as far as it goes")
+            check(geo().x < was, "the canvas dragged")
+            same(geo().x, 0, "as far as the drag went")
             check(inSight(geo(), idOf(0)), "the first card in sight")
             check(!inSight(geo(), idOf(3)), "the last card out of sight there")
             same(shown(), idOf(3), "the last still picked")

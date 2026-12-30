@@ -870,7 +870,7 @@ Item {
     }
 
     /// The panes of the tab at `index` handed over to an AI tool, as
-    /// [{ session, ownerTitle }] in pane order: each terminal that `handovers`,
+    /// [{ id, ownerTitle }] in pane order: each terminal that `handovers`,
     /// the daemon's list (sessionManager.handovers), names, and each browser,
     /// simulator, Android or file pane its header marks, as SplitPane.handedOver
     /// gives them. `paneCount` is the tab repeater's count, passed so that
@@ -891,21 +891,26 @@ Item {
             var t = leaves[j].terminal
             var id = t ? t.sessionId : ""
             if (id && handovers[id] !== undefined)
-                out.push({ session: id, ownerTitle: handovers[id] })
+                out.push({ id: id, ownerTitle: handovers[id] })
         }
         return out
     }
 
-    /// What the handed-over marker of a tab with these panes says. A browser
-    /// or simulator pane (session "") has no Take Back from AI, so the way
-    /// back is told only for a terminal's or a file's.
+    /// What the handed-over marker of a pane, or of a tab with these panes,
+    /// says.
     function handoverTooltip(panes) {
         if (!panes || panes.length === 0) return ""
         var owner = panes[0].ownerTitle
         return (owner !== "" ? "Handed over to \"" + owner + "\"."
                              : "Handed over to an AI tool in another tab.")
-               + (panes.some(function(pane) { return pane.session !== "" })
-                  ? " Right-click the tab to take it back." : "")
+               + " Click to take " + (panes.length > 1 ? "them" : "it") + " back."
+    }
+
+    /// A click on the handed-over marker `glyph`: its menu, under it, to take
+    /// these panes (handedOverPanes) back.
+    function openHandoverMenu(glyph, panes) {
+        handoverMenu.panes = panes.map(function(pane) { return pane.id })
+        handoverMenu.popup(glyph, 0, glyph.height + 4)
     }
 
     /// The tab's context menu, for the tab at `index`: the tab strip's and the
@@ -914,24 +919,23 @@ Item {
         if (index < 0 || index >= tabsModel.count) return
         tabContextMenu.tabIndex = index
         tabContextMenu.hasCustomTitle = (tabsModel.get(index).customTitle !== "")
-        // By session, as they are now: the menu can stay open while tabs move.
-        // A browser or simulator pane's AI tool has no session to take back.
-        tabContextMenu.handedOverSessions = handedOverPanes(index, sessionManager.handovers, tabRepeater.count).map(
-            function(pane) { return pane.session }).filter(function(session) { return session !== "" })
+        // By their ids, as they are now: the menu can stay open while tabs move.
+        tabContextMenu.handedOver = handedOverPanes(index, sessionManager.handovers, tabRepeater.count).map(
+            function(pane) { return pane.id })
         var menuRoot = tabRepeater.itemAt(index)
         tabContextMenu.splitTab = !!menuRoot && menuRoot.allLeaves().length > 1
         tabContextMenu.popup()
     }
 
     /// Take these panes back from the AI tools they are handed to, each as
-    /// SplitPane.handedOver names it: a file pane by its fileId, which is the
-    /// person's at once, a terminal by its session, which is once the daemon's
-    /// next list says so.
+    /// SplitPane.handedOver names it: a terminal by its session, which is the
+    /// person's once the daemon's next list says so, any other by its own id,
+    /// which is at once.
     function takeBackFromAI(ids) {
-        var files = _fileLeaves()
         for (var i = 0; i < ids.length; i++) {
-            var file = files.filter(function(f) { return f.leaf.fileView.fileId === ids[i] })[0]
-            if (file) file.leaf.fileView.takeBack()
+            var found = appRoot.dashboardLeaf(ids[i]), leaf = found ? found.leaf : null
+            var page = leaf ? leaf.browser || leaf.simulator || leaf.android || leaf.fileView : null
+            if (page) appRoot.takeBackPage(page)
             else sessionManager.takeBackTab(ids[i])
         }
     }
@@ -3847,15 +3851,36 @@ Item {
         if (quits) says.push(qsTr("It is the last pane of the last window: CRT Plus quits."))
         else if (last) says.push(qsTr("It is the last pane of its window, which closes too."))
         else if (only) says.push(qsTr("It is the only pane of its tab, which closes too."))
-        if (leaf.terminal)
-            says.push(quits ? qsTr("What runs in it is kept for the next launch.")
-                            : qsTr("What runs in it stops. Reopen Closed Tab opens it again until CRT Plus quits."))
+        if (leaf.terminal) says.push(_whatRunsCloses(quits))
         var shown = leaf.terminal || leaf.browser || leaf.simulator || leaf.android || leaf.fileView
-        if (!nativeAlert.confirm(qsTr("Close “%1”?").arg(name), says.join(" "), qsTr("Close"))) return
+        if (!_confirmClose(name, says)) return
         // Its pane as it is by then: the question runs a nested event loop, in
         // which it can go, be split or trade places with another.
         leaf = _leafOfTerminal(shown)
         if (leaf) leaf._rootPane().closePane(leaf)
+    }
+
+    /// Close the tab at `index`, named `name` in the Dashboard, with all of its
+    /// panes, once the person has confirmed it, as closePaneAsking.
+    function closeTabAsking(index, name) {
+        var rootPane = tabRepeater.itemAt(index)
+        if (!rootPane) return
+        var leaves = rootPane.allLeaves(), last = tabsModel.count <= 1
+        var quits = last && !appRoot.windowCloseDestroysSessions(terminalWindow)
+        var says = [leaves.length > 1 ? qsTr("All of its %1 panes close.").arg(leaves.length) : qsTr("Its pane closes.")]
+        if (quits) says.push(qsTr("It is the last tab of the last window: CRT Plus quits."))
+        else if (last) says.push(qsTr("It is the last tab of its window, which closes too."))
+        if (leaves.some(function(leaf) { return !!leaf.terminal })) says.push(_whatRunsCloses(quits))
+        if (!_confirmClose(name, says)) return
+        // Where it is by then: the question runs a nested event loop.
+        closeTab(_indexOfRootPane(rootPane))
+    }
+    function _whatRunsCloses(quits) {
+        return quits ? qsTr("What runs in it is kept for the next launch.")
+                     : qsTr("What runs in it stops. Reopen Closed Tab opens it again until CRT Plus quits.")
+    }
+    function _confirmClose(name, says) {
+        return nativeAlert.confirm(qsTr("Close “%1”?").arg(name), says.join(" "), qsTr("Close"))
     }
 
     function resetPaneName(leaf) {
@@ -4214,10 +4239,10 @@ Item {
     function dashboardFront() {
         var rootPane = tabRepeater.itemAt(currentIndex), tab = tabIdAt(currentIndex)
         var shown = rootPane && rootPane._alive && tab !== ""
-                    ? rootPane.allLeaves().filter(function(leaf) { return leaf._alive && _dashboardIdOf(leaf) !== "" }) : []
+                    ? rootPane.allLeaves().filter(function(leaf) { return leaf._alive && dashboardIdOf(leaf) !== "" }) : []
         if (shown.length === 0) return { view: "all", pick: "" }
         var focused = shown.filter(function(leaf) { return leaf.isFocused })[0]
-        return { view: tab, pick: focused ? _dashboardIdOf(focused) : "" }
+        return { view: tab, pick: focused ? dashboardIdOf(focused) : "" }
     }
     /// Show `view` in the Dashboard, "all" or a tab's id, as the sidebar's
     /// All work does.
@@ -4233,7 +4258,7 @@ Item {
     /// Show pane `leaf`'s details in the Dashboard, in the view of its tab, as
     /// a click on its card there does: a click on its card in the sidebar.
     function dashboardPick(leaf) {
-        if (dashboardShown && dashboardLoader.item && leaf) dashboardLoader.item.pick(_dashboardIdOf(leaf))
+        if (dashboardShown && dashboardLoader.item && leaf) dashboardLoader.item.pick(dashboardIdOf(leaf))
     }
 
     /// How many AI tools of this window need the person: the count on the
@@ -4261,7 +4286,7 @@ Item {
 
     /// The id a pane has in the Dashboard: its terminal's, or the one its page,
     /// file or device was given as it was made.
-    function _dashboardIdOf(leaf) {
+    function dashboardIdOf(leaf) {
         return leaf.terminal ? leaf.terminal.dashboardId
              : leaf.browser ? leaf.browser.browserId
              : leaf.fileView ? leaf.fileView.fileId
@@ -4278,7 +4303,7 @@ Item {
             if (!rootPane || !rootPane._alive) continue
             var leaves = rootPane.allLeaves()
             for (var j = 0; j < leaves.length; j++)
-                if (leaves[j]._alive && _dashboardIdOf(leaves[j]) === id)
+                if (leaves[j]._alive && dashboardIdOf(leaves[j]) === id)
                     return { tabs: tabsRoot, index: i, tabId: tabIdAt(i), leaf: leaves[j] }
         }
         return null
@@ -4313,6 +4338,7 @@ Item {
                 if (!node) continue
                 node.tab = entry.tabUuid
                 if (place) node.place = place
+                if (appRoot.dashboardNew[node.id]) node.isNew = true
                 // Its card's colors (Dashboard._tick).
                 node.profile = leaves[j].effectiveProfile
                 nodes.push(node)
@@ -4321,7 +4347,7 @@ Item {
         return { tabs: tabs, nodes: nodes }
     }
     function _dashboardNode(leaf, tabName, helperAt, now) {
-        var id = leaf._alive ? _dashboardIdOf(leaf) : ""
+        var id = leaf._alive ? dashboardIdOf(leaf) : ""
         if (!id) return null
         var t = leaf.terminal
         if (!t) {
@@ -4356,6 +4382,8 @@ Item {
                      name: leaf.paneName || tabName || leaf.paneHeaderTitle,
                      dir: remote ? (t.foregroundProcessLabel || t.foregroundProcessName) : shortDir(t.currentDir),
                      out: out, "in": t.lastTypedMs, prompt: t.lastPromptMs }
+        // As on its tab: something of it not looked at yet, whatever it does now.
+        if (leaf.shownBadgeCount > 0) node.badge = leaf.shownBadgeCount
         if (leaf.canOrchestrate) {
             node.orchestrator = leaf.orchestratorSetBy !== ""
             node.rules = Orchestrator.setOf(appSettings.orchestratorRuleSets, leaf.orchestratorRules).id
@@ -7508,13 +7536,29 @@ Item {
         return s.replace(/&/g, "&&")
     }
 
+    // Of the handed-over marker, on a pane's header, a tab and the sidebar's
+    // cards (openHandoverMenu).
+    Menu {
+        id: handoverMenu
+        objectName: "handoverMenu"
+        property var panes: []
+        // A page is drawn over the whole window: frozen while the menu is open
+        // (browsersFrozen), or it would hide it.
+        onVisibleChanged: tabsRoot.paneMenuShown(handoverMenu, visible)
+        MenuItem {
+            text: handoverMenu.panes.length > 1 ? qsTr("Take Back %1 Panes from AI").arg(handoverMenu.panes.length)
+                                                : qsTr("Take Back from AI")
+            onTriggered: tabsRoot.takeBackFromAI(handoverMenu.panes)
+        }
+    }
+
     // A child of the window's tabs rather than of the strip: the sidebar opens
     // it too, while the strip is hidden.
     Menu {
         id: tabContextMenu
         property int tabIndex: -1
         property bool hasCustomTitle: false
-        property var handedOverSessions: []
+        property var handedOver: []
         property bool splitTab: false
         MenuItem {
             text: qsTr("Close Tab")
@@ -7548,9 +7592,9 @@ Item {
         }
         MenuItem {
             text: qsTr("Take Back from AI")
-            visible: tabContextMenu.handedOverSessions.length > 0
+            visible: tabContextMenu.handedOver.length > 0
             height: visible ? implicitHeight : 0
-            onTriggered: tabsRoot.takeBackFromAI(tabContextMenu.handedOverSessions)
+            onTriggered: tabsRoot.takeBackFromAI(tabContextMenu.handedOver)
         }
         MenuSeparator { }
         MenuItem {
@@ -7924,8 +7968,8 @@ Item {
                                 }
                                 cursorShape: tabsRoot._dragActive && tabsRoot._dragSourceIndex === index
                                              ? Qt.ClosedHandCursor
-                                             : (overNoteGlyph ? Qt.PointingHandCursor
-                                                              : Qt.ArrowCursor)
+                                             : (overNoteGlyph || overHandoverGlyph ? Qt.PointingHandCursor
+                                                                                   : Qt.ArrowCursor)
 
                                 property point _pressPos: Qt.point(0, 0)
                                 property bool _dragging: false
@@ -7987,9 +8031,9 @@ Item {
                                         tabsRoot.popupTabContextMenu(index)
                                         return
                                     }
-                                    if (overNoteGlyph && !_dragged) {
-                                        tabsRoot.openNoteDialog(index, false)
-                                    }
+                                    if (_dragged) return
+                                    if (overNoteGlyph) tabsRoot.openNoteDialog(index, false)
+                                    else if (overHandoverGlyph) tabsRoot.openHandoverMenu(handoverGlyph, tabButton.handedOver)
                                 }
 
                                 // A double click on the tab's title renames it,

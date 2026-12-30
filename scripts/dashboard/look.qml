@@ -24,6 +24,7 @@ DashboardDriver {
     id: t
     property real fontWas
     property var scrolled
+    property var pinchedAt
     readonly property string pictures: probe.env("PICTURES")
     function node(id, tab, place, kind, up, name, more) { return Object.assign({ id: id, tab: tab, place: place, kind: kind, up: up, name: name, state: "quiet" }, more) }
     function work(states) {
@@ -48,16 +49,16 @@ DashboardDriver {
         }
     }
     function tellPage(message) { inPage("window.dashboard(" + JSON.stringify(message) + "); return ''") }
-    function sideways() { return inPage("const c = document.getElementById('canvas'); return c.scrollWidth > c.clientWidth + 1 ? 1 : 0") }
+    function sideways() { return inPage(onCanvas + "return (c.scrollWidth - 2 * padX) > c.clientWidth + 1 ? 1 : 0") }
     /// Whether all of it is in the window: nothing to scroll to either way.
-    function inWindow() { return inPage("const c = document.getElementById('canvas'); return c.scrollWidth <= c.clientWidth + 1 && c.scrollHeight <= c.clientHeight + 1 ? 1 : 0") === "1" }
-    function scroll() { return JSON.parse(inPage("const c = document.getElementById('canvas'); return JSON.stringify({ x: c.scrollLeft, y: c.scrollTop, most: c.scrollWidth - c.clientWidth })")) }
+    function inWindow() { return inPage(onCanvas + "return (c.scrollWidth - 2 * padX) <= c.clientWidth + 1 && (c.scrollHeight - 2 * padY) <= c.clientHeight + 1 ? 1 : 0") === "1" }
+    function scroll() { return JSON.parse(inPage(onCanvas + "return JSON.stringify({ x: c.scrollLeft - padX, y: c.scrollTop - padY, most: (c.scrollWidth - 2 * padX) - c.clientWidth })")) }
     /// How far the page scrolls sideways past the last group's right side and
     /// its margin: into nothing.
     function pastTheWork() {
-        return inPage("const c = document.getElementById('canvas'), k = document.getElementById('content').getBoundingClientRect();"
+        return inPage(onCanvas + "const k = document.getElementById('content').getBoundingClientRect();"
                       + "const right = Math.max(...[...document.querySelectorAll('#groups .group')].map(g => g.getBoundingClientRect().right - k.left)) + 28;"
-                      + "return Math.max(0, Math.round(c.scrollWidth - Math.max(c.clientWidth, right)))")
+                      + "return Math.max(0, Math.round((c.scrollWidth - 2 * padX) - Math.max(c.clientWidth, right)))")
     }
     function cards() { return inPage("return [...document.querySelectorAll('#groups .n')].map(e => e.dataset.id + (e.dataset.away ? '~' : '')).join()") }
     /// How far card `id` was moved by hand, "" for not at all.
@@ -67,7 +68,7 @@ DashboardDriver {
     property var closedWith
     function picture(name) { if (pictures) check(probe.pictureOfDashboard(a, pictures + "/" + name + ".png"), "a picture: " + name) }
     function widen(w, what) { a.width = w; until(function() { return Number(inPage("return innerWidth")) <= w }, what) }
-    function zoomText() { return inPage("return document.getElementById('zfit').textContent") }
+    function zoomText() { return inPage("return document.getElementById('zpct').textContent") }
     /// What fits all of it in the window: the page's own sum, its cards where
     /// it put them.
     function fitText() {
@@ -83,10 +84,6 @@ DashboardDriver {
     function stillUnder(id, event) {
         return inPage("const e = [...document.querySelectorAll('#groups .n')].filter(e => e.dataset.id === '" + id + "')[0], m = e => { const r = e.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };"
                       + "const [x, y] = m(e); e.dispatchEvent(" + event + "); const [x2, y2] = m(e); return Math.max(Math.abs(x2 - x), Math.abs(y2 - y)) <= 1.5 ? 'still' : [x2 - x, y2 - y].join()")
-    }
-    /// A pinch's gesture event as WebKit gives it, which a page cannot make.
-    function gesture(type, scale) {
-        return "Object.defineProperties(new Event('" + type + "', { bubbles: true, cancelable: true }), { scale: { value: " + scale + " }, clientX: { value: x }, clientY: { value: y } })"
     }
     steps: [
         function() { a = app.windows[0]; a.width = 1400; a.height = 860; probe.activate(a); until(function() { return ready(a, 0) }, "the shell") },
@@ -154,7 +151,7 @@ DashboardDriver {
             // a drag where no card is, at the top left
             var at = JSON.parse(inPage("const r = document.getElementById('canvas').getBoundingClientRect(); return JSON.stringify([r.left + 12, r.top + 8])"))
             probe.dragDashboard(a, at[0], at[1], -60, 0)
-            until(function() { return Math.abs(scroll().x - Math.min(scrolled.x + 60, scrolled.most)) <= 1 }, "panned with a drag where no card is")
+            until(function() { return Math.abs(scroll().x - scrolled.x - 60) <= 1 }, "panned with a drag where no card is")
         },
         function() {
             same(scroll().y, scrolled.y, "only sideways")
@@ -193,8 +190,8 @@ DashboardDriver {
         function() {
             fontWas = app.appSettings.fontScaling
             same(zoomText(), "100%", "all the work at 100%")
-            same(inPage("return ['zout', 'zfit', 'zin'].map(i => document.getElementById(i).getAttribute('aria-label')).join('|')"),
-                 "Zoom out|Fit to window, zoom 100%|Zoom in", "the zoom's buttons named for VoiceOver")
+            same(inPage("return ['zout', 'zpct', 'zin', 'zfit'].map(i => document.getElementById(i).getAttribute('aria-label')).join('|')"),
+                 "Zoom out|Zoom to 100%, now 100%|Zoom in|Fit every card in the window", "the zoom's buttons named for VoiceOver")
             press(a.paneActions.zoomIn.shortcut, "Zoom In's keys")
             until(function() { return zoomText() === "110%" }, "a step in")
         },
@@ -233,9 +230,9 @@ DashboardDriver {
             pause(600)
         },
         function() {
-            same(zoomText(), fitText(), "the percentage: all of it in the window")
+            same(zoomText(), fitText(), "the last button: all of it in the window")
             check(zoomText() !== "100%" && inWindow(), "smaller than 100%, nothing to scroll to")
-            same(inPage("return document.getElementById('zfit').getAttribute('aria-label')"), "Fit to window, zoom " + zoomText(), "the percentage named with its zoom")
+            same(inPage("return document.getElementById('zpct').getAttribute('aria-label')"), "Zoom to 100%, now " + zoomText(), "the percentage named with its zoom")
             for (var i = parseInt(zoomText()) < 90 ? 2 : 1; i > 0; i--) press(a.paneActions.zoomIn.shortcut, "Zoom In's keys")
             until(function() { return zoomText() === "100%" }, "100% again")
         },
@@ -246,11 +243,16 @@ DashboardDriver {
             same(zoomText(), "128%", "zoomed in by it")
             same(stillUnder("lead", "new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -25, clientX: x, clientY: y })"), "still", "the wheel alone does not zoom")
             same(zoomText(), "128%", "nor changes the zoom")
-            inPage("const e = [...document.querySelectorAll('#groups .n')].filter(e => e.dataset.id === 'lead')[0], r = e.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;"
-                   + "e.dispatchEvent(" + gesture("gesturestart", 1) + "); return ''")
-            same(stillUnder("lead", gesture("gesturechange", 1.25)), "still", "a pinch: the card under the pointer stays there")
-            same(zoomText(), "161%", "zoomed in as far as the fingers went")
-            inPage("const x = 0, y = 0; document.getElementById('canvas').dispatchEvent(" + gesture("gestureend", 1.25) + "); return ''")
+            pause(400)
+        },
+        function() {
+            pinchedAt = middleOf(card("lead"))
+            probe.pinchDashboard(a, pinchedAt[0], pinchedAt[1], .25)
+            until(function() { return zoomText() === "161%" }, "a pinch: zoomed in as far as the fingers went")
+        },
+        function() {
+            var at = middleOf(card("lead"))
+            check(Math.abs(at[0] - pinchedAt[0]) < 2 && Math.abs(at[1] - pinchedAt[1]) < 2, "the card under the pointer stays there: " + pinchedAt + " / " + at)
             // a view's own zoom
             click("document.getElementById('zout')")
             until(function() { return zoomText() === "150%" }, "−: a step out")

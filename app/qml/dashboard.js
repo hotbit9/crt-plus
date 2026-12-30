@@ -41,9 +41,10 @@ const windows = () => new Set(TABS.map(t => t.win)).size;
 
 function setModel(m) {
   const tabs = Array.isArray(m.tabs) ? m.tabs : [];
-  TABS = tabs.filter(t => t && t.id).map(t => ({ id: String(t.id), name: String(t.name || ""), win: t.win | 0 }));
+  TABS = tabs.filter(t => t && t.id).map(t => ({ id: String(t.id), name: String(t.name || ""), win: t.win | 0, edge: t.edge }));
   tabById = Object.fromEntries(TABS.map(t => [t.id, t]));
   const nodes = (Array.isArray(m.nodes) ? m.nodes : []).filter(n => n && n.id && n.id !== "you" && tabById[n.tab] && KINDS[n.kind]);
+  const wereNew = N.filter(n => n.isNew).map(n => n.id);
   N = [YOU].concat(nodes.map(n => Object.assign({}, n, { id: String(n.id), up: n.up ? String(n.up) : "you" })));
   byId = Object.fromEntries(N.map(n => [n.id, n]));
   // Who opened whom never comes round to itself; were it to, that pane is
@@ -62,7 +63,8 @@ function setModel(m) {
   for (const v of Object.keys(scrolls)) if (v !== "all" && !tabById[v]) delete scrolls[v];
   for (const v of Object.keys(linesFound)) if (v !== "all" && !tabById[v]) delete linesFound[v];
   came = came.filter(v => tabById[v]);
-  for (const id of fresh) if (!byId[id]) fresh.delete(id);
+  // One opened somewhere, on a remote client too, stands out no more.
+  for (const id of fresh) if (!byId[id] || wereNew.includes(id) && !byId[id].isNew) fresh.delete(id);
   if (view !== "all" && !tabById[view]) { view = "all"; came = []; picked = null; closeDrawer(); }
   if (picked && !byId[picked]) closeDrawer();
   if ($("qp")) gatePrompt($("qp"));
@@ -131,7 +133,7 @@ function nodeEl(n, small, away) {
   // What it was drawn from, to tell whether it must be drawn again (patch).
   b.sig = JSON.stringify(n);
   if (small) b.dataset.small = "1";
-  if (away) b.dataset.away = "1";
+  if (away) b.dataset.away = away;
   const [w, h] = (small ? SMALL : SIZE)[n.kind]; b.style.width = w + "px"; b.style.minHeight = h + "px";
   const stateText = STATE_TEXT[st];
   if (away) b.append(el("span", "tabname", "in " + tabName(n.tab)));
@@ -151,12 +153,15 @@ function nodeEl(n, small, away) {
     b.append(el("span", "t", n.name), el("span", "screen", n.app || ""));
   } else b.textContent = "You";
   if (n.orchestrator) b.append(el("span", "role", "Orchestrator"));
-  b.setAttribute("aria-label", n.name + ", " + (n.orchestrator ? "Orchestrator, " : "") + (n.tool || n.kind) + ", " + stateText);
+  if (n.badge) b.append(el("span", "badge", String(n.badge)));
+  if (n.isNew) { b.classList.add("new"); b.append(el("span", "newpill", "New")); }
+  b.setAttribute("aria-label", n.name + ", " + (n.isNew ? "new, " : "") + (n.badge ? n.badge + " unread, " : "") + (n.orchestrator ? "Orchestrator, " : "") + (n.tool || n.kind) + ", " + stateText);
   paint(b, n);
   if (n.kind !== "you") b.onclick = ev => {
     ev.stopPropagation();
-    // A pane in another tab, at the edge of this one's: that tab, with it.
-    if (away) { fresh.delete(n.id); b.classList.remove("fresh"); pickTab(ev, n.tab, n.id); }
+    // A pane in another tab, at the edge of this one's: that tab, with it; but
+    // who opened this one, over it, is picked here, Back leading out of it.
+    if (away && away !== "up") { noLongerFresh(n.id); pickTab(ev, n.tab, n.id); }
     else pick(ev, n.id);
   };
   return b;
@@ -175,6 +180,12 @@ function paint(b, n) {
   b.classList.add("prof");
 }
 function unpaint(b) { for (const k in CARD_COLORS) b.style.removeProperty(CARD_COLORS[k]); b.style.removeProperty("--c"); }
+// The group of the tab in front, edged as the app says (Dashboard.qml _markFront).
+function edge(g) {
+  const e = (tabById[g.dataset.tab] || {}).edge, on = !!e && HEX.test(e.color) && e.width >= 1 && e.width <= 4;
+  g.classList.toggle("front", on);
+  if (on) { g.style.setProperty("--edge", e.color); g.style.setProperty("--edge-more", e.width - 1 + "px"); }
+}
 // Lays out the cards of `tab` in `box`, each in its pane's place (Dashboard.qml:
 // place): the rows and columns are as high and wide as the cards in them ask
 // for, and each card is in the middle of its own. The tab's Orchestrator, which
@@ -218,9 +229,9 @@ function snapshot() {
   const picture = $("content").cloneNode(true); picture.removeAttribute("id"); for (const e of picture.querySelectorAll("[id]")) e.removeAttribute("id");
   // A pane drawn for its links fades with them (wireLinks), which no copy of
   // it does: it is pictured as faded as it is, not back in full as it goes.
-  const fading = picture.querySelectorAll(".n[data-visit]");
-  $("content").querySelectorAll(".n[data-visit]").forEach((e, i) => { fading[i].style.filter = getComputedStyle(e).filter; });
-  picture.style.left = contentLeft - canvas.scrollLeft + "px"; picture.style.top = -canvas.scrollTop + "px";
+  const fading = picture.querySelectorAll(".n[data-away=visit]");
+  $("content").querySelectorAll(".n[data-away=visit]").forEach((e, i) => { fading[i].style.filter = getComputedStyle(e).filter; });
+  picture.style.left = contentLeft - canvas.scrollLeft + "px"; picture.style.top = padY - canvas.scrollTop + "px";
   const cr = canvas.getBoundingClientRect(), dr = dash.getBoundingClientRect();
   const layer = el("div"); layer.style.cssText = `position:absolute;left:${cr.left - dr.left}px;top:${cr.top - dr.top}px;width:${cr.width}px;height:${cr.height}px;overflow:hidden;pointer-events:none;z-index:0`;
   const ghost = el("div"); ghost.style.cssText = "position:absolute;inset:0";
@@ -340,9 +351,10 @@ function drawCrumb() {
   all.onclick = ev => goAll(ev);
   crumb.append(all);
   const last = tabById[came[came.length - 1]];
+  nameBack();
   if (last) {
     const back = el("button"); back.append("‹", el("span", null, last.name)); back.title = "Back to " + last.name;
-    back.onclick = ev => { const left = came.slice(0, -1); setView(ev, last.id); came = left; drawCrumb(); };
+    back.onclick = goBack;
     crumb.append(back);
   }
   const t = tabById[view];
@@ -386,7 +398,7 @@ function render() {
   if (!TABS.length) g.append(el("div", "empty", "No tab is open."));
   else if (view === "all") {
     for (const t of TABS) {
-      const grp = el("div", "group"); grp.dataset.tab = t.id;
+      const grp = el("div", "group"); grp.dataset.tab = t.id; edge(grp);
       const h = el("h3"); const ps = N.filter(n => n.tab === t.id);
       h.append(el("b", null, t.name), el("span", null, ps.length + (ps.length === 1 ? " pane" : " panes") + (several ? " · window " + t.win : "")));
       grp.append(h);
@@ -402,15 +414,18 @@ function render() {
     const outs = N.filter(n => n.tab !== view && byId[n.up] && byId[n.up].tab === view);
     const wrap = el("div"); wrap.style.cssText = "display:flex;flex-direction:column;align-items:center;gap:50px";
     const top = el("div"); top.style.cssText = "position:relative;display:flex;gap:20px;justify-content:center";
-    for (const u of ups.length ? ups : ["you"]) { const e = nodeEl(byId[u], false, u !== "you"); top.append(e); }
-    wrap.append(top); grp.append(wrap); g.append(grp);
+    for (const u of ups.length ? ups : ["you"]) top.append(nodeEl(byId[u], false, u !== "you" && "up"));
+    // the way back over them, as in the header
+    const back = el("button", "back", "‹ Back"); back.onclick = ev => { ev.stopPropagation(); goBack(ev); };
+    const head = el("div", "head"); head.append(back, top);
+    wrap.append(head); grp.append(wrap); g.append(grp); nameBack();
     wrap.append(tree); layoutCards(tree, view, false);
-    if (outs.length) { const bot = el("div"); bot.style.cssText = "position:relative;display:flex;gap:20px;justify-content:center"; for (const o of outs) { const e = nodeEl(o, false, true); bot.append(e); } wrap.append(bot); }
+    if (outs.length) { const bot = el("div"); bot.style.cssText = "position:relative;display:flex;gap:20px;justify-content:center"; for (const o of outs) bot.append(nodeEl(o, false, "out")); wrap.append(bot); }
     // and the panes of other tabs one of its panes acted on lately, or heard
     // from, for as long as that lasts (visitors): under all of it, so that
     // nothing drawn above moves as they come and go
     const vis = visitors(new Set([...wrap.querySelectorAll(".n")].map(e => e.dataset.id)));
-    if (vis.length) { const foot = el("div"); foot.style.cssText = "position:relative;display:flex;gap:20px;justify-content:center"; for (const v of vis) { const e = nodeEl(v, false, true); e.dataset.visit = "1"; foot.append(e); } wrap.append(foot); }
+    if (vis.length) { const foot = el("div"); foot.style.cssText = "position:relative;display:flex;gap:20px;justify-content:center"; for (const v of vis) foot.append(nodeEl(v, false, "visit")); wrap.append(foot); }
   }
   applyMoved();
   relayout();
@@ -428,7 +443,7 @@ function natural() {
   const g = $("groups"), wrap = g.querySelector(".focus>div");
   if (!wrap) return Math.max(0, ...[...g.querySelectorAll(".group")].map(e => e.offsetWidth));
   const across = row => [...row.children].reduce((a, e) => a + parseFloat(e.style.width), 0) + parseFloat(getComputedStyle(row).columnGap) * (row.children.length - 1);
-  return Math.max(...[...wrap.children].map(row => row.classList.contains("tree") ? row.offsetWidth + 2 * parseFloat(getComputedStyle(row).marginLeft) : across(row)));
+  return Math.max(...[...wrap.children].map(row => row.className === "head" ? row.lastElementChild : row).map(row => row.classList.contains("tree") ? row.offsetWidth + 2 * parseFloat(getComputedStyle(row).marginLeft) : across(row)));
 }
 // Laid out as wide as the window, less the details while they are open over
 // some of it (narrowed), or as what is drawn when that is wider (a tab too
@@ -458,6 +473,7 @@ function patch() {
   if (afterMoving(patch)) return;
   drawCrumb(); drawCounts();
   let renamed = false;
+  document.querySelectorAll("#groups .group[data-tab]").forEach(edge);
   for (const h of document.querySelectorAll("#groups .group[data-tab]>h3 b")) {
     const name = tabName(h.closest(".group").dataset.tab);
     if (h.textContent !== name) { h.textContent = name; fitHeading(h.closest(".group")); renamed = true; }
@@ -467,8 +483,7 @@ function patch() {
   for (const old of document.querySelectorAll("#groups .n")) {
     const n = byId[old.dataset.id]; if (!n || n === YOU || old.sig === JSON.stringify(n)) continue;
     if (n.id === picked) pickedChanged = true;
-    const card = nodeEl(n, !!old.dataset.small, !!old.dataset.away);
-    if (old.dataset.visit) card.dataset.visit = old.dataset.visit;
+    const card = nodeEl(n, !!old.dataset.small, old.dataset.away);
     card.style.cssText = old.style.cssText;
     unpaint(card); paint(card, n);
     const focused = document.activeElement === old;
@@ -537,11 +552,13 @@ $("reset").onclick = () => { for (const k of Object.keys(moved)) if (k.startsWit
 // Each view keeps its zoom while the page lives; one never zoomed is drawn at
 // 100%, the size the cards are made for. What is drawn is laid out at 100%
 // (content) and scaled; the room it is in is as big as it is at that scale,
-// so the canvas scrolls over all of it.
+// so the canvas scrolls over all of it, and past it on every side (padX, padY),
+// so that it can be moved about however little of it there is.
 const STEPS = [.5, .67, .75, .8, .9, 1, 1.1, 1.25, 1.5, 1.75, 2];
 const MIN = STEPS[0], MAX = STEPS[STEPS.length - 1];
 const zooms = {};
-let zoom = 1, zooming = 0, aim = 1, contentLeft = 0;
+let zoom = 1, zooming = 0, aim = 1, contentLeft = 0, roomW = 0, padX = 0, padY = 0;
+const PAD = .6;   // of the canvas's own width and height
 // The laid-out width, and how far right and down what is drawn reaches, cards
 // dragged past the edges with it: in the drawing's own units.
 let extent = { laid: 0, w: 0, h: 0 };
@@ -565,40 +582,50 @@ function measure() {
   extent = { laid: content.offsetWidth, w, h };
 }
 function place() {
-  const full = $("canvas").clientWidth, cw = full - narrowed, { laid, w, h } = extent;
+  const c = $("canvas"), x = c.scrollLeft - padX, y = c.scrollTop - padY;
+  padX = Math.round(c.clientWidth * PAD); padY = Math.round(c.clientHeight * PAD);
+  const full = c.clientWidth, cw = full - narrowed, { laid, w, h } = extent;
   // In the middle while narrower than the window; further left only as far as
   // what was dragged out to the right needs to be seen.
-  contentLeft = Math.max(0, Math.min((cw - laid * zoom) / 2, cw - w * zoom));
-  const content = $("content"); content.style.left = contentLeft + "px"; content.style.transform = `scale(${zoom})`;
-  const reach = contentLeft + w * zoom;
-  $("room").style.width = reach + (reach > full - covered ? covered : 0) + "px"; $("room").style.height = h * zoom + "px";
+  contentLeft = padX + Math.max(0, Math.min((cw - laid * zoom) / 2, cw - w * zoom));
+  const content = $("content"); content.style.left = contentLeft + "px"; content.style.top = padY + "px"; content.style.transform = `scale(${zoom})`;
+  const reach = contentLeft - padX + w * zoom;
+  roomW = Math.max(full, reach + (reach > full - covered ? covered : 0));
+  $("room").style.width = roomW + 2 * padX + "px"; $("room").style.height = Math.max(c.clientHeight, h * zoom) + 2 * padY + "px";
+  // What was in sight stays there as the window's size changes the pads.
+  c.scrollLeft = x + padX; c.scrollTop = y + padY;
   const pct = Math.round(zoom * 100) + "%";
   // Its text node changed in place, and only when it differs: a zoom's frames
   // come here, and the node under the mouse replaced between a press and its
   // release loses the click.
-  const fitText = $("zfit").firstChild;
-  if (fitText.data !== pct) fitText.data = pct;
-  $("zfit").setAttribute("aria-label", "Fit to window, zoom " + pct);
+  const now = $("zpct").firstChild;
+  if (now.data !== pct) now.data = pct;
+  $("zpct").setAttribute("aria-label", "Zoom to 100%, now " + pct);
   $("zout").disabled = zoom <= MIN; $("zin").disabled = zoom >= MAX;
 }
 // To `z`, the point (px, py) of the canvas staying where it is.
 function zoomTo(z, px, py) {
-  const c = $("canvas"), lx = (c.scrollLeft + px - contentLeft) / zoom, ly = (c.scrollTop + py) / zoom;
+  const c = $("canvas"), lx = (c.scrollLeft + px - contentLeft) / zoom, ly = (c.scrollTop + py - padY) / zoom;
   zoom = zooms[view] = Math.min(MAX, Math.max(MIN, z)); place();
-  c.scrollLeft = lx * zoom + contentLeft - px; c.scrollTop = ly * zoom - py;
+  c.scrollLeft = lx * zoom + contentLeft - px; c.scrollTop = ly * zoom + padY - py;
 }
 // From the keys, the buttons and fit: about the middle of the canvas, in a
-// short move, or at once with Reduce Motion.
-function zoomFrom(z) {
+// short move, or at once with Reduce Motion; with `middle`, what is drawn
+// comes to the middle of what the details leave of it on the way.
+function zoomFrom(z, middle) {
   cancelAnimationFrame(zooming); zooming = 0;
   const c = $("canvas"), px = (c.clientWidth - covered) / 2, py = c.clientHeight / 2, from = zoom, v = view;
   aim = Math.min(MAX, Math.max(MIN, z));
-  if (reduce || !shown) { zoomTo(aim, px, py); return; }
+  const to = (z, e) => {
+    zoomTo(z, px, py); if (!middle) return;
+    c.scrollLeft += (contentLeft + extent.w * zoom / 2 - px - c.scrollLeft) * e; c.scrollTop += (padY + extent.h * zoom / 2 - py - c.scrollTop) * e;
+  };
+  if (reduce || !shown) { to(aim, 1); return; }
   const start = performance.now();
   (function step(now) {
     if (view !== v) { zooming = 0; return; }
     const t = Math.min(1, (now - start) / 180);
-    zoomTo(t < 1 ? from + (aim - from) * (1 - (1 - t) ** 3) : aim, px, py);
+    to(t < 1 ? from + (aim - from) * (1 - (1 - t) ** 3) : aim, t);
     zooming = t < 1 ? requestAnimationFrame(step) : 0;
   })(start);
 }
@@ -608,24 +635,25 @@ function zoomStep(d) {
   const z = d > 0 ? STEPS.find(s => s > from + .005) : STEPS.findLast(s => s < from - .005);
   if (z) zoomFrom(z);
 }
-// All of it in the window: never past 100%, never under the smallest zoom.
-function fit() { const c = $("canvas"); zoomFrom(Math.min(1, (c.clientWidth - covered) / extent.w, c.clientHeight / extent.h)); }
+// All of it in the window, in its middle: never past 100%, never under the
+// smallest zoom.
+function fit() { const c = $("canvas"); zoomFrom(Math.min(1, (c.clientWidth - covered) / extent.w, c.clientHeight / extent.h), true); }
 // A view comes in at its top, with its middle in the middle of the window.
-function home() { const c = $("canvas"); c.scrollTop = 0; c.scrollLeft = (c.scrollWidth - c.clientWidth) / 2; }
+function home() { const c = $("canvas"); c.scrollTop = padY; c.scrollLeft = padX + (roomW - c.clientWidth) / 2; }
 // Where each view was left, by view, when the person moved it from its home
 // (pan, zoom, scroll). One not moved from there, or not seen yet, comes in at
 // its home, which is where the window, as wide as it is then, puts it.
 const scrolls = {};
 function leave(v) {
   if (v !== "all" && !tabById[v]) return;
-  const c = $("canvas"), at = { x: c.scrollLeft, y: c.scrollTop };
-  if (Math.abs(at.x - (c.scrollWidth - c.clientWidth) / 2) <= 1 && at.y <= 1) delete scrolls[v];
+  const c = $("canvas"), at = { x: c.scrollLeft - padX, y: c.scrollTop - padY };
+  if (Math.abs(at.x - (roomW - c.clientWidth) / 2) <= 1 && Math.abs(at.y) <= 1) delete scrolls[v];
   else scrolls[v] = at;
 }
 function arrive() {
   const at = scrolls[view], c = $("canvas");
   if (!at) { home(); return; }
-  c.scrollLeft = at.x; c.scrollTop = at.y;
+  c.scrollLeft = padX + at.x; c.scrollTop = padY + at.y;
 }
 // The details come (px, their width) or go (0). Coming over some of what is
 // drawn, they have it move, over `ms` or at once, to where it goes in what
@@ -644,7 +672,13 @@ function setCovered(px, ms) {
   $("plans").style.paddingRight = head.style.paddingRight;
   if (!opened || shownView !== view) return;
   const moving = pieces(), places = () => atRest(() => moving.map(e => e.getBoundingClientRect())), first = ms && !reduce && shown ? places() : null;
-  atRest(() => { relayout(); if (picked) bringIntoView(picked, true); });
+  atRest(() => {
+    // not panned past what is drawn before: nor after
+    const c = $("canvas"), most = () => roomW - c.clientWidth, x = c.scrollLeft - padX, within = x >= -1 && x <= most() + 1;
+    relayout();
+    if (within) c.scrollLeft = padX + Math.min(x, most());
+    if (picked) bringIntoView(picked, true);
+  });
   if (!first) { wire(); return; }
   settle();
   const last = places();
@@ -677,14 +711,16 @@ function bringIntoView(id, atOnce) {
 $("zin").onclick = () => zoomStep(1);
 $("zout").onclick = () => zoomStep(-1);
 $("zfit").onclick = fit;
-// A pinch on the trackpad, as WebKit's gesture events (the view does not
-// magnify the page itself), and Control with the scroll wheel: about the
-// pointer, as it goes.
+$("zpct").onclick = () => zoomFrom(1);
+// A pinch on the trackpad, told by the app (DashboardView::takesPinch) whatever
+// has the keyboard, and Control with the scroll wheel: about the pointer, as
+// it goes.
 const canvasPoint = e => { const r = $("canvas").getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
-let pinchFrom = 1;
-$("canvas").addEventListener("gesturestart", e => { e.preventDefault(); cancelAnimationFrame(zooming); zooming = 0; pinchFrom = zoom; });
-$("canvas").addEventListener("gesturechange", e => { e.preventDefault(); zoomTo(pinchFrom * e.scale, ...canvasPoint(e)); });
-$("canvas").addEventListener("gestureend", e => e.preventDefault());
+function onPinch(p) {
+  const e = document.elementFromPoint(p.x, p.y); if (!e || !e.closest("#canvas,.qbtn")) return;
+  cancelAnimationFrame(zooming); zooming = 0;
+  zoomTo(zoom * (1 + p.by), ...canvasPoint({ clientX: p.x, clientY: p.y }));
+}
 $("canvas").addEventListener("wheel", e => {
   if (!e.ctrlKey) return;
   e.preventDefault(); cancelAnimationFrame(zooming); zooming = 0;
@@ -698,11 +734,12 @@ let wires = [];
 const linesFound = {};
 function foundOf(what) { const v = linesFound[shownView] = linesFound[shownView] || { hung: {}, links: {}, uses: {} }; return v[what]; }
 // Where the cards are to be once they have moved (settle), while they do.
-let goal = null;
-function placesOf(boxes) { return goal && performance.now() < movingUntil && !(drag && drag.on) ? { ...boxes, ...goal } : boxes; }
+let goal = null, goalAreas = null;
+function onTheWay() { return !!goal && performance.now() < movingUntil && !(drag && drag.on); }
+function placesOf(boxes) { return onTheWay() ? { ...boxes, ...goal } : boxes; }
 // The paths found for where the cards are drawn, before they are moved there
 // from where they were (moveFrom): they go along with them (carried).
-function settle() { const until = movingUntil; movingUntil = 0; goal = null; atRest(() => { wire(); goal = cardBoxes(); }); movingUntil = until; }
+function settle() { const until = movingUntil; movingUntil = 0; goal = null; atRest(() => { wire(); goalAreas = areaBoxes(); goal = cardBoxes(); }); movingUntil = until; }
 // What is drawn as the window shows it, and the scale it is shown at: its zoom,
 // times the canvas's own as it comes in (swing), which the paths and the
 // cards' buttons (placeQuick), drawn inside it in its own units, are put where
@@ -719,19 +756,39 @@ function cardBoxes() {
   }
   return boxes;
 }
+// Where each tab's group is drawn, and the names over the groups, by "tab:" and
+// the tab's id, or "name:" and a number: as cardBoxes, `tab` with a group's.
+function areaBoxes() {
+  if (onTheWay()) return goalAreas;
+  const { b, k } = drawnBox(), areas = {};
+  const put = (key, e, tab) => {
+    const r = e.getBoundingClientRect(), at = (v, from) => Math.round((v - from) / k);
+    areas[key] = { x0: at(r.left, b.left), y0: at(r.top, b.top), x1: at(r.right, b.left), y1: at(r.bottom, b.top), tab };
+  };
+  for (const g of document.querySelectorAll("#groups .group[data-tab]")) put("tab:" + g.dataset.tab, g, g.dataset.tab);
+  document.querySelectorAll("#groups .group[data-tab]>h3>*").forEach((h, i) => put("name:" + i, h));
+  return areas;
+}
 // The paths of `ways` ({ key, from, to, own }: two of `boxes`, and whose path it
 // is) as the corners of straight lines, by key: each from the middle of a side
 // of one card to the middle of a side of the other, in the gaps between the
-// cards. Those of one owner run together as far as they go the same way; those
-// of two keep to lanes of their own and cross as seldom as they can. They are
-// found one after another, the shortest first, each with those before it in
-// the way, then all of them once more with all the others in it.
-// LANES: how far a line runs from the cards beside it, the first best; CLEAR:
-// how close to one it counts as over it. The rest is what a thing counts for,
-// in length: a turn; leaving or reaching a card at its side, not at its top or
-// bottom; crossing another's path; each pixel along one, and over a card.
-const LANES = [15, 8, 22], CLEAR = 4;
-const COST = { turn: 24, side: 40, close: 6, cross: 90, along: 12, over: 60, shared: .55 };
+// cards, and around the groups of the tabs neither is in, and the names over
+// the groups (areaBoxes). Those of one owner run together as far as they go
+// the same way; those of two keep to lanes of their own and cross as seldom as
+// they can. They are found one after another, the shortest first, each with
+// those before it in the way, then all of them once more with all the others
+// in it.
+// LANES: how far a line runs from the cards beside it, the first best and as
+// close as costs nothing; ASIDE: the same for a group, the first the middle
+// between two (.groups' gap); CLEAR: how close to a card it counts as over it.
+// The rest is what a thing counts for, in length: a turn; leaving or reaching a
+// card at its side, not at its top or bottom; crossing another's path; each
+// pixel along one, over a card, through another tab's group, over a name, and
+// close to a card or along a group's edge, as much as that right beside it and
+// less the farther off (nearness).
+const LANES = [18, 12, 25, 8], ASIDE = [24, 16, 32, 9], CLEAR = 4;
+const COST = { turn: 24, side: 40, close: 2, cross: 90, along: 12, over: 60, through: 8, name: 30, edge: 3, shared: .55 };
+const nearness = (near, free) => Math.max(0, 1 - near / free) ** 2;
 // `fixed`, the corners of lines drawn already, are in the way of them all.
 // `last` is what it found before: a line whose two cards went the same way
 // since goes with them as it was, unless a card that went another way is on it
@@ -739,28 +796,29 @@ const COST = { turn: 24, side: 40, close: 6, cross: 90, along: 12, over: 60, sha
 // done once a frame, each time from the lines as the drag found them, and what
 // it is let go over stays (endDrag).
 function routes(ways, drawn, last, fixed = []) {
-  const asked = JSON.stringify(ways), dragging = !!drag && drag.on, kept = last.asked === asked ? keptOf(ways, drawn, last, fixed) : {};
+  const areas = areaBoxes(), tabs = w => [w.from, w.to].map(id => byId[id] && byId[id].tab);
+  const asked = JSON.stringify(ways), dragging = !!drag && drag.on, kept = last.asked === asked ? keptOf(ways, drawn, areas, tabs, last, fixed) : {};
   const rest = ways.filter(w => !kept[w.key]);
   if (!rest.length) return last.lines = kept;
   const boxes = {}; for (const id in drawn) { const c = drawn[id]; boxes[id] = { x0: Math.round(c.x0), y0: Math.round(c.y0), x1: Math.round(c.x1), y1: Math.round(c.y1) }; }
-  const grid = gridOf(Object.values(boxes), LANES, fixed.concat(Object.values(kept))), found = {}, stay = fixed.map(f => crossingsOf(grid, f));
+  const grid = gridOf(Object.values(boxes), LANES, fixed.concat(Object.values(kept)), Object.values(areas)), found = {}, stay = fixed.map(f => crossingsOf(grid, f));
   for (const key in kept) found[key] = crossingsOf(grid, kept[key]);
   const far = w => { const a = boxes[w.from], b = boxes[w.to]; return Math.abs(a.x0 + a.x1 - b.x0 - b.x1) + Math.abs(a.y0 + a.y1 - b.y0 - b.y1); };
   const order = [...rest].sort((v, w) => far(v) - far(w));
   for (let pass = 0; pass < (dragging ? 1 : 2); pass++) for (const w of order) {
     for (const f of stay) mark(grid, f, 2);
     for (const o of ways) if (o !== w && found[o.key]) mark(grid, found[o.key], o.own === w.own ? 1 : 2);
-    const path = way(grid, boxes[w.from], boxes[w.to]);
+    const path = way(grid, boxes[w.from], boxes[w.to], tabs(w));
     for (const o of ways) if (found[o.key]) mark(grid, found[o.key], 0);
     found[w.key] = path;
   }
   const lines = Object.fromEntries(ways.map(w => [w.key, kept[w.key] || cornersOf(grid, found[w.key])]));
-  if (!dragging || drag.over || last.asked !== asked) Object.assign(last, { asked, drawn, fixed, found: lines });
+  if (!dragging || drag.over || last.asked !== asked) Object.assign(last, { asked, drawn, areas, fixed, found: lines });
   return last.lines = lines;
 }
 // The lines of `last` that stay as they were, by key, each where its two cards
 // went: [x, y] in whole pixels, a pixel more or less being the same.
-function keptOf(ways, drawn, last, fixed) {
+function keptOf(ways, drawn, areas, tabs, last, fixed) {
   const near = (p, q) => !!p && !!q && Math.abs(p[0] - q[0]) <= 1 && Math.abs(p[1] - q[1]) <= 1;
   const went = (now, was) => {
     if (now.length !== was.length) return null;
@@ -769,13 +827,15 @@ function keptOf(ways, drawn, last, fixed) {
   };
   const ends = c => [[c.x0, c.y0], [c.x1, c.y1]], by = {}, kept = {};
   for (const id in drawn) by[id] = last.drawn[id] ? went(ends(drawn[id]), ends(last.drawn[id])) : null;
+  for (const id in areas) by[id] = last.areas[id] ? went(ends(areas[id]), ends(last.areas[id])) : null;
   const lanes = fixed.length === last.fixed.length ? fixed.map((f, i) => went(f, last.fixed[i])) : [null];
   for (const w of ways) {
     const d = by[w.from]; if (!near(d, by[w.to]) || !lanes.every(l => near(l, d))) continue;
     const line = last.found[w.key].map(p => [p[0] + d[0], p[1] + d[1]]);
     const on = c => line.some((q, i) => i && Math.min(q[0], line[i - 1][0]) < c.x1 + CLEAR && Math.max(q[0], line[i - 1][0]) > c.x0 - CLEAR
       && Math.min(q[1], line[i - 1][1]) < c.y1 + CLEAR && Math.max(q[1], line[i - 1][1]) > c.y0 - CLEAR);
-    if (!Object.keys(drawn).some(id => !near(by[id], d) && on(drawn[id]))) kept[w.key] = line;
+    if (!Object.keys(drawn).some(id => !near(by[id], d) && on(drawn[id]))
+        && !Object.keys(areas).some(id => !(areas[id].tab && tabs(w).includes(areas[id].tab)) && !near(by[id], d) && on(areas[id]))) kept[w.key] = line;
   }
   return kept;
 }
@@ -801,24 +861,29 @@ function carried(line, from, to, a, b) {
 // two lanes never closer than 5; and for each step from one crossing to the
 // next, across (h) and down (v), what it costs for being over a card or close
 // to one, and whether a path of the owner looked for (1) or of another (2)
-// runs along it (runs, across and down).
-function gridOf(cards, beside, fixed) {
+// runs along it (runs, across and down). `areas` (areaBoxes) are gone around
+// too: which tab's group a step goes through, by its place in g.tabs (inH,
+// inV), 0 for none, what it costs being for the path to tell (way).
+function gridOf(cards, beside, fixed, areas) {
   const axis = (lo, hi) => {
     const middles = cards.map(c => (c[lo] + c[hi]) / 2), edges = cards.flatMap(c => [c[lo], c[hi]]), lanes = fixed.flatMap(f => f.map(p => p[lo === "x0" ? 0 : 1]));
-    for (const l of beside) for (const c of cards) for (const x of [c[lo] - l, c[hi] + l])
-      if (![...middles, ...lanes].some(y => Math.abs(x - y) < 5)) lanes.push(x);
+    // The groups' first: a card's would run on its group's edge, and leave
+    // none in the middle of the gap beside it.
+    for (const [many, all] of [[ASIDE, areas.filter(c => c.tab)], [beside, cards]])
+      for (const l of many) for (const c of all) for (const x of [c[lo] - l, c[hi] + l])
+        if (![...middles, ...lanes].some(y => Math.abs(x - y) < 5)) lanes.push(x);
     return [...new Set([...middles, ...edges, ...lanes])].sort((x, y) => x - y);
   };
   const xs = axis("x0", "x1"), ys = axis("y0", "y1"), size = xs.length * ys.length;
-  const g = { xs, ys, h: new Float32Array(size), v: new Float32Array(size), runs: [new Uint8Array(size), new Uint8Array(size)],
+  const g = { xs, ys, h: new Float32Array(size), v: new Float32Array(size), inH: new Uint16Array(size), inV: new Uint16Array(size), tabs: [null], runs: [new Uint8Array(size), new Uint8Array(size)],
     cost: new Float64Array(size * 2), from: new Int32Array(size * 2), done: new Uint8Array(size * 2) };
   // What of each step is over a card or by its side, only those that are.
   const over = (steps, along, at, a0, a1, b0, b1, put) => {
     for (let j = 0; j < at.length; j++) {
-      const near = Math.max(b0 - at[j], at[j] - b1); if (near >= LANES[0] - 1) continue;
+      const near = Math.max(b0 - at[j], at[j] - b1); if (near >= LANES[0]) continue;
       for (let i = 0; i + 1 < along.length; i++) {
         const part = Math.min(along[i + 1], a1 + CLEAR) - Math.max(along[i], a0 - CLEAR); if (part <= 0) continue;
-        steps[put(i, j)] += near < CLEAR ? part * COST.over : part * COST.close / LANES[0];
+        steps[put(i, j)] += near < CLEAR ? part * COST.over : part * COST.close * nearness(near, LANES[0]);
       }
     }
   };
@@ -826,12 +891,33 @@ function gridOf(cards, beside, fixed) {
     over(g.h, xs, ys, c.x0, c.x1, c.y0, c.y1, (i, j) => j * xs.length + i);
     over(g.v, ys, xs, c.y0, c.y1, c.x0, c.x1, (i, j) => i * xs.length + j);
   }
+  // The steps inside `c`, both ends of each.
+  const inside = (steps, along, at, a0, a1, b0, b1, put, mark) => {
+    for (let j = 0; j < at.length; j++) if (at[j] > b0 && at[j] < b1)
+      for (let i = 0; i + 1 < along.length; i++) if (Math.min(along[i + 1], a1) > Math.max(along[i], a0)) mark(steps, put(i, j), Math.min(along[i + 1], a1) - Math.max(along[i], a0));
+  };
+  // Those along one of its edges, on either side of it.
+  const hugs = (steps, along, at, a0, a1, b0, b1, put) => {
+    for (let j = 0; j < at.length; j++) {
+      const cost = COST.edge * nearness(Math.min(Math.abs(at[j] - b0), Math.abs(at[j] - b1)), ASIDE[0]); if (!cost) continue;
+      for (let i = 0; i + 1 < along.length; i++) steps[put(i, j)] += Math.max(0, Math.min(along[i + 1], a1) - Math.max(along[i], a0)) * cost;
+    }
+  };
+  for (const c of areas) {
+    const n = c.tab ? g.tabs.push(c.tab) - 1 : 0, mark = n ? (steps, k) => steps[k] = n : (steps, k, long) => steps[k] += long * COST.name;
+    inside(n ? g.inH : g.h, xs, ys, c.x0, c.x1, c.y0, c.y1, (i, j) => j * xs.length + i, mark);
+    inside(n ? g.inV : g.v, ys, xs, c.y0, c.y1, c.x0, c.x1, (i, j) => i * xs.length + j, mark);
+    if (!n) continue;
+    hugs(g.h, xs, ys, c.x0, c.x1, c.y0, c.y1, (i, j) => j * xs.length + i);
+    hugs(g.v, ys, xs, c.y0, c.y1, c.x0, c.x1, (i, j) => i * xs.length + j);
+  }
   return g;
 }
 // The crossings from `a` to `b` in `g` that cost the least (A*), each
-// known by the way it was come to: 0 across, 1 down.
-function way(g, a, b) {
-  const { xs, ys, runs, cost, from, done } = g, W = xs.length, at = (x, y) => ys.indexOf(y) * W + xs.indexOf(x);
+// known by the way it was come to: 0 across, 1 down. `tabs`: whose groups
+// it may go through.
+function way(g, a, b, tabs) {
+  const { xs, ys, runs, cost, from, done } = g, W = xs.length, free = g.tabs.map(t => t === null || tabs.includes(t)), at = (x, y) => ys.indexOf(y) * W + xs.indexOf(x);
   const sides = c => { const x = (c.x0 + c.x1) / 2, y = (c.y0 + c.y1) / 2; return [[at(x, c.y1), 1, 1], [at(x, c.y0), 1, -1], [at(c.x1, y), 0, 1], [at(c.x0, y), 0, -1]]; };
   const heap = []; cost.fill(Infinity); from.fill(-1); done.fill(0);
   const push = (k, c) => { let i = heap.push([c, k]) - 1; while (i) { const up = (i - 1) >> 1; if (heap[up][0] <= heap[i][0]) break; [heap[up], heap[i]] = [heap[i], heap[up]]; i = up; } };
@@ -862,6 +948,7 @@ function way(g, a, b) {
       // Another's path met here goes through, whichever way this one goes on.
       const met = runs[1 - dir][m] === 2 || (dir ? u : v) > 0 && runs[1 - dir][m - (dir ? 1 : W)] === 2, by = runs[dir][step];
       const t = c + long * (by === 1 ? COST.shared : by ? 1 + COST.along : 1) + (dir ? g.v : g.h)[step]
+        + (free[(dir ? g.inV : g.inH)[step]] ? 0 : long * COST.through)
         + (dir !== was ? COST.turn : 0) + (met ? COST.cross : 0) + (ends.has(to) && !dir ? COST.side : 0);
       if (t < cost[to]) { cost[to] = t; from[to] = k; push(to, t + left(u, v)); }
     }
@@ -912,7 +999,7 @@ function wire() {
   const boxes = cardBoxes();
   // A pane of another tab drawn for its links (visitors) hangs from nothing
   // here: whom it hangs from may be, as "you" is.
-  const hung = N.filter(n => n.up && shownCards[n.id] && shownCards[n.up] && !shownCards[n.id].dataset.visit);
+  const hung = N.filter(n => n.up && shownCards[n.id] && shownCards[n.up] && shownCards[n.id].dataset.away !== "visit");
   const places = placesOf(boxes), lines = routes(hung.map(n => ({ key: n.id, from: n.up, to: n.id, own: n.up })), places, foundOf("hung"));
   for (const n of hung) {
     const p = old[n.id] || document.createElementNS(SVG, "path"); delete old[n.id];
@@ -920,14 +1007,41 @@ function wire() {
     p.dataset.id = n.id; p.dataset.up = n.up;
     p.setAttribute("d", rounded(places === boxes ? lines[n.id] : carried(lines[n.id], places[n.up], places[n.id], boxes[n.up], boxes[n.id])));
     const st = stateOf(n); const cross = byId[n.up].tab && byId[n.up].tab !== n.tab;
-    p.setAttribute("class", "wire" + (st === "working" ? " live" : st === "waiting" ? " ask" : "") + (cross ? " cross" : ""));
+    p.setAttribute("class", "wire" + (st === "working" ? " live" : st === "waiting" ? " ask" : "") + (cross ? " cross" : "") + (p.classList.contains("lit") ? " lit" : ""));
     if (!p.isConnected) svg.prepend(p); wires.push({ n, p, len: p.getTotalLength() });
   }
   for (const p of Object.values(old)) p.remove();
+  grip();
   wireLinks(boxes);
   wireUses(boxes);
   placeQuick();
   for (const d of dots) d.w = wires.find(w => w.n.id === d.w.n.id) || d.w;
+}
+// What a click takes hold of along the line from an AI tool to each pane it
+// holds, which opens Take Back from AI there (openTakeBack); the lines from
+// "you" have none. Apart from the lines, under them and the cards.
+function grip() {
+  const svg = $("grips"), old = Object.fromEntries([...svg.children].map(g => [g.dataset.id, g]));
+  for (const w of wires) if (w.n.up !== YOU.id) {
+    const g = old[w.n.id] || document.createElementNS(SVG, "path"); delete old[w.n.id];
+    g.dataset.id = w.n.id; g.setAttribute("d", w.p.getAttribute("d"));
+    if (!g.isConnected) { g.onclick = openTakeBack; svg.append(g); }
+  }
+  for (const g of Object.values(old)) g.remove();
+}
+// The lines of the picked card stand out, to and from it, and the lines
+// clicked (held), whatever they are of: over the others, as some run together,
+// and under the dots.
+function lightWires() {
+  const svg = $("wires");
+  for (const w of [...wires, ...links, ...uses]) {
+    const lit = held.includes(w.n.id) || !!picked && [w.n.id, w.n.up, w.from, w.to, w.id].includes(picked);
+    if (!w.p || !w.p.isConnected || lit === w.p.classList.contains("lit")) continue;
+    if (lit) svg.insertBefore(w.p, svg.querySelector("circle")); else svg.prepend(w.p);
+    w.p.classList.toggle("lit", lit);
+    if (lit && shown && !reduce) w.p.animate([{ strokeWidth: 1.5 }, {}], { duration: 220, easing: EASE });
+  }
+  for (const d of dots) d.c.classList.toggle("lit", d.w.p.classList.contains("lit"));
 }
 
 // ---- data flowing: dots in (toward the pane) and out (back up) ----
@@ -942,6 +1056,7 @@ function flow(w, out, big) {
   if (dots.filter(d => d.w === w).length >= DOTS_PER_PATH) return;
   const c = document.createElementNS(SVG, "circle"); c.setAttribute("r", big ? 3.4 : out ? 2.6 : 2.2); c.setAttribute("fill", out ? "rgb(61,220,132)" : "rgb(120,190,255)");
   c.dataset.of = w.n.id;   // whose path it is on: some run together
+  if (w.p.classList.contains("lit")) c.classList.add("lit");
   $("wires").append(c); dots.push({ w, c, t: 0, out, speed: big ? .55 : .35 + Math.random() * .3 });
   if (!frameId) { last = performance.now(); frameId = requestAnimationFrame(frame); }
 }
@@ -1000,8 +1115,8 @@ function visitors(drawn) {
 function visitorsChanged() {
   if (!opened || view === "all") return false;
   const cards = [...document.querySelectorAll("#groups .n")];
-  const drawn = cards.filter(e => e.dataset.visit).map(e => e.dataset.id).join();
-  return visitors(new Set(cards.filter(e => !e.dataset.visit).map(e => e.dataset.id))).map(n => n.id).join() !== drawn;
+  const drawn = cards.filter(e => e.dataset.away === "visit").map(e => e.dataset.id).join();
+  return visitors(new Set(cards.filter(e => e.dataset.away !== "visit").map(e => e.dataset.id))).map(n => n.id).join() !== drawn;
 }
 // Each link's path, from the card of the one that acted to the other's, as
 // the paths are drawn; one whose cards this view does not draw is kept for
@@ -1032,7 +1147,7 @@ function wireLinks(boxes = cardBoxes()) {
   });
   // A pane of another tab drawn for its links fades with the last of those
   // with a pane of this tab, to go with it: from where that one's fading is.
-  for (const e of document.querySelectorAll("#groups .n[data-visit]")) {
+  for (const e of document.querySelectorAll("#groups .n[data-away=visit]")) {
     const id = e.dataset.id;
     const until = Math.max(0, ...links.filter(k => (k.from === id ? byId[k.to] : k.to === id ? byId[k.from] : null)?.tab === view).map(k => k.until));
     if (!until || e.until === until) continue;
@@ -1040,6 +1155,7 @@ function wireLinks(boxes = cardBoxes()) {
     e.until = until;
     e.fade = reduce ? null : e.animate([{ filter: `opacity(${(until - now) / LINK_LASTS})` }, { filter: "opacity(0)" }], { duration: until - now, fill: "forwards" });
   }
+  lightWires();
   clearTimeout(linkTimer); linkTimer = 0;
   if (links.length) linkTimer = setTimeout(() => { linkTimer = 0; if (visitorsChanged()) morph(); else wireLinks(); }, Math.max(0, Math.min(...links.map(k => k.until)) - now) + 20);
 }
@@ -1134,6 +1250,7 @@ function wireUses(boxes = cardBoxes()) {
     k.p.dataset.use = k.id; k.p.setAttribute("d", rounded(places === boxes ? paths[k.key] : carried(paths[k.key], places[k.id], at[k.key], boxes[k.id], k.now))); k.len = k.p.getTotalLength();
     if (arrived.includes(k) && !reduce && shown) k.e.animate([{ opacity: 0, transform: "scale(.7)" }, { opacity: 1, transform: "none" }], { duration: 240, easing: EASE });
   }
+  lightWires();
   const live = shown && opened && !reduce && uses.length > 0;
   if (live && !useTimer) useTimer = setInterval(() => { useTurn = !useTurn; for (const k of uses) if (k.p && k.p.isConnected) flow(k, useTurn); }, USE_DOTS_EVERY);
   else if (!live && useTimer) { clearInterval(useTimer); useTimer = 0; }
@@ -1191,14 +1308,15 @@ function placeQuick() {
   const card = hovered && shownCard(hovered);
   for (const e of document.querySelectorAll("#groups .n.hover")) if (e !== card) e.classList.remove("hover");
   if (card) card.classList.add("hover");
-  // None on a pane of another tab: a click there goes to its tab.
-  placeButton("hbtn", card && hovered !== picked && !windowed.includes(hovered) && !card.classList.contains("away") ? hovered : null);
+  // None on a pane of another tab, where a click goes to its tab: but on the
+  // one over this tab's, which is picked here.
+  placeButton("hbtn", card && hovered !== picked && !windowed.includes(hovered) && (!card.dataset.away || card.dataset.away === "up") ? hovered : null);
 }
 // The card under the pointer, itself or its button: marked, its button there.
 // It stays while something is dragged, and while what the button offers shows:
 // that comes once the pointer rests on the button, and goes once it has left
 // both, with the time to go from the one to the other.
-const RESTS = 200, LEAVES = 300;
+const RESTS = 2000, LEAVES = 300;
 let hovered = null, pointed = null, rested = null, resting = 0, leaving = 0;
 function hoverOver(e) {
   pointed = e;
@@ -1208,6 +1326,10 @@ function hoverOver(e) {
     if (button && !offer && !drag && isSession(byId[button.dataset.id])) resting = setTimeout(() => openChoices(button.dataset.id), RESTS);
   }
   if (offer) {
+    // Not :hover, which WebKit leaves out while a window on a pane has the keyboard.
+    for (const b of offer.children) b.classList.toggle("on", b === e);
+    // A line's stays until a click elsewhere or Escape.
+    if (held.length) return;
     if (e && (offer.contains(e) || button && button.dataset.id === offer.dataset.id)) { clearTimeout(leaving); leaving = 0; }
     else if (!leaving) leaving = setTimeout(() => { closeChoices(); rested = null; hoverOver(pointed); }, LEAVES);
     return;
@@ -1256,18 +1378,41 @@ function placeBeside(card) {
 // ---- what the button on a terminal's card offers: the window a click on it opens, or a prompt alone ----
 // While the pointer rests on it (hoverOver), or right-clicked.
 addEventListener("pointerdown", ev => { clearTimeout(resting); if (!ev.target.closest(".choices")) closeChoices(); }, true);
-function closeChoices() { clearTimeout(leaving); leaving = 0; const m = document.querySelector(".choices"); if (m) m.remove(); }
+function closeChoices() {
+  clearTimeout(leaving); leaving = 0; const m = document.querySelector(".choices"); if (m) m.remove();
+  if (held.length) { held = []; lightWires(); }
+}
 function openChoices(id) {
   closeChoices();
   const button = quickOf(id); if (!button) return;
   const m = el("div", "choices"); m.dataset.id = id;
-  for (const [text, does] of [["Open Terminal", ev => openWindow(ev, id)], ["Open Command", () => openPrompt(id)]]) {
+  showChoices(m, [["Open Terminal", ev => { pick(ev, id); openWindow(ev, id); }], ["Open Command", ev => { pick(ev, id); openPrompt(id); }]], button.getBoundingClientRect());
+}
+// The panes whose lines were clicked, while what that offers shows.
+let held = [];
+// A click on the line from an AI tool to a pane it holds: the line stands out,
+// and the pane can be taken back from the tool. Lines run together for a
+// stretch: there, each pane whose line it is.
+function openTakeBack(ev) {
+  ev.stopPropagation();
+  const panes = document.elementsFromPoint(ev.clientX, ev.clientY).filter(e => e.parentNode === $("grips")).map(e => byId[e.dataset.id]).filter(n => n && byId[n.up]);
+  if (!panes.length) return;
+  closeChoices();
+  held = panes.map(n => n.id); lightWires();
+  const m = el("div", "choices"), one = panes.length === 1;
+  m.append(el("p", null, one ? panes[0].name + " is handed over to " + byId[panes[0].up].name + "." : "Handed over to an AI tool:"));
+  showChoices(m, panes.map(n => [one ? "Take Back from AI" : "Take Back " + n.name, ev => ask(ev, { do: "takeBack", id: n.id })]), new DOMRect(ev.clientX, ev.clientY, 0, 0));
+}
+// `m` with a button for each of `choices`, [what it says, what it does], under
+// `r`, or over it where there is no room.
+function showChoices(m, choices, r) {
+  for (const [text, does] of choices) {
     const b = el("button", null, text);
-    b.onclick = ev => { ev.stopPropagation(); closeChoices(); pick(ev, id); does(ev); };
+    b.onclick = ev => { ev.stopPropagation(); closeChoices(); does(ev); };
     m.append(b);
   }
   document.body.append(m);
-  const r = button.getBoundingClientRect(), d = document.body.getBoundingClientRect(), w = m.offsetWidth, h = m.offsetHeight;
+  const d = document.body.getBoundingClientRect(), w = m.offsetWidth, h = m.offsetHeight;
   const top = r.bottom + 6 + h > d.bottom - 8 ? r.top - 6 - h : r.bottom + 6;
   // To the left from the button where the app's window on a pane is on its right.
   const hidden = windowsAt.some(([x, y, ww, wh]) => r.left < x + ww && r.left + w > x && top < y + wh && top + h > y);
@@ -1275,7 +1420,16 @@ function openChoices(id) {
 }
 
 // ---- a prompt sent to a session from its card, its window or another's left as it is ----
-function closePrompt() { const p = $("qp"); if (!p) return; p.id = ""; if (reduce || !shown) { p.remove(); return; } p.animate([{ opacity: 1 }, { opacity: 0, transform: "translateY(-4px) scale(.98)" }], { duration: 140 }).onfinish = () => p.remove(); }
+function closePrompt() { const p = $("qp"); if (!p) return; p.id = ""; tellField(); if (reduce || !shown) { p.remove(); return; } p.animate([{ opacity: 1 }, { opacity: 0, transform: "translateY(-4px) scale(.98)" }], { duration: 140 }).onfinish = () => p.remove(); }
+// Whether the keyboard is in a field of the page's, which what is typed goes
+// into: else it goes to the app's window on a terminal (DashboardView::takesKey).
+let inField = false;
+function tellField() {
+  const on = !!document.activeElement && document.activeElement.matches("#qp textarea");
+  if (on !== inField) webkit.messageHandlers.crtDashboard.postMessage(JSON.stringify({ do: "field", on: inField = on }));
+}
+addEventListener("focusin", tellField); addEventListener("focusout", () => setTimeout(tellField, 0));
+
 // What was sent and not answered yet, by pane.
 const sending = {};
 // Where the app's windows are over the page, each [x, y, w, h].
@@ -1347,7 +1501,7 @@ function openPrompt(id, text) {
   gatePrompt(p);
   placePrompt(p, card);
   if (!reduce) p.animate([{ opacity: 0, transform: "translateY(-6px) scale(.97)" }, { opacity: 1, transform: "none" }], { duration: 200, easing: EASE });
-  ta.focus();
+  ta.focus(); tellField();
 }
 function onSent(s) {
   const text = sending[s.id]; delete sending[s.id];
@@ -1611,7 +1765,7 @@ function keepDrawing() {
 // The person's click on a card, or on its button: its details, as they are when
 // it is picked already.
 function pick(ev, id) {
-  fresh.delete(id); const card = shownCard(id); if (card) card.classList.remove("fresh");
+  noLongerFresh(id);
   if (picked !== id || !$("drawer").classList.contains("open") || closing) openDrawer(id, ev);
 }
 // The details of `id`: asked for of the app on the person's click (ev); from
@@ -1620,6 +1774,7 @@ function openDrawer(id, ev) {
   const was = $("drawer").classList.contains("open") && !closing ? $("drawer").dataset.id : null; picked = id;
   $("drawer").dataset.id = id;
   for (const e of document.querySelectorAll(".n")) e.classList.toggle("picked", e.dataset.id === id);
+  lightWires();
   if (was !== id) closeChoices();
   if (was !== id && ev) { if ($("qp") && $("qp").dataset.id !== id) closePrompt(); ask(ev, { do: "pick", id }); }
   setTimeout(placeQuick, 0);
@@ -1643,7 +1798,7 @@ function openDrawer(id, ev) {
 // model let go of its pane just before, is cut short too.
 function closeDrawer(ev, atOnce) {
   const d = $("drawer"); const had = !!picked; picked = null; for (const e of document.querySelectorAll(".n.picked")) e.classList.remove("picked");
-  placeQuick(); closeChoices(); closePrompt(); logOf = null;
+  lightWires(); placeQuick(); closeChoices(); closePrompt(); logOf = null;
   if (had && ev) ask(ev, { do: "unpick" });
   keepDrawing();
   if (!d.classList.contains("open")) return;
@@ -1664,9 +1819,9 @@ $("canvas").onclick = ev => closeDrawer(ev);
 // no use here: over a pane's card, to go to it, as the details' button does,
 // to make it its tab's Orchestrator, or no longer, when it can be, and to
 // close it, asked first; on the background, for a new pane in the tab whose
-// group or view that is, or, over all the work and outside its groups, for a
-// new tab; over text picked in the details, to copy it. The app checks the card
-// is one of the model's.
+// group or view that is, or to close that tab, asked first, or, over all the
+// work and outside its groups, for a new tab; over text picked in the details,
+// to copy it. The app checks the card is one of the model's.
 addEventListener("contextmenu", ev => {
   ev.preventDefault();
   const t = ev.target instanceof Element ? ev.target : null;
@@ -1710,9 +1865,22 @@ function setView(ev, tab) {
   ask(ev, { do: "view", view: tab });
 }
 function goAll(ev) { setView(ev, "all"); }
-// A pane of another tab, picked in that tab's view, with the way back here.
+// The button over a tab's cards says where it leads, which is known only once
+// they are drawn (pickTab).
+function nameBack() {
+  const back = document.querySelector("#groups .back"), last = tabById[came[came.length - 1]];
+  if (back) back.title = "Back to " + (last ? last.name : "all tabs");
+}
+// To the tab it came from, else to all of them.
+function goBack(ev) {
+  const last = tabById[came[came.length - 1]], left = came.slice(0, -1);
+  if (!last) { goAll(ev); return; }
+  setView(ev, last.id); came = left; drawCrumb();
+}
+// A pane of another tab, picked in that tab's view, with the way back here,
+// unless that is a tab it came through: a step back to it then.
 function pickTab(ev, tab, id) {
-  const left = view === tab ? came : [...came, view];
+  const at = came.indexOf(tab), left = view === tab ? came : at >= 0 ? came.slice(0, at) : [...came, view];
   setView(ev, tab); came = left; drawCrumb();
   openDrawer(id, ev);
 }
@@ -1731,7 +1899,7 @@ function setShown(on) {
   shown = on;
   // Out of sight nothing moves: no dots, no pulsing, no drawing each second.
   document.body.classList.toggle("asleep", !on);
-  if (!on) { clearDots(); clearLinks(); wireUses(); animating++; if (document.querySelector("#groups .n[data-visit]")) redraw(); }
+  if (!on) { clearDots(); clearLinks(); wireUses(); animating++; if (document.querySelector("#groups .n[data-away=visit]")) redraw(); }
   else if (opened) setTimeout(wire, 0);
   keepDrawing();
 }
@@ -1793,10 +1961,16 @@ function onView(tab, id) {
 }
 // A pane the person just made: picked in the view shown, or in its tab's with
 // the way back when that is another tab's, brought into sight once it is drawn
-// and in its place, and standing out until it is clicked.
-function onFresh(id) {
+// and in its place, and a terminal's standing out for a while, or until it is
+// clicked.
+const FRESH_LASTS = 10000;
+function noLongerFresh(id) {
+  fresh.delete(id);
+  const card = shownCard(id); if (card) card.classList.remove("fresh");
+}
+function onFresh(id, opened) {
   if (!byId[id]) return;
-  fresh.add(id);
+  if (!opened && ["ai", "shell"].includes(byId[id].kind)) { fresh.add(id); setTimeout(noLongerFresh, FRESH_LASTS, id); }
   const tab = byId[id].tab;
   if (view !== "all" && view !== tab) { came.push(view); view = tab; picked = null; closeDrawer(); draw(); }
   openDrawer(id);
@@ -1804,7 +1978,7 @@ function onFresh(id) {
   (function look() {
     if (picked !== id || !looks--) return;
     const card = shownCard(id);
-    if (card) card.classList.add("fresh");
+    if (card && fresh.has(id)) card.classList.add("fresh");
     if (card && performance.now() > movingUntil) bringIntoView(id); else setTimeout(look, 100);
   })();
 }
@@ -1822,10 +1996,11 @@ window.dashboard = msg => {
   // Where the pointer is while another window has the keyboard, WebKit telling
   // the page nothing of it then; null once it has left.
   if ("pointer" in msg) hoverOver(msg.pointer ? document.elementFromPoint(msg.pointer.x, msg.pointer.y) : null);
+  if (opened && msg.pinch) onPinch(msg.pinch);
   if (msg.windowsAt) windowsAt = msg.windowsAt;
   if (msg.sent) onSent(msg.sent);
   if (msg.windows) onWindows(msg.windows.map(String));
-  if (opened && msg.fresh) onFresh(String(msg.fresh));
+  if (opened && msg.fresh) onFresh(String(msg.fresh), msg.opened);
   if (Array.isArray(msg.events)) for (const e of msg.events) onEvent(e);
   if (Array.isArray(msg.links)) for (const l of msg.links) onLink(l);
   if (Array.isArray(msg.uses)) onUses(msg.uses);

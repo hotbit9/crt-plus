@@ -122,6 +122,9 @@ QtObject {
     /// The person is about to make a pane, a tab or a window, for the
     /// Dashboards in sight: the one that comes is picked there.
     signal dashboardAwaits()
+    /// The panes made there that have not been opened since, by id: their cards
+    /// say New (TerminalTabs._dashboardNode) until they are (SplitPane.opened).
+    property var dashboardNew: ({})
 
     /// Every window's tabs and their panes, for the Dashboard: { tabs, nodes }
     /// (TerminalTabs.dashboardTabs), `now` in ms.
@@ -134,6 +137,8 @@ QtObject {
             tabs = tabs.concat(part.tabs)
             nodes = nodes.concat(part.nodes)
         }
+        for (var made in dashboardNew)
+            if (!nodes.some(function(n) { return n.id === made })) delete dashboardNew[made]
         return { tabs: tabs, nodes: nodes }
     }
     /// The pane with this id in the Dashboard, in whichever window, as
@@ -1439,6 +1444,18 @@ QtObject {
         return null
     }
 
+    /// The person takes `page`, a browser, simulator, Android or file pane's,
+    /// back from the AI tool it is handed to: that tool's session is refused it
+    /// from now on. Saved now rather than by the periodic save: a crash before
+    /// that would bring the pane back as the tool's.
+    function takeBackPage(page) {
+        if (page.openedBy === "") return
+        page.openedBy = ""
+        page.openedOrder = 0
+        page.handedOver = false
+        Qt.callLater(saveSessionState)
+    }
+
     /// Open the tab an AI tool asked for, and tell the daemon what came of it.
     ///
     /// The answer is sent when the new tab HAS a daemon session id, not when the
@@ -2406,6 +2423,7 @@ QtObject {
         return g
     }
 
+    /// A tab a remote client asks for.
     function createTabInWindow(windowId, workDir) {
         var target = findWindowById(windowId)
         if (!target)

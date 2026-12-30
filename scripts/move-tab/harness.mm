@@ -1324,6 +1324,27 @@ public:
                                                    Qt::EndNativeGesture, at, global);
         QWindowSystemInterface::flushWindowSystemEvents();
     }
+    // A trackpad's pinch, zooming by `by`, over (x, y) of the Dashboard's page
+    // in `window`, as the app has it before any of its windows: made of the
+    // fields the system fills in for one.
+    Q_INVOKABLE void pinchDashboard(QQuickWindow *window, qreal x, qreal y, qreal by) const
+    {
+        @autoreleasepool {
+            WKWebView *page = dashboardOf(window);
+            const NSPoint at = [page.window convertPointToScreen:[page convertPoint:NSMakePoint(x, page.flipped ? y : page.bounds.size.height - y) toView:nil]];
+            CGEventRef e = CGEventCreate(nullptr);
+            CGEventSetType(e, CGEventType(29));
+            CGEventSetIntegerValueField(e, CGEventField(110), 8);
+            CGEventSetDoubleValueField(e, CGEventField(113), by);
+            CGEventSetIntegerValueField(e, CGEventField(132), 2);
+            CGEventSetLocation(e, CGPointMake(at.x, NSMaxY(NSScreen.screens.firstObject.frame) - at.y));
+            NSEvent *pinch = [NSEvent eventWithCGEvent:e];
+            CFRelease(e);
+            if (pinch.type != NSEventTypeMagnify)
+                qWarning("no pinch made: %d", int(pinch.type));
+            [NSApp sendEvent:pinch];
+        }
+    }
     // The keys of an Action's or a Shortcut's `shortcut`, a sequence's text or
     // a standard key, pressed in `window` as the menu bar's are: Qt's
     // shortcuts see them first. True when one took them.

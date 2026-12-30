@@ -38,6 +38,12 @@ Driver {
     function button(win) { return all(win.contentItem.parent, function(i) { return i.symbol === "crtplus.dashboard" && i.lit !== undefined }, true)[0] }
     /// The item under `v` named `name`; null for none, or no `v`.
     function named(v, name) { return !v ? null : all(v, function(i) { return i.objectName === name }, true)[0] || null }
+    /// The frame of `leaf`'s pane that a drag of its corners changes
+    /// (FrameCorners.frame), null for none.
+    function edges(leaf) { var c = named(leaf, "paneFrameCorners"); return c ? c.frame : null }
+    /// For inPage(): `c`, the page's canvas, and the room past what is drawn
+    /// on each side of it (dashboard.js PAD).
+    readonly property string onCanvas: "const c = document.getElementById('canvas'), padX = Math.round(c.clientWidth * .6), padY = Math.round(c.clientHeight * .6);"
     /// `text` drawn on `leaf`'s screen as the program in it would draw it:
     /// written to its terminal, the program reading none of it (with no
     /// daemon, the pane's shell is the harness's own). printf's format: \r,
@@ -88,6 +94,8 @@ Driver {
             + "if (!at(onPage(p.getPointAtLength(0)), from) || !use && !at(onPage(p.getPointAtLength(n)), to)) out.push('path ' + from + ' to ' + to);"
             + "for (let i = 1; i < 150; i++) { const pt = onPage(p.getPointAtLength(n * i / 150)); for (const b of cards) { const q = r(b);"
             + "if (b.dataset.id !== from && b.dataset.id !== to && pt.x > q.left && pt.x < q.right && pt.y > q.top && pt.y < q.bottom) over.add(b.dataset.id); } }"
+            + "const groups = [...document.querySelectorAll('#groups .group[data-tab]')].filter(g => ![from, to].some(id => cards.some(b => b.dataset.id === id && g.contains(b)))), names = [...document.querySelectorAll('#groups .group[data-tab]>h3>*')];"
+            + "for (let i = 1; i < 300; i++) { const pt = onPage(p.getPointAtLength(n * i / 300)); for (const b of [...groups, ...names]) { const q = r(b); if (pt.x > q.left && pt.x < q.right && pt.y > q.top && pt.y < q.bottom) over.add((names.includes(b) ? 'the name ' : 'the tab ') + b.textContent.slice(0, 30)); } }"
             + "for (const id of over) out.push('path ' + from + ' to ' + to + ' over ' + id); }"
             + "const lines = [...document.querySelectorAll('#wires path:not(.use, .link)')].map(p => { const n = p.getTotalLength(), at = []; for (let d = 0; d <= n; d += 4) at.push(p.getPointAtLength(d)); return { p, at }; });"
             + "lines.forEach((x, i) => lines.slice(i + 1).forEach(y => { if (x.p.dataset.up === y.p.dataset.up) return;"

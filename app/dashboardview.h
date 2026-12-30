@@ -7,14 +7,20 @@
 
 #include "nativewebview.h"
 
+#include <QJsonObject>
+#include <QPointer>
 #include <QSet>
+#include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
+#include <QWindow>
 
 Q_FORWARD_DECLARE_OBJC_CLASS(CRTDashboardDelegate);
 Q_FORWARD_DECLARE_OBJC_CLASS(NSEvent);
+Q_FORWARD_DECLARE_OBJC_CLASS(NSObject);
 Q_FORWARD_DECLARE_OBJC_CLASS(WKNavigationAction);
 Q_FORWARD_DECLARE_OBJC_CLASS(WKScriptMessage);
+struct CGPoint;
 
 /// The Dashboard: the app's own page (:/dashboard.html) over a window's tabs,
 /// placed and frozen as a browser pane's page is (NativeWebView).
@@ -47,6 +53,9 @@ class DashboardView : public NativeWebView
     /// Whether the page is there, its script run: not as it first loads, nor
     /// as it loads again after its process ended.
     Q_PROPERTY(bool ready READ ready NOTIFY readyChanged)
+    /// The window that is to have what is typed over the page: none for the
+    /// page itself.
+    Q_PROPERTY(QWindow *typedInto MEMBER m_typedInto NOTIFY typedIntoChanged)
 
 public:
     explicit DashboardView(QQuickItem *parent = nullptr);
@@ -75,25 +84,36 @@ public:
     void nativePageGone();
     void nativeAsked(WKScriptMessage *message);
     // The person chose Go to This Pane, Orchestrator, now `on`, with the set of
-    // rules `rules` when one was picked, Close Pane…, New Pane in the tab
-    // `tabId`, or New Tab, in the page's menu (showMenu).
+    // rules `rules` when one was picked, Close Pane…, Close Tab… of or New Pane
+    // in the tab `tabId`, or New Tab, in the page's menu (showMenu).
     void nativeGo(const QString &paneId);
     void nativeOrchestrator(const QString &paneId, bool on, const QString *rules = nullptr);
     void nativeClosePane(const QString &paneId);
+    void nativeCloseTab(const QString &tabId);
     void nativeNewPane(const QString &tabId);
     void nativeNewTab();
     // The pointer moved over the page, or left it (null).
     void nativePointer(NSEvent *event);
+    // A pinch's event anywhere in the app: whether it was over the page, which
+    // zooms by it whatever has the keyboard.
+    bool takesPinch(NSEvent *event);
     /// A card is picked by one click while the Dashboard's window on a pane has
     /// the keyboard. Its press not taken, WebKit makes a click of the release
     /// with the press before it, on what holds both: the background's.
     bool takesFirstClick() const override { return true; }
+    /// What is typed over the page, with no field of its own to go into, goes
+    /// to the window `typedInto`.
+    bool takesKey(NSEvent *event) override;
 
 signals:
     void modelChanged();
     void ruleSetsChanged();
     void shownChanged();
     void readyChanged();
+    void typedIntoChanged();
+    /// What was typed over the page is about to go to `typedInto`, which has
+    /// the keyboard now and is to say what in it takes the keys.
+    void typed();
     /// The page is there, its script run: at first, and each time it is
     /// loaded again after its process ended. It has the model and knows
     /// nothing else: what it is to show is told anew.
@@ -126,9 +146,13 @@ private:
     void tellSoon();
     void flush();
     void send(const QByteArray &json);
+    void giveTyped();
+    void dropTyped();
+    bool pageAt(CGPoint screen, QJsonObject *at) const;
     void showMenu(const QString &paneId, const QString &tabId, bool newTab, bool editable, bool selected, qreal x, qreal y);
 
     CRTDashboardDelegate *m_delegate = nullptr;
+    NSObject *m_pinchMonitor = nullptr;   // retained
     QVariantMap m_model;
     QVariantList m_ruleSets;
     // Messages for the page, the oldest first, sent after the model.
@@ -156,6 +180,13 @@ private:
     bool m_tellPending = false;
     // Whether the page was told where the pointer is (nativePointer).
     bool m_pointerTold = false;
+    QPointer<QWindow> m_typedInto;
+    // What was typed over the page and waits for that window to have the
+    // keyboard (giveTyped).
+    QList<NSEvent *> m_typed;   // retained
+    QTimer m_typedWait;
+    // Whether the keyboard is in a field of the page's, as it says.
+    bool m_inField = false;
 };
 
 #endif // DASHBOARDVIEW_H

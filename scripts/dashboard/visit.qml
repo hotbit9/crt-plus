@@ -27,6 +27,7 @@ DashboardDriver {
     property double since: 0
     property var at: null
     readonly property string dir: probe.env("MOVETAB_DIR")
+    readonly property string pictures: probe.env("PICTURES")
 
     function link(from, to, kind) {
         told[String(++count)] = [from, to, kind]
@@ -36,14 +37,15 @@ DashboardDriver {
     function named(list) { var n = names(); return list.split(",").filter(function(x) { return x }).map(function(x) { return x.split(">").map(function(id) { return n[id] || id }).join(">") }) }
     function view() { return tabsOf(a).dashboardView }
     function tabName(id) { return dash(a).model.tabs.filter(function(x) { return x.id === id })[0].name }
+    function pill() { return inPage("const b = document.querySelector('#groups .back'); return b ? b.title : ''") }
     function crumbs() { return inPage("return [...document.querySelectorAll('#crumb button')].map(b => b.textContent).join()") }
     /// The panes of other tabs drawn for their links, in their order.
-    function visitors() { return named(inPage("return [...document.querySelectorAll('#groups .n[data-visit]')].map(e => e.dataset.id).join()")).join() }
+    function visitors() { return named(inPage("return [...document.querySelectorAll('#groups .n[data-away=visit]')].map(e => e.dataset.id).join()")).join() }
     /// The paths of links drawn: "from>to", sorted.
     function linkPaths() { return named(inPage("return [...document.querySelectorAll('#wires path.link')].map(p => p.dataset.from + '>' + p.dataset.to).join()")).sort().join() }
     /// How much of a pane drawn for its links shows, as it fades: 1 in full.
     function shows(name) {
-        var f = inPage("const e = document.querySelector('#groups .n[data-visit][data-id=\"" + s[name] + "\"]'); return e ? getComputedStyle(e).filter : ''")
+        var f = inPage("const e = document.querySelector('#groups .n[data-away=visit][data-id=\"" + s[name] + "\"]'); return e ? getComputedStyle(e).filter : ''")
         var m = /opacity\(([\d.]+)\)/.exec(f)
         return m ? Number(m[1]) : f === "none" ? 1 : -1
     }
@@ -124,7 +126,7 @@ DashboardDriver {
             inPage("window.seen = new Set(); window.fade = {}; (function look() { for (const e of document.querySelectorAll('#groups .n')) {"
                    + " for (const an of e.getAnimations()) { if (an instanceof CSSAnimation) continue; const kf = an.effect.getKeyframes();"
                    + "  seen.add((kf.some(f => 'filter' in f) ? 'fade' : kf.some(f => 'opacity' in f) ? 'in' : 'move') + ':' + e.dataset.id) }"
-                   + " if (e.dataset.visit) fade[e.dataset.id] = getComputedStyle(e).filter }"
+                   + " if (e.dataset.away === 'visit') fade[e.dataset.id] = getComputedStyle(e).filter }"
                    + " requestAnimationFrame(look) })(); return 1")
             watchFlows()
             // ---- the second tab's pane writes to it
@@ -198,13 +200,16 @@ DashboardDriver {
         function() {
             // ---- a click on it: its tab, its details, and the way back
             same(crumbs(), "‹  All work", "no way back but to all the work")
+            same(pill(), "Back to all tabs", "Back over the cards, to there")
             click(card(s.two))
             until(function() { return view() === ids[1] && tabsOf(a).currentIndex === 1 && inPage("return document.getElementById('drawer').classList.contains('open') ? document.getElementById('drawer').dataset.id : ''") === s.two }, "a click on it: its tab's view, in front, its details")
         },
         function() { pause(800) },
         function() {
             same(crumbs(), "‹  All work,‹" + tabName(ids[0]), "a button back to the first tab")
-            click("document.querySelectorAll('#crumb button')[1]")
+            same(pill(), "Back to " + tabName(ids[0]), "Back over the cards, to it too")
+            if (pictures) probe.pictureOfDashboard(a, pictures + "/visit-back.png")
+            click("document.querySelector('#groups .back')")
             until(function() { return view() === ids[0] && tabsOf(a).currentIndex === 0 && visitors() === "two" }, "a click on it: the first tab's view, in front")
         },
         function() { pause(800) },
@@ -218,6 +223,18 @@ DashboardDriver {
         function() {
             movedWell("into another tab, its details opening")
         },
+        // ---- the card it came from clicked there: back too, not a step on
+        function() { click(card(s.one)); until(function() { return view() === ids[0] && tabsOf(a).currentIndex === 0 }, "the first's card clicked: its tab") },
+        function() { pause(800) },
+        function() {
+            same(crumbs(), "‹  All work", "no button to the tab it left")
+            same(pill(), "Back to all tabs", "nor Back to it")
+            click("document.querySelector('#groups .back')")
+            until(function() { return view() === "all" && pill() === "" }, "Back: all the work, with no Back")
+        },
+        function() { pause(800) },
+        function() { tabsOf(a).showDashboardView(ids[1]); until(function() { return view() === ids[1] }, "the second tab again") },
+        function() { pause(800) },
         function() {
             tabsOf(a).showDashboardView(ids[0])
             until(function() { return view() === ids[0] && visitors() === "two" && crumbs() === "‹  All work" }, "the first tab chosen in the app: no button back")

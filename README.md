@@ -16,7 +16,7 @@ All your agents on one live map. See who is working, who is done and who needs y
 
 ### Live, not a list
 
-Every AI, shell, web page, file and simulator in the window is a card, grouped by tab and placed like its pane. Lines show who opened what, and a dot runs along a line when something passes between the two.
+Every AI, shell, web page, file and simulator in the window is a card, grouped by tab and placed like its pane. Lines show who opened what, and a dot runs along a line when something passes between the two. Pick a card, and its lines stand out.
 
 ### Know who needs you
 
@@ -24,7 +24,7 @@ A card turns amber when its AI asks a question or needs your approval. The count
 
 ### Work from the map
 
-Point at a card and click its button: an agent's Chat View, a terminal, a web page, a file or a simulator opens in a small window over the map, live. Keep an agent, its page and its phone open side by side, or just send a quick prompt.
+Point at a card and click its button: an agent's Chat View, a terminal, a web page, a file or a simulator opens in a small window over the map, live. Keep an agent, its page and its phone open side by side, or just send a quick prompt. Open and close panes and tabs from here too, and click a line to take a pane back from an AI.
 
 ### Every detail, one click away
 
@@ -114,7 +114,7 @@ Open a file beside your terminal, or in a tab of its own, and edit it there. Cod
 
 ### AI Tools
 
-Orchestrate your AI agents from a retro terminal: they open tabs, hand each other tasks and report back, all where you can see them and step in. A bundled MCP server lets them work with your tabs and panes, use browser and simulator panes, edit files in editor panes and keep tab notes. Hand a tab to an AI and take it back whenever you like; the keyboard stays with you while AIs act.
+Orchestrate your AI agents from a retro terminal: they open tabs, hand each other tasks and report back, all where you can see them and step in. A bundled MCP server lets them work with your tabs and panes, use browser and simulator panes, edit files in editor panes and keep tab notes. Hand a tab or a pane to an AI and take it back with a click; the keyboard stays with you while AIs act.
 
 ### Pane Expand
 
