@@ -393,7 +393,7 @@ QtObject {
     // A simulator pane's background and header: "dark", "light", or "auto",
     // dark or light as macOS's appearance is (SplitPane). Never the simulated
     // device's own appearance, which each pane sets (its header's button).
-    property string simulatorPaneTheme: "auto"
+    property string simulatorPaneTheme: "dark"
     // After how many minutes a booted device that simulator panes showed and
     // left unused is shut down (SimulatorIdle), one of
     // simulatorIdleShutdownSteps; 0 for never.
