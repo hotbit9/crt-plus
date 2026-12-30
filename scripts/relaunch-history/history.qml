@@ -10,7 +10,8 @@
 // opened then prints its own. The third and the fourth attach to those
 // sessions, whose replay begins after the rows of the first launch: every pane
 // must have the rows its .enc put back and all those of the second launch, each
-// once, in order.
+// once, in order. The end of a replay comes late in those two (`lateend`), so
+// that the save as the restore is done falls between its rows and its end.
 import QtQuick
 import "../move-tab"
 Driver {
@@ -77,9 +78,15 @@ Driver {
             printRows(leaves(a, 2)[0], "fresh", 3)
             until(function() { return printed(leaves(a, 2)[0]).indexOf("fresh-150-3") >= 0 }, "its rows")
         },
-        function() { done("second launch done") }
+        function() {
+            probe.run("touch \"$MOVETAB_DIR/lateend\"")
+            done("second launch done")
+        }
     ]
     property var later: [
+        // the rows put before a replay come as it ends, late here
+        function() { until(function() { return panes().slice(0, 3).every(function(l, k) { return printed(l)[0] === "old-1-" + k }) }, "the rows of the first launch in each") },
+        function() { pause(500) },
         function() {
             same(sinceHello().filter(function(x) { return x.indexOf("ATTACH") !== 0 }).join(), "", "no session begun or ended")
             same(sinceHello().length, 4, "the four of them attached again")

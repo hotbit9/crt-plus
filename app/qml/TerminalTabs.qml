@@ -3803,19 +3803,26 @@ Item {
     }
 
     /// `leaf` is the pane whose header was double-clicked; the menu passes
-    /// nothing and means the current tab's focused pane.
-    function openRenamePaneDialog(leaf) {
+    /// nothing and means the current tab's focused pane. The Dashboard passes
+    /// the name `shown` on its card, and there a tab's only pane has one too:
+    /// its tab's, which the new name is given to, and to the pane where its
+    /// card does not show the tab's.
+    function openRenamePaneDialog(leaf, shown) {
         if (!leaf) leaf = paneMenuLeaf(currentIndex)
-        if (!leaf || !leaf.parentSplitPane
+        if (!leaf || !(leaf.parentSplitPane || shown !== undefined)
                 || !(leaf.terminal || leaf.browser || leaf.simulator || leaf.android || leaf.fileView))
             return
         var t = leaf.terminal || leaf.browser || leaf.simulator || leaf.android || leaf.fileView
-        var current = leaf.paneName !== "" ? leaf.paneName : leaf.paneHeaderTitle
+        var current = shown || leaf.paneName || leaf.paneHeaderTitle
         var name = nativeAlert.prompt(qsTr("Rename selected Pane"), qsTr("Enter new name:"), current)
         if (name === "") return
         leaf = _leafOfTerminal(t)
         if (!leaf) return
-        leaf.paneName = name
+        if (!leaf.parentSplitPane) {
+            for (var i = 0; i < tabsModel.count; i++)
+                if (tabRepeater.itemAt(i) === leaf) tabsModel.setProperty(i, "customTitle", name)
+        }
+        if (leaf.parentSplitPane || leaf.paneName !== "" || !leaf.terminal) leaf.paneName = name
         broadcastAllTabMetadata()
     }
 
@@ -8170,6 +8177,8 @@ Item {
                     id: tabHost
                     property Item pane: null
                     readonly property bool isCurrent: StackLayout.isCurrentItem
+                    // Not under the Dashboard.
+                    readonly property bool uncovered: stack.visible
                     // The tab's note, for its panes' headers (SplitPane).
                     readonly property bool noted: model.hasNote
                     readonly property bool noteUnsaved: model.noteUnsaved

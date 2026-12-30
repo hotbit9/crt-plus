@@ -6,7 +6,9 @@
 // never WebKit's (Reload, AutoFill and the rest). Over a pane's card it has Go
 // to This Pane, as the details' button says; chosen, the Dashboard closes
 // there, that pane's tab in front and the pane focused: a terminal's card in a
-// tab not in front, and a file's. Close Pane… asks first: Cancel keeps the
+// tab not in front, and a file's. Rename Pane… names the pane, and a tab's only
+// one with its tab, its card saying so, the Dashboard staying; no name given,
+// nothing changes. Close Pane… asks first: Cancel keeps the
 // pane, Close closes it, wherever in its tab it has gone meanwhile, its tab
 // with it when it is the only one there, the Dashboard staying. A Control-click
 // opens no details. Over the background, New Tab, or in a tab's group or view
@@ -44,6 +46,8 @@ DashboardDriver {
         return JSON.parse(inPage("const r = document.querySelector('.group[data-tab=\"" + tabsOf(a).tabIdAt(row) + "\"]').getBoundingClientRect(), x = r.left + 6, y = r.bottom - 6;"
                                  + "return JSON.stringify([x, y])"))
     }
+    /// The name on card `id`.
+    function nameOn(id) { return inPage("return " + card(id) + ".querySelector('.t').textContent") }
     function menuOpened() { return probe.menuShown().length > 0 }
     /// Nothing drawn on its way anywhere: the cards make room for the details
     /// as those come in from the side (dashboard.js setCovered), and a click
@@ -95,7 +99,7 @@ DashboardDriver {
             until(menuOpened, "a right click on a terminal's card: a menu")
         },
         function() {
-            same(shown(), "Go to This Pane | - | Close Pane…", "the app's: Go to This Pane and Close Pane")
+            same(shown(), "Go to This Pane | Rename Pane… | - | Close Pane…", "the app's: Go to This Pane, Rename Pane and Close Pane")
             same(drawer(), "", "no details opened")
             check(probe.chooseInMenu("Go to This Pane"), "chosen")
             until(function() { return closedAt(1, leaves(a, 1)[0]) }, "the Dashboard closed, the pane's tab in front, the pane focused")
@@ -108,7 +112,7 @@ DashboardDriver {
             until(menuOpened, "a Control-click on a file's card: a menu")
         },
         function() {
-            same(shown(), "Go to This Pane | - | Close Pane…", "the same there")
+            same(shown(), "Go to This Pane | Rename Pane… | - | Close Pane…", "the same there")
             pause(300)
         },
         function() {
@@ -118,6 +122,37 @@ DashboardDriver {
         },
         function() { openAgain() },
         function() { allWork() },
+        function() {
+            // ---- Rename Pane…, of the file's card, and of a shell's in a split
+            nativeAlert.taken()
+            nativeAlert.answerWith(true, 1, "My notes")
+            contextClick(card(leaves(a, 1)[1].fileView.fileId))
+            until(menuOpened, "a right click on the file's card")
+        },
+        function() {
+            check(probe.chooseInMenu("Rename Pane…"), "Rename Pane chosen")
+            until(function() { return nameOn(leaves(a, 1)[1].fileView.fileId) === "My notes" }, "its card with the new name")
+        },
+        function() {
+            same(nativeAlert.taken().join(), "Rename selected Pane", "asked for, once")
+            check(leaves(a, 1)[1].paneName === "My notes" && tabsOf(a).tabsModel.get(1).customTitle === "", "the pane's, not its tab's")
+            check(tabsOf(a).dashboardShown, "the Dashboard stays")
+            nativeAlert.answerWith(true, 1, "")
+            contextClick(cardOfPane(leaves(a, 0)[1]))
+            until(menuOpened, "a right click on a shell's card")
+        },
+        function() {
+            check(probe.chooseInMenu("Rename Pane…"), "chosen")
+            asked = []
+            until(function() { asked = asked.concat(nativeAlert.taken()); return asked.length > 0 }, "asked for a name")
+        },
+        function() { pause(600) },
+        function() {
+            same(leaves(a, 0)[1].paneName, "", "none given: as it was")
+            leaves(a, 1)[1].paneName = ""
+            asked = []
+            pause(700)
+        },
         function() {
             // ---- Close Pane…, of the file's card: asked first
             nativeAlert.taken()
@@ -155,6 +190,16 @@ DashboardDriver {
         function() {
             contextClick(cardOfPane(leaves(a, 2)[0]))
             until(menuOpened, "a right click on its card")
+        },
+        function() {
+            nativeAlert.answerWith(true, 1, "Logs")
+            check(probe.chooseInMenu("Rename Pane…"), "Rename Pane chosen on a tab's only pane")
+            until(function() { return nameOn(leaves(a, 2)[0].terminal.dashboardId) === "Logs" }, "its card with the new name")
+        },
+        function() {
+            same(tabsOf(a).tabsModel.get(2).customTitle + "/" + leaves(a, 2)[0].paneName, "Logs/", "its tab's, which it shows")
+            contextClick(cardOfPane(leaves(a, 2)[0]))
+            until(menuOpened, "its menu once more")
         },
         function() {
             check(probe.chooseInMenu("Close Pane…"), "chosen")

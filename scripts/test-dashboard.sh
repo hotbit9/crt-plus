@@ -134,6 +134,7 @@ chatcurve 300 cocoa
 chatcpu 300 cocoa
 paneasks 150 cocoa
 newpill 120 cocoa
+newpane 90 cocoa
 around 90 cocoa
 corners 90 cocoa
 handback 120 cocoa"

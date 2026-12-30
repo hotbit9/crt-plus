@@ -11,8 +11,8 @@
 # what it checks; "names" (move-tab/names.py) reads the sources alone.
 #
 # Links against the built app and plugin: build them first (make -C
-# qmltermwidget; cd app && qmake6 && make); "clearhistory", "clearmodes",
-# "clearrace", "aipanes" and "compact" run the daemon built here (make -C
+# qmltermwidget; cd app && qmake6 && make); "arrows", "clearhistory",
+# "clearmodes", "clearrace", "aipanes" and "compact" run the daemon built here (make -C
 # core), on a socket and home of its own.
 # Usage: ./scripts/test-move-tab.sh [test ...]      all of them by default
 #   VERBOSE=1       every check, not only those that failed
@@ -29,7 +29,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(dirname "$SCRIPT_DIR")"
 HERE="$SCRIPT_DIR/move-tab"
 WITH_STANDIN="tool remote reopen relaunch closepane-daemon owndrag fronttab profileshift"
-WITH_DAEMON="clearhistory clearmodes clearrace aipanes compact"
+WITH_DAEMON="arrows clearhistory clearmodes clearrace aipanes compact"
 HELPER="${HELPER:-$REPO/crtplus}"
 PROFILES="${PROFILES:-1,3,9}"
 
@@ -60,6 +60,7 @@ relaunch 120 offscreen cocoa
 fronttab 150 offscreen
 profileshift 120 offscreen
 owndrag 300 cocoa
+arrows 90 cocoa
 clearhistory 120 cocoa
 clearmodes 120 cocoa
 clearrace 120 cocoa

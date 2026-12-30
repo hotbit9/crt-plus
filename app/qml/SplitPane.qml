@@ -133,8 +133,8 @@ Item {
     property Item parentSplitPane: null
     property bool isFocused: true
     property bool shouldHaveFocus: false
-    // Set on the root pane of a tab that is not shown (TerminalTabs): its
-    // terminals set their sessions' size while hidden.
+    // Set on the root pane of a tab that is not shown (TabPane), behind another
+    // or the Dashboard: its terminals set their sessions' size while hidden.
     property bool inBackgroundTab: false
     property bool _skipAutoCreate: false
     property bool _alive: true

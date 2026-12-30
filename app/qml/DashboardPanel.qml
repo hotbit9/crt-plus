@@ -352,6 +352,13 @@ ApplicationWindow {
         Loader {
             id: sessionLoader
             active: panel.visible && !!panel.terminal && !panel.terminal.repliesShown
+            // Made anew for each terminal: a view shows, and types into, the
+            // session it was made with (SessionView).
+            readonly property Item of: panel.terminal
+            onOfChanged: if (item && of) {
+                sourceComponent = null
+                sourceComponent = sessionView
+            }
             readonly property Item tube: sessionScreen.item
             x: tube ? tube.borderSide : 0
             y: tube ? tube.borderTopBottom : 0
@@ -363,10 +370,14 @@ ApplicationWindow {
                 curvature: sessionLoader.tube ? sessionLoader.tube.curvature : 0
                 frameSize: sessionLoader.tube ? sessionLoader.tube.frameSize : Qt.size(0, 0)
             }
-            sourceComponent: SessionView {
-                terminal: panel.terminal
-                screenMargin: sessionLoader.tube ? sessionLoader.tube.margin : Qt.size(0, 0)
-                onMenuWanted: function(x, y) { panel._popUp(sessionMenu, sessionLoader.item, x, y) }
+            sourceComponent: sessionView
+            Component {
+                id: sessionView
+                SessionView {
+                    terminal: panel.terminal
+                    screenMargin: sessionLoader.tube ? sessionLoader.tube.margin : Qt.size(0, 0)
+                    onMenuWanted: function(x, y) { panel._popUp(sessionMenu, sessionLoader.item, x, y) }
+                }
             }
         }
         // As in the pane: the frame round its Chat View, where that is not its

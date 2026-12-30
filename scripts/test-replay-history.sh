@@ -5,8 +5,8 @@
 # Compile + run the check that a pane keeps its history when the app relaunches:
 # the daemon sends its output again, and that is left out of the history only if
 # the pane has some already (Session's replayBegan, dropBlankPrimaryHistory()).
-# A split's pane gets blank lines as it is laid out, and those must not count as
-# some. Drives the real emulator (offscreen, no window).
+# Blank lines must not count as some; a split's pane gets none as it is laid out.
+# Drives the real emulator (offscreen, no window).
 #
 # Links against the built plugin: build it first (make -C qmltermwidget).
 # Usage: ./scripts/test-replay-history.sh
@@ -73,8 +73,11 @@ int main(int argc, char** argv) {
     int rows = replayed({half}, {}, &start);
     check("a pane laid out at once keeps the replay", rows >= want, rows);
     rows = replayed({full, QSize(20, 40), half}, {}, &start);
-    check("the pane of a split starts with blank rows", start > 0, start);
+    check("the pane of a split starts with no rows", start == 0, start);
     check("the pane of a split keeps the replay", rows >= want, rows);
+    rows = replayed({half}, QByteArray("\r\n").repeated(half.height() + 5), &start);
+    check("a pane with blank rows alone has some", start > 0, start);
+    check("a pane with blank rows alone keeps the replay", rows >= want, rows);
     rows = replayed({half}, output, &start);
     check("a pane that holds the history does not take it twice", rows == start, rows);
 

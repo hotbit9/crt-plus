@@ -78,6 +78,11 @@ static WKContentWorld *scriptWorld()
         owner->nativeOrchestrator(QString::fromNSString(picked[0]), true, &rules);
     }
 }
+- (void)renamePane:(NSMenuItem *)item
+{
+    if (owner && [item.representedObject isKindOfClass:[NSString class]])
+        owner->nativeRenamePane(QString::fromNSString(item.representedObject));
+}
 - (void)closePane:(NSMenuItem *)item
 {
     if (owner && [item.representedObject isKindOfClass:[NSString class]])
@@ -562,6 +567,12 @@ void DashboardView::nativeGo(const QString &paneId)
         emit asked({{QStringLiteral("do"), QStringLiteral("go")}, {QStringLiteral("id"), paneId}});
 }
 
+void DashboardView::nativeRenamePane(const QString &paneId)
+{
+    if (m_ids.contains(paneId))
+        emit asked({{QStringLiteral("do"), QStringLiteral("rename")}, {QStringLiteral("id"), paneId}});
+}
+
 void DashboardView::nativeClosePane(const QString &paneId)
 {
     if (m_ids.contains(paneId))
@@ -599,7 +610,7 @@ void DashboardView::nativeNewTab()
 // The app's menu where the page had a right click or a Control-click, at (x, y)
 // in its CSS pixels: the page keeps WebKit's own from showing (dashboard.js),
 // whose Reload, AutoFill and the rest are of no use here. Go to This Pane over
-// one of the model's cards, as the details' button, and Orchestrator, ticked
+// one of the model's cards, as the details' button, Rename Pane…, and Orchestrator, ticked
 // while its pane is its tab's, when it can be, with its sets of rules when
 // there are more than one, and Close Pane…, which asks first; New Pane over the
 // background of one of its tabs, New Tab over that of all of them; Copy over
@@ -617,9 +628,12 @@ void DashboardView::showMenu(const QString &paneId, const QString &tabId, bool n
             item.target = target;
             return item;
         };
-        if (m_ids.contains(paneId))
+        if (m_ids.contains(paneId)) {
             add(QT_TRANSLATE_NOOP("DashboardView", "Go to This Pane"), @selector(goToPane:), m_delegate)
                 .representedObject = paneId.toNSString();
+            add(QT_TRANSLATE_NOOP("DashboardView", "Rename Pane…"), @selector(renamePane:), m_delegate)
+                .representedObject = paneId.toNSString();
+        }
         if (m_orchestrators.contains(paneId)) {
             NSMenuItem *item = add(QT_TRANSLATE_NOOP("DashboardView", "Orchestrator"), @selector(toggleOrchestrator:), m_delegate);
             item.representedObject = paneId.toNSString();

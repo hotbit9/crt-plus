@@ -647,7 +647,7 @@ DashboardView {
         var found = appRoot.dashboardLeaf(id)
         if (!node || !found) return
         found.tabs.closePaneAsking(found.leaf, node.name)
-        _closed()
+        _answered()
     }
     /// Close the tab `id` with all of its panes, the person asked first.
     function _closeTab(id) {
@@ -656,10 +656,18 @@ DashboardView {
         var found = node ? appRoot.dashboardLeaf(node.id) : null
         if (!tab || !found) return
         found.tabs.closeTabAsking(found.index, tab.name)
-        _closed()
+        _answered()
     }
-    // After either: shown without it, unless this went with it.
-    function _closed() {
+    /// Name the pane of card `id`, as the person answers.
+    function _rename(id) {
+        var node = (model.nodes || []).filter(function(n) { return n.id === id })[0]
+        var found = appRoot.dashboardLeaf(id)
+        if (!node || !found) return
+        found.tabs.openRenamePaneDialog(found.leaf, node.name)
+        _answered()
+    }
+    // After each: shown as it is now, unless this went with it.
+    function _answered() {
         if (!tabs || !tabs.dashboardShown) return
         _tick()
         tabs.focusDashboard()
@@ -760,6 +768,9 @@ DashboardView {
         case "close":
             // Not from inside the menu's own loop: the question runs another.
             Qt.callLater(_close, request.id)
+            break
+        case "rename":
+            Qt.callLater(_rename, request.id)
             break
         case "closeTab":
             Qt.callLater(_closeTab, request.tab)

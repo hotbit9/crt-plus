@@ -84,10 +84,11 @@ public:
     void nativePageGone();
     void nativeAsked(WKScriptMessage *message);
     // The person chose Go to This Pane, Orchestrator, now `on`, with the set of
-    // rules `rules` when one was picked, Close Pane…, Close Tab… of or New Pane
+    // rules `rules` when one was picked, Rename Pane…, Close Pane…, Close Tab… of or New Pane
     // in the tab `tabId`, or New Tab, in the page's menu (showMenu).
     void nativeGo(const QString &paneId);
     void nativeOrchestrator(const QString &paneId, bool on, const QString *rules = nullptr);
+    void nativeRenamePane(const QString &paneId);
     void nativeClosePane(const QString &paneId);
     void nativeCloseTab(const QString &tabId);
     void nativeNewPane(const QString &tabId);

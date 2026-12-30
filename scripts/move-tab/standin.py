@@ -34,6 +34,7 @@
 # sessions for the next launch, when <folder>/stop is there. The app going with
 # <folder>/restart there ends every session and forgets it, as a daemon started
 # again between two launches does; the file is taken away.
+# With <folder>/lateend there, a replay's end comes 0.4 s after its rows.
 import errno, fcntl, json, os, pty, selectors, signal, socket, struct, sys, termios, time, uuid
 
 CREATE, CREATE_OK, ATTACH, ATTACH_OK, REPLAY_DATA, REPLAY_END = 0x01, 0x02, 0x03, 0x04, 0x05, 0x06
@@ -309,6 +310,7 @@ def from_app(kind, payload):
             s['attached'] = True
             app.send(ATTACH_OK, sid.encode() + struct.pack('<HHIQ', s['rows'], s['cols'], len(s['ring']), 1))
             if s['ring']: app.send(REPLAY_DATA, sid.encode() + s['ring'])
+            if os.path.exists(os.path.join(folder, 'lateend')): time.sleep(0.4)
             app.send(REPLAY_END, sid.encode())
         elif kind == DETACH:
             if s: s['attached'] = False

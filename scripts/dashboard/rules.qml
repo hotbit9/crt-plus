@@ -194,7 +194,7 @@ DashboardDriver {
         settled,
         function() { rightClickCard("codex"); until(function() { return probe.menuShown().length > 0 }, "a card's menu") },
         function() {
-            same(probe.menuShown().join(), "Go to This Pane,Orchestrator,Orchestrator Rules,-,Close Pane…", "a card's menu")
+            same(probe.menuShown().join(), "Go to This Pane,Rename Pane…,Orchestrator,Orchestrator Rules,-,Close Pane…", "a card's menu")
         },
         // ---- edited
         function() {

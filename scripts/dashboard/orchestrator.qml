@@ -178,12 +178,12 @@ DashboardDriver {
         settled,
         function() { rightClickCard("shell"); until(function() { return probe.menuShown().length > 0 }, "a shell's card's menu") },
         function() {
-            same(probe.menuShown().join(" | "), "Go to This Pane | - | Close Pane…", "none for a shell")
+            same(probe.menuShown().join(" | "), "Go to This Pane | Rename Pane… | - | Close Pane…", "none for a shell")
             rightClickCard("codex")
             until(function() { return probe.menuShown().length > 0 }, "an AI tool's card's menu")
         },
         function() {
-            same(probe.menuShown().join(" | ") + " " + probe.menuItemOf("Orchestrator").on, "Go to This Pane | Orchestrator | - | Close Pane… false", "for an AI tool")
+            same(probe.menuShown().join(" | ") + " " + probe.menuItemOf("Orchestrator").on, "Go to This Pane | Rename Pane… | Orchestrator | - | Close Pane… false", "for an AI tool")
             check(probe.chooseInMenu("Orchestrator"), "chosen")
             until(function() { return inPage("return document.querySelectorAll('#groups .n .role').length") === "1" }, "said on a card")
         },

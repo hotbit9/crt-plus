@@ -24,7 +24,7 @@ A card turns amber when its AI asks a question or needs your approval. The count
 
 ### Work from the map
 
-Point at a card and click its button: an agent's Chat View, a terminal, a web page, a file or a simulator opens in a small window over the map, live. Keep an agent, its page and its phone open side by side, or just send a quick prompt. Open and close panes and tabs from here too, and click a line to take a pane back from an AI.
+Point at a card and click its button: an agent's Chat View, a terminal, a web page, a file or a simulator opens in a small window over the map, live. Keep an agent, its page and its phone open side by side, or just send a quick prompt. Open and close panes and tabs from here too, rename a pane, and click a line to take a pane back from an AI.
 
 ### Every detail, one click away
 

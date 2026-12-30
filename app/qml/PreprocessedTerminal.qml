@@ -1248,8 +1248,10 @@ Item{
             ksession.persistentSession = true
 
             if (terminalContainer._attachSessionId !== "") {
+                terminalContainer._savedHistoryUnread = true
                 var result = ksession.attachToSession(terminalContainer._attachSessionId)
                 if (result < 0) {
+                    terminalContainer._savedHistoryUnread = false
                     terminalContainer._pendingRestoreLayoutFix = false
                     // The daemon session is gone, so this becomes a CREATE under
                     // a new uuid. Its note is keyed by the old one -- unless an
@@ -1299,6 +1301,7 @@ Item{
                     var keptData = scrollbackHelper.loadDecrypted(keptPath)
                     if (keptData && keptData.byteLength > 0)
                         ksession.keepOlderScrollback(keptData)
+                    terminalContainer._savedHistoryUnread = false
                 }
             } else {
                 _startShellWhenAllowed()
@@ -2140,7 +2143,13 @@ Item{
     // nothing): they count as unsaved until saved under its id
     // (scrollbackSaved), so that the first layout naming that id comes with
     // its file even before the shell prints anything.
-    function scrollbackDirty() { return ksession.scrollbackDirty() || _restoredFrom !== "" }
+    // None are while the saved ones have yet to be read (startSession): the
+    // attach waits in an event loop of its own, in which its replay can end
+    // and a save come, which would write the file over.
+    function scrollbackDirty() {
+        return !_savedHistoryUnread && (ksession.scrollbackDirty() || _restoredFrom !== "")
+    }
+    property bool _savedHistoryUnread: false
     function clearScrollbackDirty() { ksession.clearScrollbackDirty() }
     /// Clear History: the lines above the screen go, with every copy a
     /// relaunch or an attach would bring back: the daemon's (which must be

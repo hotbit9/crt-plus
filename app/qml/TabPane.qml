@@ -52,7 +52,7 @@ SplitPane {
     height: tabHost && tabHost.height > 0 ? tabHost.height : height
 
     shouldHaveFocus: !!tabHost && terminalWindow.active && tabHost.isCurrent
-    inBackgroundTab: !!tabHost && !tabHost.isCurrent && !terminalWindow._restoreMode
+    inBackgroundTab: !!tabHost && !(tabHost.isCurrent && tabHost.uncovered) && !terminalWindow._restoreMode
     onShouldHaveFocusChanged: if (shouldHaveFocus) activateFocused()
 
     /// Out of its window, with all that runs in it, to go into another
