@@ -2,7 +2,7 @@
 
 > **Old glow. New agents.**
 
-Orchestrate your AI agents from a retro terminal. One agent can open tabs, give Claude Code, Codex or Antigravity a task in each, and get their reports, while you watch and step in whenever you like.
+A terminal emulator for engineers and developers who work with AI agents. One agent can open tabs, give Claude Code, Codex or Antigravity a task in each, and get their reports, while you watch and step in whenever you like. The retro glow is the fun part.
 
 Free for macOS · [Download](https://crtplus.fromhelloworld.com/#download) · [Website](https://crtplus.fromhelloworld.com) · [Help](https://crtplus.fromhelloworld.com/help/) · [What’s new](https://crtplus.fromhelloworld.com/whats-new/)
 
@@ -242,6 +242,14 @@ iPhone & iPad · iOS 26+ · One-time purchase · Coming soon to the App Store as
 ### What is CRT Plus?
 
 CRT Plus for Mac is a free retro terminal app for macOS that combines authentic CRT simulation (phosphor glow, scanlines, screen curvature) with modern features like split panes, browser, editor and simulator panes, a live Dashboard of your agents, an Orchestrator that hands out their work, Chat View for your conversations with them, per-tab profiles, session persistence, and a bundled MCP server for AI coding tools like Claude Code, Codex, Copilot CLI, Gemini CLI and Antigravity CLI. The terminal is open source; session persistence and the AI tools are free, closed-source parts included in the download. [CRT Plus for iOS](#crt-plus-for-ios) is an optional companion app for iPhone and iPad.
+
+### Who is CRT Plus for?
+
+Software engineers, developers and AI engineers who spend their day in a terminal, above all those who run several AI coding agents at once. It is a full terminal emulator for your shell, SSH and command-line tools, with split panes, clickable file paths with line and column, and sessions that keep running while the app is closed. The retro CRT look is the fun part: pick a glow for each project, or turn the effects off.
+
+### Can I run several Claude Code or Codex sessions at the same time?
+
+Yes. Each session runs in a tab or split pane of its own, and you can mix Claude Code, Codex, Copilot CLI, Gemini CLI and Antigravity CLI in one window. The Dashboard shows what each one is doing and which one is waiting for you, and an Orchestrator can split a job into tasks and give each to an agent in its own pane.
 
 ### Is CRT Plus good for AI coding and agentic workflows?
 
