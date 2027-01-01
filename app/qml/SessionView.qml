@@ -43,6 +43,7 @@ FocusScope {
     function paste() { kterminal.pasteClipboard() }
     /// Whether text of it is selected, read as its menu is asked for.
     readonly property bool hasSelection: _selected
+    readonly property alias terminalUsesMouse: kterminal.terminalUsesMouse
     property bool _selected: false
 
     clip: true
@@ -111,7 +112,9 @@ FocusScope {
                                                        : Math.max(4, Math.round(view._display.font.pixelSize * view._fit)) })
         lineSpacing: !view._display ? 0 : view._bitmap ? view._display.lineSpacing : Math.round(view._display.lineSpacing * view._fit)
         lowResolutionFont: view._bitmap
-        smooth: !view._bitmap
+        // Not as the pane's: its pixels are scaled here, and by no whole number.
+        smooth: true
+        antialiasText: !view._bitmap
         enableBold: !view._bitmap
         enableItalic: !view._bitmap
         textureSize: Qt.size(width / (view._bitmap ? Screen.devicePixelRatio : 1), height / (view._bitmap ? Screen.devicePixelRatio : 1))
@@ -239,7 +242,10 @@ FocusScope {
         onPositionChanged: function(mouse) {
             // A drag selects.
             if (Math.abs(mouse.x - _pressAt.x) + Math.abs(mouse.y - _pressAt.y) > 4) _opens = ""
-            if (mouse.buttons === Qt.NoButton && !kterminal.terminalUsesMouse || _menuOpen) return
+            // Not a drag of the button that opened the menu. The Mac keeps that
+            // button's release from the view, so _menuOpen says nothing of a
+            // drag after it.
+            if (mouse.buttons === Qt.NoButton && !kterminal.terminalUsesMouse || _menuOpen && (mouse.buttons & Qt.RightButton)) return
             var at = _cell(mouse)
             kterminal.simulateMouseMove(at.x, at.y, mouse.button, mouse.buttons, mouse.modifiers)
         }

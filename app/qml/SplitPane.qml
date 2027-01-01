@@ -224,11 +224,21 @@ Item {
     // Set by TerminalTabs while text written for this pane's note is waiting
     // to be saved; the header's badge shows it.
     property bool paneNoteUnsaved: false
-    // Whether the header's note glyph is of the pane's own note: a terminal's
+    // Whether the note glyph (noteSymbol) is of the pane's own note: a terminal's
     // in a split tab, and one kept from a split by what is now a tab's only
     // pane. Any other's is of its tab's note: a pane that runs no shell has
     // none of its own.
     readonly property bool paneNoteOwn: !!terminal && (!!parentSplitPane || paneNoteUnsaved || terminal.hasNote())
+    // That note's glyph, in the header and in the Dashboard's window: the tab
+    // strip's, a different one while text is waiting to be saved, and a blank
+    // sheet while there is no note.
+    readonly property string noteSymbol: (paneNoteOwn ? paneNoteUnsaved : !!tabHost && tabHost.noteUnsaved) ? "note.text.badge.plus"
+                                       : (paneNoteOwn ? terminal.hasNote() : !!tabHost && tabHost.noted) ? "note.text" : "note"
+    readonly property string noteName: paneNoteOwn ? qsTr("Pane Note") : qsTr("Tab Note")
+    function openNote() {
+        if (paneNoteOwn) terminalTabs.openPaneNoteDialog(splitPaneRoot)
+        else terminalTabs.openNoteDialog(terminalTabs._indexOfRootPane(_rootPane()), false)
+    }
     // Whether this pane's header shows. Hidden, it takes no room and shows over
     // the top of the pane while the pointer is over the pane. A new tab's pane
     // starts at the Settings default, a split's new pane at its pane's; it then
@@ -4527,22 +4537,17 @@ Item {
             HeaderGlyph {
                 id: paneNoteBadge
                 objectName: "paneNoteGlyph"
-                readonly property bool own: splitPaneRoot.paneNoteOwn
-                readonly property bool noted: own ? splitPaneRoot.terminal.hasNote() : !!tabHost && tabHost.noted
-                readonly property bool unsaved: own ? splitPaneRoot.paneNoteUnsaved : !!tabHost && tabHost.noteUnsaved
                 // Only a daemon that keeps tab notes has pane notes; with any
                 // other, a pane's note is its tab's, shown on the tab strip.
                 visible: sessionManager.panesSupported
-                // The tab strip's glyphs, a different one while text is waiting
-                // to be saved; and a blank sheet while there is no note.
-                symbol: unsaved ? "note.text.badge.plus" : noted ? "note.text" : "note"
+                symbol: splitPaneRoot.noteSymbol
                 pointSize: 12
                 dark: paneHeader.darkBackground
                 hovered: paneHeaderMouse.overNoteBadge
                 anchors.verticalCenter: parent.verticalCenter
                 opacity: hovered ? 1.0 : 0.7
                 Accessible.role: Accessible.Button
-                Accessible.name: own ? qsTr("Pane Note") : qsTr("Tab Note")
+                Accessible.name: splitPaneRoot.noteName
             }
 
             // The pane's pinned replies (TerminalContainer.repliesPins): a pin
@@ -4792,8 +4797,7 @@ Item {
                     // only; the daemon's reply clears the glyph.
                     if (splitPaneRoot.terminal) splitPaneRoot.terminal.restoreSessionControl()
                 } else if (note) {
-                    if (splitPaneRoot.paneNoteOwn) terminalTabs.openPaneNoteDialog(splitPaneRoot)
-                    else terminalTabs.openNoteDialog(terminalTabs._indexOfRootPane(splitPaneRoot._rootPane()), false)
+                    splitPaneRoot.openNote()
                 }
                 else if (keys === Utils.expandStepBoth)
                     terminalTabs.restorePaneExpanded(splitPaneRoot)
@@ -4936,7 +4940,7 @@ Item {
                 contentItem: Text {
                     textFormat: Text.PlainText
                     color: paneNoteTip.textColor
-                    text: paneNoteBadge.own ? qsTr("Pane Note (⌥⌘N)") : qsTr("Tab Note (⇧⌘N)")
+                    text: splitPaneRoot.paneNoteOwn ? qsTr("Pane Note (⌥⌘N)") : qsTr("Tab Note (⇧⌘N)")
                 }
             }
 

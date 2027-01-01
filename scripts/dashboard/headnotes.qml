@@ -5,8 +5,8 @@
 // The note glyph in every pane's header, with a note or without: the pane's
 // own in a terminal of a split tab, the tab's in a browser pane, a blank sheet
 // while there is none. And the header's glyphs growing under the pointer, a
-// toolbar's too, and shrinking back. With the stand-in for the daemon. cocoa
-// only.
+// toolbar's too, and shrinking back. The same note's button in the Dashboard's
+// window on a terminal. With the stand-in for the daemon. cocoa only.
 import QtQuick
 DashboardDriver {
     id: t
@@ -14,6 +14,9 @@ DashboardDriver {
     property var terminalPane: null
     property var webPane: null
     property var reload: null
+    property var from: null
+    function noteButton() { return all(from.contentItem.parent, function(i) { return i.objectName === "panelNoteButton" }, true)[0] }
+    function among(name) { var b = noteButton(); return all(b.parent, function(i) { return i.visible && i.objectName === name }, true)[0].x }
     readonly property string pictures: probe.env("PICTURES")
 
     function note(leaf) { return named(leaf, "paneNoteGlyph") }
@@ -55,6 +58,26 @@ DashboardDriver {
         },
         function() { picture("toolbar"); pause(400) },
         function() { until(function() { point(note(terminalPane)); return note(terminalPane).scale > 1.4 }, "a terminal's note glyph grown") },
-        function() { until(function() { off(); return reload.symbolScale === 1 }, "and back") }
+        function() { until(function() { off(); return reload.symbolScale === 1 }, "and back") },
+        // ---- in the Dashboard's window
+        function() { tabsOf(a).toggleDashboard(); until(function() { return dash(a) && dash(a).shown && inPage("return " + cardOfPane(terminalPane) + " ? 1 : 0") === "1" }, "the Dashboard") },
+        function() { pause(500) },
+        function() {
+            dash(a).asked({ "do": "chat", id: terminalPane.terminal.dashboardId, x: 300, y: 200, w: 160, h: 52, right: 1300 })
+            until(function() { from = app.dashboardPanels.filter(function(p) { return p.kind === "terminal" && p.visible })[0] || null; return !!from && !!noteButton() && noteButton().visible }, "the window on the terminal, with a note button")
+        },
+        function() { pause(500) },
+        function() {
+            if (pictures) probe.pictureOfWindow(from, 0, 0, from.width, from.height, pictures + "/headnotes-window.png")
+            same(noteButton().symbol + " " + noteButton().text, "note.text Pane Note", "the pane's note, written on")
+            check(noteButton().x > among("panelLargerButton") && noteButton().x < among("panelLookButton"), "between the text's size and its look")
+            nativeAlert.taken()
+            nativeAlert.answerWith(true, 0, "from the window")
+            var at = noteButton().mapToItem(null, noteButton().width / 2, noteButton().height / 2)
+            probe.activate(from)
+            probe.clickInView(from, at.x, at.y, false, 0, 1)
+            until(function() { return terminalPane.terminal.noteText() === "from the window" }, "a click opens it: what is written there is the pane's note")
+        },
+        function() { same(nativeAlert.taken().length, 1, "opened once"); terminalPane.terminal.writeNote(false, "", terminalPane.terminal.noteRevision()); until(function() { return noteButton().symbol === "note" }, "cleared: a blank sheet") }
     ]
 }

@@ -21,9 +21,13 @@ DashboardDriver {
     function tabsDrawn() { return all(a.contentItem, function(i) { return i.pane !== undefined && i.isCurrent !== undefined && i.leaves === undefined }, true)[0].parent.visible }
     /// Its canvas: its opacity, and how many animations it has.
     function canvas() { return inPage("const c = document.getElementById('canvas'); return getComputedStyle(c).opacity + ' ' + c.getAnimations().length") }
-    /// Its canvas gone: the page is hidden as its canvas goes, which stops
-    /// there, a hair from its end.
-    function canvasGone() { var c = canvas().split(" "); return Number(c[0]) < .01 && c[1] === "1" }
+    /// Its canvas gone, on a page all clear: on its way to nothing, and all but
+    /// there. The page is hidden as the app's own fade ends, which stops the
+    /// canvas's where it is, a few hundredths from its end at times.
+    function canvasGone() {
+        return probe.alphaOfDashboard(a) === 0
+               && inPage("const c = document.getElementById('canvas'), m = c.getAnimations(); return m.length === 1 && Number(m[0].effect.getKeyframes().pop().opacity) === 0 && Number(getComputedStyle(c).opacity) < .1 ? 1 : 0") === "1"
+    }
     /// Fading: between clear and opaque, as its native view is, which shows
     /// the page all of the Dashboard's size, the page in sight.
     function midway() {

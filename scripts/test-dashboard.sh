@@ -52,6 +52,8 @@ visit 120 cocoa
 send 90 cocoa
 command 90 cocoa
 panellinks 60 cocoa
+panelcopy 60 cocoa
+paneltext 60 cocoa
 gitlinks 60 cocoa
 hover 60 cocoa
 details 90 cocoa
@@ -154,7 +156,7 @@ while read -r name limit platform; do
     # mapped as the app maps them (harness.mm).
     keys=0; [[ " replies queued midturn slash caption voice handsfree times chat select youselect table typing elapsed zoom context copied code compact compactqueue history spans styles background chatlinks printing notes toolnotes printsounds chateffects chatcurve corners " != *" $name "* ]] || keys=1
     # These open menus, which the harness keeps from the screen.
-    menus=0; [[ " menu handsfree replies queued zoom context copied diagrams tabletools chatlinks profilemenus panemenu orchestrator rules chateffects chatcurve panel " != *" $name "* ]] || menus=1
+    menus=0; [[ " menu panelcopy handsfree replies queued zoom context copied diagrams tabletools chatlinks profilemenus panemenu orchestrator rules chateffects chatcurve panel " != *" $name "* ]] || menus=1
     # chat opens the Settings tab Speech, which reads speech up to its end.
     ends=""; [ "$name" != chat ] || ends="SettingsSpeechTab"
     # The second launch has the layout the first one left.

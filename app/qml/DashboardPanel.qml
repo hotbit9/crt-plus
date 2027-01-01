@@ -479,7 +479,8 @@ ApplicationWindow {
         popupType: Popup.Native
         onAboutToShow: sessionProfiles.refresh()
         MenuItem {
-            text: qsTr("Copy")
+            // As in the pane's menu (FullContextMenu).
+            text: !enabled && !!sessionLoader.item && sessionLoader.item.terminalUsesMouse ? qsTr("Copy — hold \u21E7 to select") : qsTr("Copy")
             enabled: !!sessionLoader.item && sessionLoader.item.hasSelection
             onTriggered: sessionLoader.item.copy()
         }
@@ -637,6 +638,16 @@ ApplicationWindow {
                 text: qsTr("Larger Text")
                 shortcutKeys: "Meta++"
                 onClicked: panel.zoomBy(1)
+            }
+            // The note its pane's header has.
+            TitleBar.BarButton {
+                objectName: "panelNoteButton"
+                visible: !!panel.terminal && !!panel.leaf && sessionManager.panesSupported
+                symbol: panel.leaf ? panel.leaf.noteSymbol : "note"
+                dark: bar.dark
+                text: panel.leaf ? panel.leaf.noteName : ""
+                // Once the click is done: the note's window runs a nested event loop.
+                onClicked: Qt.callLater(panel.leaf.openNote)
             }
             TitleBar.BarButton {
                 objectName: "panelChatButton"
