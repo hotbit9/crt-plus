@@ -217,7 +217,8 @@ NSString *sessionRestartAlertText(QObject *rootObject, NSInteger *countOut)
     }
 
     QString message = QStringLiteral(
-        "CRT Plus will save session state before installing this update, and you can restore it when the app relaunches.\n\n"
+        "CRT Plus will save session state before installing this update, and you can restore it when the app relaunches. "
+        "If you postpone it, it is installed when you quit CRT Plus.\n\n"
         "Running sessions (%1):").arg(sessions.size());
     if (!lines.isEmpty())
         message += QStringLiteral("\n") + lines.join(QLatin1Char('\n'));
@@ -303,6 +304,8 @@ BOOL appcastItemRequiresSessionRestart(SUAppcastItem *item)
 @interface CRTPlusSparkleDelegate : NSObject <SPUUpdaterDelegate>
 @property (assign) QObject *rootObject;
 @property (strong) NSMutableDictionary<NSString *, NSNumber *> *requiresRestartByVersion;
+@property (strong) SUAppcastItem *foundItem;
+@property (assign) BOOL restartAccepted;
 @end
 
 @implementation CRTPlusSparkleDelegate
@@ -337,8 +340,13 @@ BOOL appcastItemRequiresSessionRestart(SUAppcastItem *item)
     return requiresRestart;
 }
 
-- (BOOL)runSessionRestartAlertWithInstallHandler:(void (^)(void))installHandler
+/// Asks whether the sessions may be restarted now, and keeps a yes: Sparkle can
+/// come by both questions below with one update.
+- (BOOL)mayRestartSessions
 {
+    if (self.restartAccepted)
+        return YES;
+
     __block NSModalResponse response = NSAlertFirstButtonReturn;
     dispatch_block_t showAlert = ^{
         NSInteger sessionCount = 0;
@@ -360,20 +368,8 @@ BOOL appcastItemRequiresSessionRestart(SUAppcastItem *item)
         dispatch_sync(dispatch_get_main_queue(), showAlert);
     }
 
-    if (response == NSAlertSecondButtonReturn) {
-        // User clicked "Save & Install" — persist state and let Sparkle install.
-        markQuittingForSparkleInstall(self.rootObject);
-        if (installHandler != nil)
-            installHandler();
-        return YES;
-    }
-
-    // User clicked "Postpone" — return NO so Sparkle does NOT treat this as
-    // deferred-install-on-quit. Returning YES would tell Sparkle "we'll handle
-    // installation later" and silently swallow the update; NO instead means
-    // "do not relaunch/install now" and Sparkle will retry on the next check
-    // cycle (default 24h, or whenever the user picks Check for Updates…).
-    return NO;
+    self.restartAccepted = response == NSAlertSecondButtonReturn;
+    return self.restartAccepted;
 }
 
 // The build in use, as ?build= on each request for the appcast: its User-Agent
@@ -401,24 +397,36 @@ BOOL appcastItemRequiresSessionRestart(SUAppcastItem *item)
     }
 }
 
-- (BOOL)updater:(SPUUpdater *)updater shouldPostponeRelaunchForUpdate:(SUAppcastItem *)item untilInvokingBlock:(void (^)(void))installHandler
+- (void)updater:(SPUUpdater *)updater didFindValidUpdate:(SUAppcastItem *)item
 {
     Q_UNUSED(updater);
 
-    if (![self requiresSessionRestartForItem:item])
-        return NO;
-
-    return [self runSessionRestartAlertWithInstallHandler:installHandler];
+    self.foundItem = item;
+    self.restartAccepted = NO;
 }
 
+// Asked as an update is about to install and relaunch the app. NO ends this
+// round of updating, its window closed, and keeps what was downloaded: it is
+// installed as the app quits, or from Check for Updates before that. (With
+// shouldPostponeRelaunchForUpdate the "Ready to Install" window would stay, its
+// button dead.)
+- (BOOL)updaterShouldRelaunchApplication:(SPUUpdater *)updater
+{
+    Q_UNUSED(updater);
+
+    return self.foundItem == nil || ![self requiresSessionRestartForItem:self.foundItem] || [self mayRestartSessions];
+}
+
+// An update downloaded on its own. NO leaves it for when the app quits.
 - (BOOL)updater:(SPUUpdater *)updater willInstallUpdateOnQuit:(SUAppcastItem *)item immediateInstallationBlock:(void (^)(void))immediateInstallHandler
 {
     Q_UNUSED(updater);
 
-    if (![self requiresSessionRestartForItem:item])
+    if (![self requiresSessionRestartForItem:item] || ![self mayRestartSessions])
         return NO;
 
-    return [self runSessionRestartAlertWithInstallHandler:immediateInstallHandler];
+    immediateInstallHandler();
+    return YES;
 }
 
 - (void)updater:(SPUUpdater *)updater willInstallUpdate:(SUAppcastItem *)item
